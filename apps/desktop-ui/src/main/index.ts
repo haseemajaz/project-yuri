@@ -1,0 +1,364 @@
+import { app, BrowserWindow, shell, session, Tray, Menu, nativeImage, ipcMain } from 'electron'
+
+app.commandLine.appendSwitch('enable-features', 'WebRTCPipeWireCapturer')
+import { join } from 'path'
+import { fork, ChildProcess } from 'child_process'
+import { existsSync } from 'fs'
+import { createConnection, Socket } from 'net'
+
+
+
+let isQuitting = false
+let tray: Tray | null = null
+
+let miniWindow: BrowserWindow | null = null
+let mainWindow: BrowserWindow | null = null
+let daemonProcess: ChildProcess | null = null
+
+function getDaemonCommand(): { command: string; args: string[] } {
+  const isDev = process.env.NODE_ENV === 'development' || !app.isPackaged
+  if (isDev) {
+    const daemonSrc = join(__dirname, '..', '..', '..', '..', 'apps', 'daemon', 'src', 'index.ts')
+    return { command: 'npx', args: ['tsx', 'watch', daemonSrc] }
+  }
+  return { command: 'node', args: [join(__dirname, '..', '..', 'daemon', 'dist', 'index.js')] }
+}
+
+function spawnDaemon(): void {
+  const isDev = process.env.NODE_ENV === 'development' || !app.isPackaged
+
+  // In dev mode, turbo dev already starts the daemon - don't spawn a second one
+  if (isDev) {
+    console.log('[YURI:main] Dev mode: skipping daemon spawn (turbo manages it)')
+    return
+  }
+
+  const { command, args } = getDaemonCommand()
+
+  daemonProcess = fork(command, args, {
+    env: { ...process.env },
+    stdio: 'pipe',
+  })
+
+  daemonProcess.stdout?.on('data', (data: Buffer) => {
+    console.log(data.toString().trim())
+  })
+
+  daemonProcess.stderr?.on('data', (data: Buffer) => {
+    console.error(data.toString().trim())
+  })
+
+  daemonProcess.on('exit', (code) => {
+    console.log(`[YURI:main] Daemon exited with code ${code}`)
+    daemonProcess = null
+  })
+}
+
+function checkPort(port: number): Promise<boolean> {
+  return new Promise((resolve) => {
+    const socket = new Socket()
+    socket.setTimeout(300)
+
+    socket.on('connect', () => {
+      socket.destroy()
+      resolve(true)
+    })
+
+    socket.on('error', () => {
+      socket.destroy()
+      resolve(false)
+    })
+
+    socket.on('timeout', () => {
+      socket.destroy()
+      resolve(false)
+    })
+
+    socket.connect(port, 'localhost')
+  })
+}
+
+function waitForDaemon(port: number, retries = 30, interval = 500): Promise<void> {
+  return new Promise((resolve, reject) => {
+    let attempts = 0
+
+    const check = () => {
+      attempts++
+      const socket = new Socket()
+      socket.setTimeout(300)
+
+      socket.on('connect', () => {
+        socket.destroy()
+        resolve()
+      })
+
+      socket.on('error', () => {
+        socket.destroy()
+        if (attempts >= retries) {
+          reject(new Error(`Daemon did not start after ${retries} attempts`))
+        } else {
+          setTimeout(check, interval)
+        }
+      })
+
+      socket.on('timeout', () => {
+        socket.destroy()
+        if (attempts >= retries) {
+          reject(new Error(`Daemon did not start after ${retries} attempts`))
+        } else {
+          setTimeout(check, interval)
+        }
+      })
+
+      socket.connect(port, 'localhost')
+    }
+
+    check()
+  })
+}
+
+
+function createMiniWindow() {
+  miniWindow = new BrowserWindow({
+    width: 350,
+    height: 450,
+    show: false,
+    frame: false,
+    resizable: false,
+    alwaysOnTop: true,
+    fullscreenable: false,
+    icon: join(__dirname, 'app-logo.png'),
+    webPreferences: {
+      preload: join(__dirname, '../preload/index.js'),
+      sandbox: false,
+    },
+  })
+
+  miniWindow.on('blur', () => {
+    miniWindow?.hide()
+  })
+
+  if (process.env.NODE_ENV === 'development') {
+    miniWindow.loadURL('http://localhost:5173/#/mini')
+  } else {
+    miniWindow.loadFile(join(__dirname, '../renderer/index.html'), { hash: 'mini' })
+  }
+}
+
+function toggleMiniWindow(bounds: any) {
+  if (!miniWindow) createMiniWindow()
+
+  if (miniWindow?.isVisible()) {
+    miniWindow.hide()
+    return
+  }
+
+  showMiniWindowAt(bounds)
+}
+
+function showMiniWindowAt(bounds: any) {
+  if (!miniWindow) createMiniWindow()
+
+  const { screen } = require('electron')
+  const { x, y, width, height } = bounds
+
+  // Calculate position centered on tray icon
+  const winX = Math.round(x + (width / 2) - (350 / 2))
+  const winY = Math.round(y + height)
+
+  // Ensure window stays within screen bounds
+  const primaryDisplay = screen.getPrimaryDisplay()
+  const { width: screenWidth, height: screenHeight } = primaryDisplay.workAreaSize
+
+  const finalX = Math.max(0, Math.min(winX, screenWidth - 350))
+  const finalY = Math.max(0, Math.min(winY, screenHeight - 450))
+
+  miniWindow?.setPosition(finalX, finalY, false)
+
+  // On macOS, if main window is in fullscreen, ensure mini window appears in the correct space
+  if (process.platform === 'darwin' && mainWindow?.isFullScreen()) {
+    mainWindow.setFullScreen(false)
+    // Small delay to allow fullscreen transition
+    setTimeout(() => {
+      miniWindow?.show()
+      miniWindow?.focus()
+      miniWindow?.setAlwaysOnTop(true, 'screen-saver')
+      miniWindow?.setVisibleOnAllWorkspaces(true, { visibleOnFullScreen: true })
+    }, 150)
+  } else {
+    miniWindow?.show()
+    miniWindow?.focus()
+    if (process.platform === 'darwin') {
+      miniWindow?.setAlwaysOnTop(true, 'screen-saver')
+      miniWindow?.setVisibleOnAllWorkspaces(true, { visibleOnFullScreen: true })
+    }
+  }
+}
+
+function createWindow(): void {
+  const iconPath = join(__dirname, '..', '..', 'app-logo.png')
+  mainWindow = new BrowserWindow({
+    width: 1000,
+    height: 700,
+    minWidth: 400,
+    minHeight: 500,
+    title: 'Yuri',
+    show: false,
+    fullscreenable: true,
+    icon: iconPath,
+    webPreferences: {
+      preload: join(__dirname, '../preload/index.js'),
+      sandbox: false,
+    },
+  })
+
+  mainWindow.on('ready-to-show', () => {
+    mainWindow?.show()
+  })
+
+  mainWindow.on('close', (event) => {
+    if (!isQuitting) {
+      event.preventDefault()
+      mainWindow?.hide()
+    }
+  })
+
+  if (process.platform === 'darwin') {
+    mainWindow.on('enter-full-screen', () => {
+      console.log('[YURI:main] Main window entered full-screen')
+    })
+
+    mainWindow.on('leave-full-screen', () => {
+      console.log('[YURI:main] Main window left full-screen')
+    })
+  }
+
+
+  mainWindow.webContents.setWindowOpenHandler((details) => {
+    shell.openExternal(details.url)
+    return { action: 'deny' }
+  })
+
+  if (process.env.NODE_ENV === 'development') {
+    mainWindow.loadURL('http://localhost:5173')
+    mainWindow.webContents.openDevTools()
+  } else {
+    mainWindow.loadFile(join(__dirname, '../renderer/index.html'))
+  }
+}
+
+app.whenReady().then(async () => {
+  session.defaultSession.setPermissionRequestHandler((_webContents, permission, callback) => {
+    const allowed = ['media', 'mediaKeySystem', 'display-capture', 'notifications']
+    callback(allowed.includes(permission))
+  })
+  const port = parseInt(process.env.YURI_PORT || '9600', 10)
+  const alreadyRunning = await checkPort(port)
+
+  if (!alreadyRunning) {
+    spawnDaemon()
+  }
+
+  try {
+    await waitForDaemon(port)
+    console.log('[YURI:main] Daemon is ready')
+  } catch (error) {
+    console.warn('[YURI:main] Daemon not ready, starting UI anyway:', error)
+  }
+
+
+  createMiniWindow()
+
+  // Setup Tray
+  const iconPath = join(__dirname, '..', '..', 'tray-login.png')
+  console.log('[YURI:main] Loading tray icon from:', iconPath)
+  let trayImage = nativeImage.createFromPath(iconPath)
+  if (trayImage.isEmpty()) {
+    console.error('[YURI:main] Failed to load tray icon image')
+  }
+  // Resize for tray (26x26 for macOS menubar)
+  trayImage = trayImage.resize({ width: 26, height: 26 })
+  // Enable template image for automatic dark/light mode adaptation on macOS
+  if (process.platform === 'darwin') {
+    trayImage.setTemplateImage(true)
+  }
+  tray = new Tray(trayImage)
+  tray.setToolTip('Yuri AI')
+  console.log('[YURI:main] Tray created successfully')
+
+  const contextMenu = Menu.buildFromTemplate([
+    {
+      label: 'Show Full Dashboard', click: () => {
+        if (!mainWindow) createWindow()
+        else {
+          mainWindow.show()
+          mainWindow.focus()
+        }
+      }
+    },
+    { type: 'separator' },
+    {
+      label: 'Quit Yuri', click: () => {
+        isQuitting = true
+        app.quit()
+      }
+    }
+  ])
+
+  tray.on('click', (event, bounds) => {
+    toggleMiniWindow(bounds)
+  })
+  tray.on('right-click', () => {
+    tray?.popUpContextMenu(contextMenu)
+  })
+
+  ipcMain.on('show-mini-window', () => {
+    if (miniWindow?.isVisible()) {
+      miniWindow.focus()
+      return
+    }
+    // Position relative to the tray icon when we can; tray.getBounds() is reliable on
+    // macOS/Windows. Fall back to a top-right anchor if bounds are unavailable.
+    const bounds = tray?.getBounds()
+    if (bounds && bounds.width > 0) {
+      showMiniWindowAt(bounds)
+    } else {
+      const { screen } = require('electron')
+      const { width: screenWidth } = screen.getPrimaryDisplay().workAreaSize
+      showMiniWindowAt({ x: screenWidth - 200, y: 0, width: 0, height: 24 })
+    }
+  })
+
+  ipcMain.on('open-full-dashboard', () => {
+    miniWindow?.hide()
+    if (!mainWindow) createWindow()
+    else {
+      if (process.platform === 'darwin' && mainWindow.isFullScreen()) {
+        mainWindow.setFullScreen(false)
+      }
+      mainWindow.show()
+      mainWindow.focus()
+    }
+  })
+
+  createWindow()
+
+  app.on('activate', () => {
+    if (BrowserWindow.getAllWindows().length === 0) {
+      createWindow()
+    }
+  })
+})
+
+app.on('window-all-closed', () => {
+  // Overridden: keep app running in tray
+})
+
+app.on('before-quit', () => {
+  isQuitting = true
+
+  if (daemonProcess) {
+    daemonProcess.kill()
+    daemonProcess = null
+  }
+})

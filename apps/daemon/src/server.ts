@@ -1,0 +1,532 @@
+import { WebSocketServer, WebSocket } from 'ws';
+import { GoogleGenAI, Modality } from '@google/genai';
+import * as fs from 'fs';
+import * as path from 'path';
+import * as os from 'os';
+import type { YuriConfig, MCPServerEntry } from '@yuri/shared-types';
+import type { ToolAgent } from './agents/tool-agent';
+import type { MCPServerManager } from './mcp/server-manager';
+import { persistentMemory, planStore } from '@yuri/memory-engine';
+import { buildActiveMemoryBlock, buildActivePlanBlock, buildSystemInstruction } from './system-instruction';
+
+
+const BROWSER_TOOLS = new Set(['openWebsite', 'setReminder', 'getTime', 'searchWeb', 'saveMemoryItem', 'show_dashboard_modal']);
+
+/** Wraps raw little-endian PCM16 mono samples in a minimal WAV container (base64 in, base64 out). */
+export function pcm16ToWavBase64(base64Pcm: string, sampleRate: number): string {
+  const pcm = Buffer.from(base64Pcm, 'base64');
+  const header = Buffer.alloc(44);
+  const byteRate = sampleRate * 2; // mono, 16-bit
+  header.write('RIFF', 0);
+  header.writeUInt32LE(36 + pcm.length, 4);
+  header.write('WAVE', 8);
+  header.write('fmt ', 12);
+  header.writeUInt32LE(16, 16); // PCM chunk size
+  header.writeUInt16LE(1, 20); // audio format = PCM
+  header.writeUInt16LE(1, 22); // channels = 1
+  header.writeUInt32LE(sampleRate, 24);
+  header.writeUInt32LE(byteRate, 28);
+  header.writeUInt16LE(2, 32); // block align
+  header.writeUInt16LE(16, 34); // bits per sample
+  header.write('data', 36);
+  header.writeUInt32LE(pcm.length, 40);
+  return Buffer.concat([header, pcm]).toString('base64');
+}
+
+export class DaemonServer {
+  private wss: WebSocketServer | null = null;
+  private config: YuriConfig;
+  private toolAgent: ToolAgent;
+  private mcpManager: MCPServerManager;
+  private activeSession: any = null;
+  private activeWs: WebSocket | null = null;
+  private wakeAi: GoogleGenAI | null = null;
+
+  constructor(config: YuriConfig, toolAgent: ToolAgent, mcpManager: MCPServerManager) {
+    this.config = config;
+    this.toolAgent = toolAgent;
+    this.mcpManager = mcpManager;
+  }
+
+  start(port?: number): void {
+    const p = port ?? this.config.server.port;
+    const host = this.config.server.host;
+
+    this.wss = new WebSocketServer({ host, port: p });
+
+    this.wss.on('listening', () => {
+      console.log(`[YURI:daemon] WebSocket server listening on ${host}:${p}`);
+    });
+
+        persistentMemory.onChange = (memories) => {
+      if (this.activeWs && this.activeWs.readyState === WebSocket.OPEN) {
+        this.activeWs.send(JSON.stringify({ type: 'memory_sync', memories }));
+      }
+    };
+
+    planStore.onChange = (plan) => {
+      if (this.activeWs && this.activeWs.readyState === WebSocket.OPEN) {
+        this.activeWs.send(JSON.stringify({ type: 'plan_sync', plan: plan ?? null }));
+      }
+    };
+
+    this.wss.on('connection', (ws, req) => {
+      // Lightweight wake-word path: no Gemini Live session, just one-shot phrase checks.
+      if ((req?.url || '').includes('mode=wake')) {
+        this.handleWakeConnection(ws, req);
+        return;
+      }
+
+      console.log('[YURI:daemon] Client connected');
+            this.activeWs = ws;
+      ws.send(JSON.stringify({ type: 'memory_sync', memories: persistentMemory.getMemories() }));
+      ws.send(JSON.stringify({ type: 'plan_sync', plan: planStore.getActivePlan() ?? null }));
+      this.send(ws, { type: 'mcp_servers_update', servers: this.mcpManager.getStatus() });
+      this.connectLiveSession(ws);
+
+      ws.on('message', (data) => {
+        try {
+          const payload = JSON.parse(data.toString());
+          this.handleMessage(ws, payload);
+        } catch (err) {
+          console.error('[YURI:daemon] Failed to parse message:', err);
+        }
+      });
+
+      ws.on('close', () => {
+        console.log('[YURI:daemon] Client disconnected');
+        this.closeSession();
+        this.activeWs = null;
+      });
+
+      ws.on('error', (err) => {
+        console.error('[YURI:daemon] WebSocket error:', err);
+        this.closeSession();
+        this.activeWs = null;
+      });
+    });
+  }
+
+  private readYuriFile(name: string): string | undefined {
+    try {
+      const p = path.join(os.homedir(), '.yuri', name);
+      if (fs.existsSync(p)) {
+        return fs.readFileSync(p, 'utf-8');
+      }
+    } catch (err) {
+      console.error(`[YURI:daemon] Failed to read ~/.yuri/${name}:`, err);
+    }
+    return undefined;
+  }
+
+  private async connectLiveSession(ws: WebSocket): Promise<void> {
+    const apiKey = this.config.provider.gemini?.apiKey;
+    if (!apiKey) {
+      this.send(ws, { type: 'error', message: 'No Gemini API key configured' });
+      return;
+    }
+
+    const ai = new GoogleGenAI({
+      apiKey,
+      httpOptions: { headers: { 'User-Agent': 'yuri-daemon' } },
+    });
+
+    const basePrompt = this.config.voice?.systemPrompt ||
+      "Your name is Yuri. You are a young, confident, witty, and charming female AI assistant. " +
+      "You are friendly, highly supportive, and conversational. Keep responses concise.";
+
+    const toolDeclarations = this.toolAgent.getToolDeclarations();
+
+    // Load layered personality files (identity/policy/playbook) and user profile.
+    const identity = this.readYuriFile('identity.md');
+    const policy = this.readYuriFile('policy.md');
+    const playbook = this.readYuriFile('playbook.md');
+    const userProfile = this.readYuriFile('user.md');
+
+    // Federated memory: preferences + open tasks/jobs injected directly into context.
+    const activeMemory = buildActiveMemoryBlock(persistentMemory.getMemories());
+    const activePlan = buildActivePlanBlock(planStore.getActivePlan());
+
+    // Connected MCP servers context.
+    const mcpServers = this.mcpManager.getStatus();
+    const connectedMcpServers = mcpServers.filter(s => s.status === 'connected');
+    if (connectedMcpServers.length > 0) {
+      console.log(`[YURI:daemon] Connected MCP servers: ${connectedMcpServers.map(s => s.name).join(', ')}`);
+    }
+    let mcpContext = '';
+    if (connectedMcpServers.length > 0) {
+      const serverDetails = connectedMcpServers.map(s => {
+        const toolNames = s.tools.map(t => t.name).join(', ') || 'none';
+        return `${s.name} (${s.transport}): ${toolNames}`;
+      }).join('\n');
+      mcpContext = `--- CONNECTED MCP SERVERS ---\nYou have access to tools from the following external MCP servers:\n${serverDetails}\n\nWhen you use tools prefixed with "mcp_<server>_", you are calling tools on these external servers.`;
+    }
+
+    const loadedFiles = ['identity.md', 'policy.md', 'playbook.md', 'user.md']
+      .filter((_, i) => [identity, policy, playbook, userProfile][i] !== undefined);
+    console.log(`[YURI:daemon] Loaded personality files: ${loadedFiles.join(', ') || 'none'}`);
+
+    const systemInstruction = buildSystemInstruction({
+      basePrompt,
+      identity,
+      policy,
+      playbook,
+      userProfile,
+      activeMemory,
+      activePlan,
+      mcpContext,
+    });
+
+    try {
+      this.send(ws, { type: 'status', state: 'connecting' });
+
+      const session = await ai.live.connect({
+        model: 'gemini-3.1-flash-live-preview',
+        config: {
+          responseModalities: [Modality.AUDIO],
+          speechConfig: {
+            voiceConfig: {
+              prebuiltVoiceConfig: { voiceName: 'Kore' },
+            },
+          },
+          systemInstruction,
+          inputAudioTranscription: {},
+          outputAudioTranscription: {},
+          tools: toolDeclarations.length > 0 ? [{ functionDeclarations: toolDeclarations }] : undefined,
+        },
+        callbacks: {
+          onmessage: (msg: any) => {
+            try {
+              const audioChunk = msg.serverContent?.modelTurn?.parts?.[0]?.inlineData?.data;
+              if (audioChunk) {
+                this.send(ws, { type: 'audio', data: audioChunk });
+              }
+
+              if (msg.serverContent?.interrupted) {
+                this.send(ws, { type: 'interrupted' });
+              }
+
+              const modelText = msg.serverContent?.outputTranscription?.text;
+              if (modelText) {
+                this.send(ws, { type: 'model_transcription', text: modelText });
+              }
+
+              const userText = msg.serverContent?.inputTranscription?.text;
+              if (userText) {
+                this.send(ws, { type: 'user_transcription', text: userText });
+              }
+
+              if (msg.serverContent?.turnComplete) {
+                this.send(ws, { type: 'status', state: 'done' });
+              }
+
+              if (msg.toolCall?.functionCalls) {
+                for (const fCall of msg.toolCall.functionCalls) {
+                  console.log(`[YURI:daemon] Tool call: ${fCall.name}`);
+                  this.handleToolCall(ws, session, fCall);
+                }
+              }
+            } catch (err) {
+              console.error('[YURI:daemon] Error parsing Live message:', err);
+            }
+          },
+        },
+      });
+
+      this.activeSession = session;
+      console.log('[YURI:daemon] Gemini Live session established');
+      this.send(ws, { type: 'status', state: 'listening' });
+    } catch (err: any) {
+      console.error('[YURI:daemon] Live session failed:', err.message || err);
+      this.send(ws, { type: 'error', message: `Gemini connection failed: ${err.message || err}` });
+    }
+  }
+
+  /**
+   * Handles a standby "wake word" connection. Unlike a normal connection this opens NO
+   * Gemini Live session — it only answers one-shot "did the user say Hey Yuri?" checks on
+   * short audio clips the client streams when it detects speech. This keeps client CPU and
+   * Gemini usage minimal (no continuous audio, no live session while idle).
+   */
+  private handleWakeConnection(ws: WebSocket, req: any): void {
+    const url = new URL(req.url || '', `http://${req.headers.host}`);
+    const wakeEnabled = url.searchParams.get('enabled') === 'true';
+    
+    if (!wakeEnabled) {
+      console.log('[YURI:daemon] Wake-word connection rejected: wake word is disabled');
+      ws.close(4003, 'Wake word disabled');
+      return;
+    }
+
+    console.log('[YURI:daemon] Wake-word client connected');
+    let busy = false;
+
+    ws.on('message', async (data) => {
+      try {
+        const payload = JSON.parse(data.toString());
+        if (payload.type !== 'wake_check' || !payload.data) return;
+        // Drop overlapping checks rather than queueing them — keeps latency and cost low.
+        if (busy) return;
+        busy = true;
+        try {
+          const detected = await this.checkWakeWord(payload.data);
+          this.send(ws, { type: 'wake_result', detected });
+        } finally {
+          busy = false;
+        }
+      } catch (err) {
+        console.error('[YURI:daemon] Wake check failed:', err);
+      }
+    });
+
+    ws.on('close', () => console.log('[YURI:daemon] Wake-word client disconnected'));
+    ws.on('error', () => {});
+  }
+
+  /**
+   * Asks Gemini (a cheap one-shot generateContent call, not the Live model) whether a short
+   * audio clip contains the "Hey Yuri" wake phrase. Returns false on any error so a flaky
+   * network never produces a false wake.
+   */
+  private async checkWakeWord(base64Pcm16: string): Promise<boolean> {
+    const apiKey = this.config.provider.gemini?.apiKey;
+    if (!apiKey) return false;
+
+    if (!this.wakeAi) {
+      this.wakeAi = new GoogleGenAI({
+        apiKey,
+        httpOptions: { headers: { 'User-Agent': 'yuri-daemon' } },
+      });
+    }
+
+    const wavBase64 = pcm16ToWavBase64(base64Pcm16, 16000);
+    const model = this.config.provider.gemini?.wakeModel || 'gemini-2.5-flash';
+    const MAX_ATTEMPTS = 2;
+
+    for (let attempt = 1; attempt <= MAX_ATTEMPTS; attempt++) {
+      try {
+        const response = await this.wakeAi.models.generateContent({
+          model,
+          contents: [
+            {
+              role: 'user',
+              parts: [
+                { inlineData: { mimeType: 'audio/wav', data: wavBase64 } },
+                {
+                  text:
+                    'You are a strict wake-word detector. The audio is a short microphone clip. ' +
+                    'Respond detected=true ONLY if the speaker clearly says the wake phrase "Hey Yuri" ' +
+                    '(also accept very close variants: "hey yuri", "ok yuri", "okay yuri", "hello yuri", "hi yuri", "wake up yuri"). ' +
+                    'If you are unsure, or it is background speech/noise, respond detected=false.',
+                },
+              ],
+            },
+          ],
+          config: {
+            responseMimeType: 'application/json',
+            responseSchema: {
+              type: 'object',
+              properties: { detected: { type: 'boolean' } },
+              required: ['detected'],
+            },
+            temperature: 0,
+          },
+        });
+
+        const text = response.text;
+        if (!text) return false;
+        const parsed = JSON.parse(text);
+        return parsed?.detected === true;
+      } catch (err: any) {
+        const message = err?.message || String(err);
+        // 503 UNAVAILABLE / 429 spikes are transient — retry once before giving up.
+        const transient = /UNAVAILABLE|503|RESOURCE_EXHAUSTED|429|high demand/i.test(message);
+        if (transient && attempt < MAX_ATTEMPTS) {
+          await new Promise((r) => setTimeout(r, 400));
+          continue;
+        }
+        console.error('[YURI:daemon] Wake-word model error:', message);
+        return false;
+      }
+    }
+    return false;
+  }
+
+  private async handleToolCall(ws: WebSocket, session: any, fCall: any): Promise<void> {
+    const { name, args, id } = fCall;
+    const isMacOSTool = !BROWSER_TOOLS.has(name);
+
+    if (isMacOSTool) {
+      this.send(ws, { type: 'backend_tool_start', call: { id, name, args: args || {} } });
+      try {
+        const result = await this.toolAgent.handleToolCall(name, args || {});
+
+        this.send(ws, { type: 'backend_tool_end', id, success: result.success, result: result.success ? result.result || 'Success' : result.error });
+        if (name === 'capture_screen' && result.success && result.result) {
+          session.sendRealtimeInput({
+            video: { data: result.result, mimeType: 'image/jpeg' },
+          });
+          session.sendToolResponse({
+            functionResponses: [{
+              id,
+              name,
+              response: { output: { success: true, message: 'Screen captured' } },
+            }],
+          });
+        } else {
+          session.sendToolResponse({
+            functionResponses: [{ id, name, response: { output: result } }],
+          });
+        }
+      } catch (err: any) {
+        this.send(ws, { type: 'backend_tool_end', id, success: false, result: err.message });
+        session.sendToolResponse({
+          functionResponses: [{ id, name, response: { output: { success: false, error: err.message } } }],
+        });
+      }
+    } else {
+      this.send(ws, {
+        type: 'tool_call',
+        call: { name, args: args || {}, id },
+      });
+    }
+  }
+
+  private handleMessage(ws: WebSocket, payload: any): void {
+    const session = this.activeSession;
+
+    switch (payload.type) {
+      case 'audio':
+        if (!session) return;
+        if (payload.data) {
+          session.sendRealtimeInput({
+            audio: { data: payload.data, mimeType: 'audio/pcm;rate=16000' },
+          });
+        }
+        break;
+
+      case 'video':
+        if (!session) return;
+        if (payload.data) {
+          session.sendRealtimeInput({
+            video: { data: payload.data, mimeType: 'image/jpeg' },
+          });
+        }
+        break;
+
+      case 'tool_response':
+        if (!session) return;
+        if (payload.response) {
+          const { id, name, result } = payload.response;
+          session.sendToolResponse({
+            functionResponses: [{ id, name, response: { output: result } }],
+          });
+        }
+        break;
+
+      case 'mcp_get_servers':
+        this.send(ws, { type: 'mcp_servers_update', servers: this.mcpManager.getStatus() });
+        break;
+
+      case 'mcp_add_server':
+        this.handleMcpAddServer(ws, payload.config);
+        break;
+
+      case 'mcp_remove_server':
+        this.handleMcpRemoveServer(ws, payload.name);
+        break;
+
+      case 'mcp_restart_server':
+        this.handleMcpRestartServer(ws, payload.name);
+        break;
+
+      case 'mcp_reload':
+        this.handleMcpReload(ws);
+        break;
+
+      default:
+        console.log('[YURI:daemon] Unknown message type:', payload.type);
+    }
+  }
+
+  private async handleMcpAddServer(ws: WebSocket, config: MCPServerEntry): Promise<void> {
+    try {
+      await this.mcpManager.addServer(config);
+      this.config.mcpServers = [...(this.config.mcpServers || []), config];
+      this.send(ws, { type: 'mcp_server_added', name: config.name, success: true });
+      this.send(ws, { type: 'mcp_servers_update', servers: this.mcpManager.getStatus() });
+    } catch (err: unknown) {
+      this.send(ws, {
+        type: 'mcp_server_added', name: config.name, success: false,
+        error: err instanceof Error ? err.message : String(err),
+      });
+    }
+  }
+
+  private async handleMcpRemoveServer(ws: WebSocket, name: string): Promise<void> {
+    try {
+      await this.mcpManager.removeServer(name);
+      if (this.config.mcpServers) {
+        this.config.mcpServers = this.config.mcpServers.filter((s) => s.name !== name);
+      }
+      this.send(ws, { type: 'mcp_server_removed', name, success: true });
+      this.send(ws, { type: 'mcp_servers_update', servers: this.mcpManager.getStatus() });
+    } catch (err: unknown) {
+      this.send(ws, {
+        type: 'mcp_server_removed', name, success: false,
+        error: err instanceof Error ? err.message : String(err),
+      });
+    }
+  }
+
+  private async handleMcpRestartServer(ws: WebSocket, name: string): Promise<void> {
+    try {
+      await this.mcpManager.restartServer(name);
+      this.send(ws, { type: 'mcp_server_restarted', name, success: true });
+      this.send(ws, { type: 'mcp_servers_update', servers: this.mcpManager.getStatus() });
+    } catch (err: unknown) {
+      this.send(ws, {
+        type: 'mcp_server_restarted', name, success: false,
+        error: err instanceof Error ? err.message : String(err),
+      });
+    }
+  }
+
+  private async handleMcpReload(ws: WebSocket): Promise<void> {
+    try {
+      await this.mcpManager.stopAll();
+      if (this.config.mcpServers && this.config.mcpServers.length > 0) {
+        console.log(`[YURI:daemon] Reloading ${this.config.mcpServers.length} MCP servers from config...`);
+        await this.mcpManager.startAll(this.config.mcpServers);
+      }
+      this.send(ws, { type: 'mcp_reloaded', success: true });
+      this.send(ws, { type: 'mcp_servers_update', servers: this.mcpManager.getStatus() });
+    } catch (err: unknown) {
+      this.send(ws, {
+        type: 'mcp_reloaded', success: false,
+        error: err instanceof Error ? err.message : String(err),
+      });
+    }
+  }
+
+  private send(ws: WebSocket, message: Record<string, unknown>): void {
+    if (ws.readyState === WebSocket.OPEN) {
+      ws.send(JSON.stringify(message));
+    }
+  }
+
+  private closeSession(): void {
+    if (this.activeSession) {
+      try { this.activeSession.close(); } catch {}
+      this.activeSession = null;
+    }
+  }
+
+  stop(): void {
+    this.closeSession();
+    if (this.wss) {
+      this.wss.close();
+      this.wss = null;
+    }
+  }
+}

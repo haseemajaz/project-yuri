@@ -1,0 +1,31 @@
+import { motion } from 'motion/react'
+import { Settings, LogOut } from 'lucide-react'
+import { DisplayState } from '../../stores/connection'
+
+interface HeaderActionsProps {
+  displayState: DisplayState
+  onDisconnect: () => void
+  onSettingsClick: () => void
+}
+
+export default function HeaderActions({ displayState, onDisconnect, onSettingsClick }: HeaderActionsProps) {
+  return (
+    <div className="flex items-center gap-2">
+      {displayState !== 'disconnected' && (
+        <motion.button
+          onClick={onDisconnect}
+          whileTap={{ scale: 0.95 }}
+          className="text-[11px] bg-rose-500/10 text-rose-400 hover:bg-rose-500 hover:text-white border border-rose-500/15 px-3 py-1.5 rounded-xl flex items-center gap-1.5 font-bold transition-all"
+        >
+          <LogOut className="w-3 h-3" /> Cut Feed
+        </motion.button>
+      )}
+      <button
+        onClick={onSettingsClick}
+        className="p-2 rounded-xl bg-white/5 border border-white/5 hover:bg-white/10 text-white/60 hover:text-white transition-all cursor-pointer"
+      >
+        <Settings className="w-4 h-4" />
+      </button>
+    </div>
+  )
+}

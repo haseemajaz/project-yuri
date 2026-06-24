@@ -1,0 +1,33 @@
+{
+  "name": "@yuri/daemon",
+  "version": "0.0.1",
+  "private": true,
+  "type": "module",
+  "scripts": {
+    "dev": "tsx watch src/index.ts",
+    "build": "tsc",
+    "start": "node dist/index.js",
+    "typecheck": "tsc --noEmit",
+    "test": "vitest run",
+    "test:watch": "vitest",
+    "clean": "rm -rf dist"
+  },
+  "dependencies": {
+    "@google/genai": "^2.9.0",
+    "@yuri/agent-core": "workspace:*",
+    "@yuri/mcp-client": "workspace:*",
+    "@yuri/memory-engine": "workspace:*",
+    "@yuri/shared-types": "workspace:*",
+    "@yuri/tool-system": "workspace:*",
+    "@yuri/vision-engine": "workspace:*",
+    "@yuri/voice-engine": "workspace:*",
+    "ws": "^8.18.0"
+  },
+  "devDependencies": {
+    "@types/node": "^22.0.0",
+    "@types/ws": "^8.5.13",
+    "tsx": "^4.19.0",
+    "typescript": "^5.8.0",
+    "vitest": "^3.2.6"
+  }
+}

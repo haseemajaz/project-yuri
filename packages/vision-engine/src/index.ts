@@ -1,0 +1,1 @@
+export type { VisualContext, UIElement, CaptureConfig } from './types';

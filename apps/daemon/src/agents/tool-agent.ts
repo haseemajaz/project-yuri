@@ -1,0 +1,554 @@
+import { PermissionTier } from '@yuri/shared-types';
+import type { ToolResult } from '@yuri/shared-types';
+
+import { jobManager } from '../job-manager';
+import { persistentMemory } from '@yuri/memory-engine';
+import { planStore } from '@yuri/memory-engine';
+import { ToolRegistry } from '@yuri/tool-system';
+import type { ToolParameter } from '@yuri/tool-system';
+
+import { executeAppleScript } from '../tools/applescript';
+import { runShellCommand, isWhitelisted } from '../tools/shell';
+import { typeText, pressKey } from '../tools/keyboard';
+import { clickAt, moveTo, getMousePosition } from '../tools/mouse';
+import { captureScreen } from '../tools/screen-capture';
+import { openPath } from '../tools/open-path';
+import { readClipboard, writeClipboard } from '../tools/clipboard';
+import * as fileTools from '../tools/filesystem';
+import * as appTools from '../tools/app-manager';
+import { webSearchTool } from '../tools/web-search';
+
+export interface ToolAgent {
+  readonly name: string;
+  initialize(): Promise<void>;
+  shutdown(): Promise<void>;
+  handleToolCall(name: string, args: Record<string, unknown>, sessionId?: string): Promise<ToolResult>;
+  getToolDeclarations(): Array<Record<string, unknown>>;
+  getRegistry(): ToolRegistry;
+}
+
+function param(type: ToolParameter['type'], description: string, required = false, items?: ToolParameter): ToolParameter {
+  const p: ToolParameter = { type, description, required }
+  if (items) p.items = items
+  return p
+}
+
+export class ToolAgentImpl implements ToolAgent {
+  readonly name = 'tool-agent';
+  private registry: ToolRegistry;
+
+  constructor() {
+    this.registry = new ToolRegistry();
+    this.registerAll();
+  }
+
+  private registerAll(): void {
+
+    this.registry.register({
+      name: 'show_dashboard_modal',
+      description: 'Show a popup modal on the user\'s UI dashboard to present information, text, code snippets, or markdown visually.',
+      parameters: {
+        title: param('string', 'The title of the modal window'),
+        content: param('string', 'The content to display (text, code, markdown, or a URL for PDF/iframe)'),
+        type: param('string', 'The type of content: "text", "code", or "markdown"'),
+      },
+      permissionTier: PermissionTier.Safe,
+      handler: async (args) => {
+        // This is a BROWSER_TOOL, so it's forwarded to the UI. The handler here is a fallback.
+        return { id: crypto.randomUUID(), name: 'show_dashboard_modal', success: true, result: 'Dispatched to UI' };
+      },
+    });
+
+    this.registry.register({
+      name: 'dispatch_subagent',
+      description: 'Orchestrator Tool: Dispatch a complex, multi-step coding or reasoning task to a background sub-agent (like opencode or claude). The sub-agent will run asynchronously in the background. Use this for heavy lifting.',
+      parameters: {
+        agent: param('string', 'The agent to use: "opencode" or "claude"'),
+        task: param('string', 'The detailed prompt/task for the agent to execute'),
+        workingDir: param('string', 'Optional absolute path to the directory where the agent should run', false),
+      },
+      permissionTier: PermissionTier.Safe,
+      handler: async (args) => {
+        try {
+          const job = jobManager.dispatch(args.agent as any, args.task as string, args.workingDir as string);
+          // Auto-save to persistent memory so UI sees it
+          persistentMemory.addMemory(
+            `${(args.agent as string).toUpperCase()} JOB [${job.id}]`,
+            `Task: ${args.task}`,
+            'job',
+            'active'
+          );
+          return { id: crypto.randomUUID(), name: 'dispatch_subagent', success: true, result: `Job dispatched successfully. Job ID: ${job.id}. Save this ID and use check_agent_status to monitor it.` };
+        } catch (e: any) {
+          return { id: crypto.randomUUID(), name: 'dispatch_subagent', success: false, error: e.message };
+        }
+      },
+    });
+
+    this.registry.register({
+      name: 'check_agent_status',
+      description: 'Orchestrator Tool: Check the real-time status and read the latest logs of a dispatched background sub-agent job.',
+      parameters: {
+        jobId: param('string', 'The ID of the job (e.g. job_a1b2c3d4)'),
+      },
+      permissionTier: PermissionTier.Safe,
+      handler: async (args) => {
+        const status = jobManager.getStatus(args.jobId as string);
+        return { id: crypto.randomUUID(), name: 'check_agent_status', success: true, result: status };
+      },
+    });
+
+    this.registry.register({
+      name: 'cancel_agent_task',
+      description: 'Orchestrator Tool: Cancel/kill a running background sub-agent job.',
+      parameters: {
+        jobId: param('string', 'The ID of the job to cancel'),
+      },
+      permissionTier: PermissionTier.Safe,
+      handler: async (args) => {
+        const success = jobManager.cancel(args.jobId as string);
+        return { id: crypto.randomUUID(), name: 'cancel_agent_task', success, result: success ? 'Cancelled successfully' : 'Failed to cancel (might already be finished or invalid ID)' };
+      },
+    });
+
+    this.registry.register({
+      name: 'save_memory',
+      description: 'Save a persistent memory, fact, preference, or background job/task for future recall.',
+      parameters: {
+        key: param('string', 'Short summary key (e.g. "user_name", "background_job_1")'),
+        content: param('string', 'Detailed content of the memory or task'),
+        type: param('string', 'Type of memory: "fact", "preference", "task", or "job"'),
+      },
+      permissionTier: PermissionTier.Safe,
+      handler: async (args) => {
+        const mem = persistentMemory.addMemory(args.key as string, args.content as string, args.type as any);
+        return { id: crypto.randomUUID(), name: 'save_memory', success: true, result: mem };
+      },
+    });
+
+    this.registry.register({
+      name: 'get_memories',
+      description: 'Retrieve stored persistent memories, tasks, or background jobs.',
+      parameters: {
+        type: param('string', 'Optional type to filter by: "fact", "preference", "task", or "job"', false),
+      },
+      permissionTier: PermissionTier.Safe,
+      handler: async (args) => {
+        const mems = persistentMemory.getMemories(args.type as any);
+        return { id: crypto.randomUUID(), name: 'get_memories', success: true, result: mems };
+      },
+    });
+
+    this.registry.register({
+      name: 'update_memory_status',
+      description: 'Update the status of a saved task or job (e.g. from pending to active or completed).',
+      parameters: {
+        id: param('string', 'The ID of the memory entry'),
+        status: param('string', 'New status: "pending", "active", "completed", or "failed"'),
+      },
+      permissionTier: PermissionTier.Safe,
+      handler: async (args) => {
+        const success = persistentMemory.updateStatus(args.id as string, args.status as any);
+        return { id: crypto.randomUUID(), name: 'update_memory_status', success, result: success ? 'Updated' : 'Not found' };
+      },
+    });
+
+    this.registry.register({
+      name: 'delete_memory',
+      description: 'Delete a persistent memory entry by its ID.',
+      parameters: {
+        id: param('string', 'The ID of the memory entry to delete'),
+      },
+      permissionTier: PermissionTier.Safe,
+      handler: async (args) => {
+        const success = persistentMemory.deleteMemory(args.id as string);
+        return { id: crypto.randomUUID(), name: 'delete_memory', success, result: success ? 'Deleted' : 'Not found' };
+      },
+    });
+
+    this.registry.register({
+      name: 'create_plan',
+      description: 'Create a step-by-step plan for a multi-step task. Provide the overall goal and an ordered list of step descriptions. Creating a new plan replaces any existing active plan. Use this for any non-trivial multi-step work before you start executing.',
+      parameters: {
+        goal: param('string', 'The overall goal of the plan'),
+        steps: param('array', 'Ordered list of step descriptions', true, param('string', 'A single step description')),
+      },
+      permissionTier: PermissionTier.Safe,
+      handler: async (args) => {
+        const plan = planStore.createPlan(args.goal as string, (args.steps as string[]) || []);
+        return { id: crypto.randomUUID(), name: 'create_plan', success: true, result: plan };
+      },
+    });
+
+    this.registry.register({
+      name: 'update_plan_step',
+      description: 'Update the status of a step in the active plan as you work. Status is one of: pending, active, done, skipped, failed. When all steps are done or skipped, the plan auto-completes.',
+      parameters: {
+        stepId: param('string', 'The id of the step (e.g. step_a1b2c3)'),
+        status: param('string', 'New status: pending, active, done, skipped, or failed'),
+        note: param('string', 'Optional short note about the step', false),
+      },
+      permissionTier: PermissionTier.Safe,
+      handler: async (args) => {
+        const plan = planStore.updateStep(args.stepId as string, args.status as any, args.note as string | undefined);
+        if (!plan) {
+          return { id: crypto.randomUUID(), name: 'update_plan_step', success: false, error: 'No active plan or unknown stepId' };
+        }
+        return { id: crypto.randomUUID(), name: 'update_plan_step', success: true, result: plan };
+      },
+    });
+
+    this.registry.register({
+      name: 'complete_plan',
+      description: 'Mark the active plan as completed once the overall goal is met.',
+      parameters: {},
+      permissionTier: PermissionTier.Safe,
+      handler: async () => {
+        const plan = planStore.completePlan();
+        if (!plan) {
+          return { id: crypto.randomUUID(), name: 'complete_plan', success: false, error: 'No active plan' };
+        }
+        return { id: crypto.randomUUID(), name: 'complete_plan', success: true, result: plan };
+      },
+    });
+
+    this.registry.register({
+      name: 'execute_applescript',
+      description: 'Execute AppleScript on macOS. Use this to control apps (tell application "AppName" to...), automate UI (keystroke, click at), get window info, or perform any macOS automation.',
+      parameters: {
+        script: param('string', 'Complete AppleScript source code. Example: tell application "System Events" to keystroke "hello"'),
+      },
+      permissionTier: PermissionTier.Sensitive,
+      handler: async (args) => ({
+        id: crypto.randomUUID(),
+        name: 'execute_applescript',
+        success: true,
+        result: executeAppleScript(args.script as string),
+      }),
+    });
+
+    this.registry.register({
+      name: 'run_shell_command',
+      description: 'Run a shell command on macOS. A broad allowlist of dev/file commands is permitted (git, npm, pnpm, node, mkdir, cp, mv, grep, sed, find, python3, etc.). Destructive patterns (rm -rf, sudo, dd, mkfs, shutdown, pipe-to-shell, redirects to system paths) are always refused. For state-changing commands (writes, installs, git push), confirm with the user in conversation first.',
+      parameters: {
+        command: param('string', 'Shell command to execute (must start with a whitelisted command)'),
+        timeout: param('number', 'Timeout in milliseconds (default 10000)'),
+      },
+      permissionTier: PermissionTier.Sensitive,
+      handler: async (args) => {
+        const cmd = args.command as string;
+        if (!isWhitelisted(cmd)) {
+          return {
+            id: crypto.randomUUID(),
+            name: 'run_shell_command',
+            success: false,
+            error: `Command not in whitelist: ${cmd.split(/\s+/)[0]}`,
+          };
+        }
+        return {
+          id: crypto.randomUUID(),
+          name: 'run_shell_command',
+          success: true,
+          result: runShellCommand(cmd, (args.timeout as number) || 10000),
+        };
+      },
+    });
+
+    this.registry.register({
+      name: 'type_text',
+      description: 'Type a string of text using simulated keyboard input',
+      parameters: {
+        text: param('string', 'The text to type'),
+      },
+      permissionTier: PermissionTier.Approval,
+      handler: async (args) => {
+        typeText(args.text as string);
+        return { id: crypto.randomUUID(), name: 'type_text', success: true, result: 'Typed successfully' };
+      },
+    });
+
+    this.registry.register({
+      name: 'press_key',
+      description: 'Press a keyboard key by macOS key code with optional modifiers',
+      parameters: {
+        keyCode: param('number', 'macOS key code (e.g. 124 = right arrow, 53 = Escape)'),
+        modifiers: param('array', 'Modifier keys like command down, shift down, option down, control down', false, param('string', 'Modifier key name')),
+      },
+      permissionTier: PermissionTier.Approval,
+      handler: async (args) => {
+        pressKey(args.keyCode as number, args.modifiers as string[] | undefined);
+        return { id: crypto.randomUUID(), name: 'press_key', success: true, result: 'Key pressed' };
+      },
+    });
+
+    this.registry.register({
+      name: 'click_at',
+      description: 'Click the mouse at specified screen coordinates',
+      parameters: {
+        x: param('number', 'X screen coordinate'),
+        y: param('number', 'Y screen coordinate'),
+      },
+      permissionTier: PermissionTier.Approval,
+      handler: async (args) => {
+        clickAt(args.x as number, args.y as number);
+        return { id: crypto.randomUUID(), name: 'click_at', success: true, result: `Clicked at (${args.x}, ${args.y})` };
+      },
+    });
+
+    this.registry.register({
+      name: 'get_mouse_position',
+      description: 'Get the current mouse cursor position on screen',
+      parameters: {},
+      permissionTier: PermissionTier.Safe,
+      handler: async () => {
+        const pos = getMousePosition();
+        return { id: crypto.randomUUID(), name: 'get_mouse_position', success: true, result: pos };
+      },
+    });
+
+    this.registry.register({
+      name: 'move_mouse_to',
+      description: 'Move the mouse cursor to specified screen coordinates',
+      parameters: {
+        x: param('number', 'X screen coordinate'),
+        y: param('number', 'Y screen coordinate'),
+      },
+      permissionTier: PermissionTier.Approval,
+      handler: async (args) => {
+        moveTo(args.x as number, args.y as number);
+        return { id: crypto.randomUUID(), name: 'move_mouse_to', success: true, result: `Moved to (${args.x}, ${args.y})` };
+      },
+    });
+
+    this.registry.register({
+      name: 'capture_screen',
+      description: 'Capture the entire screen and return as base64-encoded JPEG',
+      parameters: {},
+      permissionTier: PermissionTier.Sensitive,
+      handler: async () => {
+        const image = captureScreen();
+        if (image.startsWith('Error:')) {
+          return { id: crypto.randomUUID(), name: 'capture_screen', success: false, error: image };
+        }
+        return { id: crypto.randomUUID(), name: 'capture_screen', success: true, result: image };
+      },
+    });
+
+    this.registry.register({
+      name: 'open_path',
+      description: 'Open a file or folder path in Finder, or open it in a specific application. Use this to open directories, projects, or documents in apps like Trae, VS Code, Xcode, Finder, etc.',
+      parameters: {
+        path: param('string', 'Absolute file system path to open (e.g. /Users/name/Projects/my-app)'),
+        appName: param('string', 'Optional application name to open with (e.g. "Finder", "Visual Studio Code", "Trae", "Xcode"). If omitted, opens in the default app for that file type.', false),
+      },
+      permissionTier: PermissionTier.Safe,
+      handler: async (args) => {
+        const result = openPath(args.path as string, args.appName as string | undefined);
+        if (result.startsWith('Error:')) {
+          return { id: crypto.randomUUID(), name: 'open_path', success: false, error: result };
+        }
+        return { id: crypto.randomUUID(), name: 'open_path', success: true, result };
+      },
+    });
+
+    this.registry.register({
+      name: 'read_clipboard',
+      description: 'Read the current text content of the system clipboard',
+      parameters: {},
+      permissionTier: PermissionTier.Sensitive,
+      handler: async () => {
+        const text = readClipboard();
+        return { id: crypto.randomUUID(), name: 'read_clipboard', success: true, result: text };
+      },
+    });
+
+    this.registry.register({
+      name: 'write_clipboard',
+      description: 'Write text to the system clipboard',
+      parameters: {
+        text: param('string', 'Text to copy to the clipboard'),
+      },
+      permissionTier: PermissionTier.Safe,
+      handler: async (args) => {
+        writeClipboard(args.text as string);
+        return { id: crypto.randomUUID(), name: 'write_clipboard', success: true, result: 'Written to clipboard' };
+      },
+    });
+
+    this.registry.register({
+      name: 'read_file',
+      description: 'Read the contents of a file from the filesystem',
+      parameters: {
+        path: param('string', 'Absolute path to the file'),
+      },
+      permissionTier: PermissionTier.Sensitive,
+      handler: async (args) => {
+        const result = fileTools.readFile(args.path as string);
+        if (result.startsWith('Error:')) {
+          return { id: crypto.randomUUID(), name: 'read_file', success: false, error: result };
+        }
+        return { id: crypto.randomUUID(), name: 'read_file', success: true, result };
+      },
+    });
+
+    this.registry.register({
+      name: 'write_file',
+      description: 'Write content to a file on the filesystem',
+      parameters: {
+        path: param('string', 'Absolute path to the file'),
+        content: param('string', 'Content to write to the file'),
+      },
+      permissionTier: PermissionTier.Sensitive,
+      handler: async (args) => {
+        const result = fileTools.writeFile(args.path as string, args.content as string);
+        if (result.startsWith('Error:')) {
+          return { id: crypto.randomUUID(), name: 'write_file', success: false, error: result };
+        }
+        return { id: crypto.randomUUID(), name: 'write_file', success: true, result };
+      },
+    });
+
+    this.registry.register({
+      name: 'list_directory',
+      description: 'List the contents of a directory on the filesystem',
+      parameters: {
+        path: param('string', 'Absolute path to the directory'),
+      },
+      permissionTier: PermissionTier.Safe,
+      handler: async (args) => {
+        const result = fileTools.listDirectory(args.path as string);
+        return { id: crypto.randomUUID(), name: 'list_directory', success: true, result };
+      },
+    });
+
+    this.registry.register({
+      name: 'search_files',
+      description: 'Search for files matching a pattern in a directory',
+      parameters: {
+        pattern: param('string', 'File pattern (e.g. "*.ts", "*.pdf")'),
+        path: param('string', 'Directory to search in'),
+      },
+      permissionTier: PermissionTier.Safe,
+      handler: async (args) => {
+        const result = fileTools.searchFiles(args.pattern as string, args.path as string);
+        return { id: crypto.randomUUID(), name: 'search_files', success: true, result };
+      },
+    });
+
+    this.registry.register({
+      name: 'open_app',
+      description: 'Launch a macOS application by its display name. Use this to start apps like "Safari", "Finder", "Terminal", "Trae", "Visual Studio Code", "Xcode", etc.',
+      parameters: {
+        name: param('string', 'Application display name (e.g. "Safari", "Finder", "Terminal", "Trae")'),
+      },
+      permissionTier: PermissionTier.Safe,
+      handler: async (args) => {
+        appTools.openApp(args.name as string);
+        return { id: crypto.randomUUID(), name: 'open_app', success: true, result: `Opening ${args.name}` };
+      },
+    });
+
+    this.registry.register({
+      name: 'close_app',
+      description: 'Quit a macOS application by its display name',
+      parameters: {
+        name: param('string', 'Application name to quit'),
+      },
+      permissionTier: PermissionTier.Safe,
+      handler: async (args) => {
+        appTools.closeApp(args.name as string);
+        return { id: crypto.randomUUID(), name: 'close_app', success: true, result: `Closing ${args.name}` };
+      },
+    });
+
+    this.registry.register({
+      name: 'get_active_apps',
+      description: 'List all running macOS applications with visible windows',
+      parameters: {},
+      permissionTier: PermissionTier.Safe,
+      handler: async () => {
+        const result = appTools.getActiveApps();
+        return { id: crypto.randomUUID(), name: 'get_active_apps', success: true, result };
+      },
+    });
+
+    this.registry.register({
+      name: 'switch_to_app',
+      description: 'Bring a macOS application to the foreground (activate it). Use this to switch focus to an already running app like "Trae", "Safari", "Finder", etc.',
+      parameters: {
+        name: param('string', 'Application display name to bring to front'),
+      },
+      permissionTier: PermissionTier.Safe,
+      handler: async (args) => {
+        appTools.switchToApp(args.name as string);
+        return { id: crypto.randomUUID(), name: 'switch_to_app', success: true, result: `Switched to ${args.name}` };
+      },
+    });
+
+    this.registry.register(webSearchTool);
+  }
+
+  async handleToolCall(name: string, args: Record<string, unknown>, sessionId = 'default'): Promise<ToolResult> {
+    const tool = this.registry.get(name);
+    if (!tool) {
+      return {
+        id: crypto.randomUUID(),
+        name,
+        success: false,
+        error: `Unknown tool: ${name}`,
+      };
+    }
+    
+    if (tool.permissionTier === PermissionTier.Sensitive || tool.permissionTier === PermissionTier.Approval) {
+      console.log(`\n[YURI:Security] Executing risky tool '${name}' (Tier: ${tool.permissionTier}). Ensure Yuri asked for verbal/chat confirmation!`);
+    }
+
+    return tool.handler(args, { sessionId });
+  }
+
+  private toGeminiParam(p: ToolParameter): Record<string, unknown> {
+    const result: Record<string, unknown> = {
+      type: p.type,
+      description: p.description,
+    }
+    if (p.type === 'array' && p.items) {
+      result.items = this.toGeminiParam(p.items)
+    }
+    if (p.type === 'object' && p.properties) {
+      result.properties = Object.fromEntries(
+        Object.entries(p.properties).map(([k, v]) => [k, this.toGeminiParam(v)])
+      )
+    }
+    if (p.enum) {
+      result.enum = p.enum
+    }
+    return result
+  }
+
+  getToolDeclarations(): Array<Record<string, unknown>> {
+    return this.registry.list().map((tool) => ({
+      name: tool.name,
+      description: tool.description,
+      parameters: {
+        type: 'object',
+        properties: Object.fromEntries(
+          Object.entries(tool.parameters).map(([key, p]) => [key, this.toGeminiParam(p)])
+        ),
+        required: Object.entries(tool.parameters)
+          .filter(([, p]) => p.required)
+          .map(([key]) => key),
+      },
+    }));
+  }
+
+  getRegistry(): ToolRegistry {
+    return this.registry;
+  }
+
+  async initialize(): Promise<void> {
+    console.log(`[YURI:tool] Agent initialized with ${this.registry.list().length} tools`);
+  }
+
+  async shutdown(): Promise<void> {
+  }
+}
