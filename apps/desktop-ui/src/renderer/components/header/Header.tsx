@@ -9,6 +9,7 @@ interface HeaderProps {
   selectedVoice: string
   memoriesCount: number
   onDisconnect: () => void
+  onChatClick: () => void
   onActivityClick: () => void
   onSettingsClick: () => void
 }
@@ -19,6 +20,7 @@ export default function Header({
   selectedVoice,
   memoriesCount,
   onDisconnect,
+  onChatClick,
   onActivityClick,
   onSettingsClick,
 }: HeaderProps) {
@@ -34,6 +36,7 @@ export default function Header({
       <HeaderActions
         displayState={displayState}
         onDisconnect={onDisconnect}
+        onChatClick={onChatClick}
         onActivityClick={onActivityClick}
         onSettingsClick={onSettingsClick}
       />

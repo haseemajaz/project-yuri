@@ -18,6 +18,7 @@ export type {
   MessageRole,
   StoredMessage,
   ConversationSummary,
+  ConversationMeta,
   SemanticHit,
 } from './conversation-store';
 

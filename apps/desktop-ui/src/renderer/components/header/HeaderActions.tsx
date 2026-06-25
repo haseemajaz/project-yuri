@@ -1,15 +1,16 @@
 import { motion } from 'motion/react'
-import { Activity, Settings, LogOut } from 'lucide-react'
+import { Activity, MessageSquare, Settings, LogOut } from 'lucide-react'
 import { DisplayState } from '../../stores/connection'
 
 interface HeaderActionsProps {
   displayState: DisplayState
   onDisconnect: () => void
+  onChatClick: () => void
   onActivityClick: () => void
   onSettingsClick: () => void
 }
 
-export default function HeaderActions({ displayState, onDisconnect, onActivityClick, onSettingsClick }: HeaderActionsProps) {
+export default function HeaderActions({ displayState, onDisconnect, onChatClick, onActivityClick, onSettingsClick }: HeaderActionsProps) {
   return (
     <div className="flex items-center gap-2">
       {displayState !== 'disconnected' && (
@@ -21,6 +22,13 @@ export default function HeaderActions({ displayState, onDisconnect, onActivityCl
           <LogOut className="w-3 h-3" /> Cut Feed
         </motion.button>
       )}
+      <button
+        onClick={onChatClick}
+        aria-label="Conversation history"
+        className="p-2 rounded-xl bg-white/5 border border-white/5 hover:bg-white/10 text-white/60 hover:text-white transition-all cursor-pointer"
+      >
+        <MessageSquare className="w-4 h-4" />
+      </button>
       <button
         onClick={onActivityClick}
         aria-label="Activity log"

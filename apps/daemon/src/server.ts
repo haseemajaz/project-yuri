@@ -501,6 +501,22 @@ export class DaemonServer {
         this.handleMcpReload(ws);
         break;
 
+      case 'get_conversations': {
+        // Lazy-fetch recent conversations + their turns for the chat history panel.
+        const conversations = this.conversationStore.listConversations(20).map((c) => ({
+          id: c.id,
+          startedAt: c.startedAt,
+          endedAt: c.endedAt,
+          summary: c.summary,
+          messages: this.conversationStore
+            .getRecentMessages(c.id, 200)
+            .filter((m) => m.role === 'user' || m.role === 'assistant')
+            .map((m) => ({ role: m.role, content: m.content, ts: m.ts })),
+        }));
+        this.send(ws, { type: 'conversations', conversations });
+        break;
+      }
+
       default:
         console.log('[YURI:daemon] Unknown message type:', payload.type);
     }

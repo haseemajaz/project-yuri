@@ -8,6 +8,7 @@ import { useToolsStore } from '../stores/tools'
 import { useAudioStore } from '../stores/audio'
 import { useMCPServersStore } from '../stores/mcp-servers'
 import { useActivityStore } from '../stores/activity'
+import { useChatHistoryStore } from '../stores/chat-history'
 
 export function useDaemonSocket(port = 9600) {
   const wsRef = useRef<WebSocket | null>(null)
@@ -147,6 +148,9 @@ export function useDaemonSocket(port = 9600) {
             break;
           case 'activity_snapshot':
             if (payload.events) useActivityStore.getState().setSnapshot(payload.events);
+            break;
+          case 'conversations':
+            if (payload.conversations) useChatHistoryStore.getState().setSessions(payload.conversations);
             break;
           case 'mcp_server_removed':
             if (payload.name) {

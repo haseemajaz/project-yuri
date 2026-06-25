@@ -25,6 +25,13 @@ export interface SemanticHit {
   score: number;
 }
 
+export interface ConversationMeta {
+  id: string;
+  startedAt: number;
+  endedAt: number | null;
+  summary: string | null;
+}
+
 /** Turn arbitrary user text into a safe FTS5 MATCH expression (quoted tokens, implicit AND). */
 function toFtsQuery(query: string): string {
   const tokens = (query.match(/[\p{L}\p{N}]+/gu) ?? []).filter((t) => t.length > 1);
@@ -99,6 +106,19 @@ export class ConversationStore {
       .prepare('SELECT * FROM messages WHERE conversation_id = ? ORDER BY ts DESC, rowid DESC LIMIT ?')
       .all(conversationId, limit) as any[];
     return rows.reverse().map(rowToMessage);
+  }
+
+  /** Recent conversations (metadata only), newest first — for the chat history panel. */
+  listConversations(limit = 20): ConversationMeta[] {
+    const rows = this.db
+      .prepare('SELECT id, started_at, ended_at, summary FROM conversations ORDER BY started_at DESC LIMIT ?')
+      .all(limit) as any[];
+    return rows.map((r) => ({
+      id: r.id,
+      startedAt: r.started_at,
+      endedAt: r.ended_at ?? null,
+      summary: r.summary ?? null,
+    }));
   }
 
   /** Most recent conversation summaries (for connect-time context injection). */

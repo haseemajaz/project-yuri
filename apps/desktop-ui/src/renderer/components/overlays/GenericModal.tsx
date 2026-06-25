@@ -41,7 +41,7 @@ export default function GenericModal({ isOpen, onClose, title, children, type, c
                 </button>
               </div>
             )}
-            <div className="p-5 overflow-y-auto scrollbar-thin text-sm text-white/80 font-sans leading-relaxed">
+            <div className="p-5 flex-1 min-h-0 overflow-y-auto scrollbar-thin text-sm text-white/80 font-sans leading-relaxed">
               {children || (
                 <>
                   {type === 'code' ? (
