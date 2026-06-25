@@ -1,8 +1,16 @@
 packages:
   - 'apps/*'
   - 'packages/*'
+onlyBuiltDependencies:
+  - '@google/genai'
+  - better-sqlite3
+  - electron
+  - esbuild
+  - protobufjs
+nodeLinker: hoisted
 allowBuilds:
   '@google/genai': true
+  better-sqlite3: true
   electron: true
   esbuild: true
   protobufjs: true

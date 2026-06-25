@@ -1,5 +1,27 @@
 export type { MemoryStore } from './memory-store';
 export { SessionStore } from './session-store';
 export type { ConversationTurn, MemoryConfig } from './types';
-export { DEFAULT_MEMORY_CONFIG } from './types';export * from './persistent-store';
-export * from './plan-store';
+export { DEFAULT_MEMORY_CONFIG } from './types';
+
+// SQLite-backed durable memory + conversation history.
+export { openDb, getDb } from './db';
+export type { DB } from './db';
+export {
+  createGeminiEmbedder,
+  cosineSim,
+  vecToBlob,
+  blobToVec,
+} from './embeddings';
+export type { Embedder } from './embeddings';
+export { ConversationStore } from './conversation-store';
+export type {
+  MessageRole,
+  StoredMessage,
+  ConversationSummary,
+  SemanticHit,
+} from './conversation-store';
+
+export * from './persistent-store';
+
+export { TaskStore } from './task-store';
+export type { TaskKind, TaskStatus, TaskAction, StopWhen, BackgroundTask } from './task-store';

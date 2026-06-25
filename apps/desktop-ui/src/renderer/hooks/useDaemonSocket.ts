@@ -7,7 +7,7 @@ import { useConversationStore } from '../stores/conversation'
 import { useToolsStore } from '../stores/tools'
 import { useAudioStore } from '../stores/audio'
 import { useMCPServersStore } from '../stores/mcp-servers'
-import { usePlanStore } from '../stores/plan'
+import { useActivityStore } from '../stores/activity'
 
 export function useDaemonSocket(port = 9600) {
   const wsRef = useRef<WebSocket | null>(null)
@@ -137,13 +137,16 @@ export function useDaemonSocket(port = 9600) {
               })));
             }
             break;
-          case 'plan_sync':
-            usePlanStore.getState().setActivePlan(payload.plan ?? null)
-            break;
           case 'mcp_servers_update':
             if (payload.servers) {
               setMCPServers(payload.servers);
             }
+            break;
+          case 'activity':
+            if (payload.event) useActivityStore.getState().upsertEvent(payload.event);
+            break;
+          case 'activity_snapshot':
+            if (payload.events) useActivityStore.getState().setSnapshot(payload.events);
             break;
           case 'mcp_server_removed':
             if (payload.name) {

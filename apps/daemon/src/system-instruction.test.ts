@@ -102,57 +102,45 @@ describe('buildSystemInstruction', () => {
   });
 });
 
-import type { Plan } from '@yuri/memory-engine';
-import { buildActivePlanBlock } from './system-instruction';
+import type { ConversationSummary } from '@yuri/memory-engine';
+import { buildRecentConversationsBlock } from './system-instruction';
 
-function plan(partial: Partial<Plan>): Plan {
-  return {
-    id: 'plan_1',
-    goal: 'Ship it',
-    steps: [
-      { id: 'step_1', description: 'write code', status: 'done' },
-      { id: 'step_2', description: 'test it', status: 'active', note: 'in progress' },
-    ],
-    status: 'active',
-    createdAt: '2026-06-23T00:00:00.000Z',
-    updatedAt: '2026-06-23T00:00:00.000Z',
-    ...partial,
-  };
+function summary(partial: Partial<ConversationSummary>): ConversationSummary {
+  return { id: 'c1', summary: 'We talked about Yuri.', endedAt: 1, ...partial };
 }
 
-describe('buildActivePlanBlock', () => {
-  it('returns empty string for undefined plan', () => {
-    expect(buildActivePlanBlock(undefined)).toBe('');
+describe('buildRecentConversationsBlock', () => {
+  it('returns empty string when there are no summaries', () => {
+    expect(buildRecentConversationsBlock([])).toBe('');
   });
 
-  it('returns empty string for a non-active plan', () => {
-    expect(buildActivePlanBlock(plan({ status: 'completed' }))).toBe('');
+  it('skips entries with empty summaries', () => {
+    expect(buildRecentConversationsBlock([summary({ summary: '' })])).toBe('');
   });
 
-  it('renders goal, step ids, statuses and notes for an active plan', () => {
-    const out = buildActivePlanBlock(plan({}));
-    expect(out).toContain('--- ACTIVE PLAN ---');
-    expect(out).toContain('Ship it');
-    expect(out).toContain('step_1');
-    expect(out).toContain('write code');
-    expect(out).toContain('done');
-    expect(out).toContain('step_2');
-    expect(out).toContain('in progress');
+  it('renders a header and each summary', () => {
+    const out = buildRecentConversationsBlock([
+      summary({ summary: 'Discussed freelance leads.' }),
+      summary({ id: 'c2', summary: 'Planned the week.' }),
+    ]);
+    expect(out).toContain('--- RECENT CONVERSATIONS ---');
+    expect(out).toContain('Discussed freelance leads.');
+    expect(out).toContain('Planned the week.');
   });
 });
 
-describe('buildSystemInstruction with activePlan', () => {
-  it('places ACTIVE PLAN after ACTIVE MEMORY and before MCP', () => {
+describe('buildSystemInstruction with recentConversations', () => {
+  it('places RECENT CONVERSATIONS after ACTIVE MEMORY and before MCP', () => {
     const out = buildSystemInstruction({
       basePrompt: 'BASE',
       activeMemory: '--- ACTIVE MEMORY ---\nMEM',
-      activePlan: '--- ACTIVE PLAN ---\nPLAN',
+      recentConversations: '--- RECENT CONVERSATIONS ---\nRECENT',
       mcpContext: '--- CONNECTED MCP SERVERS ---\nMCP',
     });
     const mem = out.indexOf('MEM');
-    const pl = out.indexOf('PLAN');
+    const recent = out.indexOf('RECENT');
     const mcp = out.indexOf('MCP');
-    expect(mem).toBeLessThan(pl);
-    expect(pl).toBeLessThan(mcp);
+    expect(mem).toBeLessThan(recent);
+    expect(recent).toBeLessThan(mcp);
   });
 });

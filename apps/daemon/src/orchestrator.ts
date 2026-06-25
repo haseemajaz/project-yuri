@@ -1,6 +1,10 @@
 import type { YuriConfig } from '@yuri/shared-types';
 import type { ToolAgent } from './agents/tool-agent';
 import type { MCPServerManager } from './mcp/server-manager';
+import { opencodeBrain } from './brain/opencode-brain';
+import { initTaskScheduler, getTaskScheduler } from './tasks/task-scheduler';
+import { TaskStore, getDb } from '@yuri/memory-engine';
+import { activityLog } from './activity-log';
 
 export class AgentOrchestrator {
   private config: YuriConfig;
@@ -31,14 +35,32 @@ export class AgentOrchestrator {
       console.log(`[YURI:orchestrator] Starting ${this.config.mcpServers.length} MCP servers...`);
       await this._mcpManager.startAll(this.config.mcpServers);
     }
+
+    initTaskScheduler({
+      runAction: (action) => this._toolAgent.runTaskAction(action),
+      store: new TaskStore(getDb()),
+      activityLog,
+    });
+    await getTaskScheduler().restore();
+
+    // Warm the opencode "thinker" brain so the first `think` call isn't slow.
+    const override = this.config.brain?.opencode;
+    if (override?.providerID && override?.modelID) {
+      opencodeBrain.configure({ providerID: override.providerID, modelID: override.modelID });
+    }
+    void opencodeBrain.warm();
   }
 
   async shutdown(): Promise<void> {
+    try {
+      getTaskScheduler().stopAll();
+    } catch { /* scheduler may not be initialized */ }
     if (this._mcpManager) {
       await this._mcpManager.stopAll();
     }
     if (this._toolAgent) {
       await this._toolAgent.shutdown();
     }
+    await opencodeBrain.shutdown();
   }
 }

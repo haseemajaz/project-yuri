@@ -97,6 +97,15 @@ export function loadConfig(): YuriConfig {
     config.voice.pushToTalkKey = process.env.YURI_PUSH_TO_TALK_KEY;
   }
 
+  if (process.env.YURI_THINK_PROVIDER || process.env.YURI_THINK_MODEL) {
+    config.brain = {
+      opencode: {
+        providerID: process.env.YURI_THINK_PROVIDER || config.brain?.opencode?.providerID,
+        modelID: process.env.YURI_THINK_MODEL || config.brain?.opencode?.modelID,
+      },
+    };
+  }
+
   return config;
 }
 
@@ -112,5 +121,6 @@ function mergeConfigs(base: YuriConfig, override: Partial<YuriConfig>): YuriConf
     voice: { ...base.voice, ...override.voice },
     server: { ...base.server, ...override.server },
     mcpServers: override.mcpServers ?? base.mcpServers,
+    brain: override.brain ?? base.brain,
   };
 }

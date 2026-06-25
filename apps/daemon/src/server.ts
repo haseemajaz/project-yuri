@@ -6,8 +6,11 @@ import * as os from 'os';
 import type { YuriConfig, MCPServerEntry } from '@yuri/shared-types';
 import type { ToolAgent } from './agents/tool-agent';
 import type { MCPServerManager } from './mcp/server-manager';
-import { persistentMemory, planStore } from '@yuri/memory-engine';
-import { buildActiveMemoryBlock, buildActivePlanBlock, buildSystemInstruction } from './system-instruction';
+import { persistentMemory, ConversationStore } from '@yuri/memory-engine';
+import { activityLog } from './activity-log';
+import { buildActiveMemoryBlock, buildRecentConversationsBlock, buildSystemInstruction } from './system-instruction';
+import { configureRecall, embedText } from './brain/recall';
+import { extractAndStoreMemories } from './brain/extract-memory';
 
 
 const BROWSER_TOOLS = new Set(['openWebsite', 'setReminder', 'getTime', 'searchWeb', 'saveMemoryItem', 'show_dashboard_modal']);
@@ -41,6 +44,10 @@ export class DaemonServer {
   private activeSession: any = null;
   private activeWs: WebSocket | null = null;
   private wakeAi: GoogleGenAI | null = null;
+  private conversationStore = new ConversationStore();
+  private currentConversationId: string | undefined;
+  private userTurnBuffer = '';
+  private modelTurnBuffer = '';
 
   constructor(config: YuriConfig, toolAgent: ToolAgent, mcpManager: MCPServerManager) {
     this.config = config;
@@ -64,9 +71,9 @@ export class DaemonServer {
       }
     };
 
-    planStore.onChange = (plan) => {
+    activityLog.onChange = (event) => {
       if (this.activeWs && this.activeWs.readyState === WebSocket.OPEN) {
-        this.activeWs.send(JSON.stringify({ type: 'plan_sync', plan: plan ?? null }));
+        this.activeWs.send(JSON.stringify({ type: 'activity', event }));
       }
     };
 
@@ -80,7 +87,7 @@ export class DaemonServer {
       console.log('[YURI:daemon] Client connected');
             this.activeWs = ws;
       ws.send(JSON.stringify({ type: 'memory_sync', memories: persistentMemory.getMemories() }));
-      ws.send(JSON.stringify({ type: 'plan_sync', plan: planStore.getActivePlan() ?? null }));
+      ws.send(JSON.stringify({ type: 'activity_snapshot', events: activityLog.list() }));
       this.send(ws, { type: 'mcp_servers_update', servers: this.mcpManager.getStatus() });
       this.connectLiveSession(ws);
 
@@ -95,12 +102,14 @@ export class DaemonServer {
 
       ws.on('close', () => {
         console.log('[YURI:daemon] Client disconnected');
+        void this.finalizeConversation();
         this.closeSession();
         this.activeWs = null;
       });
 
       ws.on('error', (err) => {
         console.error('[YURI:daemon] WebSocket error:', err);
+        void this.finalizeConversation();
         this.closeSession();
         this.activeWs = null;
       });
@@ -143,9 +152,22 @@ export class DaemonServer {
     const playbook = this.readYuriFile('playbook.md');
     const userProfile = this.readYuriFile('user.md');
 
+    // Start a persisted conversation and wire the recall service for this session.
+    this.currentConversationId = this.conversationStore.startConversation();
+    this.userTurnBuffer = '';
+    this.modelTurnBuffer = '';
+    configureRecall({
+      apiKey,
+      conversationStore: this.conversationStore,
+      getConversationId: () => this.currentConversationId,
+    });
+
     // Federated memory: preferences + open tasks/jobs injected directly into context.
     const activeMemory = buildActiveMemoryBlock(persistentMemory.getMemories());
-    const activePlan = buildActivePlanBlock(planStore.getActivePlan());
+    // Cross-session continuity: digest of recent past conversations.
+    const recentConversations = buildRecentConversationsBlock(
+      this.conversationStore.getRecentSummaries(5),
+    );
 
     // Connected MCP servers context.
     const mcpServers = this.mcpManager.getStatus();
@@ -173,7 +195,7 @@ export class DaemonServer {
       playbook,
       userProfile,
       activeMemory,
-      activePlan,
+      recentConversations,
       mcpContext,
     });
 
@@ -208,15 +230,18 @@ export class DaemonServer {
 
               const modelText = msg.serverContent?.outputTranscription?.text;
               if (modelText) {
+                this.modelTurnBuffer += modelText;
                 this.send(ws, { type: 'model_transcription', text: modelText });
               }
 
               const userText = msg.serverContent?.inputTranscription?.text;
               if (userText) {
+                this.userTurnBuffer += userText;
                 this.send(ws, { type: 'user_transcription', text: userText });
               }
 
               if (msg.serverContent?.turnComplete) {
+                void this.flushTurn();
                 this.send(ws, { type: 'status', state: 'done' });
               }
 
@@ -234,8 +259,26 @@ export class DaemonServer {
       });
 
       this.activeSession = session;
+      const { getTaskScheduler } = await import('./tasks/task-scheduler');
+      try {
+        getTaskScheduler().setSpeakBridge((text: string) => {
+          try {
+            session.sendClientContent({ turns: [{ role: 'user', parts: [{ text }] }], turnComplete: true });
+          } catch (e) { console.error('[YURI:daemon] speak bridge failed:', e); }
+        });
+      } catch { /* scheduler not ready yet */ }
       console.log('[YURI:daemon] Gemini Live session established');
       this.send(ws, { type: 'status', state: 'listening' });
+
+      // Session lifecycle events so the Activity Log reflects what's happening
+      // even before any tool fires.
+      activityLog.record({ kind: 'system', title: 'session · live', status: 'ok', detail: 'Voice session connected — listening.' });
+      if (connectedMcpServers.length > 0) {
+        activityLog.record({
+          kind: 'mcp', title: 'mcp · connected', status: 'ok',
+          detail: connectedMcpServers.map((s) => s.name).join(', '),
+        });
+      }
     } catch (err: any) {
       console.error('[YURI:daemon] Live session failed:', err.message || err);
       this.send(ws, { type: 'error', message: `Gemini connection failed: ${err.message || err}` });
@@ -357,10 +400,19 @@ export class DaemonServer {
     const isMacOSTool = !BROWSER_TOOLS.has(name);
 
     if (isMacOSTool) {
+      const kind = name === 'think' ? 'think' : 'tool';
+      activityLog.record({
+        kind, title: `${kind} · ${name}`, status: 'running', refId: id,
+        detail: name === 'think' ? String((args?.task ?? '')).slice(0, 120) : undefined,
+      });
       this.send(ws, { type: 'backend_tool_start', call: { id, name, args: args || {} } });
       try {
         const result = await this.toolAgent.handleToolCall(name, args || {});
 
+        activityLog.update(id, {
+          status: result.success ? 'ok' : 'failed',
+          detail: String(result.success ? (result.result ?? 'ok') : result.error).slice(0, 160),
+        });
         this.send(ws, { type: 'backend_tool_end', id, success: result.success, result: result.success ? result.result || 'Success' : result.error });
         if (name === 'capture_screen' && result.success && result.result) {
           session.sendRealtimeInput({
@@ -379,12 +431,17 @@ export class DaemonServer {
           });
         }
       } catch (err: any) {
+        activityLog.update(id, { status: 'failed', detail: String(err.message).slice(0, 160) });
         this.send(ws, { type: 'backend_tool_end', id, success: false, result: err.message });
         session.sendToolResponse({
           functionResponses: [{ id, name, response: { output: { success: false, error: err.message } } }],
         });
       }
     } else {
+      // Browser tools execute in the UI; we don't get a completion here, so
+      // record a single event when dispatched (still real Yuri activity).
+      const detail = args && Object.keys(args).length ? JSON.stringify(args).slice(0, 140) : undefined;
+      activityLog.record({ kind: 'tool', title: `tool · ${name}`, status: 'ok', detail });
       this.send(ws, {
         type: 'tool_call',
         call: { name, args: args || {}, id },
@@ -516,9 +573,60 @@ export class DaemonServer {
   }
 
   private closeSession(): void {
+    import('./tasks/task-scheduler').then(m => { try { m.getTaskScheduler().setSpeakBridge(null); } catch {} }).catch(() => {});
     if (this.activeSession) {
       try { this.activeSession.close(); } catch {}
       this.activeSession = null;
+    }
+  }
+
+  /** Persist the just-completed turn (user + model text) with embeddings. */
+  private async flushTurn(): Promise<void> {
+    const convId = this.currentConversationId;
+    if (!convId) return;
+    const userText = this.userTurnBuffer.trim();
+    const modelText = this.modelTurnBuffer.trim();
+    this.userTurnBuffer = '';
+    this.modelTurnBuffer = '';
+
+    try {
+      if (userText) {
+        const emb = await embedText(userText);
+        this.conversationStore.addMessage(convId, 'user', userText, { embedding: emb });
+      }
+      if (modelText) {
+        const emb = await embedText(modelText);
+        this.conversationStore.addMessage(convId, 'assistant', modelText, { embedding: emb });
+      }
+    } catch (err) {
+      console.error('[YURI:daemon] Failed to persist turn:', err);
+    }
+  }
+
+  /** On disconnect: flush any pending turn, summarize, and auto-extract memory. */
+  private async finalizeConversation(): Promise<void> {
+    const convId = this.currentConversationId;
+    if (!convId) return;
+    this.currentConversationId = undefined;
+
+    try {
+      await this.flushTurn();
+      const transcript = this.conversationStore.getRecentMessages(convId, 200);
+      const apiKey = this.config.provider.gemini?.apiKey;
+      let summary = '';
+      if (apiKey && transcript.length > 0) {
+        const ai = new GoogleGenAI({ apiKey, httpOptions: { headers: { 'User-Agent': 'yuri-daemon' } } });
+        const model = this.config.provider.gemini?.wakeModel || 'gemini-2.5-flash';
+        const result = await extractAndStoreMemories(ai, model, transcript);
+        summary = result.summary;
+        console.log(
+          `[YURI:daemon] Conversation summarized; +${result.factsAdded} facts, +${result.preferencesAdded} preferences`,
+        );
+      }
+      this.conversationStore.endConversation(convId, summary || undefined);
+    } catch (err) {
+      console.error('[YURI:daemon] Failed to finalize conversation:', err);
+      try { this.conversationStore.endConversation(convId); } catch {}
     }
   }
 

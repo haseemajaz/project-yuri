@@ -1,5 +1,5 @@
 import type { MemoryEntry } from '@yuri/memory-engine';
-import type { Plan } from '@yuri/memory-engine';
+import type { ConversationSummary } from '@yuri/memory-engine';
 
 const OPEN_STATUSES = new Set(['pending', 'active']);
 
@@ -37,6 +37,21 @@ export function buildActiveMemoryBlock(memories: MemoryEntry[]): string {
   return sections.join('\n');
 }
 
+/**
+ * Renders a digest of recent past conversations so Yuri has continuity across
+ * sessions ("we talked about X yesterday"). Returns '' when there are none.
+ */
+export function buildRecentConversationsBlock(summaries: ConversationSummary[]): string {
+  const withText = summaries.filter((s) => s.summary && s.summary.trim().length > 0);
+  if (withText.length === 0) return '';
+  const lines = ['--- RECENT CONVERSATIONS ---', 'Summaries of our recent sessions (most recent first):'];
+  for (const s of withText) {
+    lines.push(`- ${s.summary}`);
+  }
+  lines.push('If the user refers to something from before, search your memory with the think tool rather than guessing.');
+  return lines.join('\n');
+}
+
 export interface SystemInstructionParts {
   basePrompt: string;
   identity?: string;
@@ -45,8 +60,8 @@ export interface SystemInstructionParts {
   userProfile?: string;
   /** Pre-formatted block from buildActiveMemoryBlock (already includes its header), or '' */
   activeMemory?: string;
-  /** Pre-formatted active-plan block from buildActivePlanBlock (already includes its header), or '' */
-  activePlan?: string;
+  /** Pre-formatted recent-conversations block (already includes its header), or '' */
+  recentConversations?: string;
   /** Pre-formatted connected-MCP block (already includes its header), or '' */
   mcpContext?: string;
 }
@@ -60,19 +75,8 @@ export function buildSystemInstruction(parts: SystemInstructionParts): string {
   if (parts.playbook) sections.push(parts.playbook);
   if (parts.userProfile) sections.push(`--- USER PROFILE (user.md) ---\n${parts.userProfile}`);
   if (parts.activeMemory) sections.push(parts.activeMemory);
-  if (parts.activePlan) sections.push(parts.activePlan);
+  if (parts.recentConversations) sections.push(parts.recentConversations);
   if (parts.mcpContext) sections.push(parts.mcpContext);
 
   return sections.join('\n\n');
-}
-
-/** Renders the active plan block injected into the system instruction. '' if no active plan. */
-export function buildActivePlanBlock(plan: Plan | undefined): string {
-  if (!plan || plan.status !== 'active') return '';
-  const lines: string[] = ['--- ACTIVE PLAN ---', `Goal: ${plan.goal}`, 'Steps:'];
-  for (const step of plan.steps) {
-    const note = step.note ? ` — ${step.note}` : '';
-    lines.push(`- [${step.status}] (${step.id}) ${step.description}${note}`);
-  }
-  return lines.join('\n');
 }

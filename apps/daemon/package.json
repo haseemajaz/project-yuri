@@ -5,8 +5,8 @@
   "type": "module",
   "scripts": {
     "dev": "tsx watch src/index.ts",
-    "build": "tsc",
-    "start": "node dist/index.js",
+    "build": "esbuild src/index.ts --bundle --platform=node --target=node22 --format=cjs --outfile=dist/index.cjs --external:better-sqlite3",
+    "start": "node dist/index.cjs",
     "typecheck": "tsc --noEmit",
     "test": "vitest run",
     "test:watch": "vitest",
@@ -14,6 +14,7 @@
   },
   "dependencies": {
     "@google/genai": "^2.9.0",
+    "@opencode-ai/sdk": "1.17.9",
     "@yuri/agent-core": "workspace:*",
     "@yuri/mcp-client": "workspace:*",
     "@yuri/memory-engine": "workspace:*",
@@ -21,11 +22,13 @@
     "@yuri/tool-system": "workspace:*",
     "@yuri/vision-engine": "workspace:*",
     "@yuri/voice-engine": "workspace:*",
+    "better-sqlite3": "^12.11.1",
     "ws": "^8.18.0"
   },
   "devDependencies": {
     "@types/node": "^22.0.0",
     "@types/ws": "^8.5.13",
+    "esbuild": "^0.28.1",
     "tsx": "^4.19.0",
     "typescript": "^5.8.0",
     "vitest": "^3.2.6"

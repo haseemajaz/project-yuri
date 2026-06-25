@@ -2,7 +2,7 @@ import { useState, useEffect, useRef, useCallback } from 'react'
 import { BackgroundEffects, CorePanel } from './core'
 import { Header } from './header'
 import { TabNavigation, UtilitiesPanel, IntelligencePanel } from './sidebar'
-import { SettingsModal, GenericModal } from './modals'
+import { SettingsModal, GenericModal, ActivityLogModal } from './modals'
 import { useConnectionStore, type DisplayState } from '../stores/connection'
 import { useConversationStore } from '../stores/conversation'
 import { useAudioStore } from '../stores/audio'
@@ -83,6 +83,7 @@ export default function YuriInterface() {
 
   const [currentTime, setCurrentTime] = useState(new Date())
   const [settingsOpen, setSettingsOpen] = useState(false)
+  const [showActivity, setShowActivity] = useState(false)
   const [activeTab, setActiveTab] = useState<'core' | 'utilities' | 'intelligence'>('core')
   const [reminders, setReminders] = useState<Reminder[]>([])
 
@@ -218,6 +219,7 @@ export default function YuriInterface() {
         selectedVoice={selectedVoice}
         memoriesCount={memories.length}
         onDisconnect={handleDisconnect}
+        onActivityClick={() => setShowActivity(true)}
         onSettingsClick={() => setSettingsOpen(true)}
       />
 
@@ -281,6 +283,11 @@ export default function YuriInterface() {
         onMcpAddServer={daemon.mcpAddServer}
         onMcpRestartServer={daemon.mcpRestartServer}
         onMcpRemoveServer={daemon.mcpRemoveServer}
+      />
+
+      <ActivityLogModal
+        isOpen={showActivity}
+        onClose={() => setShowActivity(false)}
       />
 
       <GenericModal

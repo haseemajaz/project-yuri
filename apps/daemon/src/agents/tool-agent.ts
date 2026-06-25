@@ -3,12 +3,15 @@ import type { ToolResult } from '@yuri/shared-types';
 
 import { jobManager } from '../job-manager';
 import { persistentMemory } from '@yuri/memory-engine';
-import { planStore } from '@yuri/memory-engine';
+import { activityLog } from '../activity-log';
+import { opencodeBrain } from '../brain/opencode-brain';
+import { gatherContext, embedText } from '../brain/recall';
 import { ToolRegistry } from '@yuri/tool-system';
 import type { ToolParameter } from '@yuri/tool-system';
 
 import { executeAppleScript } from '../tools/applescript';
-import { runShellCommand, isWhitelisted } from '../tools/shell';
+import { runShellCommand, isWhitelisted, isDenied } from '../tools/shell';
+import { getTaskScheduler } from '../tasks/task-scheduler';
 import { typeText, pressKey } from '../tools/keyboard';
 import { clickAt, moveTo, getMousePosition } from '../tools/mouse';
 import { captureScreen } from '../tools/screen-capture';
@@ -25,6 +28,7 @@ export interface ToolAgent {
   handleToolCall(name: string, args: Record<string, unknown>, sessionId?: string): Promise<ToolResult>;
   getToolDeclarations(): Array<Record<string, unknown>>;
   getRegistry(): ToolRegistry;
+  runTaskAction(action: { type: string; command?: string; toolName?: string; args?: Record<string, unknown>; text?: string }): Promise<{ text: string; exitZero?: boolean }>;
 }
 
 function param(type: ToolParameter['type'], description: string, required = false, items?: ToolParameter): ToolParameter {
@@ -60,8 +64,28 @@ export class ToolAgentImpl implements ToolAgent {
     });
 
     this.registry.register({
+      name: 'think',
+      description:
+        'Your reasoning brain. Call this for ANYTHING non-trivial: questions that need analysis, research, comparison, planning, multi-step logic, writing, or working out a small problem. Do NOT try to reason through hard things yourself in chat — delegate to think and it returns a worked-out answer. Briefly tell the user you\'re thinking (e.g. "let me think on that"), call think, then relay the answer naturally in your own voice. Returns synchronously with the answer. (For large/long-running coding builds that should run in the background, use dispatch_subagent instead.)',
+      parameters: {
+        task: param('string', 'The full request/question to reason about, in plain language. Include any specifics the brain needs.'),
+      },
+      permissionTier: PermissionTier.Safe,
+      handler: async (args) => {
+        try {
+          const task = args.task as string;
+          const context = await gatherContext(task);
+          const answer = await opencodeBrain.consult(task, context);
+          return { id: crypto.randomUUID(), name: 'think', success: true, result: answer };
+        } catch (e: any) {
+          return { id: crypto.randomUUID(), name: 'think', success: false, error: e.message };
+        }
+      },
+    });
+
+    this.registry.register({
       name: 'dispatch_subagent',
-      description: 'Orchestrator Tool: Dispatch a complex, multi-step coding or reasoning task to a background sub-agent (like opencode or claude). The sub-agent will run asynchronously in the background. Use this for heavy lifting.',
+      description: 'Dispatch a LARGE, long-running coding/build task to a background sub-agent (opencode or claude) that runs asynchronously while you keep talking. Use ONLY for heavy multi-file builds or jobs that take minutes. For quick reasoning/answers, use the `think` tool instead (it returns immediately).',
       parameters: {
         agent: param('string', 'The agent to use: "opencode" or "claude"'),
         task: param('string', 'The detailed prompt/task for the agent to execute'),
@@ -78,6 +102,10 @@ export class ToolAgentImpl implements ToolAgent {
             'job',
             'active'
           );
+          activityLog.record({
+            kind: 'job', title: `job · ${args.agent}`, status: 'running',
+            refId: job.id, detail: String(args.task).slice(0, 120),
+          });
           return { id: crypto.randomUUID(), name: 'dispatch_subagent', success: true, result: `Job dispatched successfully. Job ID: ${job.id}. Save this ID and use check_agent_status to monitor it.` };
         } catch (e: any) {
           return { id: crypto.randomUUID(), name: 'dispatch_subagent', success: false, error: e.message };
@@ -94,6 +122,8 @@ export class ToolAgentImpl implements ToolAgent {
       permissionTier: PermissionTier.Safe,
       handler: async (args) => {
         const status = jobManager.getStatus(args.jobId as string);
+        const st = (status as any)?.job?.status;
+        if (st) activityLog.update(args.jobId as string, { status: st === 'completed' ? 'ok' : st === 'failed' ? 'failed' : 'running', detail: `status: ${st}` });
         return { id: crypto.randomUUID(), name: 'check_agent_status', success: true, result: status };
       },
     });
@@ -121,7 +151,8 @@ export class ToolAgentImpl implements ToolAgent {
       },
       permissionTier: PermissionTier.Safe,
       handler: async (args) => {
-        const mem = persistentMemory.addMemory(args.key as string, args.content as string, args.type as any);
+        const emb = await embedText(args.content as string);
+        const mem = persistentMemory.addMemory(args.key as string, args.content as string, args.type as any, undefined, emb);
         return { id: crypto.randomUUID(), name: 'save_memory', success: true, result: mem };
       },
     });
@@ -163,52 +194,6 @@ export class ToolAgentImpl implements ToolAgent {
       handler: async (args) => {
         const success = persistentMemory.deleteMemory(args.id as string);
         return { id: crypto.randomUUID(), name: 'delete_memory', success, result: success ? 'Deleted' : 'Not found' };
-      },
-    });
-
-    this.registry.register({
-      name: 'create_plan',
-      description: 'Create a step-by-step plan for a multi-step task. Provide the overall goal and an ordered list of step descriptions. Creating a new plan replaces any existing active plan. Use this for any non-trivial multi-step work before you start executing.',
-      parameters: {
-        goal: param('string', 'The overall goal of the plan'),
-        steps: param('array', 'Ordered list of step descriptions', true, param('string', 'A single step description')),
-      },
-      permissionTier: PermissionTier.Safe,
-      handler: async (args) => {
-        const plan = planStore.createPlan(args.goal as string, (args.steps as string[]) || []);
-        return { id: crypto.randomUUID(), name: 'create_plan', success: true, result: plan };
-      },
-    });
-
-    this.registry.register({
-      name: 'update_plan_step',
-      description: 'Update the status of a step in the active plan as you work. Status is one of: pending, active, done, skipped, failed. When all steps are done or skipped, the plan auto-completes.',
-      parameters: {
-        stepId: param('string', 'The id of the step (e.g. step_a1b2c3)'),
-        status: param('string', 'New status: pending, active, done, skipped, or failed'),
-        note: param('string', 'Optional short note about the step', false),
-      },
-      permissionTier: PermissionTier.Safe,
-      handler: async (args) => {
-        const plan = planStore.updateStep(args.stepId as string, args.status as any, args.note as string | undefined);
-        if (!plan) {
-          return { id: crypto.randomUUID(), name: 'update_plan_step', success: false, error: 'No active plan or unknown stepId' };
-        }
-        return { id: crypto.randomUUID(), name: 'update_plan_step', success: true, result: plan };
-      },
-    });
-
-    this.registry.register({
-      name: 'complete_plan',
-      description: 'Mark the active plan as completed once the overall goal is met.',
-      parameters: {},
-      permissionTier: PermissionTier.Safe,
-      handler: async () => {
-        const plan = planStore.completePlan();
-        if (!plan) {
-          return { id: crypto.randomUUID(), name: 'complete_plan', success: false, error: 'No active plan' };
-        }
-        return { id: crypto.randomUUID(), name: 'complete_plan', success: true, result: plan };
       },
     });
 
@@ -486,6 +471,79 @@ export class ToolAgentImpl implements ToolAgent {
     });
 
     this.registry.register(webSearchTool);
+
+    this.registry.register({
+      name: 'schedule_task',
+      description: 'Start a background task. kind="interval" (repeat every everySeconds, e.g. report something), "timer" (fire once after inSeconds — reminders/alarms), or "until" (poll every everySeconds until stopWhen matches, then report once). action.type is "shell" (command), "tool" (toolName+args), or "announce" (text). Set speak=true to say results aloud. Use for "every N…", "remind/wake me in…", "tell me when X is done".',
+      parameters: {
+        label: param('string', 'Short name for the task (e.g. "memory-watch")'),
+        kind: param('string', 'interval | timer | until'),
+        everySeconds: param('number', 'Seconds between runs (interval/until). Min 3.', false),
+        inSeconds: param('number', 'For timer: fire once after this many seconds', false),
+        action: param('object', 'What to run: {type:"shell",command} | {type:"tool",toolName,args} | {type:"announce",text}'),
+        speak: param('boolean', 'Speak each result aloud (default true)', false),
+        stopWhen: param('object', 'For until: {contains?|matches?|exitZero?|changed?}', false),
+      },
+      permissionTier: PermissionTier.Safe,
+      handler: async (args) => {
+        try {
+          const t = getTaskScheduler().create({
+            label: args.label as string, kind: args.kind as any,
+            everySeconds: args.everySeconds as number | undefined,
+            inSeconds: args.inSeconds as number | undefined,
+            action: args.action as any, stopWhen: args.stopWhen as any,
+            speak: args.speak === undefined ? true : Boolean(args.speak),
+          });
+          return { id: crypto.randomUUID(), name: 'schedule_task', success: true, result: { id: t.id, label: t.label } };
+        } catch (e: any) {
+          return { id: crypto.randomUUID(), name: 'schedule_task', success: false, error: e.message };
+        }
+      },
+    });
+
+    this.registry.register({
+      name: 'stop_task',
+      description: 'Stop a running background task by its id or label. Use when the user says "stop that", "cancel the reminder", etc.',
+      parameters: {
+        idOrLabel: param('string', 'The task id or label to stop'),
+      },
+      permissionTier: PermissionTier.Safe,
+      handler: async (args) => {
+        try {
+          const stopped = getTaskScheduler().stop(args.idOrLabel as string);
+          return { id: crypto.randomUUID(), name: 'stop_task', success: true, result: stopped ? 'stopped' : 'no matching task' };
+        } catch (e: any) {
+          return { id: crypto.randomUUID(), name: 'stop_task', success: false, error: e.message };
+        }
+      },
+    });
+
+    this.registry.register({
+      name: 'list_tasks',
+      description: 'List the currently active/scheduled background tasks.',
+      parameters: {},
+      permissionTier: PermissionTier.Safe,
+      handler: async () => {
+        try {
+          return { id: crypto.randomUUID(), name: 'list_tasks', success: true, result: getTaskScheduler().list() };
+        } catch (e: any) {
+          return { id: crypto.randomUUID(), name: 'list_tasks', success: false, error: e.message };
+        }
+      },
+    });
+  }
+
+  async runTaskAction(action: { type: string; command?: string; toolName?: string; args?: Record<string, unknown>; text?: string }): Promise<{ text: string; exitZero?: boolean }> {
+    if (action.type === 'announce') return { text: action.text ?? '' };
+    if (action.type === 'shell') {
+      const cmd = action.command ?? '';
+      if (isDenied(cmd) || !isWhitelisted(cmd)) return { text: `refused: ${cmd}`, exitZero: false };
+      const out = runShellCommand(cmd, 10000);
+      return { text: out, exitZero: !out.startsWith('Error:') };
+    }
+    // tool
+    const res = await this.handleToolCall(action.toolName ?? '', action.args ?? {});
+    return { text: String(res.success ? (res.result ?? 'ok') : res.error), exitZero: res.success };
   }
 
   async handleToolCall(name: string, args: Record<string, unknown>, sessionId = 'default'): Promise<ToolResult> {

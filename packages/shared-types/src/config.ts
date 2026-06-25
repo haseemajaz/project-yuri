@@ -38,11 +38,20 @@ export interface MCPServerEntry {
   autoStart?: boolean;
 }
 
+/** Optional override for the opencode "thinker" brain. Undefined → opencode default model. */
+export interface BrainConfig {
+  opencode?: {
+    providerID?: string;
+    modelID?: string;
+  };
+}
+
 export interface YuriConfig {
   provider: ProviderConfigs;
   voice: VoiceConfig;
   server: ServerConfig;
   mcpServers?: MCPServerEntry[];
+  brain?: BrainConfig;
 }
 
 export const DEFAULT_CONFIG: YuriConfig = {

@@ -1,4 +1,4 @@
-import { MCPServersWidget, ToolInvocationsWidget, PlanWidget } from './intelligence'
+import { MCPServersWidget, ToolInvocationsWidget } from './intelligence'
 import type { ToolCallLog } from '../../stores/tools'
 import type { MCPServerInfo } from '../../stores/mcp-servers'
 
@@ -19,7 +19,6 @@ export default function IntelligencePanel({
 }: IntelligencePanelProps) {
   return (
     <section className={`lg:col-span-3 flex flex-col gap-4 h-full overflow-hidden ${show ? 'flex' : 'hidden lg:flex'}`}>
-      <PlanWidget />
       <MCPServersWidget
         servers={servers}
         mcpRefreshServers={mcpRefreshServers}
