@@ -12,6 +12,7 @@ export interface StoredMessage {
   ts: number;
   toolName?: string;
   meta?: Record<string, unknown>;
+  personId?: string;
 }
 
 export interface ConversationSummary {
@@ -62,12 +63,12 @@ export class ConversationStore {
     conversationId: string,
     role: MessageRole,
     content: string,
-    opts?: { toolName?: string; meta?: Record<string, unknown>; embedding?: Float32Array | null },
+    opts?: { toolName?: string; meta?: Record<string, unknown>; embedding?: Float32Array | null; personId?: string | null },
   ): string {
     const id = crypto.randomUUID();
     const ts = Date.now();
     const insertMsg = this.db.prepare(
-      'INSERT INTO messages (id, conversation_id, role, content, ts, tool_name, meta_json) VALUES (?, ?, ?, ?, ?, ?, ?)',
+      'INSERT INTO messages (id, conversation_id, role, content, ts, tool_name, meta_json, person_id) VALUES (?, ?, ?, ?, ?, ?, ?, ?)',
     );
     const insertFts = this.db.prepare(
       'INSERT INTO messages_fts (content, message_id) VALUES (?, ?)',
@@ -85,6 +86,7 @@ export class ConversationStore {
         ts,
         opts?.toolName ?? null,
         opts?.meta ? JSON.stringify(opts.meta) : null,
+        opts?.personId ?? null,
       );
       insertFts.run(content, id);
       if (opts?.embedding && opts.embedding.length > 0) {
@@ -180,5 +182,6 @@ function rowToMessage(r: any): StoredMessage {
     ts: r.ts,
     toolName: r.tool_name ?? undefined,
     meta: r.meta_json ? JSON.parse(r.meta_json) : undefined,
+    personId: r.person_id ?? undefined,
   };
 }

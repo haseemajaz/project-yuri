@@ -4,6 +4,7 @@ import { PermissionTier } from '@yuri/shared-types';
 import type { MCPServerEntry } from '@yuri/shared-types';
 import { MCPClient } from '@yuri/mcp-client';
 import type { MCPTool, MCPServerStatus } from '@yuri/mcp-client';
+import { activityLog } from '../activity-log';
 
 const MCP_TOOL_PREFIX = 'mcp_';
 
@@ -94,8 +95,8 @@ export class MCPServerManager {
         console.error('[MCP] Skipping stdio server without command:', s.name);
         return false;
       }
-      if (s.transport === 'sse' && !s.url) {
-        console.error('[MCP] Skipping sse server without url:', s.name);
+      if ((s.transport === 'sse' || s.transport === 'http') && !s.url) {
+        console.error(`[MCP] Skipping ${s.transport} server without url:`, s.name);
         return false;
       }
       return true;
@@ -130,6 +131,9 @@ export class MCPServerManager {
       if (config.env) console.log(`[MCP]   Env keys: ${Object.keys(config.env).join(', ')}`);
     } else {
       console.log(`[MCP]   URL: ${config.url}`);
+      if (config.headers && Object.keys(config.headers).length > 0) {
+        console.log(`[MCP]   Header keys: ${Object.keys(config.headers).join(', ')}`);
+      }
     }
 
     const client = new MCPClient(config);
@@ -154,6 +158,12 @@ export class MCPServerManager {
     } catch (err: unknown) {
       console.error(`[MCP] Server '${config.name}' failed to connect:`, err);
       this.clients.delete(config.name);
+      activityLog.record({
+        kind: 'error',
+        status: 'failed',
+        title: `MCP '${config.name}' failed to connect`,
+        detail: (err instanceof Error ? err.message : String(err)).slice(0, 240),
+      });
       throw err;
     }
   }

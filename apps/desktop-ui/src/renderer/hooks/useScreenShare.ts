@@ -5,6 +5,7 @@ export function useScreenShare() {
   const [screenSharingActive, setScreenSharingActive] = useState(false)
   const [screenAnalysisPaused, setScreenAnalysisPaused] = useState(false)
   const [visionProcessing, setVisionProcessing] = useState(false)
+  const [screenShareError, setScreenShareError] = useState<string | null>(null)
 
   const hiddenVideoRef = useRef<HTMLVideoElement | null>(null)
   const hiddenCanvasRef = useRef<HTMLCanvasElement | null>(null)
@@ -12,6 +13,8 @@ export function useScreenShare() {
   const streamRef = useRef<MediaStream | null>(null)
 
   const startScreenShare = useCallback(async () => {
+    console.log('[ScreenShare] Start requested — calling getDisplayMedia…')
+    setScreenShareError(null)
     try {
       const stream = await navigator.mediaDevices.getDisplayMedia({
         video: {
@@ -26,6 +29,7 @@ export function useScreenShare() {
       setScreenStream(stream)
       setScreenSharingActive(true)
       setScreenAnalysisPaused(false)
+      console.log('[ScreenShare] Screen capture started')
 
       const track = stream.getVideoTracks()[0]
       if (track) {
@@ -36,6 +40,13 @@ export function useScreenShare() {
     } catch (err) {
       const msg = err instanceof Error ? err.message : String(err)
       console.error('[ScreenShare] Failed to start screen capture:', msg)
+      // Surface it so the user isn't left wondering why nothing happened. On macOS this
+      // is usually a missing Screen Recording permission (System Settings → Privacy).
+      setScreenShareError(
+        /denied|permission|not allowed/i.test(msg)
+          ? 'Screen capture was blocked. On macOS, enable Screen Recording for Yuri in System Settings → Privacy & Security, then retry.'
+          : `Couldn't start screen share: ${msg}`,
+      )
     }
   }, [])
 
@@ -51,6 +62,7 @@ export function useScreenShare() {
     setScreenSharingActive(false)
     setScreenAnalysisPaused(false)
     setVisionProcessing(false)
+    setScreenShareError(null)
     hiddenVideoRef.current = null
     hiddenCanvasRef.current = null
     previousImageDataRef.current = null
@@ -79,6 +91,7 @@ export function useScreenShare() {
     screenSharingActive,
     screenAnalysisPaused,
     visionProcessing,
+    screenShareError,
     hiddenVideoRef,
     hiddenCanvasRef,
     previousImageDataRef,

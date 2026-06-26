@@ -69,8 +69,16 @@ export function loadConfig(): YuriConfig {
       apiKey: process.env.YURI_GEMINI_API_KEY || config.provider.gemini?.apiKey || '',
       model: process.env.YURI_GEMINI_MODEL || config.provider.gemini?.model || 'gemini-2.5-flash',
       systemPrompt: process.env.YURI_GEMINI_SYSTEM_PROMPT || config.provider.gemini?.systemPrompt || config.voice.systemPrompt,
-      wakeModel: process.env.YURI_GEMINI_WAKE_MODEL || config.provider.gemini?.wakeModel || 'gemini-2.5-flash',
+      // Split across DISTINCT models so each gets its own per-model free-tier
+      // daily quota bucket (wake-word ≠ classifier ≠ memory).
+      wakeModel: process.env.YURI_GEMINI_WAKE_MODEL || config.provider.gemini?.wakeModel || 'gemini-2.5-flash-lite',
+      memoryModel: process.env.YURI_GEMINI_MEMORY_MODEL || config.provider.gemini?.memoryModel || 'gemini-flash-latest',
     };
+  }
+
+  // Addressed-classifier model lives under voice.engagement; allow an env override.
+  if (process.env.YURI_GEMINI_CLASSIFIER_MODEL && config.voice.engagement) {
+    config.voice.engagement.classifierModel = process.env.YURI_GEMINI_CLASSIFIER_MODEL;
   }
 
   if (process.env.YURI_OPENAI_API_KEY || process.env.YURI_OPENAI_MODEL || process.env.YURI_OPENAI_SYSTEM_PROMPT) {

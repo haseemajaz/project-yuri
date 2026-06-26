@@ -13,6 +13,7 @@
   },
   "dependencies": {
     "@google/genai": "^2.9.0",
+    "@huggingface/transformers": "^3.7.0",
     "@yuri/shared-types": "workspace:*",
     "ws": "^8.18.0"
   },

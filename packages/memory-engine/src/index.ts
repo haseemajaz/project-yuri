@@ -24,5 +24,8 @@ export type {
 
 export * from './persistent-store';
 
+export { PersonStore } from './person-store';
+export type { Person, IdentifyResult } from './person-store';
+
 export { TaskStore } from './task-store';
 export type { TaskKind, TaskStatus, TaskAction, StopWhen, BackgroundTask } from './task-store';

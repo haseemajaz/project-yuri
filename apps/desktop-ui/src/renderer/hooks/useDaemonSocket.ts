@@ -1,9 +1,10 @@
 import { useUIStore } from '../stores/ui'
 import { useMemoryStore } from '../stores/memory'
 import { useEffect, useRef, useCallback } from 'react'
-import { PlaybackQueue, AudioStreamer } from '../lib/audio'
+import { PlaybackQueue, AudioStreamer, UtteranceSegmenter } from '../lib/audio'
 import { useConnectionStore } from '../stores/connection'
 import { useConversationStore } from '../stores/conversation'
+import { useEngagementStore } from '../stores/engagement'
 import { useToolsStore } from '../stores/tools'
 import { useAudioStore } from '../stores/audio'
 import { useMCPServersStore } from '../stores/mcp-servers'
@@ -15,6 +16,7 @@ type ProjectDirsCallback = (dirs: string[]) => void;
 export function useDaemonSocket(port = 9600, onProjectDirs?: ProjectDirsCallback) {
   const wsRef = useRef<WebSocket | null>(null)
   const streamerRef = useRef<AudioStreamer | null>(null)
+  const segmenterRef = useRef<UtteranceSegmenter | null>(null)
   const pbQueueRef = useRef<PlaybackQueue | null>(null)
 
   const setStatus = useConnectionStore((s) => s.setStatus)
@@ -52,11 +54,19 @@ export function useDaemonSocket(port = 9600, onProjectDirs?: ProjectDirsCallback
         pbQueue.init(outCtx)
         pbQueueRef.current = pbQueue
 
+        // Segment mic audio into discrete utterances and let the daemon decide
+        // whether each is addressed to Yuri (engagement gate), instead of
+        // streaming continuous audio that Gemini would auto-answer.
+        const segmenter = new UtteranceSegmenter((base64Utterance) => {
+          if (wsRef.current && wsRef.current.readyState === WebSocket.OPEN) {
+            wsRef.current.send(JSON.stringify({ type: 'utterance', data: base64Utterance }))
+          }
+        })
+        segmenterRef.current = segmenter
+
         const streamer = new AudioStreamer()
         await streamer.start((base64PCM) => {
-          if (wsRef.current && wsRef.current.readyState === WebSocket.OPEN) {
-            wsRef.current.send(JSON.stringify({ type: 'audio', data: base64PCM }))
-          }
+          segmenterRef.current?.push(base64PCM)
         }, {
           echoCancellation: true,
           noiseSuppression: true,
@@ -112,6 +122,19 @@ export function useDaemonSocket(port = 9600, onProjectDirs?: ProjectDirsCallback
             setDaemonState('listening')
             setUserTranscript((prev) => (prev ? prev + ' ' + payload.text : payload.text))
             setYuriTranscript('')
+            break
+          case 'engagement':
+            useConversationStore.getState().setEngagement(payload.state === 'engaged' ? 'engaged' : 'passive')
+            break
+          case 'person':
+            useConversationStore.getState().setCurrentSpeaker({
+              id: payload.id,
+              displayName: payload.displayName ?? null,
+              isNew: !!payload.isNew,
+            })
+            break
+          case 'engagement_config':
+            if (payload.config) useEngagementStore.getState().setConfig(payload.config)
             break
                     case 'backend_tool_start':
             addLog({
@@ -193,6 +216,10 @@ export function useDaemonSocket(port = 9600, onProjectDirs?: ProjectDirsCallback
     if (streamerRef.current) {
       streamerRef.current.stop()
       streamerRef.current = null
+    }
+    if (segmenterRef.current) {
+      segmenterRef.current.reset()
+      segmenterRef.current = null
     }
     if (pbQueueRef.current) {
       pbQueueRef.current.stopAll()

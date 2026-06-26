@@ -1,6 +1,6 @@
 import { describe, it, expect } from 'vitest';
 import type { MemoryEntry } from '@yuri/memory-engine';
-import { buildActiveMemoryBlock } from './system-instruction';
+import { buildActiveMemoryBlock, buildPersonBlock } from './system-instruction';
 
 function mem(partial: Partial<MemoryEntry>): MemoryEntry {
   return {
@@ -126,6 +126,29 @@ describe('buildRecentConversationsBlock', () => {
     expect(out).toContain('--- RECENT CONVERSATIONS ---');
     expect(out).toContain('Discussed freelance leads.');
     expect(out).toContain('Planned the week.');
+  });
+});
+
+describe('buildPersonBlock', () => {
+  it('returns empty string when there is no current person', () => {
+    expect(buildPersonBlock(undefined, undefined)).toBe('');
+  });
+
+  it('asks who they are for a new/unnamed voice', () => {
+    const out = buildPersonBlock({ id: 'p1', displayName: null, isNew: true }, undefined);
+    expect(out).toContain('CURRENT SPEAKER');
+    expect(out).toContain('ask their name');
+    expect(out).not.toContain('Greet them');
+  });
+
+  it('greets a recognized person by name and includes their profile', () => {
+    const out = buildPersonBlock(
+      { id: 'p1', displayName: 'Ankur', isNew: false },
+      'Prefers terse answers. Works at Meesho.',
+    );
+    expect(out).toContain('speaking with Ankur');
+    expect(out).toContain('people/p1.md');
+    expect(out).toContain('Prefers terse answers.');
   });
 });
 

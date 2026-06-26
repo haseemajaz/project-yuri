@@ -3,6 +3,7 @@ import { BackgroundEffects, CorePanel } from './core'
 import { Header } from './header'
 import { TabNavigation, UtilitiesPanel, IntelligencePanel } from './sidebar'
 import { SettingsModal, GenericModal, ActivityLogModal, ChatHistoryModal } from './modals'
+import ErrorToaster from './ErrorToaster'
 import { useConnectionStore, type DisplayState } from '../stores/connection'
 import { useConversationStore } from '../stores/conversation'
 import { useAudioStore } from '../stores/audio'
@@ -11,6 +12,7 @@ import { useUIStore } from '../stores/ui'
 import { useMemoryStore } from '../stores/memory'
 import { useSearchStore } from '../stores/search'
 import { useMCPServersStore } from '../stores/mcp-servers'
+import { useEngagementStore, type EngagementConfig } from '../stores/engagement'
 import { useDaemonSocket } from '../hooks/useDaemonSocket'
 import { useScreenShare } from '../hooks/useScreenShare'
 import { useWakeWordSync } from '../hooks/useWakeWordSync'
@@ -193,6 +195,12 @@ export default function YuriInterface() {
     setProjectDirs(dirs)
   }, [daemon])
 
+  const engagementConfig = useEngagementStore((s) => s.config)
+  const handleUpdateEngagement = useCallback((config: EngagementConfig) => {
+    daemon.sendRawJSON({ type: 'update_engagement', config })
+    useEngagementStore.getState().setConfig(config)
+  }, [daemon])
+
   const handleToggleClick = useCallback(() => {
     if (status === 'disconnected') {
       sharedConnect()
@@ -219,6 +227,7 @@ export default function YuriInterface() {
   return (
     <div className="w-full h-screen max-h-screen flex flex-col justify-between py-4 px-4 relative overflow-hidden bg-[#050508] select-none text-white font-sans">
       <BackgroundEffects displayState={displayState} isScreenActive={isScreenActive} />
+      <ErrorToaster />
 
       <Header
         displayState={displayState}
@@ -239,6 +248,7 @@ export default function YuriInterface() {
           screenSharingActive={screenShare.screenSharingActive}
           screenAnalysisPaused={screenShare.screenAnalysisPaused}
           visionProcessing={screenShare.visionProcessing}
+          screenShareError={screenShare.screenShareError}
           daemonState={daemonState}
           memories={memories}
           onStartScreenShare={screenShare.startScreenShare}
@@ -293,6 +303,8 @@ export default function YuriInterface() {
         onMcpRemoveServer={daemon.mcpRemoveServer}
         projectDirs={projectDirs}
         onUpdateProjectDirs={handleUpdateProjectDirs}
+        engagementConfig={engagementConfig}
+        onUpdateEngagement={handleUpdateEngagement}
       />
 
       <ActivityLogModal

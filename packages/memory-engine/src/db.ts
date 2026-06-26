@@ -46,10 +46,25 @@ function migrate(db: DB): void {
       content         TEXT NOT NULL,
       ts              INTEGER NOT NULL,
       tool_name       TEXT,
-      meta_json       TEXT
+      meta_json       TEXT,
+      person_id       TEXT
     );
     CREATE INDEX IF NOT EXISTS idx_messages_conv ON messages(conversation_id);
     CREATE INDEX IF NOT EXISTS idx_messages_ts   ON messages(ts);
+
+    -- Known people Yuri has spoken with. voice_vector is the running centroid
+    -- of their speaker embedding (Float32 BLOB), nullable for name-only entries.
+    CREATE TABLE IF NOT EXISTS persons (
+      id            TEXT PRIMARY KEY,
+      display_name  TEXT,
+      voice_vector  BLOB,
+      dims          INTEGER,
+      utterances    INTEGER NOT NULL DEFAULT 0,
+      created_at    INTEGER NOT NULL,
+      last_seen     INTEGER NOT NULL,
+      summary       TEXT
+    );
+    CREATE INDEX IF NOT EXISTS idx_persons_last_seen ON persons(last_seen);
 
     -- Full-text search over message content (keyword recall).
     CREATE VIRTUAL TABLE IF NOT EXISTS messages_fts USING fts5(
@@ -93,6 +108,18 @@ function migrate(db: DB): void {
     );
     CREATE INDEX IF NOT EXISTS idx_tasks_status ON tasks(status);
   `);
+
+  // Idempotently add columns introduced after the original schema shipped.
+  // CREATE TABLE IF NOT EXISTS won't alter a pre-existing table, so do it explicitly.
+  addColumnIfMissing(db, 'messages', 'person_id', 'TEXT');
+}
+
+/** Adds `column` to `table` if it isn't already present (safe to call on every startup). */
+function addColumnIfMissing(db: DB, table: string, column: string, type: string): void {
+  const cols = db.prepare(`PRAGMA table_info(${table})`).all() as Array<{ name: string }>;
+  if (!cols.some((c) => c.name === column)) {
+    db.exec(`ALTER TABLE ${table} ADD COLUMN ${column} ${type}`);
+  }
 }
 
 let shared: DB | null = null;

@@ -68,12 +68,46 @@ export function buildProjectDirsBlock(dirs: string[]): string {
   return lines.join('\n');
 }
 
+/** Minimal view of the person Yuri is currently speaking with (from PersonStore). */
+export interface CurrentPerson {
+  id: string;
+  displayName: string | null;
+  isNew: boolean;
+}
+
+/**
+ * Renders the "who am I talking to" block. For a recognized person it injects
+ * their name + saved profile so Yuri greets them and recalls context. For an
+ * unrecognized voice it tells Yuri to find out who they are.
+ */
+export function buildPersonBlock(person: CurrentPerson | undefined, personMd: string | undefined): string {
+  if (!person) return '';
+  const lines = ['--- CURRENT SPEAKER ---'];
+
+  if (person.isNew || !person.displayName) {
+    lines.push(
+      "You're hearing a voice you don't recognize yet. Naturally find out who you're speaking with " +
+        '(ask their name) so you can remember them next time. Do not assume this is your primary user.',
+    );
+  } else {
+    lines.push(`You are speaking with ${person.displayName}. Greet them naturally by name.`);
+  }
+
+  if (personMd && personMd.trim().length > 0) {
+    lines.push('', `What you know about them (people/${person.id}.md):`, personMd.trim());
+  }
+
+  return lines.join('\n');
+}
+
 export interface SystemInstructionParts {
   basePrompt: string;
   identity?: string;
   policy?: string;
   playbook?: string;
   userProfile?: string;
+  /** Pre-formatted current-speaker block from buildPersonBlock, or '' */
+  currentPerson?: string;
   /** Pre-formatted block from buildActiveMemoryBlock (already includes its header), or '' */
   activeMemory?: string;
   /** Pre-formatted recent-conversations block (already includes its header), or '' */
@@ -92,6 +126,7 @@ export function buildSystemInstruction(parts: SystemInstructionParts): string {
   if (parts.policy) sections.push(parts.policy);
   if (parts.playbook) sections.push(parts.playbook);
   if (parts.userProfile) sections.push(`--- USER PROFILE (user.md) ---\n${parts.userProfile}`);
+  if (parts.currentPerson) sections.push(parts.currentPerson);
   if (parts.activeMemory) sections.push(parts.activeMemory);
   if (parts.recentConversations) sections.push(parts.recentConversations);
   if (parts.mcpContext) sections.push(parts.mcpContext);

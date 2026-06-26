@@ -28,6 +28,8 @@ export interface ToolAgent {
   handleToolCall(name: string, args: Record<string, unknown>, sessionId?: string): Promise<ToolResult>;
   getToolDeclarations(): Array<Record<string, unknown>>;
   getRegistry(): ToolRegistry;
+  /** Wire the daemon's "save the current speaker's name" handler. Returns a status line. */
+  setRememberSpeaker(fn: (name: string) => string): void;
   runTaskAction(action: { type: string; command?: string; toolName?: string; args?: Record<string, unknown>; text?: string }): Promise<{ text: string; exitZero?: boolean }>;
 }
 
@@ -40,10 +42,15 @@ function param(type: ToolParameter['type'], description: string, required = fals
 export class ToolAgentImpl implements ToolAgent {
   readonly name = 'tool-agent';
   private registry: ToolRegistry;
+  private rememberSpeakerFn: ((name: string) => string) | null = null;
 
   constructor() {
     this.registry = new ToolRegistry();
     this.registerAll();
+  }
+
+  setRememberSpeaker(fn: (name: string) => string): void {
+    this.rememberSpeakerFn = fn;
   }
 
   private registerAll(): void {
@@ -154,6 +161,26 @@ export class ToolAgentImpl implements ToolAgent {
         const emb = await embedText(args.content as string);
         const mem = persistentMemory.addMemory(args.key as string, args.content as string, args.type as any, undefined, emb);
         return { id: crypto.randomUUID(), name: 'save_memory', success: true, result: mem };
+      },
+    });
+
+    this.registry.register({
+      name: 'remember_speaker',
+      description:
+        "Save the name of the person you are CURRENTLY talking to, bound to their voice, so you greet them by name next time instead of asking again. Call this immediately whenever someone tells you their name or you learn who they are. Do NOT ask for a name if you already greeted them by name.",
+      parameters: {
+        name: param('string', "The person's name as you should address them", true),
+      },
+      permissionTier: PermissionTier.Safe,
+      handler: async (args) => {
+        const name = String((args as { name?: unknown })?.name ?? '').trim();
+        if (!name) {
+          return { id: crypto.randomUUID(), name: 'remember_speaker', success: false, error: 'No name provided' };
+        }
+        const result = this.rememberSpeakerFn
+          ? this.rememberSpeakerFn(name)
+          : 'Speaker memory is unavailable right now.';
+        return { id: crypto.randomUUID(), name: 'remember_speaker', success: true, result };
       },
     });
 

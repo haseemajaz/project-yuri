@@ -13,4 +13,8 @@ allowBuilds:
   better-sqlite3: true
   electron: true
   esbuild: true
+  # Speaker ID runs on the transformers.js WASM backend; the native
+  # onnxruntime-node binding and image-only `sharp` are intentionally not built.
+  onnxruntime-node: false
   protobufjs: true
+  sharp: false

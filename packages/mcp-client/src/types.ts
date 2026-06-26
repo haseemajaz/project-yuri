@@ -65,7 +65,7 @@ export interface MCPInitializeResult {
   };
 }
 
-export type MCPTransportType = 'stdio' | 'sse';
+export type MCPTransportType = 'stdio' | 'sse' | 'http';
 
 export interface MCPServerConfig {
   name: string;
@@ -74,6 +74,8 @@ export interface MCPServerConfig {
   args?: string[];
   url?: string;
   env?: Record<string, string>;
+  /** Extra HTTP headers for remote transports (e.g. { Authorization: 'Bearer …' }). */
+  headers?: Record<string, string>;
   permissionTier?: string;
   autoStart?: boolean;
 }

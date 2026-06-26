@@ -6,6 +6,8 @@ import type { MCPServerInfo } from '../../../stores/mcp-servers'
 import VoiceSelector from './VoiceSelector'
 import AudioFilters from './AudioFilters'
 import WakeWordSettings from './WakeWordSettings'
+import EngagementSettings from './EngagementSettings'
+import type { EngagementConfig } from '../../../stores/engagement'
 import MCPServersConfig from './MCPServersConfig'
 import MemoryManager from './MemoryManager'
 import ProjectDirsConfig from './ProjectDirsConfig'
@@ -36,6 +38,8 @@ interface SettingsModalProps {
   onMcpRemoveServer: (name: string) => void
   projectDirs: string[]
   onUpdateProjectDirs: (dirs: string[]) => void
+  engagementConfig: EngagementConfig
+  onUpdateEngagement: (config: EngagementConfig) => void
 }
 
 export default function SettingsModal({
@@ -48,6 +52,7 @@ export default function SettingsModal({
   memories, onMemoryAdd, onMemoryDelete, onMemoryPurge,
   mcpServers, onMcpAddServer, onMcpRestartServer, onMcpRemoveServer,
   projectDirs, onUpdateProjectDirs,
+  engagementConfig, onUpdateEngagement,
 }: SettingsModalProps) {
   return (
     <AnimatePresence>
@@ -101,6 +106,10 @@ export default function SettingsModal({
                 onToggle={onToggleWakeWord}
                 status={wakeWordStatus}
                 error={wakeWordError}
+              />
+              <EngagementSettings
+                config={engagementConfig}
+                onUpdate={onUpdateEngagement}
               />
               <ProjectDirsConfig
                 dirs={projectDirs}

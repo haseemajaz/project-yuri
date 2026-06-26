@@ -3,14 +3,15 @@ import { GoogleGenAI, Modality } from '@google/genai';
 import * as fs from 'fs';
 import * as path from 'path';
 import * as os from 'os';
-import type { YuriConfig, MCPServerEntry } from '@yuri/shared-types';
+import type { YuriConfig, MCPServerEntry, EngagementConfig } from '@yuri/shared-types';
 import type { ToolAgent } from './agents/tool-agent';
 import type { MCPServerManager } from './mcp/server-manager';
-import { persistentMemory, ConversationStore } from '@yuri/memory-engine';
+import { persistentMemory, ConversationStore, PersonStore, type StoredMessage } from '@yuri/memory-engine';
+import { createSpeakerIdentifier, type SpeakerIdentifier } from '@yuri/voice-engine';
 import { activityLog } from './activity-log';
-import { buildActiveMemoryBlock, buildRecentConversationsBlock, buildProjectDirsBlock, buildSystemInstruction } from './system-instruction';
+import { buildActiveMemoryBlock, buildRecentConversationsBlock, buildProjectDirsBlock, buildSystemInstruction, buildPersonBlock, type CurrentPerson } from './system-instruction';
 import { configureRecall, embedText } from './brain/recall';
-import { extractAndStoreMemories } from './brain/extract-memory';
+import { extractAndStoreMemories, extractPersonProfile } from './brain/extract-memory';
 
 
 const BROWSER_TOOLS = new Set(['openWebsite', 'setReminder', 'getTime', 'searchWeb', 'saveMemoryItem', 'show_dashboard_modal']);
@@ -45,14 +46,149 @@ export class DaemonServer {
   private activeWs: WebSocket | null = null;
   private wakeAi: GoogleGenAI | null = null;
   private conversationStore = new ConversationStore();
+  private personStore = new PersonStore();
+  private speakerId: SpeakerIdentifier;
   private currentConversationId: string | undefined;
   private userTurnBuffer = '';
   private modelTurnBuffer = '';
+
+  // --- Engagement / speaker state (reset per session in connectLiveSession) ---
+  /** Yuri answers without a fresh wake phrase until now() passes this timestamp. */
+  private engagedUntilMs = 0;
+  /** The person who currently "holds" the conversation (drives follow-up grace). */
+  private engagedPersonId: string | undefined;
+  /** The person Yuri believes she is speaking with right now. */
+  private currentPerson: CurrentPerson | undefined;
+  /** person_id to attribute the next persisted user turn to (set per utterance). */
+  private pendingUserPersonId: string | null = null;
+  /** Distinct people heard this session (for "2 people are talking" awareness). */
+  private sessionSpeakerIds = new Set<string>();
+  /** Most recent screen-share frame (base64 JPEG), attached to addressed turns so
+   *  Yuri answers about what the user is currently showing. */
+  private lastVideoFrame: string | null = null;
+  /** When the cheap (flash) model is rate-limited, skip wake-word/classifier calls
+   *  until this timestamp to avoid burning the tiny free-tier quota on doomed retries. */
+  private cheapModelCooldownUntil = 0;
+  /** Whether we've already surfaced a "voice recognition unavailable" notice. */
+  private speakerWarned = false;
 
   constructor(config: YuriConfig, toolAgent: ToolAgent, mcpManager: MCPServerManager) {
     this.config = config;
     this.toolAgent = toolAgent;
     this.mcpManager = mcpManager;
+    const sid = config.voice?.engagement?.speakerId;
+    this.speakerId = createSpeakerIdentifier({ enabled: sid?.enabled !== false });
+
+    // Let Yuri bind a name to the current speaker's voiceprint (quota-free DB write),
+    // so a recognized voice is greeted by name instead of being asked every session.
+    this.toolAgent.setRememberSpeaker((name) => {
+      const p = this.currentPerson;
+      if (!p) {
+        return "I can't tell whose voice this is yet (voice recognition may be off), so I can't bind that name to a voice.";
+      }
+      try {
+        this.personStore.setName(p.id, name);
+        this.currentPerson = { ...p, displayName: name };
+        return `Saved — I'll remember your voice, ${name}.`;
+      } catch (err) {
+        console.error('[YURI:daemon] remember_speaker failed:', err);
+        return "Sorry, I couldn't save that just now.";
+      }
+    });
+  }
+
+  /** The engagement config (with defaults applied) as sent to the UI. */
+  private publicEngagementConfig(): EngagementConfig {
+    const c = this.engagementCfg;
+    return {
+      gateMode: c.gateMode,
+      windowMs: c.windowMs,
+      capturePassive: c.capturePassive,
+      classifierModel: c.classifierModel,
+      speakerId: {
+        enabled: c.speakerEnabled,
+        sameSpeakerThreshold: c.sameSpeakerThreshold,
+        knownPersonThreshold: c.knownPersonThreshold,
+      },
+    };
+  }
+
+  /** Applies a UI-driven engagement config change, persists it, and re-arms speaker ID. */
+  private handleUpdateEngagement(ws: WebSocket, incoming: Partial<EngagementConfig> | undefined): void {
+    if (!incoming) return;
+    const current = this.publicEngagementConfig();
+    const merged: EngagementConfig = {
+      gateMode: incoming.gateMode ?? current.gateMode,
+      windowMs: incoming.windowMs ?? current.windowMs,
+      capturePassive: incoming.capturePassive ?? current.capturePassive,
+      classifierModel: incoming.classifierModel ?? current.classifierModel,
+      speakerId: {
+        enabled: incoming.speakerId?.enabled ?? current.speakerId.enabled,
+        sameSpeakerThreshold: incoming.speakerId?.sameSpeakerThreshold ?? current.speakerId.sameSpeakerThreshold,
+        knownPersonThreshold: incoming.speakerId?.knownPersonThreshold ?? current.speakerId.knownPersonThreshold,
+      },
+    };
+
+    const wasEnabled = this.engagementCfg.speakerEnabled;
+    this.config.voice = { ...this.config.voice, engagement: merged };
+    if (merged.speakerId.enabled !== wasEnabled) {
+      this.speakerId = createSpeakerIdentifier({ enabled: merged.speakerId.enabled });
+    }
+
+    try {
+      this.saveConfig({ voice: this.config.voice });
+    } catch (err) {
+      console.error('[YURI:daemon] Failed to persist engagement config:', err);
+    }
+    this.send(ws, { type: 'engagement_config', config: this.publicEngagementConfig() });
+  }
+
+  /** True while the cheap model is in a quota/rate-limit cooldown. */
+  private get cheapModelCoolingDown(): boolean {
+    return Date.now() < this.cheapModelCooldownUntil;
+  }
+
+  /**
+   * Records a quota/rate-limit error and pauses cheap-model calls. Honors the
+   * server's suggested retryDelay (clamped 30s–5min). For a daily-quota
+   * exhaustion this just means we probe occasionally instead of every utterance.
+   */
+  private noteQuotaError(message: string): void {
+    const wasCooling = this.cheapModelCoolingDown;
+    const suggested = Number(/retryDelay"?:\s*"?(\d+)/i.exec(message)?.[1]);
+    const secs = Number.isFinite(suggested) && suggested > 0 ? suggested : 60;
+    const until = Date.now() + Math.min(Math.max(secs, 30), 300) * 1000;
+    if (until > this.cheapModelCooldownUntil) {
+      this.cheapModelCooldownUntil = until;
+      const waitS = Math.round((until - Date.now()) / 1000);
+      console.warn(`[YURI:daemon] Gemini quota/rate-limit hit — pausing wake-word & classifier calls for ~${waitS}s.`);
+      // Surface to the UI only on the transition into cooldown (avoid spam).
+      if (!wasCooling) {
+        const daily = /PerDay|per day|free_tier/i.test(message);
+        activityLog.record({
+          kind: 'error',
+          status: 'failed',
+          title: 'Gemini quota reached',
+          detail: daily
+            ? `Daily free-tier limit hit. Wake-word & smart features paused ~${waitS}s. Enable billing or wait for the daily reset.`
+            : `Rate limit hit — paused ~${waitS}s, will resume automatically.`,
+        });
+      }
+    }
+  }
+
+  /** Engagement config with defaults applied (config may predate this feature). */
+  private get engagementCfg() {
+    const e = this.config.voice?.engagement;
+    return {
+      gateMode: e?.gateMode ?? 'classifier',
+      windowMs: e?.windowMs ?? 20000,
+      capturePassive: e?.capturePassive ?? true,
+      classifierModel: e?.classifierModel || 'gemini-2.5-flash',
+      speakerEnabled: e?.speakerId?.enabled !== false,
+      sameSpeakerThreshold: e?.speakerId?.sameSpeakerThreshold ?? 0.7,
+      knownPersonThreshold: e?.speakerId?.knownPersonThreshold ?? 0.75,
+    };
   }
 
   start(port?: number): void {
@@ -90,6 +226,7 @@ export class DaemonServer {
       ws.send(JSON.stringify({ type: 'activity_snapshot', events: activityLog.list() }));
       this.send(ws, { type: 'mcp_servers_update', servers: this.mcpManager.getStatus() });
       this.send(ws, { type: 'project_dirs', dirs: this.config.projectDirs || [] });
+      this.send(ws, { type: 'engagement_config', config: this.publicEngagementConfig() });
       this.connectLiveSession(ws);
 
       ws.on('message', (data) => {
@@ -157,6 +294,17 @@ export class DaemonServer {
     this.currentConversationId = this.conversationStore.startConversation();
     this.userTurnBuffer = '';
     this.modelTurnBuffer = '';
+    // Reset engagement/speaker state for the new session. In wake-word mode the
+    // session is opened *because* the user just summoned Yuri (wake word or click),
+    // so start engaged — their first utterance shouldn't need another "Hey Yuri".
+    this.engagedUntilMs = this.engagementCfg.gateMode === 'wakeword'
+      ? Date.now() + this.engagementCfg.windowMs
+      : 0;
+    this.engagedPersonId = undefined;
+    this.currentPerson = undefined;
+    this.pendingUserPersonId = null;
+    this.sessionSpeakerIds = new Set();
+    this.lastVideoFrame = null;
     configureRecall({
       apiKey,
       conversationStore: this.conversationStore,
@@ -218,6 +366,9 @@ export class DaemonServer {
           systemInstruction,
           inputAudioTranscription: {},
           outputAudioTranscription: {},
+          // Disable Gemini's automatic VAD: the daemon decides which utterances
+          // become answered turns (engagement gate) via manual activityStart/End.
+          realtimeInputConfig: { automaticActivityDetection: { disabled: true } },
           tools: toolDeclarations.length > 0 ? [{ functionDeclarations: toolDeclarations }] : undefined,
         },
         callbacks: {
@@ -338,6 +489,8 @@ export class DaemonServer {
   private async checkWakeWord(base64Pcm16: string): Promise<boolean> {
     const apiKey = this.config.provider.gemini?.apiKey;
     if (!apiKey) return false;
+    // Quota cooldown: don't waste scarce requests while rate-limited.
+    if (this.cheapModelCoolingDown) return false;
 
     if (!this.wakeAi) {
       this.wakeAi = new GoogleGenAI({
@@ -347,7 +500,7 @@ export class DaemonServer {
     }
 
     const wavBase64 = pcm16ToWavBase64(base64Pcm16, 16000);
-    const model = this.config.provider.gemini?.wakeModel || 'gemini-2.5-flash';
+    const model = this.config.provider.gemini?.wakeModel || 'gemini-2.5-flash-lite';
     const MAX_ATTEMPTS = 2;
 
     for (let attempt = 1; attempt <= MAX_ATTEMPTS; attempt++) {
@@ -386,8 +539,13 @@ export class DaemonServer {
         return parsed?.detected === true;
       } catch (err: any) {
         const message = err?.message || String(err);
-        // 503 UNAVAILABLE / 429 spikes are transient — retry once before giving up.
-        const transient = /UNAVAILABLE|503|RESOURCE_EXHAUSTED|429|high demand/i.test(message);
+        // Quota/rate-limit (429): retrying won't help — start a cooldown and bail.
+        if (/RESOURCE_EXHAUSTED|429/i.test(message)) {
+          this.noteQuotaError(message);
+          return false;
+        }
+        // 503 overload is a transient spike — retry once before giving up.
+        const transient = /UNAVAILABLE|503|high demand|overloaded/i.test(message);
         if (transient && attempt < MAX_ATTEMPTS) {
           await new Promise((r) => setTimeout(r, 400));
           continue;
@@ -498,9 +656,21 @@ export class DaemonServer {
         }
         break;
 
+      // A discrete utterance segmented client-side. The daemon decides whether
+      // it's addressed to Yuri (respond) or ambient/side speech (capture only).
+      case 'utterance':
+        if (!session) return;
+        if (payload.data) {
+          void this.handleUtterance(ws, session, payload.data);
+        }
+        break;
+
       case 'video':
         if (!session) return;
         if (payload.data) {
+          // Remember the latest frame so it can be bound to the next addressed
+          // turn (manual activity detection means loose frames aren't tied to a turn).
+          this.lastVideoFrame = payload.data;
           session.sendRealtimeInput({
             video: { data: payload.data, mimeType: 'image/jpeg' },
           });
@@ -523,6 +693,14 @@ export class DaemonServer {
 
       case 'update_project_dirs':
         this.handleUpdateProjectDirs(ws, payload.dirs, session);
+        break;
+
+      case 'get_engagement_config':
+        this.send(ws, { type: 'engagement_config', config: this.publicEngagementConfig() });
+        break;
+
+      case 'update_engagement':
+        this.handleUpdateEngagement(ws, payload.config);
         break;
 
       case 'mcp_get_servers':
@@ -569,7 +747,13 @@ export class DaemonServer {
   private async handleMcpAddServer(ws: WebSocket, config: MCPServerEntry): Promise<void> {
     try {
       await this.mcpManager.addServer(config);
-      this.config.mcpServers = [...(this.config.mcpServers || []), config];
+      // Replace any existing entry with the same name, then persist so the server
+      // (incl. remote URL + headers) survives a daemon restart.
+      this.config.mcpServers = [
+        ...(this.config.mcpServers || []).filter((s) => s.name !== config.name),
+        config,
+      ];
+      try { this.saveConfig({ mcpServers: this.config.mcpServers }); } catch (e) { console.error('[YURI:daemon] Failed to persist MCP servers:', e); }
       this.send(ws, { type: 'mcp_server_added', name: config.name, success: true });
       this.send(ws, { type: 'mcp_servers_update', servers: this.mcpManager.getStatus() });
     } catch (err: unknown) {
@@ -585,6 +769,7 @@ export class DaemonServer {
       await this.mcpManager.removeServer(name);
       if (this.config.mcpServers) {
         this.config.mcpServers = this.config.mcpServers.filter((s) => s.name !== name);
+        try { this.saveConfig({ mcpServers: this.config.mcpServers }); } catch (e) { console.error('[YURI:daemon] Failed to persist MCP servers:', e); }
       }
       this.send(ws, { type: 'mcp_server_removed', name, success: true });
       this.send(ws, { type: 'mcp_servers_update', servers: this.mcpManager.getStatus() });
@@ -640,23 +825,284 @@ export class DaemonServer {
     }
   }
 
+  /**
+   * Core engagement pipeline for one segmented utterance:
+   *  1. identify the speaker (voice embedding → PersonStore) and classify the
+   *     clip ("addressed to Yuri?") in parallel,
+   *  2. switch person context if a different/new voice is heard,
+   *  3. if addressed → forward audio to Live bracketed by activityStart/End so
+   *     Yuri responds; otherwise capture the transcript passively (no response).
+   */
+  private async handleUtterance(ws: WebSocket, session: any, base64Pcm: string): Promise<void> {
+    const cfg = this.engagementCfg;
+    let pcm: Buffer;
+    try {
+      pcm = Buffer.from(base64Pcm, 'base64');
+    } catch {
+      return;
+    }
+
+    // Speaker embedding is local + free — always compute it when enabled.
+    const embedding = cfg.speakerEnabled ? await this.speakerId.embed(pcm).catch(() => null) : null;
+    // Surface (once) if speaker recognition is on but the voice model isn't usable.
+    if (cfg.speakerEnabled && !this.speakerId.available && !this.speakerWarned) {
+      this.speakerWarned = true;
+      activityLog.record({
+        kind: 'error',
+        status: 'failed',
+        title: 'Voice recognition unavailable',
+        detail: "Speaker model failed to load — Yuri can't tell speakers apart this session. She'll still respond normally.",
+      });
+    }
+    const personId = this.resolveSpeaker(ws, session, embedding);
+
+    const now = Date.now();
+    const engaged = now < this.engagedUntilMs;
+    // Same speaker if: no one holds the conversation yet, we have no voiceprint
+    // (can't tell people apart → assume one), or the voiceprint matches.
+    const sameSpeaker = !this.engagedPersonId || !embedding || personId === this.engagedPersonId;
+
+    // FAST PATH: mid-conversation with the same speaker → just respond. No Gemini
+    // call, which saves both latency AND daily API quota.
+    if (engaged && sameSpeaker) {
+      this.respondToUtterance(ws, session, base64Pcm, personId);
+      return;
+    }
+
+    // WAKE-WORD MODE: don't run the heavy classifier — only the wake phrase
+    // re-engages Yuri. This is the cheapest, most predictable gate.
+    if (cfg.gateMode === 'wakeword') {
+      const detected = await this.checkWakeWord(base64Pcm);
+      if (detected) {
+        this.respondToUtterance(ws, session, base64Pcm, personId);
+      } else {
+        this.send(ws, { type: 'engagement', state: 'passive' });
+      }
+      return;
+    }
+
+    // CLASSIFIER MODE: decide whether this utterance is addressed to Yuri.
+    const cls = await this.classifyUtterance(base64Pcm);
+
+    // No speech recognized at all → ignore. (When the classifier errored we have
+    // no transcript but must NOT drop the turn — fall through and fail open.)
+    if (!cls.transcript && !cls.wakePhrase && !cls.errored) return;
+
+    // Addressed if: the classifier was unreachable (FAIL OPEN — better to answer
+    // than to go mute during an outage), explicitly woken, or judged directed at Yuri.
+    const addressed = cls.errored || cls.wakePhrase || cls.addressed;
+    if (cls.errored) {
+      console.warn('[YURI:daemon] Classifier unavailable — responding anyway (fail-open).');
+    }
+
+    if (addressed) {
+      this.respondToUtterance(ws, session, base64Pcm, personId);
+      return;
+    }
+
+    // Passive: heard but not for Yuri. Surface it to the UI and (optionally) remember it.
+    this.send(ws, { type: 'engagement', state: 'passive' });
+    this.send(ws, { type: 'user_transcription', text: cls.transcript, passive: true });
+    if (cfg.capturePassive && cls.transcript && this.currentConversationId) {
+      try {
+        const emb = await embedText(cls.transcript);
+        this.conversationStore.addMessage(this.currentConversationId, 'user', cls.transcript, {
+          embedding: emb,
+          personId: personId ?? null,
+          meta: { passive: true },
+        });
+      } catch (err) {
+        console.error('[YURI:daemon] Failed to persist passive turn:', err);
+      }
+    }
+  }
+
+  /** Forwards an addressed utterance to Live (with current screen frame) so Yuri
+   *  answers, and (re)opens the engagement window. */
+  private respondToUtterance(ws: WebSocket, session: any, base64Pcm: string, personId: string | undefined): void {
+    const cfg = this.engagementCfg;
+    this.engagedUntilMs = Date.now() + cfg.windowMs;
+    this.engagedPersonId = personId ?? this.engagedPersonId;
+    this.pendingUserPersonId = personId ?? null;
+    this.send(ws, { type: 'engagement', state: 'engaged' });
+    try {
+      // Manual turn: open activity, attach the screen the user is currently
+      // showing (if any), stream the clip, close activity → Yuri answers about it.
+      session.sendRealtimeInput({ activityStart: {} });
+      if (this.lastVideoFrame) {
+        session.sendRealtimeInput({ video: { data: this.lastVideoFrame, mimeType: 'image/jpeg' } });
+      }
+      session.sendRealtimeInput({ audio: { data: base64Pcm, mimeType: 'audio/pcm;rate=16000' } });
+      session.sendRealtimeInput({ activityEnd: {} });
+    } catch (err) {
+      console.error('[YURI:daemon] Failed to forward addressed utterance:', err);
+    }
+  }
+
+  /**
+   * Identifies the speaker of an utterance from its voice embedding and updates
+   * the current-speaker context (loading their person.md + telling Yuri mid-
+   * session when the voice changes). Returns the person_id, or undefined when
+   * acoustic ID is unavailable.
+   */
+  private resolveSpeaker(ws: WebSocket, session: any, embedding: Float32Array | null): string | undefined {
+    if (!embedding) return this.currentPerson?.id;
+
+    const cfg = this.engagementCfg;
+    const { person, isNew } = this.personStore.identify(embedding, cfg.knownPersonThreshold);
+    this.personStore.updateCentroid(person.id, embedding);
+
+    // First time we've heard this voice this session → note it (diarization).
+    const firstThisSession = !this.sessionSpeakerIds.has(person.id);
+    if (firstThisSession) {
+      this.sessionSpeakerIds.add(person.id);
+      if (this.sessionSpeakerIds.size > 1) {
+        activityLog.record({
+          kind: 'system', title: 'speaker · new voice', status: 'ok',
+          detail: `Now ${this.sessionSpeakerIds.size} distinct speakers this session.`,
+        });
+      }
+    }
+
+    // Switched to a different person → reload context and tell Yuri who it is now.
+    if (this.currentPerson?.id !== person.id) {
+      this.currentPerson = { id: person.id, displayName: person.displayName, isNew };
+      const personMd = this.readPersonFile(person.id);
+      const block = buildPersonBlock(this.currentPerson, personMd);
+      this.send(ws, { type: 'person', id: person.id, displayName: person.displayName, isNew });
+      activityLog.record({
+        kind: 'system', title: 'speaker · identified', status: 'ok',
+        detail: person.displayName ? `Speaking with ${person.displayName}` : 'New / unrecognized voice',
+      });
+      try {
+        // Inject the speaker context mid-session (system instruction is fixed at connect).
+        session.sendClientContent({
+          turns: [{ role: 'user', parts: [{ text: `[system] ${block}` }] }],
+          turnComplete: false,
+        });
+      } catch (err) {
+        console.error('[YURI:daemon] Failed to inject speaker context:', err);
+      }
+    }
+
+    return person.id;
+  }
+
+  /**
+   * One-shot classification of a short clip: transcript + whether it's addressed
+   * to Yuri. Generalizes the wake-word check. Retries transient (503/429) errors.
+   * On final failure it returns `errored: true` so the caller can fail OPEN
+   * (respond) rather than leaving Yuri mute during a Gemini outage.
+   */
+  private async classifyUtterance(
+    base64Pcm16: string,
+  ): Promise<{ transcript: string; addressed: boolean; wakePhrase: boolean; sideConversation: boolean; errored: boolean }> {
+    const empty = { transcript: '', addressed: false, wakePhrase: false, sideConversation: false, errored: false };
+    const apiKey = this.config.provider.gemini?.apiKey;
+    if (!apiKey) return empty;
+    // Quota cooldown: skip the call and fail open (respond) so Yuri isn't mute,
+    // without burning a scarce request on a call we know will 429.
+    if (this.cheapModelCoolingDown) return { ...empty, errored: true };
+
+    if (!this.wakeAi) {
+      this.wakeAi = new GoogleGenAI({ apiKey, httpOptions: { headers: { 'User-Agent': 'yuri-daemon' } } });
+    }
+
+    const wavBase64 = pcm16ToWavBase64(base64Pcm16, 16000);
+    const model = this.engagementCfg.classifierModel;
+    const MAX_ATTEMPTS = 3;
+
+    for (let attempt = 1; attempt <= MAX_ATTEMPTS; attempt++) {
+      try {
+        const response = await this.wakeAi.models.generateContent({
+          model,
+          contents: [
+            {
+              role: 'user',
+              parts: [
+                { inlineData: { mimeType: 'audio/wav', data: wavBase64 } },
+                {
+                  text:
+                    'The audio is a short microphone clip that may contain speech from the user, ' +
+                    'another person, a TV/background, or silence. Transcribe any speech, then judge ' +
+                    'whether it is directed at a voice assistant named "Yuri".\n' +
+                    '- addressed=true if the speaker is talking TO the assistant (a question, command, ' +
+                    'or request to Yuri), or clearly says the wake phrase "Hey Yuri".\n' +
+                    '- wakePhrase=true only if it contains "Hey Yuri" / "Yuri" as a direct address.\n' +
+                    '- sideConversation=true if it is people talking to each other, background/TV ' +
+                    'speech, or thinking aloud — NOT directed at the assistant.\n' +
+                    'If unsure, prefer addressed=false. transcript should be the verbatim speech ("" if none).',
+                },
+              ],
+            },
+          ],
+          config: {
+            responseMimeType: 'application/json',
+            responseSchema: {
+              type: 'object',
+              properties: {
+                transcript: { type: 'string' },
+                addressed: { type: 'boolean' },
+                wakePhrase: { type: 'boolean' },
+                sideConversation: { type: 'boolean' },
+              },
+              required: ['transcript', 'addressed', 'wakePhrase', 'sideConversation'],
+            },
+            temperature: 0,
+          },
+        });
+        const text = response.text;
+        if (!text) return empty;
+        const parsed = JSON.parse(text);
+        return {
+          transcript: typeof parsed.transcript === 'string' ? parsed.transcript.trim() : '',
+          addressed: parsed.addressed === true,
+          wakePhrase: parsed.wakePhrase === true,
+          sideConversation: parsed.sideConversation === true,
+          errored: false,
+        };
+      } catch (err: any) {
+        const message = err?.message || String(err);
+        // Quota/rate-limit (429): retrying won't help — start a cooldown and fail open.
+        if (/RESOURCE_EXHAUSTED|429/i.test(message)) {
+          this.noteQuotaError(message);
+          return { ...empty, errored: true };
+        }
+        const transient = /UNAVAILABLE|503|high demand|overloaded/i.test(message);
+        if (transient && attempt < MAX_ATTEMPTS) {
+          await new Promise((r) => setTimeout(r, 350 * attempt));
+          continue;
+        }
+        console.error(`[YURI:daemon] Utterance classify error (attempt ${attempt}/${MAX_ATTEMPTS}):`, message);
+        return { ...empty, errored: true };
+      }
+    }
+    return { ...empty, errored: true };
+  }
+
+  /** Reads a person's profile markdown from ~/.yuri/people/<id>.md (undefined if none). */
+  private readPersonFile(id: string): string | undefined {
+    return this.readYuriFile(path.join('people', `${id}.md`));
+  }
+
   /** Persist the just-completed turn (user + model text) with embeddings. */
   private async flushTurn(): Promise<void> {
     const convId = this.currentConversationId;
     if (!convId) return;
     const userText = this.userTurnBuffer.trim();
     const modelText = this.modelTurnBuffer.trim();
+    const personId = this.pendingUserPersonId;
     this.userTurnBuffer = '';
     this.modelTurnBuffer = '';
 
     try {
       if (userText) {
         const emb = await embedText(userText);
-        this.conversationStore.addMessage(convId, 'user', userText, { embedding: emb });
+        this.conversationStore.addMessage(convId, 'user', userText, { embedding: emb, personId });
       }
       if (modelText) {
         const emb = await embedText(modelText);
-        this.conversationStore.addMessage(convId, 'assistant', modelText, { embedding: emb });
+        this.conversationStore.addMessage(convId, 'assistant', modelText, { embedding: emb, personId });
       }
     } catch (err) {
       console.error('[YURI:daemon] Failed to persist turn:', err);
@@ -676,17 +1122,58 @@ export class DaemonServer {
       let summary = '';
       if (apiKey && transcript.length > 0) {
         const ai = new GoogleGenAI({ apiKey, httpOptions: { headers: { 'User-Agent': 'yuri-daemon' } } });
-        const model = this.config.provider.gemini?.wakeModel || 'gemini-2.5-flash';
+        // Memory uses its own model → separate per-model daily quota bucket.
+        const model = this.config.provider.gemini?.memoryModel || 'gemini-flash-latest';
         const result = await extractAndStoreMemories(ai, model, transcript);
         summary = result.summary;
         console.log(
           `[YURI:daemon] Conversation summarized; +${result.factsAdded} facts, +${result.preferencesAdded} preferences`,
         );
+        await this.updatePersonProfiles(ai, model, transcript);
       }
       this.conversationStore.endConversation(convId, summary || undefined);
     } catch (err) {
       console.error('[YURI:daemon] Failed to finalize conversation:', err);
       try { this.conversationStore.endConversation(convId); } catch {}
+    }
+  }
+
+  /**
+   * For each distinct person heard this session, refresh their ~/.yuri/people/<id>.md
+   * profile + stored summary from the turns they spoke in. Best-effort per person.
+   */
+  private async updatePersonProfiles(ai: GoogleGenAI, model: string, transcript: StoredMessage[]): Promise<void> {
+    for (const personId of this.sessionSpeakerIds) {
+      try {
+        const turns = transcript.filter((m) => m.personId === personId);
+        if (turns.length === 0) continue;
+        const person = this.personStore.get(personId);
+        if (!person) continue;
+        const existingMd = this.readPersonFile(personId);
+        const profile = await extractPersonProfile(ai, model, {
+          displayName: person.displayName,
+          personId,
+          existingMd,
+          transcript: turns,
+        });
+        if (!profile) continue;
+        this.writeYuriFile(path.join('people', `${personId}.md`), profile.profileMd);
+        if (profile.summary) this.personStore.setSummary(personId, profile.summary);
+        console.log(`[YURI:daemon] Updated profile for person ${person.displayName || personId}`);
+      } catch (err) {
+        console.error(`[YURI:daemon] Failed to update profile for ${personId}:`, err);
+      }
+    }
+  }
+
+  /** Writes a file under ~/.yuri/<name>, creating parent dirs as needed. */
+  private writeYuriFile(name: string, contents: string): void {
+    try {
+      const p = path.join(os.homedir(), '.yuri', name);
+      fs.mkdirSync(path.dirname(p), { recursive: true });
+      fs.writeFileSync(p, contents, 'utf-8');
+    } catch (err) {
+      console.error(`[YURI:daemon] Failed to write ~/.yuri/${name}:`, err);
     }
   }
 

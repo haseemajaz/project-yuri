@@ -11,10 +11,24 @@ interface MCPServersConfigProps {
 
 export default function MCPServersConfig({ servers, onAddServer, onRestartServer, onRemoveServer }: MCPServersConfigProps) {
   const [formOpen, setFormOpen] = useState(false)
-  const [form, setForm] = useState<MCPServerConfigForm>({
-    name: '', transport: 'stdio', command: 'npx', args: '', url: '', permissionTier: 'approval', autoStart: true,
-  })
+  const emptyForm: MCPServerConfigForm = {
+    name: '', transport: 'stdio', command: 'npx', args: '', url: '', headers: '', permissionTier: 'approval', autoStart: true,
+  }
+  const [form, setForm] = useState<MCPServerConfigForm>(emptyForm)
   const [formMsg, setFormMsg] = useState<string | null>(null)
+
+  /** Parse "Key: Value" lines into a headers object (ignores blank/malformed lines). */
+  const parseHeaders = (raw: string): Record<string, string> => {
+    const headers: Record<string, string> = {}
+    for (const line of raw.split('\n')) {
+      const idx = line.indexOf(':')
+      if (idx <= 0) continue
+      const key = line.slice(0, idx).trim()
+      const value = line.slice(idx + 1).trim()
+      if (key && value) headers[key] = value
+    }
+    return headers
+  }
 
   const handleSubmit = () => {
     if (!form.name.trim()) { setFormMsg('Server name is required'); return }
@@ -29,9 +43,11 @@ export default function MCPServersConfig({ servers, onAddServer, onRestartServer
       config.args = form.args.trim() ? form.args.trim().split(/\s+/) : []
     } else {
       config.url = form.url.trim()
+      const headers = parseHeaders(form.headers)
+      if (Object.keys(headers).length > 0) config.headers = headers
     }
     onAddServer(config)
-    setForm({ name: '', transport: 'stdio', command: 'npx', args: '', url: '', permissionTier: 'approval', autoStart: true })
+    setForm(emptyForm)
     setFormOpen(false)
     setFormMsg('Server added — connecting...')
     setTimeout(() => setFormMsg(null), 3000)
@@ -99,11 +115,12 @@ export default function MCPServersConfig({ servers, onAddServer, onRestartServer
             />
             <select
               value={form.transport}
-              onChange={(e) => setForm({ ...form, transport: e.target.value as 'stdio' | 'sse' })}
+              onChange={(e) => setForm({ ...form, transport: e.target.value as 'stdio' | 'sse' | 'http' })}
               className="bg-black/40 border border-white/10 rounded-lg px-2.5 py-1.5 text-xs text-white focus:outline-none focus:border-cyan-500 font-mono"
             >
-              <option value="stdio">stdio</option>
-              <option value="sse">HTTP/SSE</option>
+              <option value="stdio">stdio (local)</option>
+              <option value="http">HTTP (streamable)</option>
+              <option value="sse">SSE (legacy)</option>
             </select>
             <select
               value={form.permissionTier}
@@ -130,12 +147,22 @@ export default function MCPServersConfig({ servers, onAddServer, onRestartServer
                 />
               </>
             ) : (
-              <input
-                type="text" placeholder="Server URL (e.g. http://localhost:3100/sse)"
-                value={form.url}
-                onChange={(e) => setForm({ ...form, url: e.target.value })}
-                className="bg-black/40 border border-white/10 rounded-lg px-2.5 py-1.5 text-xs text-white placeholder-white/20 focus:outline-none focus:border-cyan-500 font-mono col-span-2"
-              />
+              <>
+                <input
+                  type="text"
+                  placeholder={form.transport === 'http' ? 'Server URL (e.g. http://localhost:20128/api/mcp/stream)' : 'Server URL (e.g. http://localhost:3100/sse)'}
+                  value={form.url}
+                  onChange={(e) => setForm({ ...form, url: e.target.value })}
+                  className="bg-black/40 border border-white/10 rounded-lg px-2.5 py-1.5 text-xs text-white placeholder-white/20 focus:outline-none focus:border-cyan-500 font-mono col-span-2"
+                />
+                <textarea
+                  placeholder={'Headers (one per line)\nAuthorization: Bearer sk-…'}
+                  value={form.headers}
+                  onChange={(e) => setForm({ ...form, headers: e.target.value })}
+                  rows={2}
+                  className="bg-black/40 border border-white/10 rounded-lg px-2.5 py-1.5 text-xs text-white placeholder-white/20 focus:outline-none focus:border-cyan-500 font-mono col-span-2 resize-y"
+                />
+              </>
             )}
           </div>
           <label className="flex items-center gap-2 text-[10px] text-white/60">

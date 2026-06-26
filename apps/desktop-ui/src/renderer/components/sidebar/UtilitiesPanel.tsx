@@ -6,6 +6,7 @@ interface UtilitiesPanelProps {
   screenSharingActive: boolean
   screenAnalysisPaused: boolean
   visionProcessing: boolean
+  screenShareError: string | null
   daemonState: string
   memories: MemoryItem[]
   onStartScreenShare: () => void
@@ -19,6 +20,7 @@ export default function UtilitiesPanel({
   screenSharingActive,
   screenAnalysisPaused,
   visionProcessing,
+  screenShareError,
   daemonState,
   memories,
   onStartScreenShare,
@@ -34,6 +36,7 @@ export default function UtilitiesPanel({
         screenAnalysisPaused={screenAnalysisPaused}
         visionProcessing={visionProcessing}
         daemonState={daemonState}
+        screenShareError={screenShareError}
         onStartShare={onStartScreenShare}
         onStopShare={onStopScreenShare}
         onTogglePause={onToggleScreenPause}

@@ -188,6 +188,109 @@ export class AudioStreamer {
   }
 }
 
+/**
+ * Segments a stream of base64 PCM16 frames into discrete utterances using cheap
+ * RMS voice-activity detection (same approach as the wake-word path). Feed it
+ * the frames AudioStreamer already produces; it calls `onUtterance` with the
+ * concatenated base64 PCM16 clip each time someone finishes speaking.
+ *
+ * This is what lets the daemon gate responses per-utterance ("is this for Yuri?")
+ * instead of streaming continuous audio that Gemini would auto-answer.
+ */
+export class UtteranceSegmenter {
+  private readonly frameMs: number
+  // VAD tunables (mirror useWakeWord).
+  private readonly speechRms = 0.018
+  private readonly prerollFrames = 2
+  private readonly silenceHangoverMs = 600
+  private readonly minUtteranceMs = 350
+  private readonly maxUtteranceMs = 15000
+
+  private preroll: Int16Array[] = []
+  private utterance: Int16Array[] = []
+  private speaking = false
+  private silenceMs = 0
+  private utteranceMs = 0
+
+  constructor(
+    private onUtterance: (base64Pcm16: string) => void,
+    frameSize = 4096,
+    sampleRate = 16000,
+  ) {
+    this.frameMs = (frameSize / sampleRate) * 1000
+  }
+
+  /** Feed one base64-encoded PCM16 frame (as emitted by AudioStreamer). */
+  push(base64Frame: string): void {
+    const pcm = base64ToInt16(base64Frame)
+    if (pcm.length === 0) return
+
+    let sum = 0
+    for (let i = 0; i < pcm.length; i++) {
+      const v = pcm[i] / 32768
+      sum += v * v
+    }
+    const rms = Math.sqrt(sum / pcm.length)
+    const isSpeech = rms >= this.speechRms
+
+    if (!this.speaking) {
+      this.preroll.push(pcm)
+      if (this.preroll.length > this.prerollFrames) this.preroll.shift()
+      if (isSpeech) {
+        this.speaking = true
+        this.utterance = [...this.preroll]
+        this.utteranceMs = this.preroll.length * this.frameMs
+        this.preroll.length = 0
+        this.silenceMs = 0
+      }
+      return
+    }
+
+    this.utterance.push(pcm)
+    this.utteranceMs += this.frameMs
+    this.silenceMs = isSpeech ? 0 : this.silenceMs + this.frameMs
+
+    const ended = this.silenceMs >= this.silenceHangoverMs
+    const tooLong = this.utteranceMs >= this.maxUtteranceMs
+    if (ended || tooLong) {
+      const longEnough = this.utteranceMs - this.silenceMs >= this.minUtteranceMs
+      if (longEnough) this.flush()
+      this.utterance = []
+      this.speaking = false
+      this.silenceMs = 0
+      this.utteranceMs = 0
+    }
+  }
+
+  private flush(): void {
+    const total = this.utterance.reduce((n, f) => n + f.length, 0)
+    if (total === 0) return
+    const merged = new Int16Array(total)
+    let offset = 0
+    for (const f of this.utterance) {
+      merged.set(f, offset)
+      offset += f.length
+    }
+    this.onUtterance(arrayBufferToBase64(merged.buffer))
+  }
+
+  /** Drop any in-progress utterance (e.g. on disconnect). */
+  reset(): void {
+    this.preroll = []
+    this.utterance = []
+    this.speaking = false
+    this.silenceMs = 0
+    this.utteranceMs = 0
+  }
+}
+
+export function base64ToInt16(base64: string): Int16Array {
+  const binary = atob(base64)
+  const bytes = new Uint8Array(binary.length)
+  for (let i = 0; i < binary.length; i++) bytes[i] = binary.charCodeAt(i)
+  return new Int16Array(bytes.buffer, 0, Math.floor(bytes.length / 2))
+}
+
 export function floatToPCM16(float32: Float32Array): Int16Array {
   const int16 = new Int16Array(float32.length)
   for (let i = 0; i < float32.length; i++) {

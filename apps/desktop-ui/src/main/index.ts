@@ -1,4 +1,4 @@
-import { app, BrowserWindow, shell, session, Tray, Menu, nativeImage, ipcMain } from 'electron'
+import { app, BrowserWindow, shell, session, Tray, Menu, nativeImage, ipcMain, desktopCapturer, systemPreferences } from 'electron'
 
 app.commandLine.appendSwitch('enable-features', 'WebRTCPipeWireCapturer')
 import { join } from 'path'
@@ -254,6 +254,37 @@ app.whenReady().then(async () => {
         const allowed = ['media', 'mediaKeySystem', 'display-capture', 'notifications']
         callback(allowed.includes(permission))
     })
+
+    // Electron requires a display-media handler for navigator.mediaDevices.getDisplayMedia()
+    // to resolve at all — without it the renderer call silently rejects (the "Start Seeing"
+    // button appears to do nothing). Auto-pick the primary screen so screen-share is one click.
+    session.defaultSession.setDisplayMediaRequestHandler(
+        (_request, callback) => {
+            desktopCapturer
+                .getSources({ types: ['screen'] })
+                .then((sources) => {
+                    if (!sources.length) {
+                        console.error('[YURI:main] No screen sources available (check macOS Screen Recording permission).')
+                        // Electron types require a video source; cast through unknown to deny cleanly.
+                        callback({} as unknown as Electron.Streams)
+                        return
+                    }
+                    console.log(`[YURI:main] Screen share → sharing "${sources[0].name}"`)
+                    callback({ video: sources[0] })
+                })
+                .catch((err) => {
+                    console.error('[YURI:main] desktopCapturer.getSources failed:', err)
+                    callback({} as unknown as Electron.Streams)
+                })
+        },
+        // Prefer the OS-native picker where the platform/Electron supports it.
+        { useSystemPicker: true },
+    )
+
+    if (process.platform === 'darwin') {
+        const screenAccess = systemPreferences.getMediaAccessStatus('screen')
+        console.log(`[YURI:main] macOS Screen Recording permission: ${screenAccess}`)
+    }
     const port = parseInt(process.env.YURI_PORT || '9600', 10)
     const alreadyRunning = await checkPort(port)
 
