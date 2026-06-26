@@ -66,7 +66,7 @@ export class ToolAgentImpl implements ToolAgent {
     this.registry.register({
       name: 'think',
       description:
-        'Your reasoning brain. Call this for ANYTHING non-trivial: questions that need analysis, research, comparison, planning, multi-step logic, writing, or working out a small problem. Do NOT try to reason through hard things yourself in chat — delegate to think and it returns a worked-out answer. Briefly tell the user you\'re thinking (e.g. "let me think on that"), call think, then relay the answer naturally in your own voice. Returns synchronously with the answer. (For large/long-running coding builds that should run in the background, use dispatch_subagent instead.)',
+        'Your reasoning brain. Call this for ANYTHING non-trivial: questions that need analysis, research, comparison, planning, multi-step logic, writing, or working out a small problem. Do NOT try to reason through hard things yourself in chat — delegate to think and it returns a worked-out answer. Tell the user you\'re thinking (e.g. "let me think on that") and call think. Think runs asynchronously in the background — you can keep talking to the user while it works. When it finishes, you\'ll receive the result and should relay it to the user naturally in your own voice. (For large/long-running coding builds, use dispatch_subagent instead.)',
       parameters: {
         task: param('string', 'The full request/question to reason about, in plain language. Include any specifics the brain needs.'),
       },

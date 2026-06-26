@@ -106,6 +106,10 @@ export function loadConfig(): YuriConfig {
     };
   }
 
+  if (process.env.YURI_PROJECT_DIRS) {
+    config.projectDirs = process.env.YURI_PROJECT_DIRS.split(',').map(s => s.trim()).filter(Boolean);
+  }
+
   return config;
 }
 
@@ -121,6 +125,7 @@ function mergeConfigs(base: YuriConfig, override: Partial<YuriConfig>): YuriConf
     voice: { ...base.voice, ...override.voice },
     server: { ...base.server, ...override.server },
     mcpServers: override.mcpServers ?? base.mcpServers,
+    projectDirs: override.projectDirs ?? base.projectDirs,
     brain: override.brain ?? base.brain,
   };
 }

@@ -8,7 +8,7 @@ import type { ToolAgent } from './agents/tool-agent';
 import type { MCPServerManager } from './mcp/server-manager';
 import { persistentMemory, ConversationStore } from '@yuri/memory-engine';
 import { activityLog } from './activity-log';
-import { buildActiveMemoryBlock, buildRecentConversationsBlock, buildSystemInstruction } from './system-instruction';
+import { buildActiveMemoryBlock, buildRecentConversationsBlock, buildProjectDirsBlock, buildSystemInstruction } from './system-instruction';
 import { configureRecall, embedText } from './brain/recall';
 import { extractAndStoreMemories } from './brain/extract-memory';
 
@@ -89,6 +89,7 @@ export class DaemonServer {
       ws.send(JSON.stringify({ type: 'memory_sync', memories: persistentMemory.getMemories() }));
       ws.send(JSON.stringify({ type: 'activity_snapshot', events: activityLog.list() }));
       this.send(ws, { type: 'mcp_servers_update', servers: this.mcpManager.getStatus() });
+      this.send(ws, { type: 'project_dirs', dirs: this.config.projectDirs || [] });
       this.connectLiveSession(ws);
 
       ws.on('message', (data) => {
@@ -188,6 +189,8 @@ export class DaemonServer {
       .filter((_, i) => [identity, policy, playbook, userProfile][i] !== undefined);
     console.log(`[YURI:daemon] Loaded personality files: ${loadedFiles.join(', ') || 'none'}`);
 
+    const projectDirs = buildProjectDirsBlock(this.config.projectDirs || []);
+
     const systemInstruction = buildSystemInstruction({
       basePrompt,
       identity,
@@ -197,6 +200,7 @@ export class DaemonServer {
       activeMemory,
       recentConversations,
       mcpContext,
+      projectDirs,
     });
 
     try {
@@ -406,6 +410,38 @@ export class DaemonServer {
         detail: name === 'think' ? String((args?.task ?? '')).slice(0, 120) : undefined,
       });
       this.send(ws, { type: 'backend_tool_start', call: { id, name, args: args || {} } });
+
+      if (name === 'think') {
+        // Non-blocking think: unblock the session immediately, run reasoning in background.
+        // When complete, inject the result into the session so Yuri can relay it.
+        session.sendToolResponse({
+          functionResponses: [{
+            id, name,
+            response: { output: { thinking: true, message: "I've started working on that, I'll update you once I've thought it through." } },
+          }],
+        });
+        this.send(ws, { type: 'backend_tool_end', id, success: true, result: 'Thinking started (background)' });
+        activityLog.update(id, { status: 'ok', detail: 'Thinking in background, will notify when complete' });
+
+        this.toolAgent.handleToolCall(name, args || {}).then((result) => {
+          const text = result.success && result.result ? String(result.result) : (result.error || 'No answer');
+          try {
+            session.sendClientContent({
+              turns: [{
+                role: 'user',
+                parts: [{ text: `[System] I finished reasoning about the task. Here's what I worked out:\n\n${text}\n\nRelay this answer to the user naturally in your own voice.` }],
+              }],
+              turnComplete: true,
+            });
+          } catch (e) {
+            console.error('[YURI:daemon] Failed to deliver think result to session:', e);
+          }
+        }).catch((err) => {
+          console.error('[YURI:daemon] Background think failed:', err);
+        });
+        return;
+      }
+
       try {
         const result = await this.toolAgent.handleToolCall(name, args || {});
 
@@ -479,6 +515,14 @@ export class DaemonServer {
             functionResponses: [{ id, name, response: { output: result } }],
           });
         }
+        break;
+
+      case 'get_project_dirs':
+        this.send(ws, { type: 'project_dirs', dirs: this.config.projectDirs || [] });
+        break;
+
+      case 'update_project_dirs':
+        this.handleUpdateProjectDirs(ws, payload.dirs, session);
         break;
 
       case 'mcp_get_servers':
@@ -644,6 +688,49 @@ export class DaemonServer {
       console.error('[YURI:daemon] Failed to finalize conversation:', err);
       try { this.conversationStore.endConversation(convId); } catch {}
     }
+  }
+
+  private async handleUpdateProjectDirs(ws: WebSocket, dirs: string[], session: any): Promise<void> {
+    this.config.projectDirs = dirs;
+
+    // Persist to ~/.yuri/config.json
+    try {
+      this.saveConfig({ projectDirs: dirs });
+    } catch (err) {
+      console.error('[YURI:daemon] Failed to persist project dirs:', err);
+    }
+
+    this.send(ws, { type: 'project_dirs_updated', dirs, success: true });
+
+    // Notify the active live session so Yuri knows about the new dirs immediately
+    if (session) {
+      try {
+        const list = dirs.length > 0
+          ? dirs.map((d) => `- ${d}`).join('\n')
+          : 'None configured yet.';
+        session.sendClientContent({
+          turns: [{
+            role: 'user',
+            parts: [{ text: `[System] Your project directories have been updated:\n${list}\n\nUse listDirectory, readFile, writeFile, searchFiles, and openPath within these directories to assist the user.` }],
+          }],
+          turnComplete: true,
+        });
+      } catch (e) {
+        console.error('[YURI:daemon] Failed to notify live session of project dirs:', e);
+      }
+    }
+  }
+
+  private saveConfig(partial: Partial<YuriConfig>): void {
+    const configPath = path.join(os.homedir(), '.yuri', 'config.json');
+    let existing: Record<string, unknown> = {};
+    try {
+      if (fs.existsSync(configPath)) {
+        existing = JSON.parse(fs.readFileSync(configPath, 'utf-8'));
+      }
+    } catch { /* ok */ }
+    const merged = { ...existing, ...partial };
+    fs.writeFileSync(configPath, JSON.stringify(merged, null, 2), 'utf-8');
   }
 
   stop(): void {

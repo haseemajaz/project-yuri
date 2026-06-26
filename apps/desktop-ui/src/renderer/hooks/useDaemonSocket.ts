@@ -10,7 +10,9 @@ import { useMCPServersStore } from '../stores/mcp-servers'
 import { useActivityStore } from '../stores/activity'
 import { useChatHistoryStore } from '../stores/chat-history'
 
-export function useDaemonSocket(port = 9600) {
+type ProjectDirsCallback = (dirs: string[]) => void;
+
+export function useDaemonSocket(port = 9600, onProjectDirs?: ProjectDirsCallback) {
   const wsRef = useRef<WebSocket | null>(null)
   const streamerRef = useRef<AudioStreamer | null>(null)
   const pbQueueRef = useRef<PlaybackQueue | null>(null)
@@ -136,6 +138,16 @@ export function useDaemonSocket(port = 9600) {
                 value: m.content || m.value,
                 timestamp: m.timestamp
               })));
+            }
+            break;
+          case 'project_dirs':
+            if (payload.dirs && onProjectDirs) {
+              onProjectDirs(payload.dirs);
+            }
+            break;
+          case 'project_dirs_updated':
+            if (payload.dirs && onProjectDirs) {
+              onProjectDirs(payload.dirs);
             }
             break;
           case 'mcp_servers_update':

@@ -52,6 +52,22 @@ export function buildRecentConversationsBlock(summaries: ConversationSummary[]):
   return lines.join('\n');
 }
 
+/**
+ * Renders the project directories block so Yuri knows which user projects to work with.
+ * Returns '' when none are configured.
+ */
+export function buildProjectDirsBlock(dirs: string[]): string {
+  if (!dirs || dirs.length === 0) return '';
+  const lines = [
+    '--- PROJECT DIRECTORIES ---',
+    'The user has granted you access to the following project directories. These are your primary workspace areas:',
+    ...dirs.map((d) => `- ${d}`),
+    '',
+    'Use listDirectory, readFile, writeFile, searchFiles, and openPath within these directories to assist with the user\'s projects.',
+  ];
+  return lines.join('\n');
+}
+
 export interface SystemInstructionParts {
   basePrompt: string;
   identity?: string;
@@ -64,6 +80,8 @@ export interface SystemInstructionParts {
   recentConversations?: string;
   /** Pre-formatted connected-MCP block (already includes its header), or '' */
   mcpContext?: string;
+  /** Pre-formatted project directories block, or '' */
+  projectDirs?: string;
 }
 
 /** Assembles the final system instruction in fixed order, omitting empty sections. */
@@ -77,6 +95,7 @@ export function buildSystemInstruction(parts: SystemInstructionParts): string {
   if (parts.activeMemory) sections.push(parts.activeMemory);
   if (parts.recentConversations) sections.push(parts.recentConversations);
   if (parts.mcpContext) sections.push(parts.mcpContext);
+  if (parts.projectDirs) sections.push(parts.projectDirs);
 
   return sections.join('\n\n');
 }

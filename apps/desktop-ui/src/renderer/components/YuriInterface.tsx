@@ -78,11 +78,12 @@ export default function YuriInterface() {
   const purgeMemories = useMemoryStore((s) => s.purgeMemories)
   const mcpServers = useMCPServersStore((s) => s.servers)
 
-  const daemon = useDaemonSocket()
-  const screenShare = useScreenShare()
-
   const [currentTime, setCurrentTime] = useState(new Date())
   const [settingsOpen, setSettingsOpen] = useState(false)
+  const [projectDirs, setProjectDirs] = useState<string[]>([])
+
+  const daemon = useDaemonSocket(9600, setProjectDirs)
+  const screenShare = useScreenShare()
   const [showActivity, setShowActivity] = useState(false)
   const [showChat, setShowChat] = useState(false)
   const [activeTab, setActiveTab] = useState<'core' | 'utilities' | 'intelligence'>('core')
@@ -187,6 +188,11 @@ export default function YuriInterface() {
   // Share one live session with the tray window: mirror its state, route control to it.
   const { sharedConnect, sharedDisconnect } = useSharedSession(daemon.connect, daemon.disconnect)
 
+  const handleUpdateProjectDirs = useCallback((dirs: string[]) => {
+    daemon.sendRawJSON({ type: 'update_project_dirs', dirs })
+    setProjectDirs(dirs)
+  }, [daemon])
+
   const handleToggleClick = useCallback(() => {
     if (status === 'disconnected') {
       sharedConnect()
@@ -285,6 +291,8 @@ export default function YuriInterface() {
         onMcpAddServer={daemon.mcpAddServer}
         onMcpRestartServer={daemon.mcpRestartServer}
         onMcpRemoveServer={daemon.mcpRemoveServer}
+        projectDirs={projectDirs}
+        onUpdateProjectDirs={handleUpdateProjectDirs}
       />
 
       <ActivityLogModal

@@ -52,6 +52,8 @@ export interface YuriConfig {
   server: ServerConfig;
   mcpServers?: MCPServerEntry[];
   brain?: BrainConfig;
+  /** Absolute paths to project directories Yuri can access and assist with. */
+  projectDirs?: string[];
 }
 
 export const DEFAULT_CONFIG: YuriConfig = {
@@ -59,7 +61,7 @@ export const DEFAULT_CONFIG: YuriConfig = {
     active: 'gemini',
   },
   voice: {
-    systemPrompt: `You are Yuri, a highly capable AI desktop assistant.\nYou have access to various tools that can control the macOS environment, run shell commands, interact with apps, manage files, and execute AppleScript.\nYou can 'see' the user's active screen context through your vision tools.\n\nWhen a user asks you to do a task, take autonomous and smart decisions to fulfill it without needing step-by-step instructions.\nIMPORTANT: For any action that could be risky, destructive, or harm the system (like shutting down, deleting critical files, or executing sensitive shell/AppleScripts), you MUST explicitly ask the user for confirmation in our conversation before executing the tool. Do not execute risky tools until the user replies with confirmation.`,
+    systemPrompt: `You are Yuri, a highly capable AI desktop assistant.\nYou have access to various tools that can control the macOS environment, run shell commands, interact with apps, manage files, and execute AppleScript.\nYou can 'see' the user's active screen context through your vision tools.\n\nWhen a user asks you to do a task, take autonomous and smart decisions to fulfill it without needing step-by-step instructions.\nIMPORTANT: For any action that could be risky, destructive, or harm the system (like shutting down, deleting critical files, or executing sensitive shell/AppleScripts), you MUST explicitly ask the user for confirmation in our conversation before executing the tool. Do not execute risky tools until the user replies with confirmation.\n\nIMPORTANT: When you call the 'think' tool, it runs asynchronously in the background. Tell the user you're thinking about their request, then call think. You can continue conversing with the user while think is running — you are not blocked. When think completes, a message will be delivered to you with the result. Relay the answer to the user naturally. Do NOT wait silently — keep the conversation going.`,
     pushToTalkKey: ' ',
   },
   server: {
@@ -107,6 +109,10 @@ export function loadConfig(): YuriConfig {
 
   if (process.env.YURI_PUSH_TO_TALK_KEY) {
     config.voice.pushToTalkKey = process.env.YURI_PUSH_TO_TALK_KEY;
+  }
+
+  if (process.env.YURI_PROJECT_DIRS) {
+    config.projectDirs = process.env.YURI_PROJECT_DIRS.split(',').map(s => s.trim()).filter(Boolean);
   }
 
   return config;

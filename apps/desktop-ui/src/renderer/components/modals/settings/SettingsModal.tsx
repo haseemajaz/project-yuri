@@ -8,6 +8,7 @@ import AudioFilters from './AudioFilters'
 import WakeWordSettings from './WakeWordSettings'
 import MCPServersConfig from './MCPServersConfig'
 import MemoryManager from './MemoryManager'
+import ProjectDirsConfig from './ProjectDirsConfig'
 
 interface SettingsModalProps {
   isOpen: boolean
@@ -33,6 +34,8 @@ interface SettingsModalProps {
   onMcpAddServer: (config: Record<string, unknown>) => void
   onMcpRestartServer: (name: string) => void
   onMcpRemoveServer: (name: string) => void
+  projectDirs: string[]
+  onUpdateProjectDirs: (dirs: string[]) => void
 }
 
 export default function SettingsModal({
@@ -44,6 +47,7 @@ export default function SettingsModal({
   wakeWordStatus, wakeWordError,
   memories, onMemoryAdd, onMemoryDelete, onMemoryPurge,
   mcpServers, onMcpAddServer, onMcpRestartServer, onMcpRemoveServer,
+  projectDirs, onUpdateProjectDirs,
 }: SettingsModalProps) {
   return (
     <AnimatePresence>
@@ -97,6 +101,10 @@ export default function SettingsModal({
                 onToggle={onToggleWakeWord}
                 status={wakeWordStatus}
                 error={wakeWordError}
+              />
+              <ProjectDirsConfig
+                dirs={projectDirs}
+                onUpdate={onUpdateProjectDirs}
               />
               <MCPServersConfig
                 servers={mcpServers}
