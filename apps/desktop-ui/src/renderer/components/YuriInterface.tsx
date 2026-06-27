@@ -329,6 +329,8 @@ export default function YuriInterface() {
         onClose={() => setShowModels(false)}
         onUpdate={(config) => daemon.sendRawJSON({ type: 'update_models', config })}
         onRequestAvailable={() => daemon.sendRawJSON({ type: 'get_available_models' })}
+        onAddKey={(key) => daemon.sendRawJSON({ type: 'add_gemini_key', key })}
+        onRemoveKey={(index) => daemon.sendRawJSON({ type: 'remove_gemini_key', index })}
       />
 
       <ChatHistoryModal

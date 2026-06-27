@@ -3,15 +3,16 @@ import { GoogleGenAI, Modality } from '@google/genai';
 import * as fs from 'fs';
 import * as path from 'path';
 import * as os from 'os';
-import type { YuriConfig, MCPServerEntry, EngagementConfig, UsageSnapshot, OmniRouteAccount, ModelsConfig } from '@yuri/shared-types';
-import { DEFAULT_USAGE_CONFIG, DEFAULT_MODELS_CONFIG } from '@yuri/shared-types';
+import type { YuriConfig, MCPServerEntry, EngagementConfig, UsageSnapshot, OmniRouteAccount, ModelsConfig, GeminiModelGroups, GeminiKeyHealth } from '@yuri/shared-types';
+import { DEFAULT_USAGE_CONFIG, DEFAULT_MODELS_CONFIG, DEFAULT_GEMINI_MODEL_GROUPS } from '@yuri/shared-types';
+import { GeminiKeyPool } from './providers/gemini-key-pool';
 import type { ToolAgent } from './agents/tool-agent';
 import type { MCPServerManager } from './mcp/server-manager';
-import { persistentMemory, ConversationStore, PersonStore, UsageStore, type StoredMessage } from '@yuri/memory-engine';
+import { persistentMemory, ConversationStore, PersonStore, UsageStore, createGeminiEmbedder, type Embedder, type StoredMessage } from '@yuri/memory-engine';
 import { createSpeakerIdentifier, type SpeakerIdentifier } from '@yuri/voice-engine';
 import { activityLog } from './activity-log';
 import { UsageMeter } from './usage-meter';
-import { GeminiTextProvider, OmniRouteProvider, type TextProvider } from './providers/text-provider';
+import { OmniRouteProvider, type TextProvider, type StructuredRequest, type StructuredResult } from './providers/text-provider';
 import { opencodeBrain } from './brain/opencode-brain';
 import { resolveThinkerModel } from './brain/thinker-model';
 import { buildActiveMemoryBlock, buildRecentConversationsBlock, buildProjectDirsBlock, buildSystemInstruction, buildPersonBlock, buildModelsBlock, type CurrentPerson } from './system-instruction';
@@ -48,8 +49,17 @@ export class DaemonServer {
   private toolAgent: ToolAgent;
   private mcpManager: MCPServerManager;
   private activeSession: any = null;
-  private activeWs: WebSocket | null = null;
-  private wakeAi: GoogleGenAI | null = null;
+  /** All connected windows (main + tray). State is broadcast to all so their UIs stay in sync. */
+  private clients = new Set<WebSocket>();
+  /** The window that currently owns live audio I/O (mic in + Yuri's voice out) — the focused one. */
+  private primaryClient: WebSocket | null = null;
+  /** Guards against two windows racing to start the single shared Live session. */
+  private sessionStarting = false;
+  /** Multi-account Gemini key rotation engine + one cached client per key index. */
+  private keyPool: GeminiKeyPool;
+  private geminiClients = new Map<number, GoogleGenAI>();
+  /** Cached embedders per `${keyIndex}:${model}` for pooled, key-rotating embeddings. */
+  private embedders = new Map<string, Embedder>();
   private conversationStore = new ConversationStore();
   private personStore = new PersonStore();
   private usageStore = new UsageStore();
@@ -76,10 +86,6 @@ export class DaemonServer {
   /** Most recent screen-share frame (base64 JPEG), attached to addressed turns so
    *  Yuri answers about what the user is currently showing. */
   private lastVideoFrame: string | null = null;
-  /** Per-model quota/rate-limit cooldown (model id → epoch ms until). Tracked PER MODEL so a
-   *  classifier 429 doesn't pause the wake-word (separate free-tier buckets) — letting Yuri fall
-   *  back to "Hey Yuri" gating when the classifier bucket is exhausted instead of answering all. */
-  private modelCooldownUntil = new Map<string, number>();
   /** Whether we've already surfaced a "voice recognition unavailable" notice. */
   private speakerWarned = false;
 
@@ -87,8 +93,9 @@ export class DaemonServer {
     this.config = config;
     this.toolAgent = toolAgent;
     this.mcpManager = mcpManager;
-    const sid = config.voice?.engagement?.speakerId;
+    const sid = config.engagement?.speakerId;
     this.speakerId = createSpeakerIdentifier({ enabled: sid?.enabled !== false });
+    this.keyPool = new GeminiKeyPool(this.geminiKeys());
 
     // Model-usage meter for the quota page. Limits are operator estimates (no
     // quota API exists); usage is counted locally and persisted across restarts.
@@ -125,16 +132,14 @@ export class DaemonServer {
       };
       const invalid = this.validateModelsSelection(merged.provider, merged.primaryModel);
       if (invalid) return invalid;
-      this.config.models = merged;
+      this.applyModelsDto(merged);
       try {
-        this.saveConfig({ models: merged });
+        this.saveConfig();
       } catch (err) {
         console.error('[YURI:daemon] Failed to persist model switch:', err);
       }
       this.applyModelSwitch();
-      if (this.activeWs && this.activeWs.readyState === WebSocket.OPEN) {
-        this.activeWs.send(JSON.stringify({ type: 'models_config', config: merged }));
-      }
+      this.broadcast({ type: 'models_config', config: merged });
       activityLog.record({
         kind: 'system', title: 'models · switched (voice)', status: 'ok',
         detail: `${merged.provider} · ${merged.primaryModel}`,
@@ -151,7 +156,6 @@ export class DaemonServer {
       gateMode: c.gateMode,
       windowMs: c.windowMs,
       capturePassive: c.capturePassive,
-      classifierModel: c.classifierModel,
       speakerId: {
         enabled: c.speakerEnabled,
         sameSpeakerThreshold: c.sameSpeakerThreshold,
@@ -169,7 +173,6 @@ export class DaemonServer {
       gateMode: incoming.gateMode ?? current.gateMode,
       windowMs: incoming.windowMs ?? current.windowMs,
       capturePassive: incoming.capturePassive ?? current.capturePassive,
-      classifierModel: incoming.classifierModel ?? current.classifierModel,
       speakerId: {
         enabled: incoming.speakerId?.enabled ?? current.speakerId.enabled,
         sameSpeakerThreshold: incoming.speakerId?.sameSpeakerThreshold ?? current.speakerId.sameSpeakerThreshold,
@@ -178,69 +181,66 @@ export class DaemonServer {
     };
 
     const wasEnabled = this.engagementCfg.speakerEnabled;
-    this.config.voice = { ...this.config.voice, engagement: merged };
+    this.config.engagement = merged;
     if (merged.speakerId.enabled !== wasEnabled) {
       this.speakerId = createSpeakerIdentifier({ enabled: merged.speakerId.enabled });
     }
 
     try {
-      this.saveConfig({ voice: this.config.voice });
+      this.saveConfig();
     } catch (err) {
       console.error('[YURI:daemon] Failed to persist engagement config:', err);
     }
     this.send(ws, { type: 'engagement_config', config: this.publicEngagementConfig() });
   }
 
-  /** True while a specific model is in a quota/rate-limit cooldown. */
-  private isCoolingDown(model: string): boolean {
-    return Date.now() < (this.modelCooldownUntil.get(model) ?? 0);
+  /** All Gemini account keys for the rotation pool. */
+  private geminiKeys(): string[] {
+    return [...new Set((this.config.ai.gemini.keys ?? []).filter(Boolean))];
   }
 
-  /** Longest active cooldown across all models (for the usage snapshot banner). */
-  private maxCooldownUntil(): number {
-    let max = 0;
-    for (const t of this.modelCooldownUntil.values()) if (t > max) max = t;
-    return max;
+  /** Per-role Gemini model pools (config override or defaults). */
+  private modelGroups(): GeminiModelGroups {
+    return this.config.ai.gemini.models ?? DEFAULT_GEMINI_MODEL_GROUPS;
   }
 
-  /**
-   * Records a quota/rate-limit error for ONE model and pauses just that model's calls. Honors the
-   * server's suggested retryDelay (clamped 30s–5min). Per-model so a classifier 429 leaves the
-   * wake-word model usable (separate bucket).
-   */
-  private noteQuotaError(model: string, message: string): void {
-    const wasCooling = this.isCoolingDown(model);
-    const suggested = Number(/retryDelay"?:\s*"?(\d+)/i.exec(message)?.[1]);
-    const secs = Number.isFinite(suggested) && suggested > 0 ? suggested : 60;
-    const until = Date.now() + Math.min(Math.max(secs, 30), 300) * 1000;
-    if (until > (this.modelCooldownUntil.get(model) ?? 0)) {
-      this.modelCooldownUntil.set(model, until);
-      const waitS = Math.round((until - Date.now()) / 1000);
-      console.warn(`[YURI:daemon] Gemini quota/rate-limit hit on ${model} — pausing it for ~${waitS}s.`);
-      // Surface to the UI only on the transition into cooldown (avoid spam).
-      if (!wasCooling) {
-        const daily = /PerDay|per day|free_tier/i.test(message);
-        activityLog.record({
-          kind: 'error',
-          status: 'failed',
-          title: 'Gemini quota reached',
-          detail: daily
-            ? `Daily free-tier limit hit on ${model}. Enable billing or wait for the daily reset — Yuri falls back to "Hey Yuri".`
-            : `Rate limit hit on ${model} — paused ~${waitS}s, will resume automatically.`,
-        });
-      }
+  /** Cached Gemini client for a given key index in the pool. */
+  private clientForKey(index: number): GoogleGenAI {
+    let client = this.geminiClients.get(index);
+    if (!client) {
+      client = new GoogleGenAI({ apiKey: this.keyPool.keyAt(index), httpOptions: { headers: { 'User-Agent': 'yuri-daemon' } } });
+      this.geminiClients.set(index, client);
     }
+    return client;
+  }
+
+  /** Parse a 429's suggested retry delay (ms), clamped by the pool to 30s–5min. */
+  private retryDelayMs(message: string): number {
+    const suggested = Number(/retryDelay"?:\s*"?(\d+)/i.exec(message)?.[1]);
+    return Number.isFinite(suggested) && suggested > 0 ? suggested * 1000 : 60_000;
+  }
+
+  /** Surface a per-key/model quota exhaustion to the UI (deduped by the activity log). */
+  private noteKeyQuota(keyIndex: number, model: string, message: string): void {
+    this.keyPool.note429(keyIndex, model, this.retryDelayMs(message));
+    const daily = /PerDay|per day|free_tier/i.test(message);
+    console.warn(`[YURI:daemon] Gemini quota hit on key#${keyIndex}/${model} — rotating.`);
+    activityLog.record({
+      kind: 'error', status: 'failed', title: 'Gemini quota reached',
+      detail: daily
+        ? `Daily free-tier limit hit on ${model} (account ${keyIndex + 1}/${this.keyPool.keyCount}). Rotating to the next key/model.`
+        : `Rate limit on ${model} (account ${keyIndex + 1}) — rotating.`,
+    });
   }
 
   /** Engagement config with defaults applied (config may predate this feature). */
   private get engagementCfg() {
-    const e = this.config.voice?.engagement;
+    const e = this.config.engagement;
     return {
       gateEnabled: e?.gateEnabled !== false,
-      gateMode: e?.gateMode ?? 'classifier',
+      gateMode: e?.gateMode ?? 'wakeword',
       windowMs: e?.windowMs ?? 20000,
       capturePassive: e?.capturePassive ?? true,
-      classifierModel: e?.classifierModel || 'gemini-2.5-flash',
       speakerEnabled: e?.speakerId?.enabled !== false,
       sameSpeakerThreshold: e?.speakerId?.sameSpeakerThreshold ?? 0.7,
       knownPersonThreshold: e?.speakerId?.knownPersonThreshold ?? 0.75,
@@ -257,22 +257,16 @@ export class DaemonServer {
       console.log(`[YURI:daemon] WebSocket server listening on ${host}:${p}`);
     });
 
-        persistentMemory.onChange = (memories) => {
-      if (this.activeWs && this.activeWs.readyState === WebSocket.OPEN) {
-        this.activeWs.send(JSON.stringify({ type: 'memory_sync', memories }));
-      }
+    persistentMemory.onChange = (memories) => {
+      this.broadcast({ type: 'memory_sync', memories });
     };
 
     activityLog.onChange = (event) => {
-      if (this.activeWs && this.activeWs.readyState === WebSocket.OPEN) {
-        this.activeWs.send(JSON.stringify({ type: 'activity', event }));
-      }
+      this.broadcast({ type: 'activity', event });
     };
 
     this.usageMeter.onChange = (entry) => {
-      if (this.activeWs && this.activeWs.readyState === WebSocket.OPEN) {
-        this.activeWs.send(JSON.stringify({ type: 'usage_update', entry }));
-      }
+      this.broadcast({ type: 'usage_update', entry });
     };
 
     // Poll OmniRoute account health (if configured) so the quota page can show
@@ -287,38 +281,49 @@ export class DaemonServer {
       }
 
       console.log('[YURI:daemon] Client connected');
-            this.activeWs = ws;
-      ws.send(JSON.stringify({ type: 'memory_sync', memories: persistentMemory.getMemories() }));
-      ws.send(JSON.stringify({ type: 'activity_snapshot', events: activityLog.list() }));
-      this.send(ws, { type: 'mcp_servers_update', servers: this.mcpManager.getStatus() });
-      this.send(ws, { type: 'project_dirs', dirs: this.config.projectDirs || [] });
-      this.send(ws, { type: 'engagement_config', config: this.publicEngagementConfig() });
-      this.send(ws, { type: 'usage_snapshot', snapshot: this.buildUsageSnapshot() });
-      this.send(ws, { type: 'models_config', config: this.currentModelsConfig() });
-      this.connectLiveSession(ws);
+      this.clients.add(ws);
+      if (!this.primaryClient) this.primaryClient = ws; // first window owns audio until one claims it
+
+      // Snapshot full state to the JOINING window only (others already have it).
+      for (const m of [
+        { type: 'memory_sync', memories: persistentMemory.getMemories() },
+        { type: 'activity_snapshot', events: activityLog.list() },
+        { type: 'mcp_servers_update', servers: this.mcpManager.getStatus() },
+        { type: 'project_dirs', dirs: this.config.projectDirs || [] },
+        { type: 'engagement_config', config: this.publicEngagementConfig() },
+        { type: 'usage_snapshot', snapshot: this.buildUsageSnapshot() },
+        { type: 'models_config', config: this.currentModelsConfig() },
+      ]) {
+        if (ws.readyState === WebSocket.OPEN) ws.send(JSON.stringify(m));
+      }
+
+      // ONE shared Live session across all windows — start it only for the first client.
+      if (!this.activeSession && !this.sessionStarting) {
+        this.sessionStarting = true;
+        void this.connectLiveSession(ws).finally(() => { this.sessionStarting = false; });
+      }
 
       ws.on('message', (data) => {
         try {
-          const payload = JSON.parse(data.toString());
-          this.handleMessage(ws, payload);
+          this.handleMessage(ws, JSON.parse(data.toString()));
         } catch (err) {
           console.error('[YURI:daemon] Failed to parse message:', err);
         }
       });
 
-      ws.on('close', () => {
-        console.log('[YURI:daemon] Client disconnected');
-        void this.finalizeConversation();
-        this.closeSession();
-        this.activeWs = null;
-      });
-
-      ws.on('error', (err) => {
-        console.error('[YURI:daemon] WebSocket error:', err);
-        void this.finalizeConversation();
-        this.closeSession();
-        this.activeWs = null;
-      });
+      const cleanup = () => {
+        this.clients.delete(ws);
+        if (this.primaryClient === ws) {
+          this.primaryClient = this.clients.values().next().value ?? null;
+        }
+        // Tear down the shared session only when the LAST window disconnects.
+        if (this.clients.size === 0) {
+          void this.finalizeConversation();
+          this.closeSession();
+        }
+      };
+      ws.on('close', () => { console.log('[YURI:daemon] Client disconnected'); cleanup(); });
+      ws.on('error', (err) => { console.error('[YURI:daemon] WebSocket error:', err); cleanup(); });
     });
   }
 
@@ -331,51 +336,72 @@ export class DaemonServer {
     };
   }
 
-  /** Current global model selection (defaults applied). */
+  /** Current global model selection as the WS DTO (derived from config.ai). */
   private currentModelsConfig(): ModelsConfig {
-    return this.config.models ?? DEFAULT_MODELS_CONFIG;
+    const ai = this.config.ai;
+    const primary = ai.primary ?? 'gemini';
+    const primaryModel = primary === 'omniroute'
+      ? (ai.omniroute?.model ?? DEFAULT_MODELS_CONFIG.primaryModel)
+      : (ai.gemini.models?.text?.[0] ?? DEFAULT_MODELS_CONFIG.primaryModel);
+    return { provider: primary, primaryModel };
   }
 
-  /**
-   * Direct-Gemini client for the cheap AUDIO calls (wake-word + classifier).
-   *
-   * These ALWAYS use direct Gemini — never OmniRoute. They run on the response-gating critical
-   * path (per utterance), and routing audio through OmniRoute measured 30–70s (timeouts) vs
-   * ~3.5s direct, because OmniRoute's aggregated free accounts are slow/unreliable for audio.
-   * The provider switch only re-routes the latency-tolerant roles (memory/profiles + thinker).
-   */
-  private getCheapAi(): GoogleGenAI {
-    if (!this.wakeAi) {
-      const apiKey = this.config.provider.gemini?.apiKey ?? '';
-      this.wakeAi = new GoogleGenAI({ apiKey, httpOptions: { headers: { 'User-Agent': 'yuri-daemon' } } });
+  /** Apply a Models-panel selection to config.ai (and ensure omniroute object exists). */
+  private applyModelsDto(dto: ModelsConfig): void {
+    this.config.ai.primary = dto.provider;
+    if (dto.provider === 'omniroute') {
+      this.config.ai.omniroute = { ...this.config.ai.omniroute, model: dto.primaryModel };
     }
-    return this.wakeAi;
+  }
+
+  /** Longest active per-(key, model) cooldown across the gate pool (for the usage banner). */
+  private gateCooldownUntil(): number {
+    let max = 0;
+    for (const k of this.keyPool.health()) {
+      for (const t of Object.values(k.coolingModels)) if (t > max) max = t;
+    }
+    return max;
   }
 
   /**
-   * One cheap audio→structured-JSON call (direct Gemini). Records usage on success; throws on API
-   * error so callers keep their retry/cooldown/fail-open handling. Returns parsed JSON (or null).
+   * One cheap audio→structured-JSON gate call (wake-word or classifier), rotating over the
+   * (key × gate-model) pool: drains the high-RPD model across all accounts, then the next model,
+   * cooling each (key, model) on a 429. Returns parsed JSON, or `exhausted` when every combo is
+   * spent (caller decides fail-open / fallback). Throws on a hard non-quota error.
    */
-  private async cheapAudioStructured(
-    model: string,
+  private async gateCall(
     promptText: string,
     schema: Record<string, any>,
     wavBase64: string,
     role: 'wake' | 'classifier',
-  ): Promise<any | null> {
-    const response = await this.getCheapAi().models.generateContent({
-      model,
-      contents: [{ role: 'user', parts: [{ inlineData: { mimeType: 'audio/wav', data: wavBase64 } }, { text: promptText }] }],
-      config: { responseMimeType: 'application/json', responseSchema: schema, temperature: 0 },
-    });
-    this.usageMeter.record('gemini', model, this.tokensOf(response), role);
-    return response.text ? JSON.parse(response.text) : null;
+  ): Promise<{ exhausted: boolean; data: any | null }> {
+    const models = this.modelGroups().gate;
+    for (;;) {
+      const choice = this.keyPool.pick(models);
+      if (!choice) return { exhausted: true, data: null };
+      try {
+        const response = await this.clientForKey(choice.keyIndex).models.generateContent({
+          model: choice.model,
+          contents: [{ role: 'user', parts: [{ inlineData: { mimeType: 'audio/wav', data: wavBase64 } }, { text: promptText }] }],
+          config: { responseMimeType: 'application/json', responseSchema: schema, temperature: 0 },
+        });
+        this.usageMeter.record('gemini', choice.model, this.tokensOf(response), role);
+        return { exhausted: false, data: response.text ? JSON.parse(response.text) : null };
+      } catch (err: any) {
+        const message = err?.message || String(err);
+        if (/RESOURCE_EXHAUSTED|429/i.test(message)) {
+          this.usageMeter.record('gemini', choice.model, { error: true }, role);
+          this.noteKeyQuota(choice.keyIndex, choice.model, message);
+          continue; // rotate to the next (key, model)
+        }
+        throw err;
+      }
+    }
   }
 
-  /** Apply a provider/model switch everywhere: reconfigure the thinker + rebuild the audio client. */
+  /** Apply a provider/model switch everywhere: reconfigure the thinker. */
   private applyModelSwitch(): void {
     opencodeBrain.configure(resolveThinkerModel(this.config));
-    this.wakeAi = null;
   }
 
   /**
@@ -386,8 +412,8 @@ export class DaemonServer {
     if (provider !== 'gemini' && provider !== 'omniroute') {
       return `Unknown provider "${provider}". Use "gemini" or "omniroute".`;
     }
-    if (provider === 'omniroute' && !this.config.usage?.omniRouteUrl) {
-      return 'OmniRoute is not configured (no gateway URL). Set usage.omniRouteUrl first.';
+    if (provider === 'omniroute' && !this.config.ai.omniroute?.url) {
+      return 'OmniRoute is not configured (no gateway URL). Set ai.omniroute.url first.';
     }
     if (typeof primaryModel !== 'string' || !primaryModel.trim()) {
       return 'A non-empty primaryModel is required.';
@@ -412,9 +438,9 @@ export class DaemonServer {
       this.send(ws, { type: 'models_config', config: current });
       return;
     }
-    this.config.models = merged;
+    this.applyModelsDto(merged);
     try {
-      this.saveConfig({ models: merged });
+      this.saveConfig();
     } catch (err) {
       console.error('[YURI:daemon] Failed to persist model config:', err);
     }
@@ -446,7 +472,7 @@ export class DaemonServer {
   private async fetchAvailableModels(): Promise<{ gemini: string[]; omniroute: string[] }> {
     const gemini = ['gemini-flash-latest', 'gemini-2.5-flash', 'gemini-2.5-flash-lite', 'gemini-2.5-pro'];
     let omniroute: string[] = [];
-    if (!this.config.usage?.omniRouteUrl) return { gemini, omniroute };
+    if (!this.config.ai.omniroute?.url) return { gemini, omniroute };
 
     try {
       omniroute = await opencodeBrain.listProviderModels('omniroute');
@@ -457,8 +483,8 @@ export class DaemonServer {
 
     // Fallback: opencode not ready — show OmniRoute's live chat models.
     try {
-      const base = this.config.usage.omniRouteUrl;
-      const token = this.config.usage?.omniRouteToken;
+      const base = this.config.ai.omniroute?.url;
+      const token = this.config.ai.omniroute?.token;
       const res = await fetch(`${base.replace(/\/$/, '')}/v1/models`, {
         headers: token ? { Authorization: `Bearer ${token}` } : undefined,
       });
@@ -486,38 +512,142 @@ export class DaemonServer {
     this.send(ws, { type: 'available_models', models: await this.fetchAvailableModels() });
   }
 
-  /**
-   * Resolve the active text/reasoning provider + model from config.models (global switch).
-   * Falls back to direct Gemini + the legacy memoryModel when no selection is stored, so
-   * behaviour is unchanged until the operator switches providers.
-   */
-  private resolveTextProvider(): { provider: TextProvider; model: string } {
-    const cfg = this.config.models;
-    const apiKey = this.config.provider.gemini?.apiKey ?? '';
-    if (cfg?.provider === 'omniroute' && this.config.usage?.omniRouteUrl) {
-      return {
-        provider: new OmniRouteProvider(this.config.usage.omniRouteUrl, this.config.usage.omniRouteToken),
-        model: cfg.primaryModel,
-      };
+  /** Embed text via the Gemini key pool (rotates keys on 429). Returns null when all exhausted. */
+  private async pooledEmbed(text: string): Promise<Float32Array | null> {
+    const models = this.modelGroups().embeddings;
+    for (;;) {
+      const choice = this.keyPool.pick(models);
+      if (!choice) return null; // exhausted → recall falls back to keyword search
+      const cacheKey = `${choice.keyIndex}:${choice.model}`;
+      let emb = this.embedders.get(cacheKey);
+      if (!emb) {
+        emb = createGeminiEmbedder(this.keyPool.keyAt(choice.keyIndex), choice.model);
+        this.embedders.set(cacheKey, emb);
+      }
+      try {
+        const vec = await emb.embed(text);
+        if (vec) this.usageMeter.record('gemini', choice.model, {}, 'embeddings');
+        return vec;
+      } catch (err: any) {
+        const m = err?.message || String(err);
+        if (/RESOURCE_EXHAUSTED|429/i.test(m)) { this.noteKeyQuota(choice.keyIndex, choice.model, m); continue; }
+        console.error('[YURI:daemon] pooledEmbed error:', m);
+        return null;
+      }
     }
-    const model = cfg?.provider === 'gemini'
-      ? cfg.primaryModel
-      : (this.config.provider.gemini?.memoryModel || 'gemini-flash-latest');
-    const ai = new GoogleGenAI({ apiKey, httpOptions: { headers: { 'User-Agent': 'yuri-daemon' } } });
-    return { provider: new GeminiTextProvider(ai), model };
   }
 
-  /** Today's full usage picture: locally-counted models + cooldown + OmniRoute health. */
+  /** TextProvider for memory/profiles — self-records usage; rotates the Gemini key×model pool. */
+  private resolveTextProvider(): { provider: TextProvider; model: string } {
+    return { provider: { id: 'text', generateStructured: (req) => this.textGenerate(req) }, model: '' };
+  }
+
+  private omniRouteProvider(): OmniRouteProvider | null {
+    const url = this.config.ai.omniroute?.url;
+    return url ? new OmniRouteProvider(url, this.config.ai.omniroute?.token) : null;
+  }
+
+  /**
+   * Generate structured text for memory/profiles. When provider=omniroute → OmniRoute. Otherwise
+   * the Gemini key×model text pool (rotating on 429), with OmniRoute as the final fallback once
+   * every Gemini key/model is spent. Self-records usage under the actual provider/model used.
+   */
+  private async textGenerate(req: StructuredRequest): Promise<StructuredResult> {
+    const ai = this.config.ai;
+    const omniModel = ai.omniroute?.model || 'groq/llama-3.3-70b-versatile';
+    const viaOmni = async (model: string): Promise<StructuredResult> => {
+      const omni = this.omniRouteProvider()!;
+      const r = await omni.generateStructured({ ...req, model });
+      this.usageMeter.record('omniroute', model, r.usage, 'memory');
+      return r;
+    };
+    if (ai.primary === 'omniroute' && ai.omniroute?.url) return viaOmni(omniModel);
+
+    const models = this.modelGroups().text;
+    for (;;) {
+      const choice = this.keyPool.pick(models);
+      if (!choice) {
+        // Every Gemini key/model exhausted → OmniRoute as the final fallback (last resort).
+        if (ai.omniroute?.url) return viaOmni(omniModel);
+        throw new Error('RESOURCE_EXHAUSTED: Gemini text pool exhausted');
+      }
+      try {
+        const text = (req.systemPrompt ? `${req.systemPrompt}\n\n` : '') + req.userText;
+        const response = await this.clientForKey(choice.keyIndex).models.generateContent({
+          model: choice.model,
+          contents: [{ role: 'user', parts: [{ text }] }],
+          config: { responseMimeType: 'application/json', responseSchema: req.schema, temperature: req.temperature ?? 0.2 },
+        });
+        this.usageMeter.record('gemini', choice.model, this.tokensOf(response), 'memory');
+        const raw = response.text ?? '';
+        let data: any = null;
+        try { data = raw ? JSON.parse(raw) : null; } catch { data = null; }
+        return { data, raw, usage: { tokensIn: this.tokensOf(response).tokensIn, tokensOut: this.tokensOf(response).tokensOut } };
+      } catch (err: any) {
+        const m = err?.message || String(err);
+        if (/RESOURCE_EXHAUSTED|429/i.test(m)) { this.noteKeyQuota(choice.keyIndex, choice.model, m); continue; }
+        throw err;
+      }
+    }
+  }
+
+  /** Today's full usage picture: locally-counted models + cooldown + OmniRoute + key-pool health. */
   private buildUsageSnapshot(): UsageSnapshot {
-    return this.usageMeter.snapshot({
-      cooldownUntil: this.maxCooldownUntil(),
+    const snap = this.usageMeter.snapshot({
+      cooldownUntil: this.gateCooldownUntil(),
       omniroute: this.lastOmniRoute,
     });
+    return { ...snap, geminiKeys: this.geminiKeysHealth() };
+  }
+
+  private maskKey(k: string): string {
+    if (!k) return '—';
+    return k.length <= 8 ? `…${k.slice(-4)}` : `${k.slice(0, 4)}…${k.slice(-4)}`;
+  }
+
+  /** Masked per-key health for the UI (which models are cooling on each account). */
+  private geminiKeysHealth(): GeminiKeyHealth[] {
+    return this.keyPool.health().map((h) => ({
+      index: h.index,
+      masked: this.maskKey(this.keyPool.keyAt(h.index)),
+      primary: false, // all keys are equal pool entries now (dashboard-managed)
+      coolingModels: Object.keys(h.coolingModels),
+    }));
+  }
+
+  /** Rebuild the key pool after the key list changes (UI add/remove) and drop cached clients. */
+  private rebuildKeyPool(): void {
+    this.keyPool = new GeminiKeyPool(this.geminiKeys());
+    this.geminiClients.clear();
+    this.embedders.clear();
+  }
+
+  /** Add a Gemini account key to the pool (persisted to config.json), then rebroadcast health. */
+  private handleAddGeminiKey(ws: WebSocket, key: unknown): void {
+    const k = typeof key === 'string' ? key.trim() : '';
+    if (!k || this.config.ai.gemini.keys.includes(k)) return; // empty or dupe
+    this.config.ai.gemini.keys = [...this.config.ai.gemini.keys, k];
+    try { this.saveConfig(); } catch (e) { console.error('[YURI:daemon] persist keys failed:', e); }
+    this.rebuildKeyPool();
+    activityLog.record({ kind: 'system', title: 'gemini · account added', status: 'ok', detail: `${this.keyPool.keyCount} accounts in rotation` });
+    this.send(ws, { type: 'usage_snapshot', snapshot: this.buildUsageSnapshot() });
+  }
+
+  /** Remove a Gemini key from the pool by index. */
+  private handleRemoveGeminiKey(ws: WebSocket, index: unknown): void {
+    const idx = Number(index);
+    const keys = this.config.ai.gemini.keys;
+    if (!Number.isInteger(idx) || idx < 0 || idx >= keys.length) return;
+    this.config.ai.gemini.keys = keys.filter((_, i) => i !== idx);
+    try { this.saveConfig(); } catch (e) { console.error('[YURI:daemon] persist keys failed:', e); }
+    this.rebuildKeyPool();
+    activityLog.record({ kind: 'system', title: 'gemini · account removed', status: 'ok', detail: `${this.keyPool.keyCount} accounts in rotation` });
+    this.send(ws, { type: 'usage_snapshot', snapshot: this.buildUsageSnapshot() });
   }
 
   /** Begin periodic OmniRoute account-health polling if a gateway URL is configured. */
   private startOmniRoutePolling(): void {
-    const url = this.config.usage?.omniRouteUrl;
+    const url = this.config.ai.omniroute?.url;
     if (!url || this.omniRouteTimer) return;
     void this.pollOmniRoute();
     // Every 60s — health/backoff changes slowly; this is just for display.
@@ -526,9 +656,9 @@ export class DaemonServer {
 
   /** Fetch OmniRoute `/api/providers` and map connections to account-health entries. */
   private async pollOmniRoute(): Promise<void> {
-    const base = this.config.usage?.omniRouteUrl;
+    const base = this.config.ai.omniroute?.url;
     if (!base) return;
-    const token = this.config.usage?.omniRouteToken;
+    const token = this.config.ai.omniroute?.token;
     try {
       const res = await fetch(`${base.replace(/\/$/, '')}/api/providers`, {
         headers: token ? { Authorization: `Bearer ${token}` } : undefined,
@@ -550,9 +680,7 @@ export class DaemonServer {
     } catch {
       this.lastOmniRoute = { reachable: false, accounts: [] };
     }
-    if (this.activeWs && this.activeWs.readyState === WebSocket.OPEN) {
-      this.activeWs.send(JSON.stringify({ type: 'usage_snapshot', snapshot: this.buildUsageSnapshot() }));
-    }
+    this.broadcast({ type: 'usage_snapshot', snapshot: this.buildUsageSnapshot() });
   }
 
   private readYuriFile(name: string): string | undefined {
@@ -568,16 +696,17 @@ export class DaemonServer {
   }
 
   private async connectLiveSession(ws: WebSocket): Promise<void> {
-    const apiKey = this.config.provider.gemini?.apiKey;
-    if (!apiKey) {
+    if (this.keyPool.keyCount === 0) {
       this.send(ws, { type: 'error', message: 'No Gemini API key configured' });
       return;
     }
 
-    const ai = new GoogleGenAI({
-      apiKey,
-      httpOptions: { headers: { 'User-Agent': 'yuri-daemon' } },
-    });
+    // Pick a healthy key from the pool for the voice model (Live RPD is effectively unlimited,
+    // so this rarely rotates, but it uses a non-cooling account when one is available).
+    const voiceModels = this.modelGroups().voice;
+    const voiceModel = voiceModels[0] || 'gemini-3.1-flash-live-preview';
+    const voicePick = this.keyPool.pick(voiceModels) ?? { keyIndex: 0, model: voiceModel };
+    const ai = this.clientForKey(voicePick.keyIndex);
 
     const basePrompt = this.config.voice?.systemPrompt ||
       "Your name is Yuri. You are a young, confident, witty, and charming female AI assistant. " +
@@ -606,10 +735,9 @@ export class DaemonServer {
     this.sessionSpeakerIds = new Set();
     this.lastVideoFrame = null;
     configureRecall({
-      apiKey,
       conversationStore: this.conversationStore,
       getConversationId: () => this.currentConversationId,
-      onUsage: () => this.usageMeter.record('gemini', 'gemini-embedding-001', {}, 'embeddings'),
+      embed: (t) => this.pooledEmbed(t),
     });
 
     // Federated memory: preferences + open tasks/jobs injected directly into context.
@@ -659,7 +787,7 @@ export class DaemonServer {
       this.send(ws, { type: 'status', state: 'connecting' });
 
       const session = await ai.live.connect({
-        model: 'gemini-3.1-flash-live-preview',
+        model: voiceModel,
         config: {
           responseModalities: [Modality.AUDIO],
           speechConfig: {
@@ -682,7 +810,8 @@ export class DaemonServer {
             try {
               const audioChunk = msg.serverContent?.modelTurn?.parts?.[0]?.inlineData?.data;
               if (audioChunk) {
-                this.send(ws, { type: 'audio', data: audioChunk });
+                // Voice plays only in the focused window (avoids double playback across windows).
+                this.sendToPrimary({ type: 'audio', data: audioChunk });
               }
 
               if (msg.serverContent?.interrupted) {
@@ -721,7 +850,7 @@ export class DaemonServer {
 
       this.activeSession = session;
       // Count each Live voice session as one request against its (separate) bucket.
-      this.usageMeter.record('gemini', 'gemini-3.1-flash-live-preview', {}, 'voice');
+      this.usageMeter.record('gemini', voiceModel, {}, 'voice');
       const { getTaskScheduler } = await import('./tasks/task-scheduler');
       try {
         getTaskScheduler().setSpeakBridge((text: string) => {
@@ -743,8 +872,12 @@ export class DaemonServer {
         });
       }
     } catch (err: any) {
-      console.error('[YURI:daemon] Live session failed:', err.message || err);
-      this.send(ws, { type: 'error', message: `Gemini connection failed: ${err.message || err}` });
+      const message = err?.message || String(err);
+      console.error('[YURI:daemon] Live session failed:', message);
+      if (/RESOURCE_EXHAUSTED|429/i.test(message)) {
+        this.noteKeyQuota(voicePick.keyIndex, voiceModel, message);
+      }
+      this.send(ws, { type: 'error', message: `Gemini connection failed: ${message}` });
     }
   }
 
@@ -795,14 +928,8 @@ export class DaemonServer {
    * network never produces a false wake.
    */
   private async checkWakeWord(base64Pcm16: string): Promise<boolean> {
-    const apiKey = this.config.provider.gemini?.apiKey;
-    if (!apiKey) return false;
-    const model = this.config.provider.gemini?.wakeModel || 'gemini-2.5-flash-lite';
-    // Quota cooldown: don't waste scarce requests while THIS model is rate-limited.
-    if (this.isCoolingDown(model)) return false;
-
+    if (this.keyPool.keyCount === 0) return false;
     const wavBase64 = pcm16ToWavBase64(base64Pcm16, 16000);
-    const providerId = 'gemini';
     const prompt =
       'You are a strict wake-word detector. The audio is a short microphone clip. ' +
       'Respond detected=true ONLY if the speaker clearly says the wake phrase "Hey Yuri" ' +
@@ -810,31 +937,14 @@ export class DaemonServer {
       'If you are unsure, or it is background speech/noise, respond detected=false. ' +
       'Respond ONLY with JSON {"detected": boolean}.';
     const schema = { type: 'object', properties: { detected: { type: 'boolean' } }, required: ['detected'] };
-    const MAX_ATTEMPTS = 2;
-
-    for (let attempt = 1; attempt <= MAX_ATTEMPTS; attempt++) {
-      try {
-        const parsed = await this.cheapAudioStructured(model, prompt, schema, wavBase64, 'wake');
-        return parsed?.detected === true;
-      } catch (err: any) {
-        const message = err?.message || String(err);
-        // Quota/rate-limit (429): retrying won't help — start a cooldown and bail.
-        if (/RESOURCE_EXHAUSTED|429/i.test(message)) {
-          this.usageMeter.record(providerId, model, { error: true }, 'wake');
-          this.noteQuotaError(model, message);
-          return false;
-        }
-        // 503 overload is a transient spike — retry once before giving up.
-        const transient = /UNAVAILABLE|503|high demand|overloaded/i.test(message);
-        if (transient && attempt < MAX_ATTEMPTS) {
-          await new Promise((r) => setTimeout(r, 400));
-          continue;
-        }
-        console.error('[YURI:daemon] Wake-word model error:', message);
-        return false;
-      }
+    try {
+      const { exhausted, data } = await this.gateCall(prompt, schema, wavBase64, 'wake');
+      if (exhausted) return false; // every key/model spent → no false wake
+      return data?.detected === true;
+    } catch (err: any) {
+      console.error('[YURI:daemon] Wake-word model error:', err?.message || err);
+      return false;
     }
-    return false;
   }
 
   private async handleToolCall(ws: WebSocket, session: any, fCall: any): Promise<void> {
@@ -927,8 +1037,13 @@ export class DaemonServer {
     const session = this.activeSession;
 
     switch (payload.type) {
+      // The focused window claims audio ownership (mic + voice). Sent on window focus/show.
+      case 'claim_session':
+        this.primaryClient = ws;
+        break;
+
       case 'audio':
-        if (!session) return;
+        if (!session || ws !== this.primaryClient) return; // only the focused window feeds mic
         if (payload.data) {
           session.sendRealtimeInput({
             audio: { data: payload.data, mimeType: 'audio/pcm;rate=16000' },
@@ -939,14 +1054,14 @@ export class DaemonServer {
       // A discrete utterance segmented client-side. The daemon decides whether
       // it's addressed to Yuri (respond) or ambient/side speech (capture only).
       case 'utterance':
-        if (!session) return;
+        if (!session || ws !== this.primaryClient) return; // only the focused window feeds mic
         if (payload.data) {
           void this.handleUtterance(ws, session, payload.data);
         }
         break;
 
       case 'video':
-        if (!session) return;
+        if (!session || ws !== this.primaryClient) return;
         if (payload.data) {
           // Remember the latest frame so it can be bound to the next addressed
           // turn (manual activity detection means loose frames aren't tied to a turn).
@@ -985,6 +1100,14 @@ export class DaemonServer {
 
       case 'update_models':
         this.handleUpdateModels(ws, payload.config, session);
+        break;
+
+      case 'add_gemini_key':
+        this.handleAddGeminiKey(ws, payload.key);
+        break;
+
+      case 'remove_gemini_key':
+        this.handleRemoveGeminiKey(ws, payload.index);
         break;
 
       case 'update_project_dirs':
@@ -1107,10 +1230,25 @@ export class DaemonServer {
     }
   }
 
-  private send(ws: WebSocket, message: Record<string, unknown>): void {
-    if (ws.readyState === WebSocket.OPEN) {
-      ws.send(JSON.stringify(message));
+  /**
+   * Broadcast state to ALL connected windows so main + tray stay in sync. (The `ws` arg is
+   * retained for call-site clarity but ignored — there is one shared session, mirrored everywhere.)
+   */
+  private send(_ws: WebSocket | null, message: Record<string, unknown>): void {
+    this.broadcast(message);
+  }
+
+  private broadcast(message: Record<string, unknown>): void {
+    const data = JSON.stringify(message);
+    for (const c of this.clients) {
+      if (c.readyState === WebSocket.OPEN) c.send(data);
     }
+  }
+
+  /** Send only to the window that owns audio I/O (mic + Yuri's voice) — avoids double playback. */
+  private sendToPrimary(message: Record<string, unknown>): void {
+    const c = this.primaryClient;
+    if (c && c.readyState === WebSocket.OPEN) c.send(JSON.stringify(message));
   }
 
   private closeSession(): void {
@@ -1183,17 +1321,9 @@ export class DaemonServer {
       return;
     }
 
-    // CLASSIFIER MODE: decide whether this utterance is addressed to Yuri.
-    // If the classifier's daily quota is exhausted, degrade to wake-word gating (a SEPARATE quota
-    // bucket) instead of fail-opening on every utterance — so Yuri answers only "Hey Yuri" rather
-    // than all ambient speech/silence while the classifier is down.
-    if (this.isCoolingDown(cfg.classifierModel)) {
-      const detected = await this.checkWakeWord(base64Pcm);
-      if (detected) this.respondToUtterance(ws, session, base64Pcm, personId);
-      else this.send(ws, { type: 'engagement', state: 'passive' });
-      return;
-    }
-
+    // CLASSIFIER MODE: decide whether this utterance is addressed to Yuri. The classifier rotates
+    // over the (key × gate-model) pool, so it only reports `errored` (→ fail-open below) once EVERY
+    // account+model is spent — which, with multiple keys and gemini-3.1-flash-lite (500 RPD), is rare.
     const cls = await this.classifyUtterance(base64Pcm);
 
     // No speech recognized at all → ignore. (When the classifier errored we have
@@ -1310,15 +1440,9 @@ export class DaemonServer {
     base64Pcm16: string,
   ): Promise<{ transcript: string; addressed: boolean; wakePhrase: boolean; sideConversation: boolean; errored: boolean }> {
     const empty = { transcript: '', addressed: false, wakePhrase: false, sideConversation: false, errored: false };
-    const apiKey = this.config.provider.gemini?.apiKey;
-    if (!apiKey) return empty;
-    const model = this.engagementCfg.classifierModel;
-    // Quota cooldown: skip the call and report errored. The caller (handleUtterance) degrades to
-    // wake-word gating rather than blindly fail-opening on every utterance.
-    if (this.isCoolingDown(model)) return { ...empty, errored: true };
+    if (this.keyPool.keyCount === 0) return empty;
 
     const wavBase64 = pcm16ToWavBase64(base64Pcm16, 16000);
-    const providerId = 'gemini';
     const prompt =
       'The audio is a short microphone clip that may contain speech from the user, ' +
       'another person, a TV/background, or silence. Transcribe any speech, then judge ' +
@@ -1340,37 +1464,23 @@ export class DaemonServer {
       },
       required: ['transcript', 'addressed', 'wakePhrase', 'sideConversation'],
     };
-    const MAX_ATTEMPTS = 3;
 
-    for (let attempt = 1; attempt <= MAX_ATTEMPTS; attempt++) {
-      try {
-        const parsed = await this.cheapAudioStructured(model, prompt, schema, wavBase64, 'classifier');
-        if (!parsed) return empty;
-        return {
-          transcript: typeof parsed.transcript === 'string' ? parsed.transcript.trim() : '',
-          addressed: parsed.addressed === true,
-          wakePhrase: parsed.wakePhrase === true,
-          sideConversation: parsed.sideConversation === true,
-          errored: false,
-        };
-      } catch (err: any) {
-        const message = err?.message || String(err);
-        // Quota/rate-limit (429): retrying won't help — start a cooldown and fail open.
-        if (/RESOURCE_EXHAUSTED|429/i.test(message)) {
-          this.usageMeter.record(providerId, model, { error: true }, 'classifier');
-          this.noteQuotaError(model, message);
-          return { ...empty, errored: true };
-        }
-        const transient = /UNAVAILABLE|503|high demand|overloaded/i.test(message);
-        if (transient && attempt < MAX_ATTEMPTS) {
-          await new Promise((r) => setTimeout(r, 350 * attempt));
-          continue;
-        }
-        console.error(`[YURI:daemon] Utterance classify error (attempt ${attempt}/${MAX_ATTEMPTS}):`, message);
-        return { ...empty, errored: true };
-      }
+    try {
+      const { exhausted, data } = await this.gateCall(prompt, schema, wavBase64, 'classifier');
+      // Every key/model spent → report errored so the caller fails open (don't go mute).
+      if (exhausted) return { ...empty, errored: true };
+      if (!data) return empty;
+      return {
+        transcript: typeof data.transcript === 'string' ? data.transcript.trim() : '',
+        addressed: data.addressed === true,
+        wakePhrase: data.wakePhrase === true,
+        sideConversation: data.sideConversation === true,
+        errored: false,
+      };
+    } catch (err: any) {
+      console.error('[YURI:daemon] Utterance classify error:', err?.message || err);
+      return { ...empty, errored: true };
     }
-    return { ...empty, errored: true };
   }
 
   /** Reads a person's profile markdown from ~/.yuri/people/<id>.md (undefined if none). */
@@ -1411,19 +1521,18 @@ export class DaemonServer {
     try {
       await this.flushTurn();
       const transcript = this.conversationStore.getRecentMessages(convId, 200);
-      const apiKey = this.config.provider.gemini?.apiKey;
       let summary = '';
-      if (apiKey && transcript.length > 0) {
-        // Memory/profiles go through the globally-selected provider (Gemini or OmniRoute).
+      // Memory needs at least one Gemini key in the pool (or OmniRoute fallback handles it).
+      if (this.keyPool.keyCount > 0 && transcript.length > 0) {
+        // Memory/profiles go through the pooled text provider (rotates Gemini keys×models,
+        // OmniRoute fallback). It self-records usage, so no usage callback is needed.
         const { provider, model } = this.resolveTextProvider();
-        const onMemoryUsage = (u: { tokensIn: number; tokensOut: number }) =>
-          this.usageMeter.record(provider.id, model, u, 'memory');
-        const result = await extractAndStoreMemories(provider, model, transcript, onMemoryUsage);
+        const result = await extractAndStoreMemories(provider, model, transcript);
         summary = result.summary;
         console.log(
           `[YURI:daemon] Conversation summarized; +${result.factsAdded} facts, +${result.preferencesAdded} preferences`,
         );
-        await this.updatePersonProfiles(provider, model, transcript, onMemoryUsage);
+        await this.updatePersonProfiles(provider, model, transcript);
       }
       this.conversationStore.endConversation(convId, summary || undefined);
     } catch (err) {
@@ -1436,7 +1545,7 @@ export class DaemonServer {
    * For each distinct person heard this session, refresh their ~/.yuri/people/<id>.md
    * profile + stored summary from the turns they spoke in. Best-effort per person.
    */
-  private async updatePersonProfiles(provider: TextProvider, model: string, transcript: StoredMessage[], onUsage?: (usage: { tokensIn: number; tokensOut: number }) => void): Promise<void> {
+  private async updatePersonProfiles(provider: TextProvider, model: string, transcript: StoredMessage[]): Promise<void> {
     for (const personId of this.sessionSpeakerIds) {
       try {
         const turns = transcript.filter((m) => m.personId === personId);
@@ -1449,7 +1558,7 @@ export class DaemonServer {
           personId,
           existingMd,
           transcript: turns,
-        }, onUsage);
+        });
         if (!profile) continue;
         this.writeYuriFile(path.join('people', `${personId}.md`), profile.profileMd);
         if (profile.summary) this.personStore.setSummary(personId, profile.summary);
@@ -1502,16 +1611,18 @@ export class DaemonServer {
     }
   }
 
-  private saveConfig(partial: Partial<YuriConfig>): void {
+  /**
+   * Persist the full current config to ~/.yuri/config.json in the clean v2 schema. Callers update
+   * `this.config` first, then call this — the whole config is re-serialized (the optional partial
+   * arg is ignored; it's kept only so existing call sites read clearly).
+   */
+  private saveConfig(_partial?: Partial<YuriConfig>): void {
     const configPath = path.join(os.homedir(), '.yuri', 'config.json');
-    let existing: Record<string, unknown> = {};
     try {
-      if (fs.existsSync(configPath)) {
-        existing = JSON.parse(fs.readFileSync(configPath, 'utf-8'));
-      }
-    } catch { /* ok */ }
-    const merged = { ...existing, ...partial };
-    fs.writeFileSync(configPath, JSON.stringify(merged, null, 2), 'utf-8');
+      fs.writeFileSync(configPath, JSON.stringify(this.config, null, 2), 'utf-8');
+    } catch (err) {
+      console.error('[YURI:daemon] Failed to write config:', err);
+    }
   }
 
   stop(): void {

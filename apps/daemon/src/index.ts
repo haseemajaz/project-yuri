@@ -6,7 +6,7 @@ async function main(): Promise<void> {
   console.log('[YURI:daemon] Starting...');
 
   const config = loadConfig();
-  console.log(`[YURI:daemon] Active provider: ${config.provider.active}`);
+  console.log(`[YURI:daemon] AI provider: ${config.ai.primary}`);
 
   const orchestrator = new AgentOrchestrator(config);
   await orchestrator.initialize();

@@ -38,14 +38,20 @@ export function createGeminiEmbedder(
           },
         );
         if (!res.ok) {
-          console.error(`[embeddings] HTTP ${res.status}: ${await res.text()}`);
+          const body = await res.text();
+          // Surface quota exhaustion so a key-rotation pool can switch keys; other errors → null.
+          if (res.status === 429 || /RESOURCE_EXHAUSTED/i.test(body)) {
+            throw new Error(`RESOURCE_EXHAUSTED: embeddings HTTP 429 ${body.slice(0, 120)}`);
+          }
+          console.error(`[embeddings] HTTP ${res.status}: ${body}`);
           return null;
         }
         const json: any = await res.json();
         const values: number[] | undefined = json?.embedding?.values;
         if (!Array.isArray(values) || values.length === 0) return null;
         return new Float32Array(values);
-      } catch (err) {
+      } catch (err: any) {
+        if (/RESOURCE_EXHAUSTED/i.test(err?.message || '')) throw err; // let the pool rotate
         console.error('[embeddings] embed failed:', err);
         return null;
       }

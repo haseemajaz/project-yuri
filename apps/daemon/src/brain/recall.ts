@@ -16,6 +16,7 @@ let embedder: Embedder | null = null;
 let conversationStore: ConversationStore | null = null;
 let getConversationId: () => string | undefined = () => undefined;
 let onUsage: (() => void) | undefined;
+let embedOverride: ((text: string) => Promise<Float32Array | null>) | undefined;
 
 export function configureRecall(opts: {
   apiKey?: string;
@@ -23,15 +24,19 @@ export function configureRecall(opts: {
   getConversationId: () => string | undefined;
   /** Called once per successful embedding request (for quota metering). */
   onUsage?: () => void;
+  /** Pooled embedder (rotates Gemini keys). When set, used instead of the single-key embedder. */
+  embed?: (text: string) => Promise<Float32Array | null>;
 }): void {
   embedder = opts.apiKey ? createGeminiEmbedder(opts.apiKey) : null;
   conversationStore = opts.conversationStore;
   getConversationId = opts.getConversationId;
   onUsage = opts.onUsage;
+  embedOverride = opts.embed;
 }
 
 /** Embed text for storage/search. Returns null if no embedder or on failure. */
 export async function embedText(text: string): Promise<Float32Array | null> {
+  if (embedOverride) return embedOverride(text); // pooled path self-meters
   if (!embedder) return null;
   const vec = await embedder.embed(text);
   if (vec) onUsage?.();

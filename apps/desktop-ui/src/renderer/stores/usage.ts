@@ -22,6 +22,13 @@ export interface OmniRouteAccount {
   backoffLevel: number
 }
 
+export interface GeminiKeyHealth {
+  index: number
+  masked: string
+  primary: boolean
+  coolingModels: string[]
+}
+
 export interface UsageSnapshot {
   day: string
   timeZone: string
@@ -29,6 +36,7 @@ export interface UsageSnapshot {
   cooldownUntil: number
   models: ModelUsageEntry[]
   omniroute?: { reachable: boolean; accounts: OmniRouteAccount[] }
+  geminiKeys?: GeminiKeyHealth[]
 }
 
 interface UsageState {

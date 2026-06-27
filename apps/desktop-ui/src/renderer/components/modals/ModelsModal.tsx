@@ -1,6 +1,8 @@
-import { useEffect } from 'react'
+import { useEffect, useState } from 'react'
+import { Plus, Trash2, KeyRound } from 'lucide-react'
 import GenericModal from '../overlays/GenericModal'
 import { useModelsStore, type ModelsConfig } from '../../stores/models'
+import { useUsageStore } from '../../stores/usage'
 
 const PROVIDERS: Array<{ id: ModelsConfig['provider']; label: string; note: string }> = [
   { id: 'gemini', label: 'Gemini (direct)', note: 'Google free tier — ~20 req/day per model.' },
@@ -14,11 +16,24 @@ interface Props {
   onUpdate: (config: ModelsConfig) => void
   /** Ask the daemon for the live per-provider model list. */
   onRequestAvailable: () => void
+  /** Add a Gemini account key to the rotation pool. */
+  onAddKey: (key: string) => void
+  /** Remove a Gemini account key from the pool by its index. */
+  onRemoveKey: (index: number) => void
 }
 
-export default function ModelsModal({ isOpen, onClose, onUpdate, onRequestAvailable }: Props) {
+export default function ModelsModal({ isOpen, onClose, onUpdate, onRequestAvailable, onAddKey, onRemoveKey }: Props) {
   const config = useModelsStore((s) => s.config)
   const available = useModelsStore((s) => s.available)
+  const geminiKeys = useUsageStore((s) => s.snapshot?.geminiKeys) ?? []
+  const [newKey, setNewKey] = useState('')
+
+  const addKey = () => {
+    const k = newKey.trim()
+    if (!k) return
+    onAddKey(k)
+    setNewKey('')
+  }
 
   // Refresh the available-model list whenever the panel opens. Intentionally keyed only on
   // `isOpen` — `onRequestAvailable` is a fresh closure each render, and depending on it would
@@ -90,13 +105,50 @@ export default function ModelsModal({ isOpen, onClose, onUpdate, onRequestAvaila
         <div className="rounded-lg border border-white/10 bg-white/[0.03] p-3 text-[11px] font-mono text-white/55 leading-relaxed">
           <div className="text-white/40 mb-1">Resolved per role</div>
           <div>· Reasoning / memory / profiles → <span className="text-cyan-300">{provider} / {primaryModel || '—'}</span></div>
-          <div>· Wake-word + classifier (audio) → <span className="text-white/70">Gemini (direct, always — fast path)</span></div>
-          <div>· Voice (Live) + embeddings → <span className="text-white/70">Gemini</span></div>
+          <div>· Wake-word + classifier (audio) → <span className="text-white/70">Gemini key-pool (rotates by quota)</span></div>
+          <div>· Voice (Live) + embeddings → <span className="text-white/70">Gemini key-pool</span></div>
+        </div>
+
+        <div>
+          <div className="text-[10px] tracking-widest text-white/40 font-mono mb-2 flex items-center gap-1.5">
+            <KeyRound className="w-3 h-3" /> GEMINI ACCOUNTS ({geminiKeys.length}) — quota × {geminiKeys.length || 1}
+          </div>
+          <div className="flex flex-col gap-1.5">
+            {geminiKeys.map((k) => {
+              const cooling = k.coolingModels.length > 0
+              return (
+                <div key={k.index} className="flex items-center gap-2 px-2.5 py-1.5 rounded-lg border border-white/10 bg-white/[0.03]">
+                  <span className={`w-1.5 h-1.5 rounded-full flex-shrink-0`} style={{ background: cooling ? '#fbbf24' : '#34d399' }} />
+                  <span className="text-[11px] font-mono text-white/75">{k.masked}</span>
+                  {k.primary && <span className="text-[9px] text-white/35">primary</span>}
+                  {cooling && <span className="text-[9px] text-amber-400 truncate">cooling: {k.coolingModels.join(', ')}</span>}
+                  {!k.primary && (
+                    <button onClick={() => onRemoveKey(k.index)} aria-label="Remove key" className="ml-auto text-white/30 hover:text-rose-400">
+                      <Trash2 className="w-3.5 h-3.5" />
+                    </button>
+                  )}
+                </div>
+              )
+            })}
+          </div>
+          <div className="flex gap-2 mt-2">
+            <input
+              type="password"
+              value={newKey}
+              onChange={(e) => setNewKey(e.target.value)}
+              onKeyDown={(e) => { if (e.key === 'Enter') addKey() }}
+              placeholder="Paste another Gemini API key (AIza…)"
+              className="flex-1 bg-white/5 border border-white/10 rounded-lg px-3 py-2 text-[12px] font-mono text-white/85 focus:outline-none focus:border-cyan-500/40"
+            />
+            <button onClick={addKey} className="px-3 py-2 rounded-lg bg-cyan-500/15 border border-cyan-500/30 text-cyan-300 text-[12px] flex items-center gap-1.5 hover:bg-cyan-500/25">
+              <Plus className="w-3.5 h-3.5" /> Add
+            </button>
+          </div>
         </div>
 
         <p className="text-[10px] text-white/25 font-mono leading-relaxed">
           Changes save instantly to <span className="text-white/40">~/.yuri/config.json</span> and persist across
-          restarts. Yuri knows her current setup and can switch by voice ("switch to Groq").
+          restarts. Each added account multiplies Gemini's free-tier quota; OmniRoute is the final fallback.
         </p>
       </div>
     </GenericModal>

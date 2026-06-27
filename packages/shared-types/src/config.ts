@@ -1,65 +1,18 @@
-import type { AudioFormat } from './audio';
+// Single, canonical Yuri configuration schema (the on-disk ~/.yuri/config.json shape AND the
+// daemon's internal shape — one structure, no legacy translation).
 
-export interface ProviderConfig {
-  apiKey: string;
-  model: string;
-  systemPrompt: string;
-  voice?: string;
-  audioFormat?: AudioFormat;
-  /** Cheap non-Live model for one-shot "Hey Yuri" wake-word checks. */
-  wakeModel?: string;
-  /** Model for post-conversation memory + per-person profile extraction.
-   *  Kept distinct from wakeModel/classifier so each uses a SEPARATE free-tier
-   *  per-day quota bucket (the free-tier limit is per-model). */
-  memoryModel?: string;
+export interface ServerConfig {
+  port: number;
+  host: string;
 }
 
 export interface VoiceConfig {
-  inputDevice?: string;
-  systemPrompt: string;
-  pushToTalkKey?: string;
-  /**
-   * BCP-47 language for Yuri's spoken output (e.g. 'gu-IN', 'hi-IN', 'en-US'). Locks the Live
-   * model to one language so it can't switch mid-response. Default 'gu-IN' (Gujarati).
-   */
+  /** BCP-47 language for spoken output (e.g. 'gu-IN', 'en-US'). Locks the Live model to one language. */
   language?: string;
-  /** Engagement + speaker-awareness behaviour during an active session. */
-  engagement?: EngagementConfig;
-}
-
-/**
- * Controls when Yuri actually responds (vs. listens passively) and how she
- * recognizes individual speakers. See the daemon engagement gate.
- */
-export interface EngagementConfig {
-  /**
-   * Master switch for the wake-word/classifier gate. When false, Yuri is "open mic" — she
-   * responds to every utterance with NO per-utterance wake/classifier API call (fastest, zero
-   * gate quota, but she also replies to ambient speech). When true, `gateMode` applies. Default true.
-   */
-  gateEnabled: boolean;
-  /**
-   * How Yuri decides to (re)enter a conversation when not already engaged (only when gateEnabled):
-   * - 'classifier': transcribe + judge "addressed to Yuri?" per utterance (most
-   *   natural, but one Gemini request per disengaged utterance).
-   * - 'wakeword': only the wake phrase ("Hey Yuri") engages her — cheaper, fully
-   *   predictable, and avoids the heavy per-utterance classifier.
-   */
-  gateMode: 'classifier' | 'wakeword';
-  /**
-   * After being addressed, Yuri stays "engaged" (answers follow-ups without a
-   * fresh wake phrase) until this many ms of inactivity elapse. Default 20000.
-   */
-  windowMs: number;
-  /** Cheap non-Live model used to classify "is this addressed to Yuri?". */
-  classifierModel?: string;
-  /**
-   * If true, speech NOT addressed to Yuri is still transcribed and attributed
-   * to a speaker for context/profile building (but never answered).
-   */
-  capturePassive: boolean;
-  /** Local voice-embedding speaker recognition. */
-  speakerId: SpeakerIdConfig;
+  /** Prebuilt Live voice name (e.g. 'Kore'). */
+  voiceName?: string;
+  pushToTalkKey?: string;
+  systemPrompt: string;
 }
 
 export interface SpeakerIdConfig {
@@ -70,85 +23,100 @@ export interface SpeakerIdConfig {
   knownPersonThreshold: number;
 }
 
-export const DEFAULT_ENGAGEMENT_CONFIG: EngagementConfig = {
-  gateEnabled: true,
-  // Default to the cheap wake-word gate ("Hey Yuri") — the per-utterance classifier burns the
-  // free-tier daily quota fast. Switch to 'classifier' ("always listening") in settings if desired.
-  gateMode: 'wakeword',
-  // Distinct from wakeModel/memoryModel so the addressed-classifier uses its own
-  // per-model free-tier quota bucket.
-  classifierModel: 'gemini-2.5-flash',
-  windowMs: 20000,
-  capturePassive: true,
-  speakerId: {
-    enabled: true,
-    sameSpeakerThreshold: 0.7,
-    knownPersonThreshold: 0.75,
-  },
-};
-
-export interface ServerConfig {
-  port: number;
-  host: string;
+/** When Yuri responds (vs. listens) and how she recognizes individual speakers. */
+export interface EngagementConfig {
+  /** Master gate switch. false → "open mic" (reply to everything, no wake/classifier call). */
+  gateEnabled: boolean;
+  /** When gated: 'classifier' (judge each utterance) or 'wakeword' ("Hey Yuri" only). */
+  gateMode: 'classifier' | 'wakeword';
+  /** After being addressed, stay engaged for follow-ups this many ms. */
+  windowMs: number;
+  /** If true, non-addressed speech is still transcribed for context (never answered). */
+  capturePassive: boolean;
+  /** Local voice-embedding speaker recognition. */
+  speakerId: SpeakerIdConfig;
 }
 
-export interface ProviderConfigs {
-  active: 'gemini' | 'openai';
-  gemini?: ProviderConfig;
-  openai?: ProviderConfig;
+export const DEFAULT_ENGAGEMENT_CONFIG: EngagementConfig = {
+  gateEnabled: true,
+  // Cheap wake-word gate by default — the per-utterance classifier burns free-tier quota fast.
+  gateMode: 'wakeword',
+  windowMs: 20000,
+  capturePassive: true,
+  speakerId: { enabled: true, sameSpeakerThreshold: 0.7, knownPersonThreshold: 0.75 },
+};
+
+/**
+ * Gemini models grouped by role, ordered highest-free-tier-RPD first. The key pool drains the top
+ * model across all keys before the next (e.g. gemini-3.1-flash-lite=500 RPD vs 20-RPD flash models).
+ */
+export interface GeminiModelGroups {
+  /** Wake-word + addressed-classifier (audio input + JSON). */
+  gate: string[];
+  /** Memory extraction + person profiles (text → JSON). */
+  text: string[];
+  /** Embeddings. */
+  embeddings: string[];
+  /** Live voice model(s). */
+  voice: string[];
+}
+
+export const DEFAULT_GEMINI_MODEL_GROUPS: GeminiModelGroups = {
+  gate: ['gemini-3.1-flash-lite', 'gemini-2.5-flash-lite', 'gemini-2.5-flash'],
+  text: ['gemini-3.1-flash-lite', 'gemini-2.5-flash'],
+  embeddings: ['gemini-embedding-001'],
+  voice: ['gemini-3.1-flash-live-preview'],
+};
+
+/** All AI/model/provider configuration. */
+export interface AiConfig {
+  /** Which provider serves text/reasoning roles: 'gemini' (key pool) or 'omniroute' (gateway). */
+  primary: 'gemini' | 'omniroute';
+  gemini: {
+    /** Rotation pool — multiple Google account keys; free-tier quota ≈ keys × per-model RPD. */
+    keys: string[];
+    /** Per-role model pools (ordered best-RPD-first). */
+    models: GeminiModelGroups;
+  };
+  /** OmniRoute gateway — the final fallback when every Gemini key is exhausted. */
+  omniroute?: { url?: string; token?: string; model?: string };
+  /** opencode "thinker" brain override (undefined → opencode default). */
+  thinker?: { providerID?: string; modelID?: string };
 }
 
 export interface MCPServerEntry {
   name: string;
-  /** 'http' = Streamable HTTP (modern remote MCP), 'sse' = legacy SSE, 'stdio' = local process. */
+  /** 'http' = Streamable HTTP, 'sse' = legacy SSE, 'stdio' = local process. */
   transport: 'stdio' | 'sse' | 'http';
   command?: string;
   args?: string[];
   url?: string;
   env?: Record<string, string>;
-  /** Extra HTTP headers for remote transports (e.g. { Authorization: 'Bearer …' }). */
   headers?: Record<string, string>;
   permissionTier?: 'safe' | 'approval' | 'sensitive';
   autoStart?: boolean;
 }
 
-/** Optional override for the opencode "thinker" brain. Undefined → opencode default model. */
-export interface BrainConfig {
-  opencode?: {
-    providerID?: string;
-    modelID?: string;
-  };
-}
-
 /**
- * Model-usage / quota monitoring. Google's free tier exposes NO "remaining quota"
- * API, so limits are operator-configured estimates and usage is counted locally by
- * the daemon (accurate only for calls Yuri itself makes). See CLAUDE.md §6.
+ * Model-usage / quota monitoring. Google's free tier exposes no "remaining quota" API, so limits
+ * are operator estimates and usage is counted locally (accurate only for Yuri's own calls).
  */
 export interface UsageConfig {
   /** IANA timezone the daily quota resets in (Gemini free tier = America/Los_Angeles). */
   resetTimeZone?: string;
   /** Per-model daily request-limit overrides (model name → requests/day). */
   limits?: Record<string, number>;
-  /** Optional OmniRoute gateway base URL (e.g. http://localhost:20128) for account-health monitoring. */
-  omniRouteUrl?: string;
-  /** Bearer token for the OmniRoute admin API. Kept in ~/.yuri/config.json / env, never committed. */
-  omniRouteToken?: string;
 }
 
-/** Conservative default daily request cap per model bucket (CLAUDE.md §6: 20/day free tier). */
 export const DEFAULT_FREE_TIER_LIMIT = 20;
 
-/**
- * Known per-model daily request limits. These are operator-editable estimates,
- * not authoritative — Google changes them and offers no quota endpoint. Models
- * not listed fall back to DEFAULT_FREE_TIER_LIMIT.
- */
+/** Known per-model daily request limits (operator-editable estimates; Google offers no API). */
 export const DEFAULT_MODEL_LIMITS: Record<string, number> = {
+  'gemini-3.1-flash-lite': 500,
   'gemini-2.5-flash': 20,
   'gemini-2.5-flash-lite': 20,
   'gemini-flash-latest': 20,
-  'gemini-embedding-001': 100,
+  'gemini-embedding-001': 1000,
 };
 
 export const DEFAULT_USAGE_CONFIG: UsageConfig = {
@@ -156,23 +124,22 @@ export const DEFAULT_USAGE_CONFIG: UsageConfig = {
   limits: DEFAULT_MODEL_LIMITS,
 };
 
+// ── WS DTOs (streamed to the renderer; distinct from the config file) ────────────
+
 /** One model's usage tally for the day, as streamed to the UI. */
 export interface ModelUsageEntry {
   provider: string;
   model: string;
-  /** What the model is used for in Yuri (e.g. 'wake', 'classifier', 'memory', 'voice'). */
   role?: string;
   requests: number;
   tokensIn: number;
   tokensOut: number;
   errors: number;
-  /** Known daily request limit, or null if unknown/unmetered. */
   limit: number | null;
   lastUsedAt: number | null;
   lastErrorAt: number | null;
 }
 
-/** Health of one upstream account behind the OmniRoute gateway. */
 export interface OmniRouteAccount {
   provider: string;
   name: string;
@@ -181,133 +148,58 @@ export interface OmniRouteAccount {
   backoffLevel: number;
 }
 
-/** Full usage picture sent on connect (`usage_snapshot`); single entries arrive via `usage_update`. */
+export interface GeminiKeyHealth {
+  index: number;
+  /** Masked key — never the full key. */
+  masked: string;
+  /** True for the primary key; additional keys are removable in the UI. */
+  primary: boolean;
+  coolingModels: string[];
+}
+
 export interface UsageSnapshot {
   day: string;
   timeZone: string;
-  /** Epoch ms until which cheap Gemini models are in quota cooldown (0 = not cooling). */
   cooldownUntil: number;
   models: ModelUsageEntry[];
   omniroute?: { reachable: boolean; accounts: OmniRouteAccount[] };
+  geminiKeys?: GeminiKeyHealth[];
 }
 
-/**
- * Global provider/model selection for Yuri's non-voice work. A single Provider choice
- * resolves the right model per capability: `primaryModel` drives text + reasoning roles
- * (memory, profiles, thinker); audio roles (wake/classifier) and voice stay on Gemini.
- */
+/** WS DTO for the Models panel — the active text/reasoning provider + model. */
 export interface ModelsConfig {
   provider: 'gemini' | 'omniroute';
-  /** Primary text/reasoning model id for the selected provider. */
   primaryModel: string;
 }
 
 export const DEFAULT_MODELS_CONFIG: ModelsConfig = {
   provider: 'gemini',
-  primaryModel: 'gemini-flash-latest',
+  primaryModel: 'gemini-3.1-flash-lite',
 };
 
+// ── The config ──────────────────────────────────────────────────────────────────
+
+export const DEFAULT_SYSTEM_PROMPT =
+  `You are Yuri, a highly capable AI desktop assistant.\nYou have access to various tools that can control the macOS environment, run shell commands, interact with apps, manage files, and execute AppleScript.\nYou can 'see' the user's active screen context through your vision tools.\n\nWhen a user asks you to do a task, take autonomous and smart decisions to fulfill it without needing step-by-step instructions.\nIMPORTANT: For any action that could be risky, destructive, or harm the system (like shutting down, deleting critical files, or executing sensitive shell/AppleScripts), you MUST explicitly ask the user for confirmation in our conversation before executing the tool. Do not execute risky tools until the user replies with confirmation.\n\nIMPORTANT: When you call the 'think' tool, it runs asynchronously in the background. Tell the user you're thinking about their request, then call think. You can continue conversing with the user while think is running — you are not blocked. When think completes, a message will be delivered to you with the result. Relay the answer to the user naturally. Do NOT wait silently — keep the conversation going.`;
+
 export interface YuriConfig {
-  provider: ProviderConfigs;
-  voice: VoiceConfig;
   server: ServerConfig;
+  voice: VoiceConfig;
+  engagement: EngagementConfig;
+  ai: AiConfig;
+  usage?: UsageConfig;
   mcpServers?: MCPServerEntry[];
-  brain?: BrainConfig;
   /** Absolute paths to project directories Yuri can access and assist with. */
   projectDirs?: string[];
-  /** Model-usage / quota monitoring config. */
-  usage?: UsageConfig;
-  /** Global provider/model selection (non-voice work). */
-  models?: ModelsConfig;
 }
 
 export const DEFAULT_CONFIG: YuriConfig = {
-  provider: {
-    active: 'gemini',
+  server: { port: 9600, host: 'localhost' },
+  voice: { language: 'gu-IN', voiceName: 'Kore', pushToTalkKey: ' ', systemPrompt: DEFAULT_SYSTEM_PROMPT },
+  engagement: DEFAULT_ENGAGEMENT_CONFIG,
+  ai: {
+    primary: 'gemini',
+    gemini: { keys: [], models: DEFAULT_GEMINI_MODEL_GROUPS },
   },
-  voice: {
-    engagement: DEFAULT_ENGAGEMENT_CONFIG,
-    language: 'gu-IN',
-    systemPrompt: `You are Yuri, a highly capable AI desktop assistant.\nYou have access to various tools that can control the macOS environment, run shell commands, interact with apps, manage files, and execute AppleScript.\nYou can 'see' the user's active screen context through your vision tools.\n\nWhen a user asks you to do a task, take autonomous and smart decisions to fulfill it without needing step-by-step instructions.\nIMPORTANT: For any action that could be risky, destructive, or harm the system (like shutting down, deleting critical files, or executing sensitive shell/AppleScripts), you MUST explicitly ask the user for confirmation in our conversation before executing the tool. Do not execute risky tools until the user replies with confirmation.\n\nIMPORTANT: When you call the 'think' tool, it runs asynchronously in the background. Tell the user you're thinking about their request, then call think. You can continue conversing with the user while think is running — you are not blocked. When think completes, a message will be delivered to you with the result. Relay the answer to the user naturally. Do NOT wait silently — keep the conversation going.`,
-    pushToTalkKey: ' ',
-  },
-  server: {
-    port: 9600,
-    host: 'localhost',
-  },
+  usage: DEFAULT_USAGE_CONFIG,
 };
-
-export function loadConfig(): YuriConfig {
-  const config: YuriConfig = { ...DEFAULT_CONFIG };
-
-  // Ensure engagement defaults are always present even if a partial config is merged elsewhere.
-  config.voice = {
-    ...config.voice,
-    engagement: { ...DEFAULT_ENGAGEMENT_CONFIG, ...config.voice.engagement },
-  };
-
-  if (process.env.YURI_GATE_MODE === 'wakeword' || process.env.YURI_GATE_MODE === 'classifier') {
-    config.voice.engagement!.gateMode = process.env.YURI_GATE_MODE;
-  }
-  if (process.env.YURI_ENGAGEMENT_WINDOW_MS) {
-    const ms = parseInt(process.env.YURI_ENGAGEMENT_WINDOW_MS, 10);
-    if (!Number.isNaN(ms)) config.voice.engagement!.windowMs = ms;
-  }
-  if (process.env.YURI_CAPTURE_PASSIVE) {
-    config.voice.engagement!.capturePassive = process.env.YURI_CAPTURE_PASSIVE !== 'false';
-  }
-  if (process.env.YURI_SPEAKER_ID) {
-    config.voice.engagement!.speakerId.enabled = process.env.YURI_SPEAKER_ID !== 'false';
-  }
-
-  if (process.env.YURI_PROVIDER) {
-    config.provider.active = process.env.YURI_PROVIDER as 'gemini' | 'openai';
-  }
-
-  if (process.env.YURI_GEMINI_API_KEY) {
-    config.provider.gemini = {
-      ...config.provider.gemini,
-      apiKey: process.env.YURI_GEMINI_API_KEY,
-      model: process.env.YURI_GEMINI_MODEL || 'gemini-2.5-flash',
-      systemPrompt: config.provider.gemini?.systemPrompt || config.voice.systemPrompt,
-    };
-  }
-
-  if (process.env.YURI_OPENAI_API_KEY) {
-    config.provider.openai = {
-      ...config.provider.openai,
-      apiKey: process.env.YURI_OPENAI_API_KEY,
-      model: process.env.YURI_OPENAI_MODEL || 'gpt-realtime-2',
-      systemPrompt: config.provider.openai?.systemPrompt || config.voice.systemPrompt,
-    };
-  }
-
-  if (process.env.YURI_PORT) {
-    config.server.port = parseInt(process.env.YURI_PORT, 10);
-  }
-
-  if (process.env.YURI_HOST) {
-    config.server.host = process.env.YURI_HOST;
-  }
-
-  if (process.env.YURI_SYSTEM_PROMPT) {
-    config.voice.systemPrompt = process.env.YURI_SYSTEM_PROMPT;
-  }
-
-  if (process.env.YURI_PUSH_TO_TALK_KEY) {
-    config.voice.pushToTalkKey = process.env.YURI_PUSH_TO_TALK_KEY;
-  }
-
-  if (process.env.YURI_PROJECT_DIRS) {
-    config.projectDirs = process.env.YURI_PROJECT_DIRS.split(',').map(s => s.trim()).filter(Boolean);
-  }
-
-  return config;
-}
-
-export function validateConfig(config: YuriConfig): void {
-  const activeProvider = config.provider[config.provider.active];
-  if (!activeProvider?.apiKey) {
-    throw new Error(`Missing API key for provider: ${config.provider.active}`);
-  }
-}

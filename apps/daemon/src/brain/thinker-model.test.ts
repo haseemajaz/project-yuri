@@ -24,38 +24,26 @@ describe('extractProviderModels', () => {
   });
 });
 
-const base = {
-  provider: { active: 'gemini' },
-  voice: { systemPrompt: '' },
-  server: { port: 0, host: '' },
-} as unknown as YuriConfig;
+function cfg(ai: any): YuriConfig {
+  return { server: { port: 0, host: '' }, voice: { systemPrompt: '' }, engagement: {} as any, ai } as YuriConfig;
+}
 
 describe('resolveThinkerModel', () => {
-  it('routes the thinker to OmniRoute when provider=omniroute and a gateway URL is set', () => {
-    const cfg = {
-      ...base,
-      models: { provider: 'omniroute', primaryModel: 'groq/llama-3.3-70b-versatile' },
-      usage: { omniRouteUrl: 'http://localhost:20128' },
-    } as YuriConfig;
-    expect(resolveThinkerModel(cfg)).toEqual({ providerID: 'omniroute', modelID: 'groq/llama-3.3-70b-versatile' });
+  it('routes the thinker to OmniRoute when primary=omniroute with a gateway URL + model', () => {
+    expect(resolveThinkerModel(cfg({ primary: 'omniroute', gemini: { keys: [], models: {} }, omniroute: { url: 'http://localhost:20128', model: 'groq/llama-3.3-70b-versatile' } })))
+      .toEqual({ providerID: 'omniroute', modelID: 'groq/llama-3.3-70b-versatile' });
   });
 
   it('does NOT route to OmniRoute when no gateway URL is configured', () => {
-    const cfg = { ...base, models: { provider: 'omniroute', primaryModel: 'groq/x' } } as YuriConfig;
-    expect(resolveThinkerModel(cfg)).toBeUndefined();
+    expect(resolveThinkerModel(cfg({ primary: 'omniroute', gemini: { keys: [], models: {} }, omniroute: { model: 'groq/x' } }))).toBeUndefined();
   });
 
-  it('honors an explicit opencode brain pin under the gemini provider', () => {
-    const cfg = {
-      ...base,
-      models: { provider: 'gemini', primaryModel: 'gemini-2.5-flash' },
-      brain: { opencode: { providerID: 'google', modelID: 'gemini-2.5-pro' } },
-    } as YuriConfig;
-    expect(resolveThinkerModel(cfg)).toEqual({ providerID: 'google', modelID: 'gemini-2.5-pro' });
+  it('honors an explicit opencode thinker pin under the gemini provider', () => {
+    expect(resolveThinkerModel(cfg({ primary: 'gemini', gemini: { keys: [], models: {} }, thinker: { providerID: 'google', modelID: 'gemini-2.5-pro' } })))
+      .toEqual({ providerID: 'google', modelID: 'gemini-2.5-pro' });
   });
 
   it('falls back to the opencode default (undefined) for gemini with no pin', () => {
-    const cfg = { ...base, models: { provider: 'gemini', primaryModel: 'gemini-2.5-flash' } } as YuriConfig;
-    expect(resolveThinkerModel(cfg)).toBeUndefined();
+    expect(resolveThinkerModel(cfg({ primary: 'gemini', gemini: { keys: [], models: {} } }))).toBeUndefined();
   });
 });

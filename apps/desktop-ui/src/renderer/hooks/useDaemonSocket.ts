@@ -50,6 +50,13 @@ export function useDaemonSocket(port = 9600, onProjectDirs?: ProjectDirsCallback
     const ws = new WebSocket(`ws://localhost:${port}`)
     wsRef.current = ws
 
+    // Tell the daemon this window is focused → it owns mic + voice for the shared session.
+    const claimSession = () => {
+      if (wsRef.current?.readyState === WebSocket.OPEN) {
+        wsRef.current.send(JSON.stringify({ type: 'claim_session' }))
+      }
+    }
+
     ws.onopen = async () => {
       setStatus('connected')
       try {
@@ -89,7 +96,9 @@ export function useDaemonSocket(port = 9600, onProjectDirs?: ProjectDirsCallback
         const updateAnalyser = () => {
           const pb = pbQueueRef.current
           const st = streamerRef.current
-          if (pb?.analyser) {
+          // While Yuri is speaking, visualize her output; otherwise visualize the mic (user speaking).
+          // (pb.analyser always exists, so gate on isPlaying — else the mic wave never shows.)
+          if (pb?.isPlaying && pb.analyser) {
             const data = new Uint8Array(pb.analyser.frequencyBinCount)
             pb.analyser.getByteFrequencyData(data)
             setAnalyserData(Array.from(data))
@@ -108,6 +117,9 @@ export function useDaemonSocket(port = 9600, onProjectDirs?: ProjectDirsCallback
       }
 
       ws.send(JSON.stringify({ type: 'mcp_get_servers' }))
+      // Claim audio ownership for this window (one shared session; focused window owns mic+voice).
+      ws.send(JSON.stringify({ type: 'claim_session' }))
+      window.addEventListener('focus', claimSession)
     }
 
     ws.onmessage = (event) => {
@@ -236,10 +248,12 @@ export function useDaemonSocket(port = 9600, onProjectDirs?: ProjectDirsCallback
     }
 
     ws.onclose = () => {
+      window.removeEventListener('focus', claimSession)
       disconnect()
     }
 
     ws.onerror = () => {
+      window.removeEventListener('focus', claimSession)
       setError('Connection error')
       disconnect()
     }

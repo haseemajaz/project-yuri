@@ -2,7 +2,7 @@ import * as fs from 'fs';
 import * as path from 'path';
 import * as os from 'os';
 import type { YuriConfig } from '@yuri/shared-types';
-import { DEFAULT_CONFIG } from '@yuri/shared-types';
+import { DEFAULT_CONFIG, DEFAULT_ENGAGEMENT_CONFIG, DEFAULT_GEMINI_MODEL_GROUPS } from '@yuri/shared-types';
 
 function findProjectRoot(start: string): string | null {
   let current = path.resolve(start)
@@ -48,116 +48,57 @@ export function loadConfig(): YuriConfig {
   loadEnvFile()
   const configPath = path.join(os.homedir(), '.yuri', 'config.json');
 
-  let config: YuriConfig = { ...DEFAULT_CONFIG };
-
+  let raw: Partial<YuriConfig> = {};
   try {
     if (fs.existsSync(configPath)) {
-      const raw = fs.readFileSync(configPath, 'utf-8');
-      const fileConfig = JSON.parse(raw);
-      config = mergeConfigs(config, fileConfig);
+      raw = JSON.parse(fs.readFileSync(configPath, 'utf-8'));
     }
   } catch (error) {
     console.warn(`[YURI:daemon] Could not load config from ${configPath}:`, error);
   }
 
-  if (process.env.YURI_PROVIDER) {
-    config.provider.active = process.env.YURI_PROVIDER as 'gemini' | 'openai';
-  }
-
-  if (process.env.YURI_GEMINI_API_KEY || process.env.YURI_GEMINI_MODEL || process.env.YURI_GEMINI_SYSTEM_PROMPT) {
-    config.provider.gemini = {
-      apiKey: process.env.YURI_GEMINI_API_KEY || config.provider.gemini?.apiKey || '',
-      model: process.env.YURI_GEMINI_MODEL || config.provider.gemini?.model || 'gemini-2.5-flash',
-      systemPrompt: process.env.YURI_GEMINI_SYSTEM_PROMPT || config.provider.gemini?.systemPrompt || config.voice.systemPrompt,
-      // Split across DISTINCT models so each gets its own per-model free-tier
-      // daily quota bucket (wake-word ≠ classifier ≠ memory).
-      wakeModel: process.env.YURI_GEMINI_WAKE_MODEL || config.provider.gemini?.wakeModel || 'gemini-2.5-flash-lite',
-      memoryModel: process.env.YURI_GEMINI_MEMORY_MODEL || config.provider.gemini?.memoryModel || 'gemini-flash-latest',
-    };
-  }
-
-  // Addressed-classifier model lives under voice.engagement; allow an env override.
-  if (process.env.YURI_GEMINI_CLASSIFIER_MODEL && config.voice.engagement) {
-    config.voice.engagement.classifierModel = process.env.YURI_GEMINI_CLASSIFIER_MODEL;
-  }
-
-  if (process.env.YURI_OPENAI_API_KEY || process.env.YURI_OPENAI_MODEL || process.env.YURI_OPENAI_SYSTEM_PROMPT) {
-    config.provider.openai = {
-      apiKey: process.env.YURI_OPENAI_API_KEY || config.provider.openai?.apiKey || '',
-      model: process.env.YURI_OPENAI_MODEL || config.provider.openai?.model || 'gpt-realtime-2',
-      systemPrompt: process.env.YURI_OPENAI_SYSTEM_PROMPT || config.provider.openai?.systemPrompt || config.voice.systemPrompt,
-    };
-  }
-
-  if (process.env.YURI_PORT) {
-    config.server.port = parseInt(process.env.YURI_PORT, 10);
-  }
-
-  if (process.env.YURI_HOST) {
-    config.server.host = process.env.YURI_HOST;
-  }
-
-  if (process.env.YURI_SYSTEM_PROMPT) {
-    config.voice.systemPrompt = process.env.YURI_SYSTEM_PROMPT;
-  }
-
-  if (process.env.YURI_PUSH_TO_TALK_KEY) {
-    config.voice.pushToTalkKey = process.env.YURI_PUSH_TO_TALK_KEY;
-  }
-
-  if (process.env.YURI_THINK_PROVIDER || process.env.YURI_THINK_MODEL) {
-    config.brain = {
-      opencode: {
-        providerID: process.env.YURI_THINK_PROVIDER || config.brain?.opencode?.providerID,
-        modelID: process.env.YURI_THINK_MODEL || config.brain?.opencode?.modelID,
+  // Deep-merge the file over defaults so partial configs always resolve fully.
+  const config: YuriConfig = {
+    server: { ...DEFAULT_CONFIG.server, ...raw.server },
+    voice: { ...DEFAULT_CONFIG.voice, ...raw.voice },
+    engagement: { ...DEFAULT_ENGAGEMENT_CONFIG, ...raw.engagement,
+      speakerId: { ...DEFAULT_ENGAGEMENT_CONFIG.speakerId, ...raw.engagement?.speakerId } },
+    ai: {
+      primary: raw.ai?.primary ?? DEFAULT_CONFIG.ai.primary,
+      gemini: {
+        keys: raw.ai?.gemini?.keys ?? [],
+        models: { ...DEFAULT_GEMINI_MODEL_GROUPS, ...raw.ai?.gemini?.models },
       },
-    };
-  }
+      omniroute: raw.ai?.omniroute,
+      thinker: raw.ai?.thinker,
+    },
+    usage: { ...DEFAULT_CONFIG.usage, ...raw.usage },
+    mcpServers: raw.mcpServers,
+    projectDirs: raw.projectDirs,
+  };
 
+  // Optional env overrides (non-secret operational settings; keys/models are dashboard-managed).
+  if (process.env.YURI_PORT) config.server.port = parseInt(process.env.YURI_PORT, 10);
+  if (process.env.YURI_HOST) config.server.host = process.env.YURI_HOST;
+  if (process.env.YURI_SYSTEM_PROMPT) config.voice.systemPrompt = process.env.YURI_SYSTEM_PROMPT;
+  if (process.env.YURI_PUSH_TO_TALK_KEY) config.voice.pushToTalkKey = process.env.YURI_PUSH_TO_TALK_KEY;
+  if (process.env.YURI_LANGUAGE) config.voice.language = process.env.YURI_LANGUAGE;
   if (process.env.YURI_PROJECT_DIRS) {
-    config.projectDirs = process.env.YURI_PROJECT_DIRS.split(',').map(s => s.trim()).filter(Boolean);
+    config.projectDirs = process.env.YURI_PROJECT_DIRS.split(',').map((s) => s.trim()).filter(Boolean);
   }
-
-  if (process.env.YURI_LANGUAGE) {
-    config.voice = { ...config.voice, language: process.env.YURI_LANGUAGE };
-  }
-
-  // OmniRoute gateway monitoring (optional). Token stays in env/config.json, never committed.
-  if (process.env.YURI_OMNIROUTE_URL || process.env.YURI_OMNIROUTE_TOKEN) {
-    config.usage = {
-      ...config.usage,
-      omniRouteUrl: process.env.YURI_OMNIROUTE_URL || config.usage?.omniRouteUrl,
-      omniRouteToken: process.env.YURI_OMNIROUTE_TOKEN || config.usage?.omniRouteToken,
+  if (process.env.YURI_THINK_PROVIDER || process.env.YURI_THINK_MODEL) {
+    config.ai.thinker = {
+      providerID: process.env.YURI_THINK_PROVIDER || config.ai.thinker?.providerID,
+      modelID: process.env.YURI_THINK_MODEL || config.ai.thinker?.modelID,
     };
   }
-
-  // Global provider/model selection (optional env override; the UI is the primary control).
-  if (process.env.YURI_MODELS_PROVIDER || process.env.YURI_PRIMARY_MODEL) {
-    const provider = (process.env.YURI_MODELS_PROVIDER as 'gemini' | 'omniroute') || config.models?.provider || 'gemini';
-    config.models = {
-      provider,
-      primaryModel: process.env.YURI_PRIMARY_MODEL || config.models?.primaryModel || 'gemini-flash-latest',
+  if (process.env.YURI_OMNIROUTE_URL || process.env.YURI_OMNIROUTE_TOKEN) {
+    config.ai.omniroute = {
+      ...config.ai.omniroute,
+      url: process.env.YURI_OMNIROUTE_URL || config.ai.omniroute?.url,
+      token: process.env.YURI_OMNIROUTE_TOKEN || config.ai.omniroute?.token,
     };
   }
 
   return config;
-}
-
-function mergeConfigs(base: YuriConfig, override: Partial<YuriConfig>): YuriConfig {
-  return {
-    ...base,
-    provider: {
-      ...base.provider,
-      ...override.provider,
-      gemini: override.provider?.gemini ? { ...base.provider.gemini, ...override.provider.gemini } : base.provider.gemini,
-      openai: override.provider?.openai ? { ...base.provider.openai, ...override.provider.openai } : base.provider.openai,
-    },
-    voice: { ...base.voice, ...override.voice },
-    server: { ...base.server, ...override.server },
-    mcpServers: override.mcpServers ?? base.mcpServers,
-    projectDirs: override.projectDirs ?? base.projectDirs,
-    brain: override.brain ?? base.brain,
-    usage: override.usage ? { ...base.usage, ...override.usage } : base.usage,
-    models: override.models ? { ...base.models, ...override.models } : base.models,
-  };
 }

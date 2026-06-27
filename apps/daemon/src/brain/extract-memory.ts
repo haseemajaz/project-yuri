@@ -8,8 +8,6 @@ export interface ExtractionResult {
   preferencesAdded: number;
 }
 
-type UsageSink = (usage: { tokensIn: number; tokensOut: number }) => void;
-
 /**
  * Retries a provider call on transient errors (503 overload / 429 rate-limit) with
  * exponential backoff. Honors the server-suggested retryDelay when present.
@@ -57,7 +55,6 @@ export async function extractAndStoreMemories(
   provider: TextProvider,
   model: string,
   transcript: StoredMessage[],
-  onUsage?: UsageSink,
 ): Promise<ExtractionResult> {
   const empty: ExtractionResult = { summary: '', factsAdded: 0, preferencesAdded: 0 };
   const dialogue = transcript
@@ -80,7 +77,6 @@ export async function extractAndStoreMemories(
       schema: MEMORY_SCHEMA,
       temperature: 0.2,
     }));
-    onUsage?.(result.usage);
 
     const parsed = result.data as { summary?: string; facts?: string[]; preferences?: string[] } | null;
     if (!parsed) return empty;
@@ -133,7 +129,6 @@ export async function extractPersonProfile(
   provider: TextProvider,
   model: string,
   opts: { displayName: string | null; personId: string; existingMd?: string; transcript: StoredMessage[] },
-  onUsage?: UsageSink,
 ): Promise<PersonProfileResult | null> {
   const dialogue = opts.transcript
     .filter((m) => m.role === 'user' || m.role === 'assistant')
@@ -158,7 +153,6 @@ export async function extractPersonProfile(
       schema: PROFILE_SCHEMA,
       temperature: 0.2,
     }));
-    onUsage?.(result.usage);
 
     const parsed = result.data as { summary?: string; profileMd?: string } | null;
     if (!parsed) return null;
