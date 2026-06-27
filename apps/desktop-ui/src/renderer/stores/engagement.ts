@@ -1,6 +1,7 @@
 import { create } from 'zustand'
 
 export interface EngagementConfig {
+  gateEnabled: boolean
   gateMode: 'classifier' | 'wakeword'
   windowMs: number
   capturePassive: boolean
@@ -13,6 +14,7 @@ export interface EngagementConfig {
 }
 
 const DEFAULT: EngagementConfig = {
+  gateEnabled: true,
   gateMode: 'classifier',
   windowMs: 20000,
   capturePassive: true,

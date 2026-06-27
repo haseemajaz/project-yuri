@@ -7,6 +7,8 @@ export interface ToolCallLog {
   timestamp: number
   status: 'pending' | 'success' | 'failed'
   result?: unknown
+  /** When the call reached a terminal status (for the activity banner's fade-out). */
+  endedAt?: number
 }
 
 interface ToolsState {

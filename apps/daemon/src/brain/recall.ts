@@ -15,21 +15,27 @@ import {
 let embedder: Embedder | null = null;
 let conversationStore: ConversationStore | null = null;
 let getConversationId: () => string | undefined = () => undefined;
+let onUsage: (() => void) | undefined;
 
 export function configureRecall(opts: {
   apiKey?: string;
   conversationStore: ConversationStore;
   getConversationId: () => string | undefined;
+  /** Called once per successful embedding request (for quota metering). */
+  onUsage?: () => void;
 }): void {
   embedder = opts.apiKey ? createGeminiEmbedder(opts.apiKey) : null;
   conversationStore = opts.conversationStore;
   getConversationId = opts.getConversationId;
+  onUsage = opts.onUsage;
 }
 
 /** Embed text for storage/search. Returns null if no embedder or on failure. */
 export async function embedText(text: string): Promise<Float32Array | null> {
   if (!embedder) return null;
-  return embedder.embed(text);
+  const vec = await embedder.embed(text);
+  if (vec) onUsage?.();
+  return vec;
 }
 
 function dedupeById(messages: StoredMessage[]): StoredMessage[] {

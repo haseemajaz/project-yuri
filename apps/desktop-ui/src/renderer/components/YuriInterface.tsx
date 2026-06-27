@@ -2,8 +2,9 @@ import { useState, useEffect, useRef, useCallback } from 'react'
 import { BackgroundEffects, CorePanel } from './core'
 import { Header } from './header'
 import { TabNavigation, UtilitiesPanel, IntelligencePanel } from './sidebar'
-import { SettingsModal, GenericModal, ActivityLogModal, ChatHistoryModal } from './modals'
+import { SettingsModal, GenericModal, ActivityLogModal, ChatHistoryModal, UsageModal, ModelsModal } from './modals'
 import ErrorToaster from './ErrorToaster'
+import ToolActivityBanner from './ToolActivityBanner'
 import { useConnectionStore, type DisplayState } from '../stores/connection'
 import { useConversationStore } from '../stores/conversation'
 import { useAudioStore } from '../stores/audio'
@@ -87,6 +88,8 @@ export default function YuriInterface() {
   const daemon = useDaemonSocket(9600, setProjectDirs)
   const screenShare = useScreenShare()
   const [showActivity, setShowActivity] = useState(false)
+  const [showUsage, setShowUsage] = useState(false)
+  const [showModels, setShowModels] = useState(false)
   const [showChat, setShowChat] = useState(false)
   const [activeTab, setActiveTab] = useState<'core' | 'utilities' | 'intelligence'>('core')
   const [reminders, setReminders] = useState<Reminder[]>([])
@@ -237,10 +240,14 @@ export default function YuriInterface() {
         onDisconnect={handleDisconnect}
         onChatClick={() => setShowChat(true)}
         onActivityClick={() => setShowActivity(true)}
+        onUsageClick={() => setShowUsage(true)}
+        onModelsClick={() => setShowModels(true)}
         onSettingsClick={() => setSettingsOpen(true)}
       />
 
       <TabNavigation activeTab={activeTab} onTabChange={setActiveTab} />
+
+      <ToolActivityBanner />
 
       <div className="flex-1 w-full max-w-7xl mx-auto grid grid-cols-1 lg:grid-cols-12 gap-5 my-3 overflow-hidden relative z-10">
         <UtilitiesPanel
@@ -310,6 +317,18 @@ export default function YuriInterface() {
       <ActivityLogModal
         isOpen={showActivity}
         onClose={() => setShowActivity(false)}
+      />
+
+      <UsageModal
+        isOpen={showUsage}
+        onClose={() => setShowUsage(false)}
+      />
+
+      <ModelsModal
+        isOpen={showModels}
+        onClose={() => setShowModels(false)}
+        onUpdate={(config) => daemon.sendRawJSON({ type: 'update_models', config })}
+        onRequestAvailable={() => daemon.sendRawJSON({ type: 'get_available_models' })}
       />
 
       <ChatHistoryModal

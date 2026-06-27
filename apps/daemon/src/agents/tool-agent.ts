@@ -30,6 +30,8 @@ export interface ToolAgent {
   getRegistry(): ToolRegistry;
   /** Wire the daemon's "save the current speaker's name" handler. Returns a status line. */
   setRememberSpeaker(fn: (name: string) => string): void;
+  /** Wire the daemon's "switch provider/model" handler. Returns a human-readable status line. */
+  setSwitchModel(fn: (provider: string | undefined, model: string | undefined) => string): void;
   runTaskAction(action: { type: string; command?: string; toolName?: string; args?: Record<string, unknown>; text?: string }): Promise<{ text: string; exitZero?: boolean }>;
 }
 
@@ -43,6 +45,7 @@ export class ToolAgentImpl implements ToolAgent {
   readonly name = 'tool-agent';
   private registry: ToolRegistry;
   private rememberSpeakerFn: ((name: string) => string) | null = null;
+  private switchModelFn: ((provider: string | undefined, model: string | undefined) => string) | null = null;
 
   constructor() {
     this.registry = new ToolRegistry();
@@ -51,6 +54,10 @@ export class ToolAgentImpl implements ToolAgent {
 
   setRememberSpeaker(fn: (name: string) => string): void {
     this.rememberSpeakerFn = fn;
+  }
+
+  setSwitchModel(fn: (provider: string | undefined, model: string | undefined) => string): void {
+    this.switchModelFn = fn;
   }
 
   private registerAll(): void {
@@ -181,6 +188,25 @@ export class ToolAgentImpl implements ToolAgent {
           ? this.rememberSpeakerFn(name)
           : 'Speaker memory is unavailable right now.';
         return { id: crypto.randomUUID(), name: 'remember_speaker', success: true, result };
+      },
+    });
+
+    this.registry.register({
+      name: 'switch_model',
+      description:
+        'Change which AI provider/model you use for reasoning ("think"), memory, and profiles. Providers: "gemini" (direct) or "omniroute" (a local gateway aggregating free Groq/NVIDIA models to save Gemini quota). Call this when the user asks you to switch your model or provider (e.g. "switch to Groq", "use Gemini for thinking", "save quota"). Your realtime voice and embeddings always stay on Gemini.',
+      parameters: {
+        provider: param('string', 'Provider to switch to: "gemini" or "omniroute". Omit to keep the current provider.', false),
+        model: param('string', 'Model id for that provider (e.g. "groq/llama-3.3-70b-versatile" or "gemini-2.5-flash"). Omit to keep the current model.', false),
+      },
+      permissionTier: PermissionTier.Safe,
+      handler: async (args) => {
+        const provider = args.provider ? String(args.provider).trim() : undefined;
+        const model = args.model ? String(args.model).trim() : undefined;
+        const result = this.switchModelFn
+          ? this.switchModelFn(provider, model)
+          : 'Model switching is unavailable right now.';
+        return { id: crypto.randomUUID(), name: 'switch_model', success: true, result };
       },
     });
 

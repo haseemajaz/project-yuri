@@ -100,6 +100,20 @@ export function buildPersonBlock(person: CurrentPerson | undefined, personMd: st
   return lines.join('\n');
 }
 
+/**
+ * Tells Yuri which provider/model she's currently running on and that she can change it,
+ * so she can answer "what model are you using?" and act on "switch to Groq".
+ */
+export function buildModelsBlock(provider: string, primaryModel: string): string {
+  return [
+    '--- YOUR MODELS / CAPABILITIES ---',
+    `Your reasoning ("think"), memory, and profile work currently run on provider "${provider}" with model "${primaryModel}".`,
+    'Your realtime voice and your text embeddings always run on Gemini, regardless of this setting.',
+    'You CAN change this when asked: call the switch_model tool with provider "gemini" (direct) or "omniroute" (a local gateway aggregating free Groq/NVIDIA models to save Gemini quota), and optionally a model id.',
+    'If the user asks what model or provider you are using, answer from the values above — do not guess.',
+  ].join('\n');
+}
+
 export interface SystemInstructionParts {
   basePrompt: string;
   identity?: string;
@@ -116,6 +130,8 @@ export interface SystemInstructionParts {
   mcpContext?: string;
   /** Pre-formatted project directories block, or '' */
   projectDirs?: string;
+  /** Pre-formatted models/capabilities block from buildModelsBlock, or '' */
+  modelsContext?: string;
 }
 
 /** Assembles the final system instruction in fixed order, omitting empty sections. */
@@ -131,6 +147,7 @@ export function buildSystemInstruction(parts: SystemInstructionParts): string {
   if (parts.recentConversations) sections.push(parts.recentConversations);
   if (parts.mcpContext) sections.push(parts.mcpContext);
   if (parts.projectDirs) sections.push(parts.projectDirs);
+  if (parts.modelsContext) sections.push(parts.modelsContext);
 
   return sections.join('\n\n');
 }

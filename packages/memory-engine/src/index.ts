@@ -29,3 +29,6 @@ export type { Person, IdentifyResult } from './person-store';
 
 export { TaskStore } from './task-store';
 export type { TaskKind, TaskStatus, TaskAction, StopWhen, BackgroundTask } from './task-store';
+
+export { UsageStore, usageDayKey } from './usage-store';
+export type { ModelUsage, UsageDelta } from './usage-store';

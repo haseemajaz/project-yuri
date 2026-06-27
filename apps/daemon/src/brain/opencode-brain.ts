@@ -3,6 +3,7 @@ import * as fs from 'fs';
 import * as path from 'path';
 import * as os from 'os';
 import { createOpencode, type OpencodeClient } from '@opencode-ai/sdk';
+import { extractProviderModels } from './thinker-model';
 
 /** Concatenate the text parts of an opencode message (ignoring reasoning/step/tool parts). */
 function extractText(parts: any[] | undefined): string {
@@ -110,6 +111,23 @@ export class OpencodeBrain {
     this.sessionId = null;
   }
 
+  /**
+   * The model ids opencode actually has configured for `providerID`. Used to constrain the
+   * model-switch UI so the thinker is only offered models it can use (it 500s on others).
+   * Returns [] if the server isn't up or the provider isn't configured.
+   */
+  async listProviderModels(providerID: string): Promise<string[]> {
+    try {
+      const client = await this.ensureServer();
+      if (!client) return [];
+      const res: any = await client.config.providers();
+      return extractProviderModels(res, providerID);
+    } catch (err) {
+      console.error('[YURI:brain] listProviderModels failed:', err);
+      return [];
+    }
+  }
+
   /** Warm the server + session ahead of the first real request. Best-effort. */
   async warm(): Promise<void> {
     try {
@@ -160,7 +178,7 @@ export class OpencodeBrain {
     cwd: string,
     timeoutMs: number,
   ): Promise<string> {
-    const sessionId = await this.ensureSession(client, cwd);
+    let sessionId = await this.ensureSession(client, cwd);
     if (!sessionId) throw new Error('no session');
 
     const controller = new AbortController();
@@ -170,18 +188,36 @@ export class OpencodeBrain {
       // so retry a few times within the overall timeout before giving up.
       const maxAttempts = 3;
       let sawProviderError = false;
+      // Start with the configured model; if opencode hard-errors on it (e.g. a 500 because the
+      // model isn't in opencode's provider config), drop the override and retry on opencode's
+      // default so `think` degrades gracefully instead of failing.
+      let useModelOverride = !!this.model;
       for (let attempt = 1; attempt <= maxAttempts; attempt++) {
         const res: any = await client.session.prompt({
           path: { id: sessionId },
           query: { directory: cwd },
           body: {
-            ...(this.model ? { model: this.model } : {}),
+            ...(useModelOverride && this.model ? { model: this.model } : {}),
             parts: [{ type: 'text', text: prompt }],
           },
           signal: controller.signal,
         });
 
-        if (res?.error) throw new Error(typeof res.error === 'string' ? res.error : JSON.stringify(res.error));
+        if (res?.error) {
+          const e = typeof res.error === 'string' ? res.error : JSON.stringify(res.error);
+          if (useModelOverride) {
+            console.warn(`[YURI:brain] opencode error on ${this.model?.providerID}/${this.model?.modelID}; retrying on opencode default: ${e}`);
+            useModelOverride = false;
+            // The bad model can taint the session — start a fresh one so the default-model
+            // retry isn't stuck on the failed session's state.
+            this.resetSession();
+            const fresh = await this.ensureSession(client, cwd);
+            if (!fresh) throw new Error('no session');
+            sessionId = fresh;
+            continue;
+          }
+          throw new Error(e);
+        }
 
         // A per-message provider error (model rate-limited / unavailable) → retry.
         const infoError = res?.data?.info?.error;

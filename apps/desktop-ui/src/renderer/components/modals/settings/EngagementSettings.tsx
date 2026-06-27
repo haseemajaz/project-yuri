@@ -21,6 +21,23 @@ export default function EngagementSettings({ config, onUpdate }: EngagementSetti
       </span>
 
       <div className="bg-white/[0.01] border border-white/5 p-3.5 rounded-xl flex flex-col gap-3.5">
+        <label className="flex items-center justify-between text-xs cursor-pointer">
+          <div className="min-w-0 pr-2">
+            <span className="font-bold text-white/80">Wake-word / classifier gate</span>
+            <p className="text-[9px] text-white/40 leading-normal mt-0.5">
+              On: Yuri decides if you're talking to her (mode below). Off: <span className="text-cyan-300/80">open mic</span> —
+              she replies to every utterance with no wake/classifier check. Faster and no gate quota, but she'll respond to all speech.
+            </p>
+          </div>
+          <input
+            type="checkbox"
+            checked={config.gateEnabled}
+            onChange={(e) => onUpdate({ ...config, gateEnabled: e.target.checked })}
+            className="accent-cyan-400 w-4.5 h-4.5 rounded cursor-pointer flex-shrink-0"
+          />
+        </label>
+
+        {config.gateEnabled && (
         <div className="flex flex-col gap-1.5">
           <span className="font-bold text-white/80 text-xs">Activation mode</span>
           <p className="text-[9px] text-white/40 leading-normal">
@@ -56,6 +73,7 @@ export default function EngagementSettings({ config, onUpdate }: EngagementSetti
             </p>
           )}
         </div>
+        )}
 
         <label className="flex items-center justify-between text-xs cursor-pointer">
           <div className="min-w-0 pr-2">
@@ -89,6 +107,7 @@ export default function EngagementSettings({ config, onUpdate }: EngagementSetti
           />
         </label>
 
+        {config.gateEnabled && (
         <label className="flex flex-col gap-1 text-xs">
           <div className="flex items-center justify-between">
             <span className="font-bold text-white/80">Follow-up window</span>
@@ -108,6 +127,7 @@ export default function EngagementSettings({ config, onUpdate }: EngagementSetti
             className="accent-cyan-400 w-full cursor-pointer"
           />
         </label>
+        )}
       </div>
     </div>
   )

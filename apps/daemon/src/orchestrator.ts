@@ -2,6 +2,7 @@ import type { YuriConfig } from '@yuri/shared-types';
 import type { ToolAgent } from './agents/tool-agent';
 import type { MCPServerManager } from './mcp/server-manager';
 import { opencodeBrain } from './brain/opencode-brain';
+import { resolveThinkerModel } from './brain/thinker-model';
 import { initTaskScheduler, getTaskScheduler } from './tasks/task-scheduler';
 import { TaskStore, getDb } from '@yuri/memory-engine';
 import { activityLog } from './activity-log';
@@ -44,10 +45,9 @@ export class AgentOrchestrator {
     await getTaskScheduler().restore();
 
     // Warm the opencode "thinker" brain so the first `think` call isn't slow.
-    const override = this.config.brain?.opencode;
-    if (override?.providerID && override?.modelID) {
-      opencodeBrain.configure({ providerID: override.providerID, modelID: override.modelID });
-    }
+    // The model follows the global provider switch (OmniRoute when selected), falling
+    // back to an explicit opencode pin or the opencode default.
+    opencodeBrain.configure(resolveThinkerModel(this.config));
     void opencodeBrain.warm();
   }
 

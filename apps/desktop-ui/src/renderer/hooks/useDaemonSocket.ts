@@ -10,6 +10,8 @@ import { useAudioStore } from '../stores/audio'
 import { useMCPServersStore } from '../stores/mcp-servers'
 import { useActivityStore } from '../stores/activity'
 import { useChatHistoryStore } from '../stores/chat-history'
+import { useUsageStore } from '../stores/usage'
+import { useModelsStore } from '../stores/models'
 
 type ProjectDirsCallback = (dirs: string[]) => void;
 
@@ -18,6 +20,8 @@ export function useDaemonSocket(port = 9600, onProjectDirs?: ProjectDirsCallback
   const streamerRef = useRef<AudioStreamer | null>(null)
   const segmenterRef = useRef<UtteranceSegmenter | null>(null)
   const pbQueueRef = useRef<PlaybackQueue | null>(null)
+  /** Timestamp of Yuri's most recent output audio chunk — for half-duplex echo suppression. */
+  const lastModelAudioAtRef = useRef(0)
 
   const setStatus = useConnectionStore((s) => s.setStatus)
   const setDaemonState = useConnectionStore((s) => s.setDaemonState)
@@ -66,6 +70,14 @@ export function useDaemonSocket(port = 9600, onProjectDirs?: ProjectDirsCallback
 
         const streamer = new AudioStreamer()
         await streamer.start((base64PCM) => {
+          // Half-duplex: ignore the mic while Yuri is speaking (and for a short tail after) so
+          // her own voice — which slips past browser echo-cancellation — is never segmented into
+          // an utterance that barges in on her current turn (she'd interrupt herself + repeat).
+          const pb = pbQueueRef.current
+          if (pb?.isPlaying || Date.now() - lastModelAudioAtRef.current < 600) {
+            segmenterRef.current?.reset()
+            return
+          }
           segmenterRef.current?.push(base64PCM)
         }, {
           echoCancellation: true,
@@ -107,6 +119,7 @@ export function useDaemonSocket(port = 9600, onProjectDirs?: ProjectDirsCallback
             break
           case 'audio':
             setDaemonState('speaking')
+            lastModelAudioAtRef.current = Date.now()
             pbQueueRef.current?.playChunk(payload.data)
             break
           case 'interrupted':
@@ -148,12 +161,20 @@ export function useDaemonSocket(port = 9600, onProjectDirs?: ProjectDirsCallback
           case 'backend_tool_end':
             updateLog(payload.id, {
               status: payload.success ? 'success' : 'failed',
-              result: payload.result
+              result: payload.result,
+              endedAt: Date.now(),
             })
             break
-          case 'tool_call':
-            handleToolCall(payload.call, ws)
+          case 'tool_call': {
+            // Browser tools run in the renderer and send no end event — log start + finish here
+            // so they show in the activity banner like backend tools.
+            const c = payload.call
+            addLog({ id: c.id, name: c.name, args: c.args || {}, timestamp: Date.now(), status: 'pending' })
+            handleToolCall(c, ws).finally(() =>
+              updateLog(c.id, { status: 'success', endedAt: Date.now() }),
+            )
             break
+          }
                     case 'memory_sync':
             if (setMemories && payload.memories) {
               setMemories(payload.memories.map((m: any) => ({
@@ -186,6 +207,18 @@ export function useDaemonSocket(port = 9600, onProjectDirs?: ProjectDirsCallback
             break;
           case 'conversations':
             if (payload.conversations) useChatHistoryStore.getState().setSessions(payload.conversations);
+            break;
+          case 'usage_snapshot':
+            if (payload.snapshot) useUsageStore.getState().setSnapshot(payload.snapshot);
+            break;
+          case 'usage_update':
+            if (payload.entry) useUsageStore.getState().upsertEntry(payload.entry);
+            break;
+          case 'models_config':
+            if (payload.config) useModelsStore.getState().setConfig(payload.config);
+            break;
+          case 'available_models':
+            if (payload.models) useModelsStore.getState().setAvailable(payload.models);
             break;
           case 'mcp_server_removed':
             if (payload.name) {

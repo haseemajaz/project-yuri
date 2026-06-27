@@ -107,6 +107,22 @@ function migrate(db: DB): void {
       created_at      INTEGER NOT NULL
     );
     CREATE INDEX IF NOT EXISTS idx_tasks_status ON tasks(status);
+
+    -- Per-(provider, model, day) model-usage tallies for quota monitoring.
+    -- Keyed by day so a daemon restart doesn't zero the running daily count.
+    CREATE TABLE IF NOT EXISTS model_usage (
+      provider      TEXT NOT NULL,
+      model         TEXT NOT NULL,
+      day           TEXT NOT NULL,
+      requests      INTEGER NOT NULL DEFAULT 0,
+      tokens_in     INTEGER NOT NULL DEFAULT 0,
+      tokens_out    INTEGER NOT NULL DEFAULT 0,
+      errors        INTEGER NOT NULL DEFAULT 0,
+      last_used_at  INTEGER,
+      last_error_at INTEGER,
+      PRIMARY KEY (provider, model, day)
+    );
+    CREATE INDEX IF NOT EXISTS idx_model_usage_day ON model_usage(day);
   `);
 
   // Idempotently add columns introduced after the original schema shipped.

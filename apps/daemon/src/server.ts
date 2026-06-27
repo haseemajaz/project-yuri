@@ -3,13 +3,18 @@ import { GoogleGenAI, Modality } from '@google/genai';
 import * as fs from 'fs';
 import * as path from 'path';
 import * as os from 'os';
-import type { YuriConfig, MCPServerEntry, EngagementConfig } from '@yuri/shared-types';
+import type { YuriConfig, MCPServerEntry, EngagementConfig, UsageSnapshot, OmniRouteAccount, ModelsConfig } from '@yuri/shared-types';
+import { DEFAULT_USAGE_CONFIG, DEFAULT_MODELS_CONFIG } from '@yuri/shared-types';
 import type { ToolAgent } from './agents/tool-agent';
 import type { MCPServerManager } from './mcp/server-manager';
-import { persistentMemory, ConversationStore, PersonStore, type StoredMessage } from '@yuri/memory-engine';
+import { persistentMemory, ConversationStore, PersonStore, UsageStore, type StoredMessage } from '@yuri/memory-engine';
 import { createSpeakerIdentifier, type SpeakerIdentifier } from '@yuri/voice-engine';
 import { activityLog } from './activity-log';
-import { buildActiveMemoryBlock, buildRecentConversationsBlock, buildProjectDirsBlock, buildSystemInstruction, buildPersonBlock, type CurrentPerson } from './system-instruction';
+import { UsageMeter } from './usage-meter';
+import { GeminiTextProvider, OmniRouteProvider, type TextProvider } from './providers/text-provider';
+import { opencodeBrain } from './brain/opencode-brain';
+import { resolveThinkerModel } from './brain/thinker-model';
+import { buildActiveMemoryBlock, buildRecentConversationsBlock, buildProjectDirsBlock, buildSystemInstruction, buildPersonBlock, buildModelsBlock, type CurrentPerson } from './system-instruction';
 import { configureRecall, embedText } from './brain/recall';
 import { extractAndStoreMemories, extractPersonProfile } from './brain/extract-memory';
 
@@ -47,6 +52,11 @@ export class DaemonServer {
   private wakeAi: GoogleGenAI | null = null;
   private conversationStore = new ConversationStore();
   private personStore = new PersonStore();
+  private usageStore = new UsageStore();
+  private usageMeter: UsageMeter;
+  /** Last OmniRoute gateway health poll (undefined until first poll / if not configured). */
+  private lastOmniRoute: { reachable: boolean; accounts: OmniRouteAccount[] } | undefined;
+  private omniRouteTimer: NodeJS.Timeout | null = null;
   private speakerId: SpeakerIdentifier;
   private currentConversationId: string | undefined;
   private userTurnBuffer = '';
@@ -79,6 +89,15 @@ export class DaemonServer {
     const sid = config.voice?.engagement?.speakerId;
     this.speakerId = createSpeakerIdentifier({ enabled: sid?.enabled !== false });
 
+    // Model-usage meter for the quota page. Limits are operator estimates (no
+    // quota API exists); usage is counted locally and persisted across restarts.
+    const usageCfg = config.usage ?? DEFAULT_USAGE_CONFIG;
+    this.usageMeter = new UsageMeter({
+      store: this.usageStore,
+      timeZone: usageCfg.resetTimeZone ?? DEFAULT_USAGE_CONFIG.resetTimeZone,
+      limits: usageCfg.limits ?? DEFAULT_USAGE_CONFIG.limits,
+    });
+
     // Let Yuri bind a name to the current speaker's voiceprint (quota-free DB write),
     // so a recognized voice is greeted by name instead of being asked every session.
     this.toolAgent.setRememberSpeaker((name) => {
@@ -95,12 +114,39 @@ export class DaemonServer {
         return "Sorry, I couldn't save that just now.";
       }
     });
+
+    // Let Yuri switch her own provider/model by voice (persists + broadcasts to UI).
+    this.toolAgent.setSwitchModel((provider, model) => {
+      const current = this.currentModelsConfig();
+      const merged: ModelsConfig = {
+        provider: (provider as ModelsConfig['provider']) ?? current.provider,
+        primaryModel: model ?? current.primaryModel,
+      };
+      const invalid = this.validateModelsSelection(merged.provider, merged.primaryModel);
+      if (invalid) return invalid;
+      this.config.models = merged;
+      try {
+        this.saveConfig({ models: merged });
+      } catch (err) {
+        console.error('[YURI:daemon] Failed to persist model switch:', err);
+      }
+      this.applyModelSwitch();
+      if (this.activeWs && this.activeWs.readyState === WebSocket.OPEN) {
+        this.activeWs.send(JSON.stringify({ type: 'models_config', config: merged }));
+      }
+      activityLog.record({
+        kind: 'system', title: 'models · switched (voice)', status: 'ok',
+        detail: `${merged.provider} · ${merged.primaryModel}`,
+      });
+      return `Done — I'll use ${merged.provider} (${merged.primaryModel}) for reasoning and memory. Voice and embeddings stay on Gemini.`;
+    });
   }
 
   /** The engagement config (with defaults applied) as sent to the UI. */
   private publicEngagementConfig(): EngagementConfig {
     const c = this.engagementCfg;
     return {
+      gateEnabled: c.gateEnabled,
       gateMode: c.gateMode,
       windowMs: c.windowMs,
       capturePassive: c.capturePassive,
@@ -118,6 +164,7 @@ export class DaemonServer {
     if (!incoming) return;
     const current = this.publicEngagementConfig();
     const merged: EngagementConfig = {
+      gateEnabled: incoming.gateEnabled ?? current.gateEnabled,
       gateMode: incoming.gateMode ?? current.gateMode,
       windowMs: incoming.windowMs ?? current.windowMs,
       capturePassive: incoming.capturePassive ?? current.capturePassive,
@@ -181,6 +228,7 @@ export class DaemonServer {
   private get engagementCfg() {
     const e = this.config.voice?.engagement;
     return {
+      gateEnabled: e?.gateEnabled !== false,
       gateMode: e?.gateMode ?? 'classifier',
       windowMs: e?.windowMs ?? 20000,
       capturePassive: e?.capturePassive ?? true,
@@ -213,6 +261,16 @@ export class DaemonServer {
       }
     };
 
+    this.usageMeter.onChange = (entry) => {
+      if (this.activeWs && this.activeWs.readyState === WebSocket.OPEN) {
+        this.activeWs.send(JSON.stringify({ type: 'usage_update', entry }));
+      }
+    };
+
+    // Poll OmniRoute account health (if configured) so the quota page can show
+    // real upstream-account state alongside locally-counted Gemini usage.
+    this.startOmniRoutePolling();
+
     this.wss.on('connection', (ws, req) => {
       // Lightweight wake-word path: no Gemini Live session, just one-shot phrase checks.
       if ((req?.url || '').includes('mode=wake')) {
@@ -227,6 +285,8 @@ export class DaemonServer {
       this.send(ws, { type: 'mcp_servers_update', servers: this.mcpManager.getStatus() });
       this.send(ws, { type: 'project_dirs', dirs: this.config.projectDirs || [] });
       this.send(ws, { type: 'engagement_config', config: this.publicEngagementConfig() });
+      this.send(ws, { type: 'usage_snapshot', snapshot: this.buildUsageSnapshot() });
+      this.send(ws, { type: 'models_config', config: this.currentModelsConfig() });
       this.connectLiveSession(ws);
 
       ws.on('message', (data) => {
@@ -252,6 +312,239 @@ export class DaemonServer {
         this.activeWs = null;
       });
     });
+  }
+
+  /** Token counts from a @google/genai generateContent response (0 if absent). */
+  private tokensOf(response: any): { tokensIn: number; tokensOut: number } {
+    const m = response?.usageMetadata;
+    return {
+      tokensIn: Number(m?.promptTokenCount ?? 0),
+      tokensOut: Number(m?.candidatesTokenCount ?? 0),
+    };
+  }
+
+  /** Current global model selection (defaults applied). */
+  private currentModelsConfig(): ModelsConfig {
+    return this.config.models ?? DEFAULT_MODELS_CONFIG;
+  }
+
+  /**
+   * Direct-Gemini client for the cheap AUDIO calls (wake-word + classifier).
+   *
+   * These ALWAYS use direct Gemini — never OmniRoute. They run on the response-gating critical
+   * path (per utterance), and routing audio through OmniRoute measured 30–70s (timeouts) vs
+   * ~3.5s direct, because OmniRoute's aggregated free accounts are slow/unreliable for audio.
+   * The provider switch only re-routes the latency-tolerant roles (memory/profiles + thinker).
+   */
+  private getCheapAi(): GoogleGenAI {
+    if (!this.wakeAi) {
+      const apiKey = this.config.provider.gemini?.apiKey ?? '';
+      this.wakeAi = new GoogleGenAI({ apiKey, httpOptions: { headers: { 'User-Agent': 'yuri-daemon' } } });
+    }
+    return this.wakeAi;
+  }
+
+  /**
+   * One cheap audio→structured-JSON call (direct Gemini). Records usage on success; throws on API
+   * error so callers keep their retry/cooldown/fail-open handling. Returns parsed JSON (or null).
+   */
+  private async cheapAudioStructured(
+    model: string,
+    promptText: string,
+    schema: Record<string, any>,
+    wavBase64: string,
+    role: 'wake' | 'classifier',
+  ): Promise<any | null> {
+    const response = await this.getCheapAi().models.generateContent({
+      model,
+      contents: [{ role: 'user', parts: [{ inlineData: { mimeType: 'audio/wav', data: wavBase64 } }, { text: promptText }] }],
+      config: { responseMimeType: 'application/json', responseSchema: schema, temperature: 0 },
+    });
+    this.usageMeter.record('gemini', model, this.tokensOf(response), role);
+    return response.text ? JSON.parse(response.text) : null;
+  }
+
+  /** Apply a provider/model switch everywhere: reconfigure the thinker + rebuild the audio client. */
+  private applyModelSwitch(): void {
+    opencodeBrain.configure(resolveThinkerModel(this.config));
+    this.wakeAi = null;
+  }
+
+  /**
+   * Validate a proposed model selection. Returns an error string if invalid, else null.
+   * Shared by the UI path (update_models) and the voice tool (switch_model).
+   */
+  private validateModelsSelection(provider: string, primaryModel: unknown): string | null {
+    if (provider !== 'gemini' && provider !== 'omniroute') {
+      return `Unknown provider "${provider}". Use "gemini" or "omniroute".`;
+    }
+    if (provider === 'omniroute' && !this.config.usage?.omniRouteUrl) {
+      return 'OmniRoute is not configured (no gateway URL). Set usage.omniRouteUrl first.';
+    }
+    if (typeof primaryModel !== 'string' || !primaryModel.trim()) {
+      return 'A non-empty primaryModel is required.';
+    }
+    return null;
+  }
+
+  /** Apply + persist a UI/voice-driven model switch, rebroadcast, and inform the live session. */
+  private handleUpdateModels(ws: WebSocket, incoming: Partial<ModelsConfig> | undefined, session: any): void {
+    if (!incoming) return;
+    const current = this.currentModelsConfig();
+    const merged: ModelsConfig = {
+      provider: incoming.provider ?? current.provider,
+      primaryModel: incoming.primaryModel ?? current.primaryModel,
+    };
+    const invalid = this.validateModelsSelection(merged.provider, merged.primaryModel);
+    if (invalid) {
+      console.warn(`[YURI:daemon] Rejected model switch: ${invalid}`);
+      // Surface via the activity log (toast + modal, §7) — NOT a {type:'error'} which would
+      // disconnect the session. Re-send the current config so the UI reverts its selection.
+      activityLog.record({ kind: 'error', title: 'models · rejected', status: 'failed', detail: invalid });
+      this.send(ws, { type: 'models_config', config: current });
+      return;
+    }
+    this.config.models = merged;
+    try {
+      this.saveConfig({ models: merged });
+    } catch (err) {
+      console.error('[YURI:daemon] Failed to persist model config:', err);
+    }
+    this.applyModelSwitch();
+    this.send(ws, { type: 'models_config', config: merged });
+    activityLog.record({
+      kind: 'system', title: 'models · switched', status: 'ok',
+      detail: `${merged.provider} · ${merged.primaryModel}`,
+    });
+    if (session) {
+      try {
+        session.sendClientContent({
+          turns: [{ role: 'user', parts: [{ text: `[System] Your model configuration changed — provider: ${merged.provider}, primary model: ${merged.primaryModel}. Voice and embeddings still use Gemini.` }] }],
+          turnComplete: true,
+        });
+      } catch (e) {
+        console.error('[YURI:daemon] Failed to notify live session of model change:', e);
+      }
+    }
+  }
+
+  /**
+   * List selectable models per provider. For OmniRoute we return the models opencode actually
+   * has configured (`config.providers()`), because the primary model also drives the opencode
+   * thinker — which 500s on any model not in its provider config. Those are valid OmniRoute
+   * models too, so the direct text/audio paths can use them. Only if opencode can't be reached
+   * do we fall back to OmniRoute's live `/v1/models` list (text/audio still work; thinker may not).
+   */
+  private async fetchAvailableModels(): Promise<{ gemini: string[]; omniroute: string[] }> {
+    const gemini = ['gemini-flash-latest', 'gemini-2.5-flash', 'gemini-2.5-flash-lite', 'gemini-2.5-pro'];
+    let omniroute: string[] = [];
+    if (!this.config.usage?.omniRouteUrl) return { gemini, omniroute };
+
+    try {
+      omniroute = await opencodeBrain.listProviderModels('omniroute');
+    } catch (err) {
+      console.error('[YURI:daemon] listProviderModels failed:', err);
+    }
+    if (omniroute.length > 0) return { gemini, omniroute };
+
+    // Fallback: opencode not ready — show OmniRoute's live chat models.
+    try {
+      const base = this.config.usage.omniRouteUrl;
+      const token = this.config.usage?.omniRouteToken;
+      const res = await fetch(`${base.replace(/\/$/, '')}/v1/models`, {
+        headers: token ? { Authorization: `Bearer ${token}` } : undefined,
+      });
+      if (res.ok) {
+        const json: any = await res.json();
+        const data: any[] = Array.isArray(json?.data) ? json.data : [];
+        omniroute = data
+          .filter((m) => {
+            const type = m?.type;
+            const eps = m?.supported_endpoints;
+            if (type === 'embedding' || type === 'audio') return false;
+            if (Array.isArray(eps) && (eps.includes('embeddings') || eps.includes('audio'))) return false;
+            return true;
+          })
+          .map((m) => String(m.id))
+          .filter(Boolean);
+      }
+    } catch (err) {
+      console.error('[YURI:daemon] fetchAvailableModels (omniroute live) failed:', err);
+    }
+    return { gemini, omniroute };
+  }
+
+  private async handleGetAvailableModels(ws: WebSocket): Promise<void> {
+    this.send(ws, { type: 'available_models', models: await this.fetchAvailableModels() });
+  }
+
+  /**
+   * Resolve the active text/reasoning provider + model from config.models (global switch).
+   * Falls back to direct Gemini + the legacy memoryModel when no selection is stored, so
+   * behaviour is unchanged until the operator switches providers.
+   */
+  private resolveTextProvider(): { provider: TextProvider; model: string } {
+    const cfg = this.config.models;
+    const apiKey = this.config.provider.gemini?.apiKey ?? '';
+    if (cfg?.provider === 'omniroute' && this.config.usage?.omniRouteUrl) {
+      return {
+        provider: new OmniRouteProvider(this.config.usage.omniRouteUrl, this.config.usage.omniRouteToken),
+        model: cfg.primaryModel,
+      };
+    }
+    const model = cfg?.provider === 'gemini'
+      ? cfg.primaryModel
+      : (this.config.provider.gemini?.memoryModel || 'gemini-flash-latest');
+    const ai = new GoogleGenAI({ apiKey, httpOptions: { headers: { 'User-Agent': 'yuri-daemon' } } });
+    return { provider: new GeminiTextProvider(ai), model };
+  }
+
+  /** Today's full usage picture: locally-counted models + cooldown + OmniRoute health. */
+  private buildUsageSnapshot(): UsageSnapshot {
+    return this.usageMeter.snapshot({
+      cooldownUntil: this.cheapModelCooldownUntil,
+      omniroute: this.lastOmniRoute,
+    });
+  }
+
+  /** Begin periodic OmniRoute account-health polling if a gateway URL is configured. */
+  private startOmniRoutePolling(): void {
+    const url = this.config.usage?.omniRouteUrl;
+    if (!url || this.omniRouteTimer) return;
+    void this.pollOmniRoute();
+    // Every 60s — health/backoff changes slowly; this is just for display.
+    this.omniRouteTimer = setInterval(() => void this.pollOmniRoute(), 60_000);
+  }
+
+  /** Fetch OmniRoute `/api/providers` and map connections to account-health entries. */
+  private async pollOmniRoute(): Promise<void> {
+    const base = this.config.usage?.omniRouteUrl;
+    if (!base) return;
+    const token = this.config.usage?.omniRouteToken;
+    try {
+      const res = await fetch(`${base.replace(/\/$/, '')}/api/providers`, {
+        headers: token ? { Authorization: `Bearer ${token}` } : undefined,
+      });
+      if (!res.ok) {
+        this.lastOmniRoute = { reachable: false, accounts: [] };
+        return;
+      }
+      const json: any = await res.json();
+      const connections: any[] = Array.isArray(json?.connections) ? json.connections : [];
+      const accounts: OmniRouteAccount[] = connections.map((c) => ({
+        provider: String(c.provider ?? 'unknown'),
+        name: String(c.name ?? c.email ?? c.id ?? ''),
+        active: c.isActive !== false,
+        status: String(c.testStatus ?? 'unknown'),
+        backoffLevel: Number(c.backoffLevel ?? 0),
+      }));
+      this.lastOmniRoute = { reachable: true, accounts };
+    } catch {
+      this.lastOmniRoute = { reachable: false, accounts: [] };
+    }
+    if (this.activeWs && this.activeWs.readyState === WebSocket.OPEN) {
+      this.activeWs.send(JSON.stringify({ type: 'usage_snapshot', snapshot: this.buildUsageSnapshot() }));
+    }
   }
 
   private readYuriFile(name: string): string | undefined {
@@ -309,6 +602,7 @@ export class DaemonServer {
       apiKey,
       conversationStore: this.conversationStore,
       getConversationId: () => this.currentConversationId,
+      onUsage: () => this.usageMeter.record('gemini', 'gemini-embedding-001', {}, 'embeddings'),
     });
 
     // Federated memory: preferences + open tasks/jobs injected directly into context.
@@ -338,6 +632,8 @@ export class DaemonServer {
     console.log(`[YURI:daemon] Loaded personality files: ${loadedFiles.join(', ') || 'none'}`);
 
     const projectDirs = buildProjectDirsBlock(this.config.projectDirs || []);
+    const mc = this.currentModelsConfig();
+    const modelsContext = buildModelsBlock(mc.provider, mc.primaryModel);
 
     const systemInstruction = buildSystemInstruction({
       basePrompt,
@@ -349,6 +645,7 @@ export class DaemonServer {
       recentConversations,
       mcpContext,
       projectDirs,
+      modelsContext,
     });
 
     try {
@@ -362,6 +659,8 @@ export class DaemonServer {
             voiceConfig: {
               prebuiltVoiceConfig: { voiceName: 'Kore' },
             },
+            // Lock the output language so the model can't switch languages mid-response.
+            languageCode: this.config.voice?.language || 'gu-IN',
           },
           systemInstruction,
           inputAudioTranscription: {},
@@ -414,6 +713,8 @@ export class DaemonServer {
       });
 
       this.activeSession = session;
+      // Count each Live voice session as one request against its (separate) bucket.
+      this.usageMeter.record('gemini', 'gemini-3.1-flash-live-preview', {}, 'voice');
       const { getTaskScheduler } = await import('./tasks/task-scheduler');
       try {
         getTaskScheduler().setSpeakBridge((text: string) => {
@@ -492,55 +793,27 @@ export class DaemonServer {
     // Quota cooldown: don't waste scarce requests while rate-limited.
     if (this.cheapModelCoolingDown) return false;
 
-    if (!this.wakeAi) {
-      this.wakeAi = new GoogleGenAI({
-        apiKey,
-        httpOptions: { headers: { 'User-Agent': 'yuri-daemon' } },
-      });
-    }
-
     const wavBase64 = pcm16ToWavBase64(base64Pcm16, 16000);
     const model = this.config.provider.gemini?.wakeModel || 'gemini-2.5-flash-lite';
+    const providerId = 'gemini';
+    const prompt =
+      'You are a strict wake-word detector. The audio is a short microphone clip. ' +
+      'Respond detected=true ONLY if the speaker clearly says the wake phrase "Hey Yuri" ' +
+      '(also accept very close variants: "hey yuri", "ok yuri", "okay yuri", "hello yuri", "hi yuri", "wake up yuri"). ' +
+      'If you are unsure, or it is background speech/noise, respond detected=false. ' +
+      'Respond ONLY with JSON {"detected": boolean}.';
+    const schema = { type: 'object', properties: { detected: { type: 'boolean' } }, required: ['detected'] };
     const MAX_ATTEMPTS = 2;
 
     for (let attempt = 1; attempt <= MAX_ATTEMPTS; attempt++) {
       try {
-        const response = await this.wakeAi.models.generateContent({
-          model,
-          contents: [
-            {
-              role: 'user',
-              parts: [
-                { inlineData: { mimeType: 'audio/wav', data: wavBase64 } },
-                {
-                  text:
-                    'You are a strict wake-word detector. The audio is a short microphone clip. ' +
-                    'Respond detected=true ONLY if the speaker clearly says the wake phrase "Hey Yuri" ' +
-                    '(also accept very close variants: "hey yuri", "ok yuri", "okay yuri", "hello yuri", "hi yuri", "wake up yuri"). ' +
-                    'If you are unsure, or it is background speech/noise, respond detected=false.',
-                },
-              ],
-            },
-          ],
-          config: {
-            responseMimeType: 'application/json',
-            responseSchema: {
-              type: 'object',
-              properties: { detected: { type: 'boolean' } },
-              required: ['detected'],
-            },
-            temperature: 0,
-          },
-        });
-
-        const text = response.text;
-        if (!text) return false;
-        const parsed = JSON.parse(text);
+        const parsed = await this.cheapAudioStructured(model, prompt, schema, wavBase64, 'wake');
         return parsed?.detected === true;
       } catch (err: any) {
         const message = err?.message || String(err);
         // Quota/rate-limit (429): retrying won't help — start a cooldown and bail.
         if (/RESOURCE_EXHAUSTED|429/i.test(message)) {
+          this.usageMeter.record(providerId, model, { error: true }, 'wake');
           this.noteQuotaError(message);
           return false;
         }
@@ -689,6 +962,22 @@ export class DaemonServer {
 
       case 'get_project_dirs':
         this.send(ws, { type: 'project_dirs', dirs: this.config.projectDirs || [] });
+        break;
+
+      case 'get_usage':
+        this.send(ws, { type: 'usage_snapshot', snapshot: this.buildUsageSnapshot() });
+        break;
+
+      case 'get_models_config':
+        this.send(ws, { type: 'models_config', config: this.currentModelsConfig() });
+        break;
+
+      case 'get_available_models':
+        void this.handleGetAvailableModels(ws);
+        break;
+
+      case 'update_models':
+        this.handleUpdateModels(ws, payload.config, session);
         break;
 
       case 'update_project_dirs':
@@ -856,6 +1145,12 @@ export class DaemonServer {
     }
     const personId = this.resolveSpeaker(ws, session, embedding);
 
+    // OPEN MIC: gate disabled → respond to every utterance, no wake/classifier API call.
+    if (!cfg.gateEnabled) {
+      this.respondToUtterance(ws, session, base64Pcm, personId);
+      return;
+    }
+
     const now = Date.now();
     const engaged = now < this.engagedUntilMs;
     // Same speaker if: no one holds the conversation yet, we have no voiceprint
@@ -1004,56 +1299,36 @@ export class DaemonServer {
     // without burning a scarce request on a call we know will 429.
     if (this.cheapModelCoolingDown) return { ...empty, errored: true };
 
-    if (!this.wakeAi) {
-      this.wakeAi = new GoogleGenAI({ apiKey, httpOptions: { headers: { 'User-Agent': 'yuri-daemon' } } });
-    }
-
     const wavBase64 = pcm16ToWavBase64(base64Pcm16, 16000);
     const model = this.engagementCfg.classifierModel;
+    const providerId = 'gemini';
+    const prompt =
+      'The audio is a short microphone clip that may contain speech from the user, ' +
+      'another person, a TV/background, or silence. Transcribe any speech, then judge ' +
+      'whether it is directed at a voice assistant named "Yuri".\n' +
+      '- addressed=true if the speaker is talking TO the assistant (a question, command, ' +
+      'or request to Yuri), or clearly says the wake phrase "Hey Yuri".\n' +
+      '- wakePhrase=true only if it contains "Hey Yuri" / "Yuri" as a direct address.\n' +
+      '- sideConversation=true if it is people talking to each other, background/TV ' +
+      'speech, or thinking aloud — NOT directed at the assistant.\n' +
+      'If unsure, prefer addressed=false. transcript should be the verbatim speech ("" if none).\n' +
+      'Respond ONLY with JSON {"transcript": string, "addressed": boolean, "wakePhrase": boolean, "sideConversation": boolean}.';
+    const schema = {
+      type: 'object',
+      properties: {
+        transcript: { type: 'string' },
+        addressed: { type: 'boolean' },
+        wakePhrase: { type: 'boolean' },
+        sideConversation: { type: 'boolean' },
+      },
+      required: ['transcript', 'addressed', 'wakePhrase', 'sideConversation'],
+    };
     const MAX_ATTEMPTS = 3;
 
     for (let attempt = 1; attempt <= MAX_ATTEMPTS; attempt++) {
       try {
-        const response = await this.wakeAi.models.generateContent({
-          model,
-          contents: [
-            {
-              role: 'user',
-              parts: [
-                { inlineData: { mimeType: 'audio/wav', data: wavBase64 } },
-                {
-                  text:
-                    'The audio is a short microphone clip that may contain speech from the user, ' +
-                    'another person, a TV/background, or silence. Transcribe any speech, then judge ' +
-                    'whether it is directed at a voice assistant named "Yuri".\n' +
-                    '- addressed=true if the speaker is talking TO the assistant (a question, command, ' +
-                    'or request to Yuri), or clearly says the wake phrase "Hey Yuri".\n' +
-                    '- wakePhrase=true only if it contains "Hey Yuri" / "Yuri" as a direct address.\n' +
-                    '- sideConversation=true if it is people talking to each other, background/TV ' +
-                    'speech, or thinking aloud — NOT directed at the assistant.\n' +
-                    'If unsure, prefer addressed=false. transcript should be the verbatim speech ("" if none).',
-                },
-              ],
-            },
-          ],
-          config: {
-            responseMimeType: 'application/json',
-            responseSchema: {
-              type: 'object',
-              properties: {
-                transcript: { type: 'string' },
-                addressed: { type: 'boolean' },
-                wakePhrase: { type: 'boolean' },
-                sideConversation: { type: 'boolean' },
-              },
-              required: ['transcript', 'addressed', 'wakePhrase', 'sideConversation'],
-            },
-            temperature: 0,
-          },
-        });
-        const text = response.text;
-        if (!text) return empty;
-        const parsed = JSON.parse(text);
+        const parsed = await this.cheapAudioStructured(model, prompt, schema, wavBase64, 'classifier');
+        if (!parsed) return empty;
         return {
           transcript: typeof parsed.transcript === 'string' ? parsed.transcript.trim() : '',
           addressed: parsed.addressed === true,
@@ -1065,6 +1340,7 @@ export class DaemonServer {
         const message = err?.message || String(err);
         // Quota/rate-limit (429): retrying won't help — start a cooldown and fail open.
         if (/RESOURCE_EXHAUSTED|429/i.test(message)) {
+          this.usageMeter.record(providerId, model, { error: true }, 'classifier');
           this.noteQuotaError(message);
           return { ...empty, errored: true };
         }
@@ -1121,15 +1397,16 @@ export class DaemonServer {
       const apiKey = this.config.provider.gemini?.apiKey;
       let summary = '';
       if (apiKey && transcript.length > 0) {
-        const ai = new GoogleGenAI({ apiKey, httpOptions: { headers: { 'User-Agent': 'yuri-daemon' } } });
-        // Memory uses its own model → separate per-model daily quota bucket.
-        const model = this.config.provider.gemini?.memoryModel || 'gemini-flash-latest';
-        const result = await extractAndStoreMemories(ai, model, transcript);
+        // Memory/profiles go through the globally-selected provider (Gemini or OmniRoute).
+        const { provider, model } = this.resolveTextProvider();
+        const onMemoryUsage = (u: { tokensIn: number; tokensOut: number }) =>
+          this.usageMeter.record(provider.id, model, u, 'memory');
+        const result = await extractAndStoreMemories(provider, model, transcript, onMemoryUsage);
         summary = result.summary;
         console.log(
           `[YURI:daemon] Conversation summarized; +${result.factsAdded} facts, +${result.preferencesAdded} preferences`,
         );
-        await this.updatePersonProfiles(ai, model, transcript);
+        await this.updatePersonProfiles(provider, model, transcript, onMemoryUsage);
       }
       this.conversationStore.endConversation(convId, summary || undefined);
     } catch (err) {
@@ -1142,7 +1419,7 @@ export class DaemonServer {
    * For each distinct person heard this session, refresh their ~/.yuri/people/<id>.md
    * profile + stored summary from the turns they spoke in. Best-effort per person.
    */
-  private async updatePersonProfiles(ai: GoogleGenAI, model: string, transcript: StoredMessage[]): Promise<void> {
+  private async updatePersonProfiles(provider: TextProvider, model: string, transcript: StoredMessage[], onUsage?: (usage: { tokensIn: number; tokensOut: number }) => void): Promise<void> {
     for (const personId of this.sessionSpeakerIds) {
       try {
         const turns = transcript.filter((m) => m.personId === personId);
@@ -1150,12 +1427,12 @@ export class DaemonServer {
         const person = this.personStore.get(personId);
         if (!person) continue;
         const existingMd = this.readPersonFile(personId);
-        const profile = await extractPersonProfile(ai, model, {
+        const profile = await extractPersonProfile(provider, model, {
           displayName: person.displayName,
           personId,
           existingMd,
           transcript: turns,
-        });
+        }, onUsage);
         if (!profile) continue;
         this.writeYuriFile(path.join('people', `${personId}.md`), profile.profileMd);
         if (profile.summary) this.personStore.setSummary(personId, profile.summary);

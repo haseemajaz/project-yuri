@@ -118,6 +118,28 @@ export function loadConfig(): YuriConfig {
     config.projectDirs = process.env.YURI_PROJECT_DIRS.split(',').map(s => s.trim()).filter(Boolean);
   }
 
+  if (process.env.YURI_LANGUAGE) {
+    config.voice = { ...config.voice, language: process.env.YURI_LANGUAGE };
+  }
+
+  // OmniRoute gateway monitoring (optional). Token stays in env/config.json, never committed.
+  if (process.env.YURI_OMNIROUTE_URL || process.env.YURI_OMNIROUTE_TOKEN) {
+    config.usage = {
+      ...config.usage,
+      omniRouteUrl: process.env.YURI_OMNIROUTE_URL || config.usage?.omniRouteUrl,
+      omniRouteToken: process.env.YURI_OMNIROUTE_TOKEN || config.usage?.omniRouteToken,
+    };
+  }
+
+  // Global provider/model selection (optional env override; the UI is the primary control).
+  if (process.env.YURI_MODELS_PROVIDER || process.env.YURI_PRIMARY_MODEL) {
+    const provider = (process.env.YURI_MODELS_PROVIDER as 'gemini' | 'omniroute') || config.models?.provider || 'gemini';
+    config.models = {
+      provider,
+      primaryModel: process.env.YURI_PRIMARY_MODEL || config.models?.primaryModel || 'gemini-flash-latest',
+    };
+  }
+
   return config;
 }
 
@@ -135,5 +157,7 @@ function mergeConfigs(base: YuriConfig, override: Partial<YuriConfig>): YuriConf
     mcpServers: override.mcpServers ?? base.mcpServers,
     projectDirs: override.projectDirs ?? base.projectDirs,
     brain: override.brain ?? base.brain,
+    usage: override.usage ? { ...base.usage, ...override.usage } : base.usage,
+    models: override.models ? { ...base.models, ...override.models } : base.models,
   };
 }

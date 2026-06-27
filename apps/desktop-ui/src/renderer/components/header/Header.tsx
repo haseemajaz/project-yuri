@@ -11,6 +11,8 @@ interface HeaderProps {
   onDisconnect: () => void
   onChatClick: () => void
   onActivityClick: () => void
+  onUsageClick: () => void
+  onModelsClick: () => void
   onSettingsClick: () => void
 }
 
@@ -22,6 +24,8 @@ export default function Header({
   onDisconnect,
   onChatClick,
   onActivityClick,
+  onUsageClick,
+  onModelsClick,
   onSettingsClick,
 }: HeaderProps) {
   return (
@@ -38,6 +42,8 @@ export default function Header({
         onDisconnect={onDisconnect}
         onChatClick={onChatClick}
         onActivityClick={onActivityClick}
+        onUsageClick={onUsageClick}
+        onModelsClick={onModelsClick}
         onSettingsClick={onSettingsClick}
       />
     </header>

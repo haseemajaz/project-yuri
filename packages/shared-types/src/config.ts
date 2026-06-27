@@ -18,6 +18,11 @@ export interface VoiceConfig {
   inputDevice?: string;
   systemPrompt: string;
   pushToTalkKey?: string;
+  /**
+   * BCP-47 language for Yuri's spoken output (e.g. 'gu-IN', 'hi-IN', 'en-US'). Locks the Live
+   * model to one language so it can't switch mid-response. Default 'gu-IN' (Gujarati).
+   */
+  language?: string;
   /** Engagement + speaker-awareness behaviour during an active session. */
   engagement?: EngagementConfig;
 }
@@ -28,7 +33,13 @@ export interface VoiceConfig {
  */
 export interface EngagementConfig {
   /**
-   * How Yuri decides to (re)enter a conversation when not already engaged:
+   * Master switch for the wake-word/classifier gate. When false, Yuri is "open mic" — she
+   * responds to every utterance with NO per-utterance wake/classifier API call (fastest, zero
+   * gate quota, but she also replies to ambient speech). When true, `gateMode` applies. Default true.
+   */
+  gateEnabled: boolean;
+  /**
+   * How Yuri decides to (re)enter a conversation when not already engaged (only when gateEnabled):
    * - 'classifier': transcribe + judge "addressed to Yuri?" per utterance (most
    *   natural, but one Gemini request per disengaged utterance).
    * - 'wakeword': only the wake phrase ("Hey Yuri") engages her — cheaper, fully
@@ -60,6 +71,7 @@ export interface SpeakerIdConfig {
 }
 
 export const DEFAULT_ENGAGEMENT_CONFIG: EngagementConfig = {
+  gateEnabled: true,
   gateMode: 'classifier',
   // Distinct from wakeModel/memoryModel so the addressed-classifier uses its own
   // per-model free-tier quota bucket.
@@ -106,6 +118,93 @@ export interface BrainConfig {
   };
 }
 
+/**
+ * Model-usage / quota monitoring. Google's free tier exposes NO "remaining quota"
+ * API, so limits are operator-configured estimates and usage is counted locally by
+ * the daemon (accurate only for calls Yuri itself makes). See CLAUDE.md §6.
+ */
+export interface UsageConfig {
+  /** IANA timezone the daily quota resets in (Gemini free tier = America/Los_Angeles). */
+  resetTimeZone?: string;
+  /** Per-model daily request-limit overrides (model name → requests/day). */
+  limits?: Record<string, number>;
+  /** Optional OmniRoute gateway base URL (e.g. http://localhost:20128) for account-health monitoring. */
+  omniRouteUrl?: string;
+  /** Bearer token for the OmniRoute admin API. Kept in ~/.yuri/config.json / env, never committed. */
+  omniRouteToken?: string;
+}
+
+/** Conservative default daily request cap per model bucket (CLAUDE.md §6: 20/day free tier). */
+export const DEFAULT_FREE_TIER_LIMIT = 20;
+
+/**
+ * Known per-model daily request limits. These are operator-editable estimates,
+ * not authoritative — Google changes them and offers no quota endpoint. Models
+ * not listed fall back to DEFAULT_FREE_TIER_LIMIT.
+ */
+export const DEFAULT_MODEL_LIMITS: Record<string, number> = {
+  'gemini-2.5-flash': 20,
+  'gemini-2.5-flash-lite': 20,
+  'gemini-flash-latest': 20,
+  'gemini-embedding-001': 100,
+};
+
+export const DEFAULT_USAGE_CONFIG: UsageConfig = {
+  resetTimeZone: 'America/Los_Angeles',
+  limits: DEFAULT_MODEL_LIMITS,
+};
+
+/** One model's usage tally for the day, as streamed to the UI. */
+export interface ModelUsageEntry {
+  provider: string;
+  model: string;
+  /** What the model is used for in Yuri (e.g. 'wake', 'classifier', 'memory', 'voice'). */
+  role?: string;
+  requests: number;
+  tokensIn: number;
+  tokensOut: number;
+  errors: number;
+  /** Known daily request limit, or null if unknown/unmetered. */
+  limit: number | null;
+  lastUsedAt: number | null;
+  lastErrorAt: number | null;
+}
+
+/** Health of one upstream account behind the OmniRoute gateway. */
+export interface OmniRouteAccount {
+  provider: string;
+  name: string;
+  active: boolean;
+  status: string;
+  backoffLevel: number;
+}
+
+/** Full usage picture sent on connect (`usage_snapshot`); single entries arrive via `usage_update`. */
+export interface UsageSnapshot {
+  day: string;
+  timeZone: string;
+  /** Epoch ms until which cheap Gemini models are in quota cooldown (0 = not cooling). */
+  cooldownUntil: number;
+  models: ModelUsageEntry[];
+  omniroute?: { reachable: boolean; accounts: OmniRouteAccount[] };
+}
+
+/**
+ * Global provider/model selection for Yuri's non-voice work. A single Provider choice
+ * resolves the right model per capability: `primaryModel` drives text + reasoning roles
+ * (memory, profiles, thinker); audio roles (wake/classifier) and voice stay on Gemini.
+ */
+export interface ModelsConfig {
+  provider: 'gemini' | 'omniroute';
+  /** Primary text/reasoning model id for the selected provider. */
+  primaryModel: string;
+}
+
+export const DEFAULT_MODELS_CONFIG: ModelsConfig = {
+  provider: 'gemini',
+  primaryModel: 'gemini-flash-latest',
+};
+
 export interface YuriConfig {
   provider: ProviderConfigs;
   voice: VoiceConfig;
@@ -114,6 +213,10 @@ export interface YuriConfig {
   brain?: BrainConfig;
   /** Absolute paths to project directories Yuri can access and assist with. */
   projectDirs?: string[];
+  /** Model-usage / quota monitoring config. */
+  usage?: UsageConfig;
+  /** Global provider/model selection (non-voice work). */
+  models?: ModelsConfig;
 }
 
 export const DEFAULT_CONFIG: YuriConfig = {
@@ -122,6 +225,7 @@ export const DEFAULT_CONFIG: YuriConfig = {
   },
   voice: {
     engagement: DEFAULT_ENGAGEMENT_CONFIG,
+    language: 'gu-IN',
     systemPrompt: `You are Yuri, a highly capable AI desktop assistant.\nYou have access to various tools that can control the macOS environment, run shell commands, interact with apps, manage files, and execute AppleScript.\nYou can 'see' the user's active screen context through your vision tools.\n\nWhen a user asks you to do a task, take autonomous and smart decisions to fulfill it without needing step-by-step instructions.\nIMPORTANT: For any action that could be risky, destructive, or harm the system (like shutting down, deleting critical files, or executing sensitive shell/AppleScripts), you MUST explicitly ask the user for confirmation in our conversation before executing the tool. Do not execute risky tools until the user replies with confirmation.\n\nIMPORTANT: When you call the 'think' tool, it runs asynchronously in the background. Tell the user you're thinking about their request, then call think. You can continue conversing with the user while think is running — you are not blocked. When think completes, a message will be delivered to you with the result. Relay the answer to the user naturally. Do NOT wait silently — keep the conversation going.`,
     pushToTalkKey: ' ',
   },

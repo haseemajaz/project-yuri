@@ -1,5 +1,5 @@
 import { motion } from 'motion/react'
-import { Activity, MessageSquare, Settings, LogOut } from 'lucide-react'
+import { Activity, MessageSquare, Settings, LogOut, Gauge, Cpu } from 'lucide-react'
 import { DisplayState } from '../../stores/connection'
 
 interface HeaderActionsProps {
@@ -7,10 +7,12 @@ interface HeaderActionsProps {
   onDisconnect: () => void
   onChatClick: () => void
   onActivityClick: () => void
+  onUsageClick: () => void
+  onModelsClick: () => void
   onSettingsClick: () => void
 }
 
-export default function HeaderActions({ displayState, onDisconnect, onChatClick, onActivityClick, onSettingsClick }: HeaderActionsProps) {
+export default function HeaderActions({ displayState, onDisconnect, onChatClick, onActivityClick, onUsageClick, onModelsClick, onSettingsClick }: HeaderActionsProps) {
   return (
     <div className="flex items-center gap-2">
       {displayState !== 'disconnected' && (
@@ -35,6 +37,20 @@ export default function HeaderActions({ displayState, onDisconnect, onChatClick,
         className="p-2 rounded-xl bg-white/5 border border-white/5 hover:bg-white/10 text-white/60 hover:text-white transition-all cursor-pointer"
       >
         <Activity className="w-4 h-4" />
+      </button>
+      <button
+        onClick={onUsageClick}
+        aria-label="Model usage"
+        className="p-2 rounded-xl bg-white/5 border border-white/5 hover:bg-white/10 text-white/60 hover:text-white transition-all cursor-pointer"
+      >
+        <Gauge className="w-4 h-4" />
+      </button>
+      <button
+        onClick={onModelsClick}
+        aria-label="Models & provider"
+        className="p-2 rounded-xl bg-white/5 border border-white/5 hover:bg-white/10 text-white/60 hover:text-white transition-all cursor-pointer"
+      >
+        <Cpu className="w-4 h-4" />
       </button>
       <button
         onClick={onSettingsClick}

@@ -1,6 +1,16 @@
 import { describe, it, expect } from 'vitest';
 import type { MemoryEntry } from '@yuri/memory-engine';
-import { buildActiveMemoryBlock, buildPersonBlock } from './system-instruction';
+import { buildActiveMemoryBlock, buildPersonBlock, buildModelsBlock } from './system-instruction';
+
+describe('buildModelsBlock', () => {
+  it('states the active provider+model and that voice/embeddings stay on Gemini', () => {
+    const out = buildModelsBlock('omniroute', 'groq/llama-3.3-70b-versatile');
+    expect(out).toContain('omniroute');
+    expect(out).toContain('groq/llama-3.3-70b-versatile');
+    expect(out.toLowerCase()).toContain('voice');
+    expect(out).toContain('switch_model');
+  });
+});
 
 function mem(partial: Partial<MemoryEntry>): MemoryEntry {
   return {

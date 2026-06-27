@@ -1,5 +1,5 @@
-import { GoogleGenAI } from '@google/genai';
 import { persistentMemory, type StoredMessage } from '@yuri/memory-engine';
+import type { TextProvider } from '../providers/text-provider';
 import { embedText } from './recall';
 
 export interface ExtractionResult {
@@ -8,8 +8,10 @@ export interface ExtractionResult {
   preferencesAdded: number;
 }
 
+type UsageSink = (usage: { tokensIn: number; tokensOut: number }) => void;
+
 /**
- * Retries a Gemini call on transient errors (503 overload / 429 rate-limit) with
+ * Retries a provider call on transient errors (503 overload / 429 rate-limit) with
  * exponential backoff. Honors the server-suggested retryDelay when present.
  * Rethrows on the final attempt so callers can fall back gracefully.
  */
@@ -32,18 +34,30 @@ async function withRetry<T>(fn: () => Promise<T>, attempts = 3): Promise<T> {
   throw new Error('unreachable');
 }
 
+const MEMORY_SCHEMA = {
+  type: 'object',
+  properties: {
+    summary: { type: 'string' },
+    facts: { type: 'array', items: { type: 'string' } },
+    preferences: { type: 'array', items: { type: 'string' } },
+  },
+  required: ['summary', 'facts', 'preferences'],
+};
+
 /**
- * After a conversation ends, distill durable memory from the transcript using a
- * cheap flash model: a one-line summary plus any new facts/preferences about the
- * user. Facts/preferences are embedded and upserted (dedup-aware) so the same
- * thing isn't saved every session. Returns the summary (stored on the conversation).
+ * After a conversation ends, distill durable memory from the transcript via the active
+ * text provider: a one-line summary plus any new facts/preferences about the user.
+ * Facts/preferences are embedded and upserted (dedup-aware). Returns the summary.
  *
- * Best-effort: any failure returns an empty summary and changes nothing.
+ * Best-effort: any failure (or unparseable output) returns an empty summary and changes nothing.
+ * Provider-agnostic — Gemini uses responseSchema, OpenAI-compatible providers use the JSON-shape
+ * hint baked into the prompt below.
  */
 export async function extractAndStoreMemories(
-  ai: GoogleGenAI,
+  provider: TextProvider,
   model: string,
   transcript: StoredMessage[],
+  onUsage?: UsageSink,
 ): Promise<ExtractionResult> {
   const empty: ExtractionResult = { summary: '', factsAdded: 0, preferencesAdded: 0 };
   const dialogue = transcript
@@ -53,42 +67,23 @@ export async function extractAndStoreMemories(
   if (dialogue.trim().length < 20) return empty;
 
   try {
-    const response = await withRetry(() => ai.models.generateContent({
+    const result = await withRetry(() => provider.generateStructured({
       model,
-      contents: [
-        {
-          role: 'user',
-          parts: [
-            {
-              text:
-                'You are Yuri\'s memory. Read this conversation transcript and extract durable, long-term memory about the USER (not transient chit-chat).\n' +
-                '- summary: one or two sentences capturing what this conversation was about.\n' +
-                '- facts: durable facts about the user, their projects, people, tools, or decisions worth remembering long-term. Empty if none.\n' +
-                '- preferences: standing preferences ("always open links in Chrome", "prefers concise answers"). Empty if none.\n' +
-                'Do NOT include one-off requests, greetings, or things that are only true today.\n\n' +
-                `TRANSCRIPT:\n${dialogue}`,
-            },
-          ],
-        },
-      ],
-      config: {
-        responseMimeType: 'application/json',
-        responseSchema: {
-          type: 'object',
-          properties: {
-            summary: { type: 'string' },
-            facts: { type: 'array', items: { type: 'string' } },
-            preferences: { type: 'array', items: { type: 'string' } },
-          },
-          required: ['summary', 'facts', 'preferences'],
-        },
-        temperature: 0.2,
-      },
+      userText:
+        'You are Yuri\'s memory. Read this conversation transcript and extract durable, long-term memory about the USER (not transient chit-chat).\n' +
+        '- summary: one or two sentences capturing what this conversation was about.\n' +
+        '- facts: durable facts about the user, their projects, people, tools, or decisions worth remembering long-term. Empty if none.\n' +
+        '- preferences: standing preferences ("always open links in Chrome", "prefers concise answers"). Empty if none.\n' +
+        'Do NOT include one-off requests, greetings, or things that are only true today.\n' +
+        'Respond ONLY with a JSON object of shape {"summary": string, "facts": string[], "preferences": string[]}.\n\n' +
+        `TRANSCRIPT:\n${dialogue}`,
+      schema: MEMORY_SCHEMA,
+      temperature: 0.2,
     }));
+    onUsage?.(result.usage);
 
-    const text = response.text;
-    if (!text) return empty;
-    const parsed = JSON.parse(text) as { summary?: string; facts?: string[]; preferences?: string[] };
+    const parsed = result.data as { summary?: string; facts?: string[]; preferences?: string[] } | null;
+    if (!parsed) return empty;
 
     let factsAdded = 0;
     for (const fact of parsed.facts ?? []) {
@@ -120,16 +115,25 @@ export interface PersonProfileResult {
   profileMd: string;
 }
 
+const PROFILE_SCHEMA = {
+  type: 'object',
+  properties: {
+    summary: { type: 'string' },
+    profileMd: { type: 'string' },
+  },
+  required: ['summary', 'profileMd'],
+};
+
 /**
  * Distills/updates a single person's profile from the turns they spoke in a
- * conversation, merging with whatever Yuri already knew about them. Used to keep
- * each ~/.yuri/people/<id>.md current so a returning person is recognized with
- * context. Best-effort: returns null on insufficient input or any failure.
+ * conversation, merging with whatever Yuri already knew about them. Best-effort:
+ * returns null on insufficient input, unparseable output, or any failure.
  */
 export async function extractPersonProfile(
-  ai: GoogleGenAI,
+  provider: TextProvider,
   model: string,
   opts: { displayName: string | null; personId: string; existingMd?: string; transcript: StoredMessage[] },
+  onUsage?: UsageSink,
 ): Promise<PersonProfileResult | null> {
   const dialogue = opts.transcript
     .filter((m) => m.role === 'user' || m.role === 'assistant')
@@ -138,44 +142,26 @@ export async function extractPersonProfile(
   if (dialogue.trim().length < 20) return null;
 
   try {
-    const response = await withRetry(() => ai.models.generateContent({
+    const result = await withRetry(() => provider.generateStructured({
       model,
-      contents: [
-        {
-          role: 'user',
-          parts: [
-            {
-              text:
-                'You maintain a profile of a specific person Yuri talks to. Merge what is ' +
-                'already known with anything new from this conversation. Keep it factual and ' +
-                'durable (name, role, relationships, preferences, recurring topics) — drop ' +
-                'transient chit-chat. Do not invent details.\n' +
-                '- summary: one sentence describing who this person is to Yuri.\n' +
-                '- profileMd: a concise markdown profile (headings/bullets) for this person.\n\n' +
-                `KNOWN NAME: ${opts.displayName || '(unknown)'}\n\n` +
-                `EXISTING PROFILE (people/${opts.personId}.md):\n${opts.existingMd?.trim() || '(none yet)'}\n\n` +
-                `NEW CONVERSATION:\n${dialogue}`,
-            },
-          ],
-        },
-      ],
-      config: {
-        responseMimeType: 'application/json',
-        responseSchema: {
-          type: 'object',
-          properties: {
-            summary: { type: 'string' },
-            profileMd: { type: 'string' },
-          },
-          required: ['summary', 'profileMd'],
-        },
-        temperature: 0.2,
-      },
+      userText:
+        'You maintain a profile of a specific person Yuri talks to. Merge what is ' +
+        'already known with anything new from this conversation. Keep it factual and ' +
+        'durable (name, role, relationships, preferences, recurring topics) — drop ' +
+        'transient chit-chat. Do not invent details.\n' +
+        '- summary: one sentence describing who this person is to Yuri.\n' +
+        '- profileMd: a concise markdown profile (headings/bullets) for this person.\n' +
+        'Respond ONLY with a JSON object of shape {"summary": string, "profileMd": string}.\n\n' +
+        `KNOWN NAME: ${opts.displayName || '(unknown)'}\n\n` +
+        `EXISTING PROFILE (people/${opts.personId}.md):\n${opts.existingMd?.trim() || '(none yet)'}\n\n` +
+        `NEW CONVERSATION:\n${dialogue}`,
+      schema: PROFILE_SCHEMA,
+      temperature: 0.2,
     }));
+    onUsage?.(result.usage);
 
-    const text = response.text;
-    if (!text) return null;
-    const parsed = JSON.parse(text) as { summary?: string; profileMd?: string };
+    const parsed = result.data as { summary?: string; profileMd?: string } | null;
+    if (!parsed) return null;
     const profileMd = (parsed.profileMd ?? '').trim();
     if (!profileMd) return null;
     return { summary: (parsed.summary ?? '').trim(), profileMd };
