@@ -15,6 +15,8 @@ import { UsageMeter } from './usage-meter';
 import { OmniRouteProvider, type TextProvider, type StructuredRequest, type StructuredResult } from './providers/text-provider';
 import { opencodeBrain } from './brain/opencode-brain';
 import { resolveThinkerModel } from './brain/thinker-model';
+import { jobManager } from './job-manager';
+import { SpeechGate } from './speech-gate';
 import { buildActiveMemoryBlock, buildRecentConversationsBlock, buildProjectDirsBlock, buildSystemInstruction, buildPersonBlock, buildModelsBlock, type CurrentPerson } from './system-instruction';
 import { configureRecall, embedText } from './brain/recall';
 import { extractAndStoreMemories, extractPersonProfile } from './brain/extract-memory';
@@ -49,6 +51,12 @@ export class DaemonServer {
   private toolAgent: ToolAgent;
   private mcpManager: MCPServerManager;
   private activeSession: any = null;
+  /** Serializes injected speech (think results, job/task updates) so Yuri finishes one turn before the next. */
+  private speechGate: SpeechGate | null = null;
+  /** Latest resumable session handle from Gemini — used to transparently reconnect a long session. */
+  private sessionResumptionHandle: string | null = null;
+  /** Guards against overlapping reconnect attempts (goAway + close can both fire). */
+  private reconnecting = false;
   /** All connected windows (main + tray). State is broadcast to all so their UIs stay in sync. */
   private clients = new Set<WebSocket>();
   /** The window that currently owns live audio I/O (mic in + Yuri's voice out) — the focused one. */
@@ -146,6 +154,30 @@ export class DaemonServer {
       });
       return `Done — I'll use ${merged.provider} (${merged.primaryModel}) for reasoning and memory. Voice and embeddings stay on Gemini.`;
     });
+
+    // When a background job (dispatch_subagent) finishes — even after the stream stopped — Yuri
+    // proactively reports it (queued + spoken on reconnect) and fires a desktop notification.
+    jobManager.onComplete = (job, tail) => this.handleJobComplete(job, tail);
+  }
+
+  /** Deliver a finished background job's result: queue a spoken update + a desktop notification. */
+  private handleJobComplete(job: { id: string; agent: string; task: string; status: string }, tail: string): void {
+    const verb = job.status === 'completed' ? 'finished' : job.status;
+    const summary = (tail || '').trim().slice(-500) || '(no output captured)';
+    activityLog.record({
+      kind: 'job', title: `job · ${job.agent} ${verb}`, status: job.status === 'completed' ? 'ok' : 'failed',
+      refId: job.id, detail: String(job.task).slice(0, 120),
+    });
+    // Queue-or-speak: delivered immediately if streaming, else when the user re-streams.
+    import('./tasks/task-scheduler').then((m) => {
+      try {
+        m.getTaskScheduler().announce(
+          `[background job ${job.agent} ${verb}] Task: ${job.task}\nLatest output:\n${summary}\n\nGive the user a brief spoken update on this in your own voice.`,
+        );
+      } catch (e) { console.error('[YURI:daemon] job announce failed:', e); }
+    }).catch(() => {});
+    // Desktop notification to the focused window only (avoids a duplicate from each window).
+    this.sendToPrimary({ type: 'notify', title: `Yuri — ${job.agent} job ${verb}`, body: String(job.task).slice(0, 140) });
   }
 
   /** The engagement config (with defaults applied) as sent to the UI. */
@@ -298,7 +330,7 @@ export class DaemonServer {
       }
 
       // ONE shared Live session across all windows — start it only for the first client.
-      if (!this.activeSession && !this.sessionStarting) {
+      if (!this.activeSession && !this.sessionStarting && !this.reconnecting) {
         this.sessionStarting = true;
         void this.connectLiveSession(ws).finally(() => { this.sessionStarting = false; });
       }
@@ -695,7 +727,7 @@ export class DaemonServer {
     return undefined;
   }
 
-  private async connectLiveSession(ws: WebSocket): Promise<void> {
+  private async connectLiveSession(ws: WebSocket, opts: { resumeHandle?: string } = {}): Promise<void> {
     if (this.keyPool.keyCount === 0) {
       this.send(ws, { type: 'error', message: 'No Gemini API key configured' });
       return;
@@ -720,20 +752,21 @@ export class DaemonServer {
     const playbook = this.readYuriFile('playbook.md');
     const userProfile = this.readYuriFile('user.md');
 
-    // Start a persisted conversation and wire the recall service for this session.
-    this.currentConversationId = this.conversationStore.startConversation();
+    // On a fresh session, start a new persisted conversation and reset engagement/speaker
+    // state (always start DISENGAGED — the app may open without a wake summon). On a
+    // transparent RECONNECT (resumeHandle set) we keep the conversation and engagement
+    // window so the long session continues seamlessly where it left off.
     this.userTurnBuffer = '';
     this.modelTurnBuffer = '';
-    // Reset engagement/speaker state for the new session. Always start DISENGAGED: the main
-    // session opens on app launch (not necessarily a wake summon), so Yuri must be addressed
-    // first (wake word or classifier) before she responds — otherwise she'd answer everything
-    // for the opening window.
-    this.engagedUntilMs = 0;
-    this.engagedPersonId = undefined;
-    this.currentPerson = undefined;
-    this.pendingUserPersonId = null;
-    this.sessionSpeakerIds = new Set();
-    this.lastVideoFrame = null;
+    if (!opts.resumeHandle) {
+      this.currentConversationId = this.conversationStore.startConversation();
+      this.engagedUntilMs = 0;
+      this.engagedPersonId = undefined;
+      this.currentPerson = undefined;
+      this.pendingUserPersonId = null;
+      this.sessionSpeakerIds = new Set();
+      this.lastVideoFrame = null;
+    }
     configureRecall({
       conversationStore: this.conversationStore,
       getConversationId: () => this.currentConversationId,
@@ -786,6 +819,9 @@ export class DaemonServer {
     try {
       this.send(ws, { type: 'status', state: 'connecting' });
 
+      // Identity holder so onclose can tell an unexpected drop (still the active session)
+      // from a deliberate close/reconnect (active session already swapped or nulled).
+      let liveSession: any = null;
       const session = await ai.live.connect({
         model: voiceModel,
         config: {
@@ -804,17 +840,24 @@ export class DaemonServer {
           // become answered turns (engagement gate) via manual activityStart/End.
           realtimeInputConfig: { automaticActivityDetection: { disabled: true } },
           tools: toolDeclarations.length > 0 ? [{ functionDeclarations: toolDeclarations }] : undefined,
+          // Keep long sessions alive: compress context so we don't hit the window cap,
+          // and request resumption handles so we can transparently reconnect on goAway/drop.
+          contextWindowCompression: { slidingWindow: {} },
+          sessionResumption: opts.resumeHandle ? { handle: opts.resumeHandle } : {},
         },
         callbacks: {
           onmessage: (msg: any) => {
             try {
               const audioChunk = msg.serverContent?.modelTurn?.parts?.[0]?.inlineData?.data;
               if (audioChunk) {
+                // She's speaking now → hold any background injections until this turn ends.
+                this.speechGate?.noteTurnStart();
                 // Voice plays only in the focused window (avoids double playback across windows).
                 this.sendToPrimary({ type: 'audio', data: audioChunk });
               }
 
               if (msg.serverContent?.interrupted) {
+                this.speechGate?.noteInterrupted();
                 this.send(ws, { type: 'interrupted' });
               }
 
@@ -831,6 +874,8 @@ export class DaemonServer {
               }
 
               if (msg.serverContent?.turnComplete) {
+                // Turn finished → release the next held injection (if any), in order.
+                this.speechGate?.noteTurnComplete();
                 void this.flushTurn();
                 this.send(ws, { type: 'status', state: 'done' });
               }
@@ -841,23 +886,50 @@ export class DaemonServer {
                   this.handleToolCall(ws, session, fCall);
                 }
               }
+
+              // Stash the latest resumable handle so a reconnect restores context.
+              const resume = msg.sessionResumptionUpdate;
+              if (resume?.resumable && resume.newHandle) {
+                this.sessionResumptionHandle = resume.newHandle;
+              }
+
+              // Server is about to drop us → reconnect proactively (transparent to the user).
+              if (msg.goAway) {
+                console.warn(`[YURI:daemon] Live goAway (timeLeft=${msg.goAway.timeLeft ?? '?'}) — reconnecting`);
+                void this.reconnectLiveSession('goAway');
+              }
             } catch (err) {
               console.error('[YURI:daemon] Error parsing Live message:', err);
             }
           },
+          onerror: (e: any) => {
+            console.error('[YURI:daemon] Live session error:', e?.message ?? e);
+          },
+          onclose: (e: any) => {
+            // Only an UNEXPECTED drop (this is still the active session) triggers a reconnect;
+            // deliberate closes null/swap activeSession first, so this guard short-circuits them.
+            if (liveSession && this.activeSession === liveSession) {
+              console.warn('[YURI:daemon] Live session closed unexpectedly:', e?.reason ?? '');
+              void this.reconnectLiveSession('closed');
+            }
+          },
         },
       });
+      liveSession = session;
 
       this.activeSession = session;
+      // Speech serializer for this session: anything injected (job/task updates, think
+      // results) goes through the gate so Yuri finishes her current turn first.
+      this.speechGate = new SpeechGate((text: string) => {
+        try {
+          session.sendClientContent({ turns: [{ role: 'user', parts: [{ text }] }], turnComplete: true });
+        } catch (e) { console.error('[YURI:daemon] speech inject failed:', e); }
+      });
       // Count each Live voice session as one request against its (separate) bucket.
       this.usageMeter.record('gemini', voiceModel, {}, 'voice');
       const { getTaskScheduler } = await import('./tasks/task-scheduler');
       try {
-        getTaskScheduler().setSpeakBridge((text: string) => {
-          try {
-            session.sendClientContent({ turns: [{ role: 'user', parts: [{ text }] }], turnComplete: true });
-          } catch (e) { console.error('[YURI:daemon] speak bridge failed:', e); }
-        });
+        getTaskScheduler().setSpeakBridge((text: string) => this.speechGate?.submit(text));
       } catch { /* scheduler not ready yet */ }
       console.log('[YURI:daemon] Gemini Live session established');
       this.send(ws, { type: 'status', state: 'listening' });
@@ -878,6 +950,40 @@ export class DaemonServer {
         this.noteKeyQuota(voicePick.keyIndex, voiceModel, message);
       }
       this.send(ws, { type: 'error', message: `Gemini connection failed: ${message}` });
+    }
+  }
+
+  /**
+   * Transparently reconnects the Live session after a goAway or unexpected drop, resuming
+   * from the latest handle so conversation context (and the engagement window) carry over.
+   * The user shouldn't notice beyond a brief pause. No-op if nobody is connected.
+   */
+  private async reconnectLiveSession(reason: string): Promise<void> {
+    if (this.reconnecting) return;
+    if (this.clients.size === 0) return; // nobody listening — a fresh session starts on next connect
+    this.reconnecting = true;
+    const handle = this.sessionResumptionHandle ?? undefined;
+    activityLog.record({
+      kind: 'system', title: 'session · reconnect', status: 'info',
+      detail: `${reason}${handle ? ' — resuming' : ' — fresh'}`,
+    });
+    try {
+      // Drop the old session WITHOUT tripping its onclose→reconnect guard (null activeSession first).
+      const old = this.activeSession;
+      this.activeSession = null;
+      if (this.speechGate) { this.speechGate.clear(); this.speechGate = null; }
+      if (old) { try { old.close(); } catch { /* already gone */ } }
+
+      const target = this.primaryClient ?? this.clients.values().next().value ?? null;
+      if (target) await this.connectLiveSession(target, { resumeHandle: handle });
+    } catch (e: any) {
+      console.error('[YURI:daemon] Live reconnect failed:', e?.message ?? e);
+      activityLog.record({
+        kind: 'error', title: 'session · reconnect', status: 'failed',
+        detail: String(e?.message ?? e).slice(0, 160),
+      });
+    } finally {
+      this.reconnecting = false;
     }
   }
 
@@ -973,17 +1079,8 @@ export class DaemonServer {
 
         this.toolAgent.handleToolCall(name, args || {}).then((result) => {
           const text = result.success && result.result ? String(result.result) : (result.error || 'No answer');
-          try {
-            session.sendClientContent({
-              turns: [{
-                role: 'user',
-                parts: [{ text: `[System] I finished reasoning about the task. Here's what I worked out:\n\n${text}\n\nRelay this answer to the user naturally in your own voice.` }],
-              }],
-              turnComplete: true,
-            });
-          } catch (e) {
-            console.error('[YURI:daemon] Failed to deliver think result to session:', e);
-          }
+          // Through the gate: if she's still mid-sentence, this waits its turn.
+          this.speechGate?.submit(`[System] I finished reasoning about the task. Here's what I worked out:\n\n${text}\n\nRelay this answer to the user naturally in your own voice.`);
         }).catch((err) => {
           console.error('[YURI:daemon] Background think failed:', err);
         });
@@ -1253,9 +1350,16 @@ export class DaemonServer {
 
   private closeSession(): void {
     import('./tasks/task-scheduler').then(m => { try { m.getTaskScheduler().setSpeakBridge(null); } catch {} }).catch(() => {});
-    if (this.activeSession) {
-      try { this.activeSession.close(); } catch {}
-      this.activeSession = null;
+    if (this.speechGate) {
+      this.speechGate.clear();
+      this.speechGate = null;
+    }
+    // Null first so the session's onclose treats this as deliberate (no auto-reconnect).
+    const old = this.activeSession;
+    this.activeSession = null;
+    this.sessionResumptionHandle = null; // full teardown — don't resume a stale handle later
+    if (old) {
+      try { old.close(); } catch {}
     }
   }
 
@@ -1376,6 +1480,8 @@ export class DaemonServer {
       }
       session.sendRealtimeInput({ audio: { data: base64Pcm, mimeType: 'audio/pcm;rate=16000' } });
       session.sendRealtimeInput({ activityEnd: {} });
+      // A model response is now incoming — hold background injections until it completes.
+      this.speechGate?.noteTurnStart();
     } catch (err) {
       console.error('[YURI:daemon] Failed to forward addressed utterance:', err);
     }

@@ -7,6 +7,10 @@ interface PersistentMemoryWidgetProps {
 }
 
 export default function PersistentMemoryWidget({ memories }: PersistentMemoryWidgetProps) {
+  // Show newest first (the store keeps them in insertion/oldest-first order).
+  const ordered = [...memories].sort(
+    (a, b) => new Date(b.timestamp).getTime() - new Date(a.timestamp).getTime(),
+  )
   return (
     <div className="bg-white/[0.02] backdrop-blur-xl border border-white/5 p-4 rounded-2xl flex-1 flex flex-col overflow-hidden shadow-lg">
       <div className="flex items-center justify-between pb-2 border-b border-white/5 mb-3">
@@ -26,7 +30,7 @@ export default function PersistentMemoryWidget({ memories }: PersistentMemoryWid
           </div>
         ) : (
           <AnimatePresence initial={false}>
-            {memories.map((m) => (
+            {ordered.map((m) => (
               <motion.div
                 key={m.key}
                 initial={{ opacity: 0, scale: 0.95 }}

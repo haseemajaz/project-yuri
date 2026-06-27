@@ -51,6 +51,11 @@ export class TaskScheduler {
     else this.speakQueue.push(text); // disconnected → flush on reconnect
   }
 
+  /** Public: speak now if a session is live, else queue and deliver when the user re-streams. */
+  announce(text: string): void {
+    this.speak(text);
+  }
+
   list(): BackgroundTask[] {
     return [...this.live.values()].map((l) => l.task);
   }

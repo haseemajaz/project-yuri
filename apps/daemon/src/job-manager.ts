@@ -16,6 +16,8 @@ export interface Job {
 export class JobManager {
   private jobs = new Map<string, Job>();
   private jobsDir = path.join(os.homedir(), '.yuri', 'jobs');
+  /** Called when a dispatched job finishes (success/fail), with a short tail of its output. */
+  public onComplete: ((job: Job, tail: string) => void) | null = null;
 
   constructor() {
     if (!fs.existsSync(this.jobsDir)) {
@@ -80,6 +82,10 @@ export class JobManager {
       if (finishedJob && finishedJob.status === 'running') {
         finishedJob.status = code === 0 ? 'completed' : 'failed';
         fs.appendFileSync(logFile, `\n--- Process exited with code ${code} ---`);
+        // Notify listeners (daemon → proactive spoken update + desktop notification) with a log tail.
+        let tail = '';
+        try { tail = fs.readFileSync(logFile, 'utf8').slice(-800); } catch { /* ok */ }
+        try { this.onComplete?.(finishedJob, tail); } catch (e) { console.error('[YURI:jobs] onComplete failed:', e); }
       }
     });
 

@@ -120,7 +120,12 @@ export class ToolAgentImpl implements ToolAgent {
             kind: 'job', title: `job · ${args.agent}`, status: 'running',
             refId: job.id, detail: String(args.task).slice(0, 120),
           });
-          return { id: crypto.randomUUID(), name: 'dispatch_subagent', success: true, result: `Job dispatched successfully. Job ID: ${job.id}. Save this ID and use check_agent_status to monitor it.` };
+          return {
+            id: crypto.randomUUID(), name: 'dispatch_subagent', success: true,
+            // Prompt Yuri to tell the user, out loud, that she's started — so they know
+            // work is underway without checking the logs/activity panel.
+            result: `Job dispatched (ID: ${job.id}). Tell the user right now, in one short spoken sentence and your own voice, that you've started working on this in the background and will report back when it's done. Briefly name what the task is. Then keep the conversation going. Save this Job ID and use check_agent_status to monitor it.`,
+          };
         } catch (e: any) {
           return { id: crypto.randomUUID(), name: 'dispatch_subagent', success: false, error: e.message };
         }
@@ -547,7 +552,10 @@ export class ToolAgentImpl implements ToolAgent {
             action: args.action as any, stopWhen: args.stopWhen as any,
             speak: args.speak === undefined ? true : Boolean(args.speak),
           });
-          return { id: crypto.randomUUID(), name: 'schedule_task', success: true, result: { id: t.id, label: t.label } };
+          return {
+            id: crypto.randomUUID(), name: 'schedule_task', success: true,
+            result: { id: t.id, label: t.label, _instruction: `Tell the user now, in one short spoken sentence, that you've scheduled "${t.label}" and what it will do.` },
+          };
         } catch (e: any) {
           return { id: crypto.randomUUID(), name: 'schedule_task', success: false, error: e.message };
         }

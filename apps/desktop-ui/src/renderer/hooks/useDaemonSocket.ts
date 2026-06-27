@@ -232,6 +232,20 @@ export function useDaemonSocket(port = 9600, onProjectDirs?: ProjectDirsCallback
           case 'available_models':
             if (payload.models) useModelsStore.getState().setAvailable(payload.models);
             break;
+          case 'notify':
+            // Background-job completion etc. — surface a desktop notification even when in the tray.
+            try {
+              if (typeof Notification !== 'undefined') {
+                if (Notification.permission === 'granted') {
+                  new Notification(payload.title || 'Yuri', { body: payload.body || '' });
+                } else if (Notification.permission !== 'denied') {
+                  Notification.requestPermission().then((p) => {
+                    if (p === 'granted') new Notification(payload.title || 'Yuri', { body: payload.body || '' });
+                  });
+                }
+              }
+            } catch (e) { console.error('[Yuri] notify failed:', e); }
+            break;
           case 'mcp_server_removed':
             if (payload.name) {
               removeMCPServer(payload.name);
