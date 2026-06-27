@@ -76,9 +76,10 @@ export class DaemonServer {
   /** Most recent screen-share frame (base64 JPEG), attached to addressed turns so
    *  Yuri answers about what the user is currently showing. */
   private lastVideoFrame: string | null = null;
-  /** When the cheap (flash) model is rate-limited, skip wake-word/classifier calls
-   *  until this timestamp to avoid burning the tiny free-tier quota on doomed retries. */
-  private cheapModelCooldownUntil = 0;
+  /** Per-model quota/rate-limit cooldown (model id → epoch ms until). Tracked PER MODEL so a
+   *  classifier 429 doesn't pause the wake-word (separate free-tier buckets) — letting Yuri fall
+   *  back to "Hey Yuri" gating when the classifier bucket is exhausted instead of answering all. */
+  private modelCooldownUntil = new Map<string, number>();
   /** Whether we've already surfaced a "voice recognition unavailable" notice. */
   private speakerWarned = false;
 
@@ -190,25 +191,32 @@ export class DaemonServer {
     this.send(ws, { type: 'engagement_config', config: this.publicEngagementConfig() });
   }
 
-  /** True while the cheap model is in a quota/rate-limit cooldown. */
-  private get cheapModelCoolingDown(): boolean {
-    return Date.now() < this.cheapModelCooldownUntil;
+  /** True while a specific model is in a quota/rate-limit cooldown. */
+  private isCoolingDown(model: string): boolean {
+    return Date.now() < (this.modelCooldownUntil.get(model) ?? 0);
+  }
+
+  /** Longest active cooldown across all models (for the usage snapshot banner). */
+  private maxCooldownUntil(): number {
+    let max = 0;
+    for (const t of this.modelCooldownUntil.values()) if (t > max) max = t;
+    return max;
   }
 
   /**
-   * Records a quota/rate-limit error and pauses cheap-model calls. Honors the
-   * server's suggested retryDelay (clamped 30s–5min). For a daily-quota
-   * exhaustion this just means we probe occasionally instead of every utterance.
+   * Records a quota/rate-limit error for ONE model and pauses just that model's calls. Honors the
+   * server's suggested retryDelay (clamped 30s–5min). Per-model so a classifier 429 leaves the
+   * wake-word model usable (separate bucket).
    */
-  private noteQuotaError(message: string): void {
-    const wasCooling = this.cheapModelCoolingDown;
+  private noteQuotaError(model: string, message: string): void {
+    const wasCooling = this.isCoolingDown(model);
     const suggested = Number(/retryDelay"?:\s*"?(\d+)/i.exec(message)?.[1]);
     const secs = Number.isFinite(suggested) && suggested > 0 ? suggested : 60;
     const until = Date.now() + Math.min(Math.max(secs, 30), 300) * 1000;
-    if (until > this.cheapModelCooldownUntil) {
-      this.cheapModelCooldownUntil = until;
+    if (until > (this.modelCooldownUntil.get(model) ?? 0)) {
+      this.modelCooldownUntil.set(model, until);
       const waitS = Math.round((until - Date.now()) / 1000);
-      console.warn(`[YURI:daemon] Gemini quota/rate-limit hit — pausing wake-word & classifier calls for ~${waitS}s.`);
+      console.warn(`[YURI:daemon] Gemini quota/rate-limit hit on ${model} — pausing it for ~${waitS}s.`);
       // Surface to the UI only on the transition into cooldown (avoid spam).
       if (!wasCooling) {
         const daily = /PerDay|per day|free_tier/i.test(message);
@@ -217,8 +225,8 @@ export class DaemonServer {
           status: 'failed',
           title: 'Gemini quota reached',
           detail: daily
-            ? `Daily free-tier limit hit. Wake-word & smart features paused ~${waitS}s. Enable billing or wait for the daily reset.`
-            : `Rate limit hit — paused ~${waitS}s, will resume automatically.`,
+            ? `Daily free-tier limit hit on ${model}. Enable billing or wait for the daily reset — Yuri falls back to "Hey Yuri".`
+            : `Rate limit hit on ${model} — paused ~${waitS}s, will resume automatically.`,
         });
       }
     }
@@ -502,7 +510,7 @@ export class DaemonServer {
   /** Today's full usage picture: locally-counted models + cooldown + OmniRoute health. */
   private buildUsageSnapshot(): UsageSnapshot {
     return this.usageMeter.snapshot({
-      cooldownUntil: this.cheapModelCooldownUntil,
+      cooldownUntil: this.maxCooldownUntil(),
       omniroute: this.lastOmniRoute,
     });
   }
@@ -587,12 +595,11 @@ export class DaemonServer {
     this.currentConversationId = this.conversationStore.startConversation();
     this.userTurnBuffer = '';
     this.modelTurnBuffer = '';
-    // Reset engagement/speaker state for the new session. In wake-word mode the
-    // session is opened *because* the user just summoned Yuri (wake word or click),
-    // so start engaged — their first utterance shouldn't need another "Hey Yuri".
-    this.engagedUntilMs = this.engagementCfg.gateMode === 'wakeword'
-      ? Date.now() + this.engagementCfg.windowMs
-      : 0;
+    // Reset engagement/speaker state for the new session. Always start DISENGAGED: the main
+    // session opens on app launch (not necessarily a wake summon), so Yuri must be addressed
+    // first (wake word or classifier) before she responds — otherwise she'd answer everything
+    // for the opening window.
+    this.engagedUntilMs = 0;
     this.engagedPersonId = undefined;
     this.currentPerson = undefined;
     this.pendingUserPersonId = null;
@@ -790,11 +797,11 @@ export class DaemonServer {
   private async checkWakeWord(base64Pcm16: string): Promise<boolean> {
     const apiKey = this.config.provider.gemini?.apiKey;
     if (!apiKey) return false;
-    // Quota cooldown: don't waste scarce requests while rate-limited.
-    if (this.cheapModelCoolingDown) return false;
+    const model = this.config.provider.gemini?.wakeModel || 'gemini-2.5-flash-lite';
+    // Quota cooldown: don't waste scarce requests while THIS model is rate-limited.
+    if (this.isCoolingDown(model)) return false;
 
     const wavBase64 = pcm16ToWavBase64(base64Pcm16, 16000);
-    const model = this.config.provider.gemini?.wakeModel || 'gemini-2.5-flash-lite';
     const providerId = 'gemini';
     const prompt =
       'You are a strict wake-word detector. The audio is a short microphone clip. ' +
@@ -814,7 +821,7 @@ export class DaemonServer {
         // Quota/rate-limit (429): retrying won't help — start a cooldown and bail.
         if (/RESOURCE_EXHAUSTED|429/i.test(message)) {
           this.usageMeter.record(providerId, model, { error: true }, 'wake');
-          this.noteQuotaError(message);
+          this.noteQuotaError(model, message);
           return false;
         }
         // 503 overload is a transient spike — retry once before giving up.
@@ -1177,6 +1184,16 @@ export class DaemonServer {
     }
 
     // CLASSIFIER MODE: decide whether this utterance is addressed to Yuri.
+    // If the classifier's daily quota is exhausted, degrade to wake-word gating (a SEPARATE quota
+    // bucket) instead of fail-opening on every utterance — so Yuri answers only "Hey Yuri" rather
+    // than all ambient speech/silence while the classifier is down.
+    if (this.isCoolingDown(cfg.classifierModel)) {
+      const detected = await this.checkWakeWord(base64Pcm);
+      if (detected) this.respondToUtterance(ws, session, base64Pcm, personId);
+      else this.send(ws, { type: 'engagement', state: 'passive' });
+      return;
+    }
+
     const cls = await this.classifyUtterance(base64Pcm);
 
     // No speech recognized at all → ignore. (When the classifier errored we have
@@ -1295,12 +1312,12 @@ export class DaemonServer {
     const empty = { transcript: '', addressed: false, wakePhrase: false, sideConversation: false, errored: false };
     const apiKey = this.config.provider.gemini?.apiKey;
     if (!apiKey) return empty;
-    // Quota cooldown: skip the call and fail open (respond) so Yuri isn't mute,
-    // without burning a scarce request on a call we know will 429.
-    if (this.cheapModelCoolingDown) return { ...empty, errored: true };
+    const model = this.engagementCfg.classifierModel;
+    // Quota cooldown: skip the call and report errored. The caller (handleUtterance) degrades to
+    // wake-word gating rather than blindly fail-opening on every utterance.
+    if (this.isCoolingDown(model)) return { ...empty, errored: true };
 
     const wavBase64 = pcm16ToWavBase64(base64Pcm16, 16000);
-    const model = this.engagementCfg.classifierModel;
     const providerId = 'gemini';
     const prompt =
       'The audio is a short microphone clip that may contain speech from the user, ' +
@@ -1341,7 +1358,7 @@ export class DaemonServer {
         // Quota/rate-limit (429): retrying won't help — start a cooldown and fail open.
         if (/RESOURCE_EXHAUSTED|429/i.test(message)) {
           this.usageMeter.record(providerId, model, { error: true }, 'classifier');
-          this.noteQuotaError(message);
+          this.noteQuotaError(model, message);
           return { ...empty, errored: true };
         }
         const transient = /UNAVAILABLE|503|high demand|overloaded/i.test(message);

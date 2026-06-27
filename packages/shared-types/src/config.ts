@@ -72,7 +72,9 @@ export interface SpeakerIdConfig {
 
 export const DEFAULT_ENGAGEMENT_CONFIG: EngagementConfig = {
   gateEnabled: true,
-  gateMode: 'classifier',
+  // Default to the cheap wake-word gate ("Hey Yuri") — the per-utterance classifier burns the
+  // free-tier daily quota fast. Switch to 'classifier' ("always listening") in settings if desired.
+  gateMode: 'wakeword',
   // Distinct from wakeModel/memoryModel so the addressed-classifier uses its own
   // per-model free-tier quota bucket.
   classifierModel: 'gemini-2.5-flash',
