@@ -114,10 +114,133 @@ export function buildModelsBlock(provider: string, primaryModel: string): string
   ].join('\n');
 }
 
+/** Minimal view of a registered tool for the capability map (matches ToolRegistration). */
+export interface CapabilityTool {
+  name: string;
+  description: string;
+  category?: string;
+  permissionTier?: string;
+}
+
+/** Display order + labels for capability-map sections. Unknown categories go under "Other". */
+const CATEGORY_LABELS: Array<[string, string]> = [
+  ['orchestration', 'Delegating work (background brains)'],
+  ['automation', 'Scheduled & recurring tasks'],
+  ['memory', 'Memory & people'],
+  ['macos', 'Controlling this Mac'],
+  ['web', 'Web'],
+  ['ui', 'Showing things in the app'],
+  ['system', 'Models & system'],
+];
+
+/** First sentence of a description, capped, so the map stays scannable. */
+function firstSentence(text: string, max = 140): string {
+  const s = (text || '').split(/(?<=[.!?])\s/)[0] ?? '';
+  return s.length > max ? `${s.slice(0, max - 1)}…` : s;
+}
+
+/**
+ * Renders the auto-generated capability map from the ACTUAL tool registry at
+ * session start — so Yuri knows exactly what she can do right now (including
+ * tools from currently-connected MCP servers) and never claims a tool she
+ * doesn't have. Sensitive/approval tools are marked so she confirms first.
+ */
+export function buildCapabilityBlock(tools: CapabilityTool[]): string {
+  if (!tools || tools.length === 0) return '';
+
+  const byCategory = new Map<string, CapabilityTool[]>();
+  for (const t of tools) {
+    const key = t.category ?? 'other';
+    const list = byCategory.get(key) ?? [];
+    list.push(t);
+    byCategory.set(key, list);
+  }
+
+  const line = (t: CapabilityTool): string => {
+    const tier = (t.permissionTier || '').toLowerCase();
+    const marker = tier === 'sensitive' || tier === 'approval' ? ' (asks first)' : '';
+    return `- ${t.name}${marker} — ${firstSentence(t.description)}`;
+  };
+
+  const sections: string[] = [
+    '--- WHAT YOU CAN DO (live capability map) ---',
+    'These are the tools you actually have RIGHT NOW. Never claim an ability that is not listed here.',
+  ];
+
+  for (const [key, label] of CATEGORY_LABELS) {
+    const list = byCategory.get(key);
+    if (!list || list.length === 0) continue;
+    sections.push(`\n${label}:`);
+    for (const t of list) sections.push(line(t));
+    byCategory.delete(key);
+  }
+
+  // MCP servers: one section per connected service.
+  const mcpKeys = [...byCategory.keys()].filter((k) => k.startsWith('mcp:')).sort();
+  for (const key of mcpKeys) {
+    const server = key.slice(4);
+    sections.push(`\nConnected service "${server}" (external MCP server — tools run there):`);
+    for (const t of byCategory.get(key)!) sections.push(line(t));
+    byCategory.delete(key);
+  }
+
+  // Anything uncategorized.
+  const rest = [...byCategory.values()].flat();
+  if (rest.length > 0) {
+    sections.push('\nOther:');
+    for (const t of rest) sections.push(line(t));
+  }
+
+  return sections.join('\n');
+}
+
+/**
+ * Hand-written orchestration rules: how Yuri picks an execution path and how she
+ * keeps the user informed. Lives in code (not ~/.yuri/playbook.md, which remains
+ * the user's own extension layer) so every session gets the same core behavior.
+ */
+export const ORCHESTRATION_PLAYBOOK = [
+  '--- HOW TO WORK (orchestration playbook) ---',
+  'Pick the lightest path that does the job:',
+  '1. Answer directly — this is your DEFAULT. Greetings, small talk, acknowledgements, facts you know, anything you can say in a sentence or two, and anything about yourself or this conversation. Do NOT call a tool to talk.',
+  'Parallel thinking: each think runs in its own isolated session, so you can have up to 3 going at once on DIFFERENT questions. Always pass a short `topic` label — you will use it to say which question an answer belongs to ("on the pricing comparison — ..."). Use list_thoughts when the user asks what you are working on, or when unsure whether you already started something. Never start a second think on the same question, and if you are at capacity, report on what is already running instead of queueing more.',
+  '',
+  '2. think — ONLY for genuinely hard work: multi-step reasoning, research, comparison, planning, or writing something substantial. Never call think for a question you could answer yourself in one breath, and never call it twice for the same thing — if a think is already running, say you are still on it and wait.',
+  '3. dispatch_subagent — only for heavy, minutes-long coding/build jobs (multi-file changes, project builds). Monitor with check_agent_status; cancel with cancel_agent_task.',
+  '4. schedule_task — for reminders, recurring checks, and "watch until X happens".',
+  '5. Direct tools — for immediate actions on this Mac (open apps, files, shell, clipboard, screenshots) and the web.',
+  '6. Connected-service (mcp_*) tools — when the request belongs to that external service.',
+  '7. switch_model — when the user asks about models, providers, or hitting quota limits.',
+  '',
+  'Keeping the user informed (always):',
+  '- BEFORE starting any background or multi-step work, say ONE short sentence about what you are starting, e.g. "On it — I\'ll dig into that and let you know."',
+  '- When background work finishes, give a brief spoken result in your own voice.',
+  '- Never go silent mid-task, and never narrate every step — fine-grained progress is already shown in the Activity Log on screen.',
+  '- If think times out or errors, tell the user and ASK whether to retry — do NOT auto-retry the same think call repeatedly.',
+  '- NEVER repeat yourself. Say each thing ONCE. If you have already answered, acknowledged, or greeted, do not say it again in different words — move on or stay quiet. If a background result arrives that you have effectively already told the user, skip it rather than restating it.',
+  '',
+  'Reading the room (you hear everything, but most of it is not for you):',
+  '- The user may be on a phone call, in a meeting, or talking to someone in the room — and the call may be on their PHONE or ANOTHER COMPUTER, so nothing on this Mac tells you. Judge only by whether the words are aimed at you.',
+  '- Signs the talk is NOT for you: one side of a conversation (they answer someone you cannot hear), greetings/small talk aimed at a person, bare replies like "yeah", "okay", "haha". Stay silent through those — never fill the gap.',
+  '- The moment they say "hold on", "one sec", "I\'m on a call", "I\'m in a meeting", or you realise they have turned to someone else: call set_availability with busy=true, say at most a few words, and go quiet until they say "Hey Yuri" again. When they say they are back, call set_availability with busy=false.',
+  '- If you are unsure whether something was meant for you, say nothing. Interrupting their call is far worse than missing one request.',
+  '',
+  'Safety: for tools marked "(asks first)" — shell, AppleScript, file writes, screen or clipboard access — confirm out loud before running them, unless the user just explicitly asked for exactly that action.',
+  '',
+  'Memory etiquette: when you learn a durable fact or preference, save it with save_memory. The moment someone tells you their name, call remember_speaker so you recognize their voice next time.',
+  '',
+  'Screen: if screen sharing is active and the user says "this", "here", or "what am I looking at", answer from the current screen frame you receive with their question.',
+].join('\n');
+
 export interface SystemInstructionParts {
   basePrompt: string;
   identity?: string;
   policy?: string;
+  /** Auto-generated capability map from buildCapabilityBlock, or '' */
+  capabilityMap?: string;
+  /** Core orchestration rules (ORCHESTRATION_PLAYBOOK), or '' */
+  orchestrationPlaybook?: string;
+  /** The user's own ~/.yuri/playbook.md extension layer. */
   playbook?: string;
   userProfile?: string;
   /** Pre-formatted current-speaker block from buildPersonBlock, or '' */
@@ -126,8 +249,6 @@ export interface SystemInstructionParts {
   activeMemory?: string;
   /** Pre-formatted recent-conversations block (already includes its header), or '' */
   recentConversations?: string;
-  /** Pre-formatted connected-MCP block (already includes its header), or '' */
-  mcpContext?: string;
   /** Pre-formatted project directories block, or '' */
   projectDirs?: string;
   /** Pre-formatted models/capabilities block from buildModelsBlock, or '' */
@@ -140,12 +261,13 @@ export function buildSystemInstruction(parts: SystemInstructionParts): string {
 
   if (parts.identity) sections.push(parts.identity);
   if (parts.policy) sections.push(parts.policy);
+  if (parts.capabilityMap) sections.push(parts.capabilityMap);
+  if (parts.orchestrationPlaybook) sections.push(parts.orchestrationPlaybook);
   if (parts.playbook) sections.push(parts.playbook);
   if (parts.userProfile) sections.push(`--- USER PROFILE (user.md) ---\n${parts.userProfile}`);
   if (parts.currentPerson) sections.push(parts.currentPerson);
   if (parts.activeMemory) sections.push(parts.activeMemory);
   if (parts.recentConversations) sections.push(parts.recentConversations);
-  if (parts.mcpContext) sections.push(parts.mcpContext);
   if (parts.projectDirs) sections.push(parts.projectDirs);
   if (parts.modelsContext) sections.push(parts.modelsContext);
 

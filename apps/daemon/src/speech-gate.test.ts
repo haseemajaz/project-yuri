@@ -83,6 +83,98 @@ describe('SpeechGate', () => {
     });
   });
 
+  describe('duplicate suppression (Yuri must not repeat herself)', () => {
+    it('drops an identical injection already sitting in the queue', () => {
+      gate.noteTurnStart();
+      gate.submit('the job finished');
+      gate.submit('the job finished'); // duplicate → dropped
+      gate.noteTurnComplete();
+      expect(injected).toEqual(['the job finished']);
+      gate.noteTurnComplete();
+      expect(injected).toEqual(['the job finished']);
+    });
+
+    it('drops an identical injection re-submitted shortly after being spoken', () => {
+      gate.submit('same thing');
+      expect(injected).toEqual(['same thing']);
+      gate.noteTurnComplete();
+      gate.submit('same thing'); // within the repeat window → dropped
+      expect(injected).toEqual(['same thing']);
+    });
+
+    it('allows the same text again once the repeat window has passed', () => {
+      vi.useFakeTimers();
+      const seen: string[] = [];
+      const g = new SpeechGate((t) => seen.push(t), { repeatWindowMs: 1000 });
+      g.submit('ping');
+      g.noteTurnComplete();
+      vi.advanceTimersByTime(1500);
+      g.submit('ping');
+      expect(seen).toEqual(['ping', 'ping']);
+      vi.useRealTimers();
+    });
+
+    it('exposes isResponding so callers can ignore self-echo from the mic', () => {
+      expect(gate.isResponding).toBe(false);
+      gate.noteTurnStart();
+      expect(gate.isResponding).toBe(true);
+      gate.noteTurnComplete();
+      expect(gate.isResponding).toBe(false);
+    });
+  });
+
+  describe('repeat suppression', () => {
+    it('drops a reworded duplicate (punctuation/case/spacing differences)', () => {
+      gate.submit('The build finished successfully.');
+      gate.noteTurnComplete();
+      gate.submit('the build   finished successfully!!');
+      expect(injected).toEqual(['The build finished successfully.']);
+    });
+
+    it('catches an A -> B -> A repeat, not just back-to-back duplicates', () => {
+      gate.submit('first thing');
+      gate.noteTurnComplete();
+      gate.submit('second thing');
+      gate.noteTurnComplete();
+      gate.submit('first thing'); // already said a moment ago
+      expect(injected).toEqual(['first thing', 'second thing']);
+    });
+
+    it('still allows genuinely different updates', () => {
+      gate.submit('job one done');
+      gate.noteTurnComplete();
+      gate.submit('job two done');
+      expect(injected).toEqual(['job one done', 'job two done']);
+    });
+  });
+
+  describe('pause/resume (do-not-disturb during a call or meeting)', () => {
+    it('holds injections while paused and releases them in order on resume', () => {
+      gate.pause();
+      gate.submit('job one finished');
+      gate.submit('job two finished');
+      expect(injected).toEqual([]); // silent through the call
+      gate.resume();
+      expect(injected).toEqual(['job one finished']);
+      gate.noteTurnComplete();
+      expect(injected).toEqual(['job one finished', 'job two finished']);
+    });
+
+    it('does not drain on turnComplete while paused', () => {
+      gate.pause();
+      gate.submit('held');
+      gate.noteTurnComplete();
+      expect(injected).toEqual([]);
+    });
+
+    it('clear() also lifts the paused state', () => {
+      gate.pause();
+      gate.clear();
+      gate.submit('after clear');
+      expect(injected).toEqual(['after clear']);
+    });
+  });
+
   it('clear() drops pending injections and resets state', () => {
     gate.noteTurnStart();
     gate.submit('orphan');

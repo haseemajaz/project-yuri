@@ -30,6 +30,10 @@ export interface ToolAgent {
   getRegistry(): ToolRegistry;
   /** Wire the daemon's "save the current speaker's name" handler. Returns a status line. */
   setRememberSpeaker(fn: (name: string) => string): void;
+  /** Wire the daemon's do-not-disturb handler ("hold on, I'm on a call"). */
+  setAvailability(fn: (busy: boolean, minutes: number | undefined) => string): void;
+  /** Wire the daemon's in-flight `think` registry so Yuri can report what she's working on. */
+  setListThoughts(fn: () => Array<{ topic: string; runningForSeconds: number }>): void;
   /** Wire the daemon's "switch provider/model" handler. Returns a human-readable status line. */
   setSwitchModel(fn: (provider: string | undefined, model: string | undefined) => string): void;
   runTaskAction(action: { type: string; command?: string; toolName?: string; args?: Record<string, unknown>; text?: string }): Promise<{ text: string; exitZero?: boolean }>;
@@ -41,19 +45,84 @@ function param(type: ToolParameter['type'], description: string, required = fals
   return p
 }
 
+/**
+ * Category per tool for the capability map in Yuri's system prompt — kept in one
+ * place so the full taxonomy is visible at a glance. MCP tools are categorized
+ * as `mcp:<server>` at registration time in mcp/server-manager.ts.
+ */
+const TOOL_CATEGORIES: Record<string, string> = {
+  // Orchestration — delegate & monitor background brains
+  think: 'orchestration',
+  dispatch_subagent: 'orchestration',
+  check_agent_status: 'orchestration',
+  cancel_agent_task: 'orchestration',
+  // Automation — scheduled/recurring background tasks
+  schedule_task: 'automation',
+  stop_task: 'automation',
+  list_tasks: 'automation',
+  // Memory — durable recall about the user & people
+  save_memory: 'memory',
+  get_memories: 'memory',
+  update_memory_status: 'memory',
+  delete_memory: 'memory',
+  remember_speaker: 'memory',
+  set_availability: 'orchestration',
+  list_thoughts: 'orchestration',
+  // macOS control
+  execute_applescript: 'macos',
+  run_shell_command: 'macos',
+  type_text: 'macos',
+  press_key: 'macos',
+  click_at: 'macos',
+  get_mouse_position: 'macos',
+  move_mouse_to: 'macos',
+  capture_screen: 'macos',
+  open_path: 'macos',
+  read_clipboard: 'macos',
+  write_clipboard: 'macos',
+  read_file: 'macos',
+  write_file: 'macos',
+  list_directory: 'macos',
+  search_files: 'macos',
+  open_app: 'macos',
+  close_app: 'macos',
+  get_active_apps: 'macos',
+  switch_to_app: 'macos',
+  // Web
+  web_search: 'web',
+  // UI & system
+  show_dashboard_modal: 'ui',
+  switch_model: 'system',
+};
+
 export class ToolAgentImpl implements ToolAgent {
   readonly name = 'tool-agent';
   private registry: ToolRegistry;
   private rememberSpeakerFn: ((name: string) => string) | null = null;
+  private availabilityFn: ((busy: boolean, minutes: number | undefined) => string) | null = null;
+  private listThoughtsFn: (() => Array<{ topic: string; runningForSeconds: number }>) | null = null;
   private switchModelFn: ((provider: string | undefined, model: string | undefined) => string) | null = null;
 
   constructor() {
     this.registry = new ToolRegistry();
     this.registerAll();
+    // Apply categories in one pass (see TOOL_CATEGORIES for the taxonomy).
+    for (const tool of this.registry.list()) {
+      const category = TOOL_CATEGORIES[tool.name];
+      if (category) tool.category = category;
+    }
   }
 
   setRememberSpeaker(fn: (name: string) => string): void {
     this.rememberSpeakerFn = fn;
+  }
+
+  setAvailability(fn: (busy: boolean, minutes: number | undefined) => string): void {
+    this.availabilityFn = fn;
+  }
+
+  setListThoughts(fn: () => Array<{ topic: string; runningForSeconds: number }>): void {
+    this.listThoughtsFn = fn;
   }
 
   setSwitchModel(fn: (provider: string | undefined, model: string | undefined) => string): void {
@@ -80,9 +149,10 @@ export class ToolAgentImpl implements ToolAgent {
     this.registry.register({
       name: 'think',
       description:
-        'Your reasoning brain. Call this for ANYTHING non-trivial: questions that need analysis, research, comparison, planning, multi-step logic, writing, or working out a small problem. Do NOT try to reason through hard things yourself in chat — delegate to think and it returns a worked-out answer. Tell the user you\'re thinking (e.g. "let me think on that") and call think. Think runs asynchronously in the background — you can keep talking to the user while it works. When it finishes, you\'ll receive the result and should relay it to the user naturally in your own voice. (For large/long-running coding builds, use dispatch_subagent instead.)',
+        'Your deep-reasoning brain, for HARD work ONLY: real analysis, research, comparison, multi-step logic, planning, or writing something substantial. It takes seconds to a minute, so do NOT use it for anything you can answer yourself in a sentence or two — greetings, small talk, acknowledgements, simple facts, and questions about yourself or this conversation must be answered DIRECTLY with no tool call. Never call it twice for the same task: if one is already running, tell the user you are still on it and wait. Tell the user you are thinking, then call think — it runs in the background, so keep talking meanwhile. When it finishes you receive the result; relay it ONCE, naturally, in your own voice, and never restate something you have already said. (For large/long-running coding builds, use dispatch_subagent instead.)',
       parameters: {
         task: param('string', 'The full request/question to reason about, in plain language. Include any specifics the brain needs.'),
+        topic: param('string', 'A SHORT label for this line of thought (3-6 words, e.g. "the pricing comparison"). You will use it to tell the user which question an answer belongs to, so make it recognisable.', false),
       },
       permissionTier: PermissionTier.Safe,
       handler: async (args) => {
@@ -212,6 +282,43 @@ export class ToolAgentImpl implements ToolAgent {
           ? this.switchModelFn(provider, model)
           : 'Model switching is unavailable right now.';
         return { id: crypto.randomUUID(), name: 'switch_model', success: true, result };
+      },
+    });
+
+    this.registry.register({
+      name: 'list_thoughts',
+      description:
+        "List the lines of thought you currently have reasoning in the background, with how long each has been running. Call this when the user asks what you're working on / doing / thinking about, when you're unsure whether you already started something, or before starting another think so you don't duplicate work.",
+      parameters: {},
+      permissionTier: PermissionTier.Safe,
+      handler: async () => {
+        const thoughts = this.listThoughtsFn ? this.listThoughtsFn() : [];
+        return {
+          id: crypto.randomUUID(), name: 'list_thoughts', success: true,
+          result: thoughts.length === 0
+            ? { thinking: [], message: 'Nothing is reasoning in the background right now.' }
+            : { thinking: thoughts, message: `You have ${thoughts.length} line(s) of thought running. Tell the user what they are, briefly.` },
+        };
+      },
+    });
+
+    this.registry.register({
+      name: 'set_availability',
+      description:
+        "Mute or unmute yourself when the user's attention goes elsewhere. Call with busy=true the moment the user says anything like \"hold on\", \"one sec\", \"I'm on a call\", \"I'm in a meeting\", \"give me a minute\", or you realise they've started talking to someone else — you then stay silent until they say \"Hey Yuri\" again. Call with busy=false when they say they're back or free. IMPORTANT: the call or meeting may be on their phone or another computer, so you cannot see it — trust what they tell you. Acknowledge in a few words and go quiet.",
+      parameters: {
+        busy: param('boolean', 'true = go quiet (user is busy/on a call), false = resume normal listening', true),
+        minutes: param('number', 'Optional: how long to stay quiet, in minutes (default 60)', false),
+      },
+      permissionTier: PermissionTier.Safe,
+      handler: async (args) => {
+        const busy = (args as { busy?: unknown }).busy === true;
+        const rawMinutes = Number((args as { minutes?: unknown }).minutes);
+        const minutes = Number.isFinite(rawMinutes) && rawMinutes > 0 ? rawMinutes : undefined;
+        const result = this.availabilityFn
+          ? this.availabilityFn(busy, minutes)
+          : 'Availability control is unavailable right now.';
+        return { id: crypto.randomUUID(), name: 'set_availability', success: true, result };
       },
     });
 

@@ -61,6 +61,8 @@ function mcpToolToRegistration(serverName: string, serverTier: string | undefine
     description: mcpTool.description || `MCP tool from ${serverName}`,
     parameters,
     permissionTier: tier,
+    // Grouped per-server in the capability map ("Connected service" sections).
+    category: `mcp:${serverName}`,
     handler: async () => ({
       id: crypto.randomUUID(),
       name: prefixedName,

@@ -273,6 +273,7 @@ export default function YuriInterface() {
           show={activeTab === 'core'}
           onToggle={handleToggleClick}
           onClearError={clearError}
+          onSendText={daemon.sendTextMessage}
         />
 
         <IntelligencePanel

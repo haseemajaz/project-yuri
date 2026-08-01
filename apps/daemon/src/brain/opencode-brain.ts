@@ -63,11 +63,20 @@ export class OpencodeBrain {
   private closeServer: (() => void) | null = null;
   private sessionId: string | null = null;
   private model: BrainModel | undefined;
+  /** Ordered model candidates: primary first, then fallbacks. Empty → opencode default. */
+  private models: BrainModel[] = [];
   private sdkBroken = false;
 
-  /** Set an optional model override (provider/model). Undefined → opencode default. */
-  configure(model?: BrainModel): void {
-    this.model = model && model.providerID && model.modelID ? model : undefined;
+  /**
+   * Set the model candidates. The first is the primary; the rest are fallbacks
+   * tried in order when a model errors (bad route, rate limit, gateway 500) before
+   * finally dropping to opencode's own default. Empty → opencode default only.
+   */
+  configure(model?: BrainModel, fallbacks: BrainModel[] = []): void {
+    this.models = [model, ...fallbacks].filter(
+      (m): m is BrainModel => !!(m && m.providerID && m.modelID),
+    );
+    this.model = this.models[0];
   }
 
   /** Start the embedded server once. Returns null if it can't start (→ CLI fallback). */
@@ -94,14 +103,23 @@ export class OpencodeBrain {
     }
   }
 
-  private async ensureSession(client: OpencodeClient, cwd: string): Promise<string | null> {
-    if (this.sessionId) return this.sessionId;
+  /** Create a fresh, isolated opencode session (one per consult / per job). */
+  private async createSession(client: OpencodeClient, cwd: string): Promise<string | null> {
     const res: any = await client.session.create({ query: { directory: cwd } });
     const id = res?.data?.id;
     if (!id) {
       console.error('[YURI:brain] session.create returned no id:', res?.error ?? res);
       return null;
     }
+    return id;
+  }
+
+  /** Warm-up only: a throwaway session so the first real consult isn't cold. */
+  private async ensureSession(client: OpencodeClient, cwd: string): Promise<string | null> {
+    if (this.sessionId) return this.sessionId;
+    const id = await this.createSession(client, cwd);
+    if (!id) return null;
+    console.log(`[YURI:brain] opencode warm-up session: ${id} (cwd=${cwd})`);
     this.sessionId = id;
     return id;
   }
@@ -145,6 +163,19 @@ export class OpencodeBrain {
       ? `${context.trim()}\n\n---\n\nUser request: ${task}\n\nAnswer directly and concisely. If this needs multi-step work, do the reasoning and give the final answer/result.`
       : task;
 
+    // Diagnostics: which model we're about to use and how big the request is.
+    // "(opencode default)" means NO pin reached opencode — it decides the model itself
+    // (config ai.thinker missing/invalid, or a previous error dropped the override).
+    // ~tokens is chars/4; gatherContext + the persistent session history is what makes
+    // this grow — if it keeps climbing across thinks, the session needs a reset.
+    const modelDesc = this.models.length
+      ? this.models.map((m) => `${m.providerID}/${m.modelID}`).join(' → ')
+      : '(opencode default)';
+    const t0 = Date.now();
+    console.log(
+      `[YURI:brain] think start — model=${modelDesc}, prompt=${prompt.length} chars (~${Math.round(prompt.length / 4)} tokens), timeout=${timeoutMs / 1000}s, session=${this.sessionId ?? '(new)'}`,
+    );
+
     const client = await this.ensureServer();
     if (!client) {
       // Server couldn't start at all → CLI is the only option.
@@ -152,13 +183,22 @@ export class OpencodeBrain {
     }
 
     try {
-      return await this.consultViaSdk(client, prompt, cwd, timeoutMs);
+      const answer = await this.consultViaSdk(client, prompt, cwd, timeoutMs);
+      console.log(`[YURI:brain] think done in ${((Date.now() - t0) / 1000).toFixed(1)}s — model=${modelDesc}, answer=${answer.length} chars`);
+      return answer;
     } catch (err: any) {
       // A broken session is the most common cause — reset so the next call is clean.
       this.resetSession();
       if (err?.name === 'AbortError' || err?.message === 'timeout') {
         // Don't double-wait by also running the (equally slow) CLI; answer gracefully.
-        console.error('[YURI:brain] SDK consult timed out');
+        // A timeout with NO preceding "opencode error"/"provider error" lines means the
+        // request was ACCEPTED and the upstream simply never answered — i.e. the
+        // model/gateway route is hanging, not rejecting. Check the route health
+        // (curl localhost:20128/v1/models) or switch the thinker model.
+        console.error(
+          `[YURI:brain] SDK consult timed out after ${((Date.now() - t0) / 1000).toFixed(0)}s — model=${modelDesc}, prompt≈${Math.round(prompt.length / 4)} tokens. ` +
+          'No error came back before the timeout: the model/gateway route is hanging (dead upstream or congested free tier), not rejecting the request.',
+        );
         return 'That one is taking me longer than expected to think through. Want me to try a smaller version, or should I keep going?';
       }
       if (err?.message === 'provider-unavailable') {
@@ -178,70 +218,165 @@ export class OpencodeBrain {
     cwd: string,
     timeoutMs: number,
   ): Promise<string> {
-    let sessionId = await this.ensureSession(client, cwd);
+    // Each consult gets its OWN session. Yuri fires several thinks in parallel, and a
+    // shared session made them steal each other's answers: readLatestAssistantText
+    // returns "the latest assistant message", which belongs to whichever consult
+    // finished last — so two thinks resolved to identical text and she said the same
+    // thing twice. Isolation also stops session history from growing unboundedly
+    // (recalled context is already supplied per-prompt by gatherContext).
+    let sessionId = await this.createSession(client, cwd);
     if (!sessionId) throw new Error('no session');
 
-    const controller = new AbortController();
-    const timer = setTimeout(() => controller.abort(), timeoutMs);
-    try {
-      // Free/routed models are flaky (intermittent "No provider available" 401s),
-      // so retry a few times within the overall timeout before giving up.
-      const maxAttempts = 3;
-      let sawProviderError = false;
-      // Start with the configured model; if opencode hard-errors on it (e.g. a 500 because the
-      // model isn't in opencode's provider config), drop the override and retry on opencode's
-      // default so `think` degrades gracefully instead of failing.
-      let useModelOverride = !!this.model;
-      for (let attempt = 1; attempt <= maxAttempts; attempt++) {
-        const res: any = await client.session.prompt({
+    // Candidate models: the configured primary, then fallbacks, then `null` =
+    // opencode's own default. On any model-level failure we ADVANCE to the next
+    // candidate (fresh session — a failed model can taint session state) instead
+    // of hammering the broken one.
+    const candidates: (BrainModel | null)[] = [...this.models, null];
+    let candidateIdx = 0;
+    const maxAttempts = candidates.length + 1;
+    let sawProviderError = false;
+    // Overall deadline for the whole consult. Each attempt gets its own slice
+    // (below) so ONE hanging route can't silently eat the entire budget — a hang
+    // aborts that attempt and falls through to the next candidate model.
+    const deadline = Date.now() + timeoutMs;
+    const PER_ATTEMPT_CAP_MS = 35_000;
+
+    const advanceCandidate = async (reason: string): Promise<boolean> => {
+      if (candidateIdx >= candidates.length - 1) return false;
+      const from = candidates[candidateIdx];
+      candidateIdx++;
+      const to = candidates[candidateIdx];
+      console.warn(
+        `[YURI:brain] ${from ? `${from.providerID}/${from.modelID}` : 'default'} failed (${reason.slice(0, 160)}) — falling back to ${to ? `${to.providerID}/${to.modelID}` : 'opencode default'}`,
+      );
+      // Fresh ISOLATED session — a failed model can taint session state, and we must
+      // not fall back onto the shared warm-up session (answer cross-talk).
+      const fresh = await this.createSession(client, cwd);
+      if (!fresh) return false;
+      sessionId = fresh;
+      return true;
+    };
+
+    for (let attempt = 1; attempt <= maxAttempts; attempt++) {
+      const remainingMs = deadline - Date.now();
+      if (remainingMs < 5_000) throw new Error('timeout');
+      const attemptBudgetMs = Math.min(remainingMs, PER_ATTEMPT_CAP_MS);
+
+      const current = candidates[candidateIdx];
+      const attemptStart = Date.now();
+      const controller = new AbortController();
+      const timer = setTimeout(() => controller.abort(), attemptBudgetMs);
+      let res: any;
+      try {
+        res = await client.session.prompt({
           path: { id: sessionId },
           query: { directory: cwd },
           body: {
-            ...(useModelOverride && this.model ? { model: this.model } : {}),
+            ...(current ? { model: current } : {}),
             parts: [{ type: 'text', text: prompt }],
           },
           signal: controller.signal,
         });
-
-        if (res?.error) {
-          const e = typeof res.error === 'string' ? res.error : JSON.stringify(res.error);
-          if (useModelOverride) {
-            console.warn(`[YURI:brain] opencode error on ${this.model?.providerID}/${this.model?.modelID}; retrying on opencode default: ${e}`);
-            useModelOverride = false;
-            // The bad model can taint the session — start a fresh one so the default-model
-            // retry isn't stuck on the failed session's state.
-            this.resetSession();
-            const fresh = await this.ensureSession(client, cwd);
-            if (!fresh) throw new Error('no session');
-            sessionId = fresh;
-            continue;
-          }
-          throw new Error(e);
+      } catch (err: any) {
+        clearTimeout(timer);
+        if (err?.name === 'AbortError') {
+          // This route HUNG (no response within its slice) — a congested/dead
+          // free-tier route. Try the next candidate with the remaining budget.
+          console.warn(
+            `[YURI:brain] attempt ${attempt}/${maxAttempts} hung for ${((Date.now() - attemptStart) / 1000).toFixed(0)}s (model=${current ? `${current.providerID}/${current.modelID}` : 'opencode default'}) — abandoning this route`,
+          );
+          if (await advanceCandidate('hung — no response within attempt budget')) continue;
+          throw new Error('timeout');
         }
+        throw err;
+      }
+      clearTimeout(timer);
+      // If you never see this line after "think start", the prompt call itself is
+      // hanging (upstream never responds) — that's what precedes a timeout.
+      console.log(
+        `[YURI:brain] attempt ${attempt}/${maxAttempts} returned in ${((Date.now() - attemptStart) / 1000).toFixed(1)}s (model=${current ? `${current.providerID}/${current.modelID}` : 'opencode default'})`,
+      );
 
-        // A per-message provider error (model rate-limited / unavailable) → retry.
-        const infoError = res?.data?.info?.error;
-        if (infoError) {
-          sawProviderError = true;
-          const msg = infoError?.data?.message || infoError?.name || 'provider error';
-          console.warn(`[YURI:brain] think attempt ${attempt}/${maxAttempts} provider error: ${msg}`);
-          await new Promise((r) => setTimeout(r, 700));
-          continue;
-        }
-
-        // The prompt response's parts are unreliable (sometimes empty even when the
-        // turn finished). Prefer them when present, else read the persisted message.
-        let text = extractText(res?.data?.parts);
-        if (!text) text = await this.readLatestAssistantText(client, sessionId, cwd);
-        if (text) return text;
-
-        // Finished with neither error nor text — brief pause then retry.
-        await new Promise((r) => setTimeout(r, 500));
+      if (res?.error) {
+        // Hard opencode error (e.g. model not in its provider config → 500).
+        const e = typeof res.error === 'string' ? res.error : JSON.stringify(res.error);
+        if (await advanceCandidate(e)) continue;
+        throw new Error(e);
       }
 
-      throw new Error(sawProviderError ? 'provider-unavailable' : 'empty answer from opencode');
+      // A per-message provider error (rate limit / 413 too large / dead route):
+      // try the next candidate model rather than re-hitting the same wall.
+      const infoError = res?.data?.info?.error;
+      if (infoError) {
+        sawProviderError = true;
+        const msg = infoError?.data?.message || infoError?.name || 'provider error';
+        console.warn(`[YURI:brain] think attempt ${attempt}/${maxAttempts} provider error: ${msg}`);
+        if (await advanceCandidate(msg)) continue;
+        await new Promise((r) => setTimeout(r, 700));
+        continue;
+      }
+
+      // The prompt response's parts are unreliable (sometimes empty even when the
+      // turn finished). Prefer them when present, else read the persisted message.
+      let text = extractText(res?.data?.parts);
+      if (!text) text = await this.readLatestAssistantText(client, sessionId, cwd);
+      if (text) return text;
+
+      // Finished with neither error nor text — brief pause then retry.
+      await new Promise((r) => setTimeout(r, 500));
+    }
+
+    throw new Error(sawProviderError ? 'provider-unavailable' : 'empty answer from opencode');
+  }
+
+  /**
+   * Run a LONG background job in its OWN opencode session (never the shared think
+   * session — jobs are big and would pollute its history). Used by the job manager
+   * so `dispatch_subagent(opencode)` needs NO opencode CLI on PATH — everything
+   * goes through the embedded SDK server. Returns the job's final text.
+   */
+  async runJob(
+    task: string,
+    cwd: string,
+    opts: { timeoutMs?: number; signal?: AbortSignal } = {},
+  ): Promise<string> {
+    const timeoutMs = opts.timeoutMs ?? 15 * 60_000; // heavy builds get 15 min
+    const client = await this.ensureServer();
+    if (!client) throw new Error('embedded opencode server is not available');
+
+    const sessionId = await this.createSession(client, cwd);
+    if (!sessionId) throw new Error('could not create an opencode job session');
+    console.log(`[YURI:brain] job session created: ${sessionId} (cwd=${cwd})`);
+
+    const controller = new AbortController();
+    const timer = setTimeout(() => controller.abort(), timeoutMs);
+    // Propagate external cancellation (cancel_agent_task) into the SDK call.
+    const onExternalAbort = () => controller.abort();
+    opts.signal?.addEventListener('abort', onExternalAbort, { once: true });
+    try {
+      const model = this.models[0]; // primary pin; opencode default when unpinned
+      const res: any = await client.session.prompt({
+        path: { id: sessionId },
+        query: { directory: cwd },
+        body: {
+          ...(model ? { model } : {}),
+          parts: [{ type: 'text', text: task }],
+        },
+        signal: controller.signal,
+      });
+      if (res?.error) {
+        throw new Error(typeof res.error === 'string' ? res.error : JSON.stringify(res.error));
+      }
+      const infoError = res?.data?.info?.error;
+      if (infoError) {
+        throw new Error(infoError?.data?.message || infoError?.name || 'provider error');
+      }
+      let text = extractText(res?.data?.parts);
+      if (!text) text = await this.readLatestAssistantText(client, sessionId, cwd);
+      return text || '(job finished with no text output)';
     } finally {
       clearTimeout(timer);
+      opts.signal?.removeEventListener('abort', onExternalAbort);
     }
   }
 
@@ -271,9 +406,15 @@ export class OpencodeBrain {
   private consultViaCli(prompt: string, cwd: string, timeoutMs: number): Promise<string> {
     return new Promise<string>((resolve) => {
       let settled = false;
+      // Same GUI-launch PATH gap as job-manager: append well-known CLI install dirs
+      // so `opencode` resolves even when the daemon wasn't started from a login shell.
+      const home = os.homedir();
+      const extraBins = ['/opt/homebrew/bin', '/usr/local/bin', path.join(home, '.local', 'bin'), path.join(home, '.bun', 'bin'), path.join(home, '.opencode', 'bin')];
+      const pathParts = (process.env.PATH || '').split(':').filter(Boolean);
+      for (const e of extraBins) if (!pathParts.includes(e)) pathParts.push(e);
       const child = spawn('opencode', ['run', prompt], {
         cwd,
-        env: { ...process.env, FORCE_COLOR: '0', NO_COLOR: '1' },
+        env: { ...process.env, PATH: pathParts.join(':'), FORCE_COLOR: '0', NO_COLOR: '1' },
         detached: true,
         stdio: ['ignore', 'pipe', 'pipe'],
       });

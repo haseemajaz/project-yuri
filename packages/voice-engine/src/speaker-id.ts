@@ -27,6 +27,13 @@ export interface SpeakerIdOptions {
 
 const DEFAULT_MODEL = 'Xenova/wavlm-base-plus-sv';
 
+/**
+ * Minimum speech length to attempt speaker identification. Below this the embedding
+ * reflects *what* was said more than *who* said it, which poisons both matching and
+ * the stored voiceprints.
+ */
+const MIN_SECONDS_FOR_ID = 1.5;
+
 /** L2-normalize in place so cosine similarity is a plain dot product. */
 function normalize(v: Float32Array): Float32Array {
   let norm = 0;
@@ -91,6 +98,13 @@ export class WasmSpeakerIdentifier implements SpeakerIdentifier {
       const { processor, model } = loaded;
       // transformers.js audio models expect Float32 PCM at 16kHz.
       const float = int16ToFloat32(bufferToInt16(pcm16));
+
+      // Speaker verification needs enough speech to be meaningful. Embeddings from
+      // very short clips ("yes", "okay") are dominated by phonetic content rather
+      // than voice identity — enrolling or matching on them is what made the same
+      // person stop matching themselves. Skip them entirely.
+      const seconds = float.length / sampleRate;
+      if (seconds < MIN_SECONDS_FOR_ID) return null;
       const inputs = await processor(float, { sampling_rate: sampleRate });
       const output = await model(inputs);
       // WavLM-sv exposes `embeddings`; fall back to the first tensor otherwise.

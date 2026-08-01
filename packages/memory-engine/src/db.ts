@@ -66,6 +66,19 @@ function migrate(db: DB): void {
     );
     CREATE INDEX IF NOT EXISTS idx_persons_last_seen ON persons(last_seen);
 
+    -- Multiple voiceprint EXEMPLARS per person. A single running-average centroid
+    -- smears toward a generic mean (utterances differ acoustically), so the same
+    -- speaker stopped matching themselves. Matching against the best-of-N exemplars
+    -- is both far more robust and how speaker-ID is normally done.
+    CREATE TABLE IF NOT EXISTS person_voiceprints (
+      id         TEXT PRIMARY KEY,
+      person_id  TEXT NOT NULL,
+      vector     BLOB NOT NULL,
+      dims       INTEGER NOT NULL,
+      created_at INTEGER NOT NULL
+    );
+    CREATE INDEX IF NOT EXISTS idx_voiceprints_person ON person_voiceprints(person_id);
+
     -- Full-text search over message content (keyword recall).
     CREATE VIRTUAL TABLE IF NOT EXISTS messages_fts USING fts5(
       content,

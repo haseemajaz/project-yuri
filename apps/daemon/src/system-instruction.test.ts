@@ -72,17 +72,18 @@ describe('buildActiveMemoryBlock', () => {
 import { buildSystemInstruction } from './system-instruction';
 
 describe('buildSystemInstruction', () => {
-  it('orders sections base -> identity -> policy -> playbook -> user -> memory -> mcp', () => {
+  it('orders sections base -> identity -> policy -> capabilities -> orchestration -> playbook -> user -> memory', () => {
     const out = buildSystemInstruction({
       basePrompt: 'BASE',
       identity: 'IDENTITY',
       policy: 'POLICY',
+      capabilityMap: '--- WHAT YOU CAN DO ---\nCAPMAP',
+      orchestrationPlaybook: '--- HOW TO WORK ---\nORCHESTRATION',
       playbook: 'PLAYBOOK',
       userProfile: 'USERPROFILE',
       activeMemory: '--- ACTIVE MEMORY ---\nMEM',
-      mcpContext: '--- CONNECTED MCP SERVERS ---\nMCP',
     });
-    const order = ['BASE', 'IDENTITY', 'POLICY', 'PLAYBOOK', 'USERPROFILE', 'MEM', 'MCP'];
+    const order = ['BASE', 'IDENTITY', 'POLICY', 'CAPMAP', 'ORCHESTRATION', 'PLAYBOOK', 'USERPROFILE', 'MEM'];
     const positions = order.map((s) => out.indexOf(s));
     expect(positions.every((p) => p >= 0)).toBe(true);
     const sorted = [...positions].sort((a, b) => a - b);
@@ -103,12 +104,79 @@ describe('buildSystemInstruction', () => {
     expect(out).not.toContain('undefined');
   });
 
-  it('appends activeMemory and mcpContext verbatim (no double headers)', () => {
+  it('appends activeMemory verbatim (no double headers)', () => {
     const out = buildSystemInstruction({
       basePrompt: 'BASE',
       activeMemory: '--- ACTIVE MEMORY ---\nX',
     });
     expect(out.match(/ACTIVE MEMORY/g)?.length).toBe(1);
+  });
+});
+
+import { buildCapabilityBlock, ORCHESTRATION_PLAYBOOK } from './system-instruction';
+
+describe('buildCapabilityBlock', () => {
+  const tool = (name: string, opts: { category?: string; tier?: string; description?: string } = {}) => ({
+    name,
+    description: opts.description ?? `${name} does things. And more detail here.`,
+    category: opts.category,
+    permissionTier: opts.tier ?? 'safe',
+  });
+
+  it('returns empty string for no tools', () => {
+    expect(buildCapabilityBlock([])).toBe('');
+  });
+
+  it('groups tools under category labels in display order', () => {
+    const out = buildCapabilityBlock([
+      tool('open_app', { category: 'macos' }),
+      tool('think', { category: 'orchestration' }),
+    ]);
+    expect(out).toContain('WHAT YOU CAN DO');
+    const orch = out.indexOf('Delegating work');
+    const mac = out.indexOf('Controlling this Mac');
+    expect(orch).toBeGreaterThan(-1);
+    expect(mac).toBeGreaterThan(orch); // orchestration renders before macos
+    expect(out).toContain('- think — think does things.');
+  });
+
+  it('marks sensitive and approval tools with (asks first)', () => {
+    const out = buildCapabilityBlock([
+      tool('run_shell_command', { category: 'macos', tier: 'sensitive' }),
+      tool('type_text', { category: 'macos', tier: 'approval' }),
+      tool('open_app', { category: 'macos', tier: 'safe' }),
+    ]);
+    expect(out).toContain('- run_shell_command (asks first)');
+    expect(out).toContain('- type_text (asks first)');
+    expect(out).toContain('- open_app — ');
+    expect(out).not.toContain('- open_app (asks first)');
+  });
+
+  it('renders MCP categories as Connected service sections', () => {
+    const out = buildCapabilityBlock([
+      tool('mcp_omniroute_search', { category: 'mcp:omniroute' }),
+    ]);
+    expect(out).toContain('Connected service "omniroute"');
+    expect(out).toContain('- mcp_omniroute_search');
+  });
+
+  it('puts uncategorized tools under Other and truncates long descriptions to the first sentence', () => {
+    const out = buildCapabilityBlock([
+      tool('mystery_tool', { description: 'First sentence only. Second sentence should not appear.' }),
+    ]);
+    expect(out).toContain('Other:');
+    expect(out).toContain('First sentence only.');
+    expect(out).not.toContain('Second sentence');
+  });
+});
+
+describe('ORCHESTRATION_PLAYBOOK', () => {
+  it('covers the decision ladder and announce-first rule', () => {
+    expect(ORCHESTRATION_PLAYBOOK).toContain('think');
+    expect(ORCHESTRATION_PLAYBOOK).toContain('dispatch_subagent');
+    expect(ORCHESTRATION_PLAYBOOK).toContain('schedule_task');
+    expect(ORCHESTRATION_PLAYBOOK).toContain('BEFORE starting any background');
+    expect(ORCHESTRATION_PLAYBOOK).toContain('Activity Log');
   });
 });
 
@@ -163,17 +231,17 @@ describe('buildPersonBlock', () => {
 });
 
 describe('buildSystemInstruction with recentConversations', () => {
-  it('places RECENT CONVERSATIONS after ACTIVE MEMORY and before MCP', () => {
+  it('places RECENT CONVERSATIONS after ACTIVE MEMORY and before project dirs', () => {
     const out = buildSystemInstruction({
       basePrompt: 'BASE',
       activeMemory: '--- ACTIVE MEMORY ---\nMEM',
       recentConversations: '--- RECENT CONVERSATIONS ---\nRECENT',
-      mcpContext: '--- CONNECTED MCP SERVERS ---\nMCP',
+      projectDirs: '--- PROJECT DIRECTORIES ---\nDIRS',
     });
     const mem = out.indexOf('MEM');
     const recent = out.indexOf('RECENT');
-    const mcp = out.indexOf('MCP');
+    const dirs = out.indexOf('DIRS');
     expect(mem).toBeLessThan(recent);
-    expect(recent).toBeLessThan(mcp);
+    expect(recent).toBeLessThan(dirs);
   });
 });

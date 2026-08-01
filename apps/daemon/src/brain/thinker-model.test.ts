@@ -1,6 +1,6 @@
 import { describe, it, expect } from 'vitest';
 import type { YuriConfig } from '@yuri/shared-types';
-import { resolveThinkerModel, extractProviderModels } from './thinker-model';
+import { resolveThinkerModel, resolveThinkerModels, extractProviderModels } from './thinker-model';
 
 describe('extractProviderModels', () => {
   const resp = {
@@ -45,5 +45,56 @@ describe('resolveThinkerModel', () => {
 
   it('falls back to the opencode default (undefined) for gemini with no pin', () => {
     expect(resolveThinkerModel(cfg({ primary: 'gemini', gemini: { keys: [], models: {} } }))).toBeUndefined();
+  });
+});
+
+describe('resolveThinkerModels (candidate chain)', () => {
+  it('expands a pin + fallbacks into an ordered same-provider chain', () => {
+    expect(resolveThinkerModels(cfg({
+      primary: 'gemini',
+      gemini: { keys: [], models: {} },
+      thinker: { providerID: 'omniroute', modelID: 'a/one', fallbacks: ['b/two', 'c/three'] },
+    }))).toEqual([
+      { providerID: 'omniroute', modelID: 'a/one' },
+      { providerID: 'omniroute', modelID: 'b/two' },
+      { providerID: 'omniroute', modelID: 'c/three' },
+    ]);
+  });
+
+  // Regression: an explicit pin used to be SHADOWED when primary=omniroute also had a
+  // model set, silently discarding the user's whole fallback chain.
+  it('prefers an explicit thinker pin over the primary=omniroute derived model', () => {
+    expect(resolveThinkerModels(cfg({
+      primary: 'omniroute',
+      gemini: { keys: [], models: {} },
+      omniroute: { url: 'http://localhost:20128', model: 'gemini-3.1-flash-lite' },
+      thinker: { providerID: 'omniroute', modelID: 'pinned/primary', fallbacks: ['pinned/backup'] },
+    }))).toEqual([
+      { providerID: 'omniroute', modelID: 'pinned/primary' },
+      { providerID: 'omniroute', modelID: 'pinned/backup' },
+    ]);
+  });
+
+  it('uses the primary=omniroute model when there is no explicit pin', () => {
+    expect(resolveThinkerModels(cfg({
+      primary: 'omniroute',
+      gemini: { keys: [], models: {} },
+      omniroute: { url: 'http://localhost:20128', model: 'derived/model' },
+    }))).toEqual([{ providerID: 'omniroute', modelID: 'derived/model' }]);
+  });
+
+  it('ignores malformed fallback entries', () => {
+    expect(resolveThinkerModels(cfg({
+      primary: 'gemini',
+      gemini: { keys: [], models: {} },
+      thinker: { providerID: 'omniroute', modelID: 'a/one', fallbacks: ['', '  ', 42, null, 'b/two'] },
+    }))).toEqual([
+      { providerID: 'omniroute', modelID: 'a/one' },
+      { providerID: 'omniroute', modelID: 'b/two' },
+    ]);
+  });
+
+  it('returns [] when nothing is configured (opencode picks)', () => {
+    expect(resolveThinkerModels(cfg({ primary: 'gemini', gemini: { keys: [], models: {} } }))).toEqual([]);
   });
 });

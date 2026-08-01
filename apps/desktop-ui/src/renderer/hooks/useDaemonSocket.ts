@@ -145,7 +145,13 @@ export function useDaemonSocket(port = 9600, onProjectDirs?: ProjectDirsCallback
             break
           case 'user_transcription':
             setDaemonState('listening')
-            setUserTranscript((prev) => (prev ? prev + ' ' + payload.text : payload.text))
+            if (payload.typed) {
+              // Typed composer message (broadcast to all windows): replace, don't
+              // append — the sending window already echoed it optimistically.
+              setUserTranscript(payload.text)
+            } else {
+              setUserTranscript((prev) => (prev ? prev + ' ' + payload.text : payload.text))
+            }
             setYuriTranscript('')
             break
           case 'engagement':
@@ -380,7 +386,16 @@ export function useDaemonSocket(port = 9600, onProjectDirs?: ProjectDirsCallback
     }
   }, [addLog, updateLog, addMemory])
 
-  const sendTextMessage = useCallback((_content: string) => {
+  /** Send a typed task/question/link to the daemon; it's injected into the live
+   *  session as an actionable user turn. Echoes locally for instant feedback. */
+  const sendTextMessage = useCallback((content: string) => {
+    const text = content.trim()
+    if (!text) return
+    if (wsRef.current && wsRef.current.readyState === WebSocket.OPEN) {
+      wsRef.current.send(JSON.stringify({ type: 'user_text', text }))
+      useConversationStore.getState().setUserTranscript(text)
+      useConversationStore.getState().setYuriTranscript('')
+    }
   }, [])
 
   const sendCancel = useCallback(() => {

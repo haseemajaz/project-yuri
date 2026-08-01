@@ -2,6 +2,7 @@ import { AlertCircle } from 'lucide-react'
 import { DisplayState } from '../../stores/connection'
 import { Orb } from './'
 import { TranscriptDisplay } from './'
+import { TaskComposer } from './'
 import Waveform from '../Waveform'
 
 interface CorePanelProps {
@@ -13,6 +14,7 @@ interface CorePanelProps {
   show: boolean
   onToggle: () => void
   onClearError: () => void
+  onSendText: (text: string) => void
 }
 
 function getStateMeta(displayState: DisplayState) {
@@ -59,6 +61,7 @@ export default function CorePanel({
   show,
   onToggle,
   onClearError,
+  onSendText,
 }: CorePanelProps) {
   const meta = getStateMeta(displayState)
 
@@ -104,6 +107,11 @@ export default function CorePanel({
         userTranscript={userTranscript}
         yuriTranscript={yuriTranscript}
         displayState={displayState}
+      />
+
+      <TaskComposer
+        connected={displayState !== 'disconnected' && displayState !== 'connecting'}
+        onSend={onSendText}
       />
 
       <div className="w-full px-2 h-16 md:h-20 mb-1 flex-shrink-0">

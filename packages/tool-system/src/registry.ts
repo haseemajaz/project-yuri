@@ -7,6 +7,12 @@ export interface ToolRegistration {
   description: string;
   parameters: Record<string, ToolParameter>;
   permissionTier: PermissionTier;
+  /**
+   * Grouping key for the capability map injected into Yuri's system prompt
+   * (e.g. 'orchestration', 'macos', 'mcp:<server>'). Uncategorized tools render
+   * under "Other".
+   */
+  category?: string;
   handler: (args: Record<string, unknown>, context: { sessionId: string }) => Promise<ToolResult>;
 }
 

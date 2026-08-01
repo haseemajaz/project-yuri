@@ -90,10 +90,42 @@ export class PersonStore {
     return this.get(id)!;
   }
 
+  /** Max exemplars kept per person — enough to cover natural voice variation. */
+  private static readonly MAX_EXEMPLARS = 12;
+
   /**
-   * Matches an utterance embedding against stored voiceprints. Returns the best
-   * person above `threshold`; otherwise creates and returns a new person row.
-   * Pass a null/empty embedding to always create a fresh (name-only) person.
+   * Store an additional voiceprint exemplar for a person, evicting the oldest past
+   * the cap. Several exemplars per person is what makes recognition robust: the same
+   * speaker sounds measurably different across utterances, so we compare against the
+   * BEST match rather than a single averaged vector.
+   */
+  addVoiceprint(personId: string, embedding: Float32Array): void {
+    if (!embedding || embedding.length === 0) return;
+    this.db
+      .prepare('INSERT INTO person_voiceprints (id, person_id, vector, dims, created_at) VALUES (?, ?, ?, ?, ?)')
+      .run(crypto.randomUUID(), personId, vecToBlob(embedding), embedding.length, Date.now());
+
+    const ids = this.db
+      .prepare('SELECT id FROM person_voiceprints WHERE person_id = ? ORDER BY created_at DESC')
+      .all(personId) as Array<{ id: string }>;
+    for (const stale of ids.slice(PersonStore.MAX_EXEMPLARS)) {
+      this.db.prepare('DELETE FROM person_voiceprints WHERE id = ?').run(stale.id);
+    }
+  }
+
+  /** All exemplars for a person (empty for legacy rows that only have a centroid). */
+  getVoiceprints(personId: string): Float32Array[] {
+    const rows = this.db
+      .prepare('SELECT vector FROM person_voiceprints WHERE person_id = ?')
+      .all(personId) as Array<{ vector: Buffer }>;
+    return rows.map((r) => blobToVec(r.vector));
+  }
+
+  /**
+   * Matches an utterance embedding against stored voiceprints, scoring each person by
+   * their BEST-matching exemplar (falling back to the legacy centroid when a person
+   * has no exemplars yet). Returns the best person above `threshold`, else creates a
+   * new one. Pass a null/empty embedding to always create a fresh (name-only) person.
    */
   identify(embedding: Float32Array | null, threshold: number): IdentifyResult {
     if (!embedding || embedding.length === 0) {
@@ -103,11 +135,16 @@ export class PersonStore {
     let best: Person | null = null;
     let bestScore = -1;
     for (const p of this.listWithVoice()) {
-      if (!p.voiceVector || p.voiceVector.length !== embedding.length) continue;
-      const score = cosineSim(p.voiceVector, embedding);
-      if (score > bestScore) {
-        bestScore = score;
-        best = p;
+      const candidates = this.getVoiceprints(p.id);
+      // Legacy rows (pre-exemplar) still have only a centroid — use it as one candidate.
+      if (candidates.length === 0 && p.voiceVector) candidates.push(p.voiceVector);
+      for (const c of candidates) {
+        if (c.length !== embedding.length) continue;
+        const score = cosineSim(c, embedding);
+        if (score > bestScore) {
+          bestScore = score;
+          best = p;
+        }
       }
     }
 
@@ -116,7 +153,36 @@ export class PersonStore {
       return { person: this.get(best.id)!, isNew: false, confidence: bestScore };
     }
 
-    return { person: this.create({ embedding }), isNew: true, confidence: 0 };
+    const created = this.create({ embedding });
+    this.addVoiceprint(created.id, embedding);
+    return { person: created, isNew: true, confidence: bestScore > 0 ? bestScore : 0 };
+  }
+
+  /**
+   * Fold every other person into `keepId` (names, exemplars, message attribution) and
+   * delete the duplicates. Recovering from fragmented identities: the same speaker had
+   * been split across many rows before best-of-N matching existed.
+   */
+  mergeInto(keepId: string, dropIds: string[]): number {
+    let moved = 0;
+    const tx = this.db.transaction(() => {
+      for (const dropId of dropIds) {
+        if (dropId === keepId) continue;
+        this.db.prepare('UPDATE person_voiceprints SET person_id = ? WHERE person_id = ?').run(keepId, dropId);
+        this.db.prepare('UPDATE messages SET person_id = ? WHERE person_id = ?').run(keepId, dropId);
+        this.db.prepare('DELETE FROM persons WHERE id = ?').run(dropId);
+        moved++;
+      }
+      // Trim exemplars back to the cap after merging.
+      const ids = this.db
+        .prepare('SELECT id FROM person_voiceprints WHERE person_id = ? ORDER BY created_at DESC')
+        .all(keepId) as Array<{ id: string }>;
+      for (const stale of ids.slice(PersonStore.MAX_EXEMPLARS)) {
+        this.db.prepare('DELETE FROM person_voiceprints WHERE id = ?').run(stale.id);
+      }
+    });
+    tx();
+    return moved;
   }
 
   setName(id: string, displayName: string): void {

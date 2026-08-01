@@ -14,15 +14,23 @@ import { activityLog } from './activity-log';
 import { UsageMeter } from './usage-meter';
 import { OmniRouteProvider, type TextProvider, type StructuredRequest, type StructuredResult } from './providers/text-provider';
 import { opencodeBrain } from './brain/opencode-brain';
-import { resolveThinkerModel } from './brain/thinker-model';
+import { resolveThinkerModels } from './brain/thinker-model';
 import { jobManager } from './job-manager';
 import { SpeechGate } from './speech-gate';
-import { buildActiveMemoryBlock, buildRecentConversationsBlock, buildProjectDirsBlock, buildSystemInstruction, buildPersonBlock, buildModelsBlock, type CurrentPerson } from './system-instruction';
+import { buildActiveMemoryBlock, buildRecentConversationsBlock, buildProjectDirsBlock, buildSystemInstruction, buildPersonBlock, buildModelsBlock, buildCapabilityBlock, ORCHESTRATION_PLAYBOOK, type CurrentPerson } from './system-instruction';
 import { configureRecall, embedText } from './brain/recall';
 import { extractAndStoreMemories, extractPersonProfile } from './brain/extract-memory';
 
 
 const BROWSER_TOOLS = new Set(['openWebsite', 'setReminder', 'getTime', 'searchWeb', 'saveMemoryItem', 'show_dashboard_modal']);
+
+/**
+ * How many `think` calls may reason in parallel. Each runs in its own opencode
+ * session (so no context bleed), but each is also a request to a possibly-congested
+ * free-tier gateway — past that point they start hanging rather than finishing, and
+ * she can only SPEAK one result at a time anyway.
+ */
+const MAX_PARALLEL_THINKS = 3;
 
 /** Wraps raw little-endian PCM16 mono samples in a minimal WAV container (base64 in, base64 out). */
 export function pcm16ToWavBase64(base64Pcm: string, sampleRate: number): string {
@@ -57,6 +65,8 @@ export class DaemonServer {
   private sessionResumptionHandle: string | null = null;
   /** Guards against overlapping reconnect attempts (goAway + close can both fire). */
   private reconnecting = false;
+  /** Consecutive failed reconnects — drives backoff and the give-up cap. */
+  private reconnectFailures = 0;
   /** All connected windows (main + tray). State is broadcast to all so their UIs stay in sync. */
   private clients = new Set<WebSocket>();
   /** The window that currently owns live audio I/O (mic in + Yuri's voice out) — the focused one. */
@@ -96,6 +106,19 @@ export class DaemonServer {
   private lastVideoFrame: string | null = null;
   /** Whether we've already surfaced a "voice recognition unavailable" notice. */
   private speakerWarned = false;
+  /** Grace tail after Yuri stops speaking, during which mic input is still treated
+   *  as her own echo (speaker→mic bleed arrives slightly late). */
+  private selfEchoUntilMs = 0;
+  /** When the last real exchange with Yuri happened — gates the tight fast path so a
+   *  conversation that has moved on (a call, another person) gets re-classified. */
+  private lastExchangeAt = 0;
+  /** Explicit do-not-disturb ("hold on, I'm on a call") until this timestamp. */
+  private dndUntilMs = 0;
+  /** Normalized task → start time of think calls currently reasoning in the
+   *  background. Loop-breaker: Yuri re-dispatching the same task while the first
+   *  run is still in flight (or after a timeout) is how she gets stuck repeating
+   *  herself — duplicates are rejected instead of started. */
+  private inflightThinks = new Map<string, { topic: string; startedAt: number }>();
 
   constructor(config: YuriConfig, toolAgent: ToolAgent, mcpManager: MCPServerManager) {
     this.config = config;
@@ -129,6 +152,35 @@ export class DaemonServer {
         console.error('[YURI:daemon] remember_speaker failed:', err);
         return "Sorry, I couldn't save that just now.";
       }
+    });
+
+    // Let Yuri introspect her own parallel thinking ("what are you working on?").
+    this.toolAgent.setListThoughts(() => this.currentThoughts());
+
+    // Explicit, device-independent "stay out of this" control. The user's call or
+    // meeting may be on a phone or another machine that this Mac can't observe, so
+    // their word is the signal: go silent until they summon her with "Hey Yuri".
+    this.toolAgent.setAvailability((busy, minutes) => {
+      if (busy) {
+        const mins = minutes && minutes > 0 ? minutes : 60;
+        this.dndUntilMs = Date.now() + mins * 60_000;
+        this.engagedUntilMs = 0;
+        this.engagedPersonId = undefined;
+        this.speechGate?.pause();
+        this.broadcast({ type: 'availability', busy: true, untilMs: this.dndUntilMs });
+        activityLog.record({
+          kind: 'system', title: 'availability · quiet', status: 'ok',
+          detail: `Staying quiet for up to ${mins} min — say "Hey Yuri" to bring her back.`,
+        });
+        console.log(`[YURI:daemon] Do-not-disturb ON for ${mins} min (wake phrase still works).`);
+        return `Got it — going quiet for up to ${mins} minutes. Say "Hey Yuri" whenever you need me.`;
+      }
+      this.dndUntilMs = 0;
+      this.speechGate?.resume();
+      this.broadcast({ type: 'availability', busy: false });
+      activityLog.record({ kind: 'system', title: 'availability · listening', status: 'ok', detail: 'Back to normal listening.' });
+      console.log('[YURI:daemon] Do-not-disturb OFF.');
+      return "Welcome back — I'm listening again.";
     });
 
     // Let Yuri switch her own provider/model by voice (persists + broadcasts to UI).
@@ -272,10 +324,13 @@ export class DaemonServer {
       gateEnabled: e?.gateEnabled !== false,
       gateMode: e?.gateMode ?? 'wakeword',
       windowMs: e?.windowMs ?? 20000,
+      // How soon after an exchange an utterance still counts as an immediate
+      // follow-up (skips the classifier). Short on purpose — see the fast path.
+      continuityMs: (e as { continuityMs?: number } | undefined)?.continuityMs ?? 8000,
       capturePassive: e?.capturePassive ?? true,
       speakerEnabled: e?.speakerId?.enabled !== false,
-      sameSpeakerThreshold: e?.speakerId?.sameSpeakerThreshold ?? 0.7,
-      knownPersonThreshold: e?.speakerId?.knownPersonThreshold ?? 0.75,
+      sameSpeakerThreshold: e?.speakerId?.sameSpeakerThreshold ?? 0.6,
+      knownPersonThreshold: e?.speakerId?.knownPersonThreshold ?? 0.62,
     };
   }
 
@@ -408,6 +463,7 @@ export class DaemonServer {
     role: 'wake' | 'classifier',
   ): Promise<{ exhausted: boolean; data: any | null }> {
     const models = this.modelGroups().gate;
+    let transientFailures = 0;
     for (;;) {
       const choice = this.keyPool.pick(models);
       if (!choice) return { exhausted: true, data: null };
@@ -426,6 +482,18 @@ export class DaemonServer {
           this.noteKeyQuota(choice.keyIndex, choice.model, message);
           continue; // rotate to the next (key, model)
         }
+        // Gemini-side transient failure (500 INTERNAL / 503 UNAVAILABLE) — not quota.
+        // Some models intermittently 500 on audio input; cool this (key, model) briefly
+        // so pick() rotates to the next gate model instead of giving up. Bounded so a
+        // platform-wide outage fails open (caller responds anyway) rather than looping.
+        if (/INTERNAL|UNAVAILABLE|overloaded|high demand/i.test(message)) {
+          this.usageMeter.record('gemini', choice.model, { error: true }, role);
+          transientFailures++;
+          if (transientFailures >= 4) return { exhausted: true, data: null };
+          console.warn(`[YURI:daemon] Gemini ${role} transient error on ${choice.model} — rotating to next model: ${message.slice(0, 120)}`);
+          this.keyPool.note429(choice.keyIndex, choice.model, 30_000);
+          continue;
+        }
         throw err;
       }
     }
@@ -433,7 +501,8 @@ export class DaemonServer {
 
   /** Apply a provider/model switch everywhere: reconfigure the thinker. */
   private applyModelSwitch(): void {
-    opencodeBrain.configure(resolveThinkerModel(this.config));
+    const thinkerModels = resolveThinkerModels(this.config);
+    opencodeBrain.configure(thinkerModels[0], thinkerModels.slice(1));
   }
 
   /**
@@ -766,6 +835,10 @@ export class DaemonServer {
       this.pendingUserPersonId = null;
       this.sessionSpeakerIds = new Set();
       this.lastVideoFrame = null;
+      this.inflightThinks.clear();
+      this.selfEchoUntilMs = 0;
+      this.lastExchangeAt = 0;
+      this.dndUntilMs = 0;
     }
     configureRecall({
       conversationStore: this.conversationStore,
@@ -780,24 +853,20 @@ export class DaemonServer {
       this.conversationStore.getRecentSummaries(5),
     );
 
-    // Connected MCP servers context.
+    // MCP status (for logging/activity; MCP tools appear in the capability map below).
     const mcpServers = this.mcpManager.getStatus();
     const connectedMcpServers = mcpServers.filter(s => s.status === 'connected');
     if (connectedMcpServers.length > 0) {
       console.log(`[YURI:daemon] Connected MCP servers: ${connectedMcpServers.map(s => s.name).join(', ')}`);
     }
-    let mcpContext = '';
-    if (connectedMcpServers.length > 0) {
-      const serverDetails = connectedMcpServers.map(s => {
-        const toolNames = s.tools.map(t => t.name).join(', ') || 'none';
-        return `${s.name} (${s.transport}): ${toolNames}`;
-      }).join('\n');
-      mcpContext = `--- CONNECTED MCP SERVERS ---\nYou have access to tools from the following external MCP servers:\n${serverDetails}\n\nWhen you use tools prefixed with "mcp_<server>_", you are calling tools on these external servers.`;
-    }
 
     const loadedFiles = ['identity.md', 'policy.md', 'playbook.md', 'user.md']
       .filter((_, i) => [identity, policy, playbook, userProfile][i] !== undefined);
     console.log(`[YURI:daemon] Loaded personality files: ${loadedFiles.join(', ') || 'none'}`);
+
+    // Live capability map from the ACTUAL registry (incl. MCP tools registered as
+    // 'mcp:<server>'), so Yuri knows exactly what she can do this session.
+    const capabilityMap = buildCapabilityBlock(this.toolAgent.getRegistry().list());
 
     const projectDirs = buildProjectDirsBlock(this.config.projectDirs || []);
     const mc = this.currentModelsConfig();
@@ -807,14 +876,16 @@ export class DaemonServer {
       basePrompt,
       identity,
       policy,
+      capabilityMap,
+      orchestrationPlaybook: ORCHESTRATION_PLAYBOOK,
       playbook,
       userProfile,
       activeMemory,
       recentConversations,
-      mcpContext,
       projectDirs,
       modelsContext,
     });
+    console.log(`[YURI:daemon] System instruction assembled (${systemInstruction.length} chars, ${this.toolAgent.getRegistry().list().length} tools mapped)`);
 
     try {
       this.send(ws, { type: 'status', state: 'connecting' });
@@ -876,6 +947,9 @@ export class DaemonServer {
               if (msg.serverContent?.turnComplete) {
                 // Turn finished → release the next held injection (if any), in order.
                 this.speechGate?.noteTurnComplete();
+                // Keep ignoring mic input briefly: the tail of her speech is still
+                // travelling speaker→mic and would otherwise look like a new utterance.
+                this.selfEchoUntilMs = Date.now() + 1200;
                 void this.flushTurn();
                 this.send(ws, { type: 'status', state: 'done' });
               }
@@ -909,8 +983,11 @@ export class DaemonServer {
             // Only an UNEXPECTED drop (this is still the active session) triggers a reconnect;
             // deliberate closes null/swap activeSession first, so this guard short-circuits them.
             if (liveSession && this.activeSession === liveSession) {
-              console.warn('[YURI:daemon] Live session closed unexpectedly:', e?.reason ?? '');
-              void this.reconnectLiveSession('closed');
+              const why = String(e?.reason ?? '');
+              console.warn('[YURI:daemon] Live session closed unexpectedly:', why);
+              // Pass the reason through — reconnectLiveSession uses it to drop a stale
+              // resumption handle ("Precondition check failed") and to stop entirely on quota.
+              void this.reconnectLiveSession(`closed: ${why}`);
             }
           },
         },
@@ -961,7 +1038,41 @@ export class DaemonServer {
   private async reconnectLiveSession(reason: string): Promise<void> {
     if (this.reconnecting) return;
     if (this.clients.size === 0) return; // nobody listening — a fresh session starts on next connect
+
+    // A stale resumption handle makes Gemini reject the reconnect ("Precondition check
+    // failed") — retrying with the SAME handle just loops. Drop it and go fresh.
+    if (/precondition/i.test(reason)) {
+      this.sessionResumptionHandle = null;
+    }
+    // Quota exhaustion won't recover by reconnecting; stop and tell the user.
+    if (/quota|RESOURCE_EXHAUSTED|429/i.test(reason)) {
+      console.error('[YURI:daemon] Live quota exhausted — not reconnecting.');
+      activityLog.record({
+        kind: 'error', status: 'failed', title: 'Voice quota exhausted',
+        detail: 'The live voice model hit its quota. Reconnecting will not help — wait for the daily reset or enable billing.',
+      });
+      this.reconnectFailures = 0;
+      return;
+    }
+    // Bound the storm: back off, and give up after a few consecutive failures so we
+    // don't re-inject the 40k system prompt over and over (which also made Yuri
+    // repeat herself after every reconnect).
+    if (this.reconnectFailures >= 4) {
+      console.error(`[YURI:daemon] Giving up reconnecting after ${this.reconnectFailures} attempts.`);
+      activityLog.record({
+        kind: 'error', status: 'failed', title: 'Voice session lost',
+        detail: 'Could not re-establish the live session after several tries. Toggle the orb to reconnect.',
+      });
+      this.reconnectFailures = 0;
+      return;
+    }
+
     this.reconnecting = true;
+    if (this.reconnectFailures > 0) {
+      const backoffMs = Math.min(1000 * 2 ** this.reconnectFailures, 15_000);
+      console.log(`[YURI:daemon] Reconnect backoff ${backoffMs}ms (attempt ${this.reconnectFailures + 1})`);
+      await new Promise((r) => setTimeout(r, backoffMs));
+    }
     const handle = this.sessionResumptionHandle ?? undefined;
     activityLog.record({
       kind: 'system', title: 'session · reconnect', status: 'info',
@@ -976,7 +1087,9 @@ export class DaemonServer {
 
       const target = this.primaryClient ?? this.clients.values().next().value ?? null;
       if (target) await this.connectLiveSession(target, { resumeHandle: handle });
+      this.reconnectFailures = 0; // recovered
     } catch (e: any) {
+      this.reconnectFailures++;
       console.error('[YURI:daemon] Live reconnect failed:', e?.message ?? e);
       activityLog.record({
         kind: 'error', title: 'session · reconnect', status: 'failed',
@@ -1066,22 +1179,86 @@ export class DaemonServer {
       this.send(ws, { type: 'backend_tool_start', call: { id, name, args: args || {} } });
 
       if (name === 'think') {
+        // Each think runs in its OWN opencode session (see OpencodeBrain), so several
+        // can reason in parallel without bleeding into each other. What follows is the
+        // bookkeeping that lets Yuri KNOW what she has in flight: a short topic label
+        // per thought, a concurrency cap, and results relayed against their label.
+        const task = String((args as { task?: unknown })?.task ?? '').trim();
+        const taskKey = task.toLowerCase().replace(/\s+/g, ' ').slice(0, 200);
+        const topic = String((args as { topic?: unknown })?.topic ?? '').trim().slice(0, 60)
+          || task.slice(0, 60) || 'your request';
+        const IN_FLIGHT_TTL_MS = 5 * 60_000; // stale-entry safety net
+
+        // Drop stale entries so a crashed think never blocks the slot forever.
+        for (const [k, v] of this.inflightThinks) {
+          if (Date.now() - v.startedAt > IN_FLIGHT_TTL_MS) this.inflightThinks.delete(k);
+        }
+
+        // Loop-breaker: the SAME task already reasoning → don't start it twice.
+        const existing = taskKey ? this.inflightThinks.get(taskKey) : undefined;
+        if (existing) {
+          const secs = Math.round((Date.now() - existing.startedAt) / 1000);
+          session.sendToolResponse({
+            functionResponses: [{
+              id, name,
+              response: { output: { alreadyThinking: true, topic: existing.topic, runningForSeconds: secs, message: `You are ALREADY thinking about "${existing.topic}" (started ${secs}s ago). Do NOT start it again — tell the user you're still on it and keep the conversation going until the result arrives.` } },
+            }],
+          });
+          this.send(ws, { type: 'backend_tool_end', id, success: true, result: `Duplicate think ignored ("${existing.topic}" already running)` });
+          activityLog.update(id, { status: 'ok', detail: `Already thinking about "${existing.topic}" (${secs}s)` });
+          console.log(`[YURI:daemon] Duplicate think ignored — "${existing.topic}" already in flight (${secs}s)`);
+          return;
+        }
+
+        // Concurrency cap: parallel thinking is good, but each thought is a call to a
+        // (free-tier, easily congested) gateway — too many at once makes them all hang.
+        // Refuse politely instead of piling on.
+        if (this.inflightThinks.size >= MAX_PARALLEL_THINKS) {
+          const running = [...this.inflightThinks.values()].map((t) => t.topic).join('; ');
+          session.sendToolResponse({
+            functionResponses: [{
+              id, name,
+              response: { output: { atCapacity: true, running, message: `You already have ${this.inflightThinks.size} lines of thought running (${running}). Finish or report on one of those before starting another — tell the user what you're already working on.` } },
+            }],
+          });
+          this.send(ws, { type: 'backend_tool_end', id, success: true, result: `Think refused — at capacity (${running})` });
+          activityLog.update(id, { status: 'ok', detail: `At capacity (${this.inflightThinks.size} thoughts running)` });
+          console.log(`[YURI:daemon] Think refused — ${this.inflightThinks.size} already running: ${running}`);
+          return;
+        }
+
+        this.inflightThinks.set(taskKey, { topic, startedAt: Date.now() });
+        this.broadcastThoughts();
+
         // Non-blocking think: unblock the session immediately, run reasoning in background.
         // When complete, inject the result into the session so Yuri can relay it.
         session.sendToolResponse({
           functionResponses: [{
             id, name,
-            response: { output: { thinking: true, message: "I've started working on that, I'll update you once I've thought it through." } },
+            response: { output: { thinking: true, topic, message: `Started thinking about "${topic}" in the background. Tell the user briefly that you're on it, then carry on — the result will reach you when it's ready.` } },
           }],
         });
-        this.send(ws, { type: 'backend_tool_end', id, success: true, result: 'Thinking started (background)' });
-        activityLog.update(id, { status: 'ok', detail: 'Thinking in background, will notify when complete' });
+        this.send(ws, { type: 'backend_tool_end', id, success: true, result: `Thinking started: "${topic}"` });
+        activityLog.update(id, { status: 'ok', detail: `Thinking about "${topic}" in background` });
 
         this.toolAgent.handleToolCall(name, args || {}).then((result) => {
+          this.inflightThinks.delete(taskKey);
+          this.broadcastThoughts();
           const text = result.success && result.result ? String(result.result) : (result.error || 'No answer');
-          // Through the gate: if she's still mid-sentence, this waits its turn.
-          this.speechGate?.submit(`[System] I finished reasoning about the task. Here's what I worked out:\n\n${text}\n\nRelay this answer to the user naturally in your own voice.`);
+          // A timeout/failure must NOT be framed as a finished answer, or Yuri relays
+          // it and immediately re-dispatches the task.
+          const failed = !result.success ||
+            /taking me longer than expected|took too long|temporarily unavailable|couldn't reach my reasoning|exited with an error|didn't get a clear answer/i.test(text);
+          if (failed) {
+            this.speechGate?.submit(`[System] Your thinking about "${topic}" did NOT complete (it timed out or errored). Details: ${text}\n\nBriefly tell the user that this one didn't finish, name what it was about, and ASK whether they want you to retry or take a different approach. Do NOT call think again for it unless they say yes.`);
+          } else {
+            // Labelled so she says "about <topic>: ..." — with several thoughts in
+            // flight, an unlabelled answer is what made her replies confusing.
+            this.speechGate?.submit(`[System] Your thinking about "${topic}" finished. Result:\n\n${text}\n\nRelay this to the user ONCE, in your own voice, making clear which question it answers. Do not repeat anything you have already told them.`);
+          }
         }).catch((err) => {
+          this.inflightThinks.delete(taskKey);
+          this.broadcastThoughts();
           console.error('[YURI:daemon] Background think failed:', err);
         });
         return;
@@ -1154,6 +1331,14 @@ export class DaemonServer {
         if (!session || ws !== this.primaryClient) return; // only the focused window feeds mic
         if (payload.data) {
           void this.handleUtterance(ws, session, payload.data);
+        }
+        break;
+
+      // A message TYPED in the app's composer (task / requirement / info / link).
+      case 'user_text':
+        if (!session) return;
+        if (typeof payload.text === 'string' && payload.text.trim()) {
+          this.handleUserText(session, payload.text.trim());
         }
         break;
 
@@ -1394,6 +1579,16 @@ export class DaemonServer {
     }
     const personId = this.resolveSpeaker(ws, session, embedding);
 
+    // SELF-ECHO GUARD: while Yuri is mid-turn, her own voice leaks from the speakers
+    // into the mic and arrives here as an "utterance". Since she's engaged with the
+    // same speaker, the fast path below would answer it — she'd reply to herself and
+    // appear to repeat things. Drop utterances captured while she's speaking (and for
+    // a short tail afterwards, to catch the last words still in flight).
+    if (this.speechGate?.isResponding || Date.now() < this.selfEchoUntilMs) {
+      console.log('[YURI:daemon] Ignored utterance captured while Yuri was speaking (self-echo guard)');
+      return;
+    }
+
     // OPEN MIC: gate disabled → respond to every utterance, no wake/classifier API call.
     if (!cfg.gateEnabled) {
       this.respondToUtterance(ws, session, base64Pcm, personId);
@@ -1406,9 +1601,29 @@ export class DaemonServer {
     // (can't tell people apart → assume one), or the voiceprint matches.
     const sameSpeaker = !this.engagedPersonId || !embedding || personId === this.engagedPersonId;
 
-    // FAST PATH: mid-conversation with the same speaker → just respond. No Gemini
-    // call, which saves both latency AND daily API quota.
-    if (engaged && sameSpeaker) {
+    // DO NOT DISTURB (user said "hold on / I'm on a call"): ONLY the wake phrase gets
+    // through, no matter the gate mode. Fully device-independent — works for a call on
+    // a phone or another computer, which this Mac can't see.
+    if (this.dndUntilMs > now) {
+      const detected = await this.checkWakeWord(base64Pcm);
+      if (detected) {
+        console.log('[YURI:daemon] Wake phrase during do-not-disturb → resuming.');
+        this.dndUntilMs = 0;
+        this.broadcast({ type: 'availability', busy: false });
+        this.respondToUtterance(ws, session, base64Pcm, personId);
+      } else {
+        this.send(ws, { type: 'engagement', state: 'passive' });
+      }
+      return;
+    }
+
+    // FAST PATH: an immediate follow-up in a live back-and-forth → respond with no
+    // Gemini call (saves latency AND daily quota). Deliberately TIGHT: only within
+    // `continuityMs` of the last exchange. Beyond that the conversation may have moved
+    // on (you took a call, someone walked in) — those utterances get classified below
+    // instead of being answered blindly, which is how she used to butt into calls.
+    const inContinuity = now - this.lastExchangeAt < cfg.continuityMs;
+    if (engaged && sameSpeaker && inContinuity) {
       this.respondToUtterance(ws, session, base64Pcm, personId);
       return;
     }
@@ -1434,9 +1649,11 @@ export class DaemonServer {
     // no transcript but must NOT drop the turn — fall through and fail open.)
     if (!cls.transcript && !cls.wakePhrase && !cls.errored) return;
 
-    // Addressed if: the classifier was unreachable (FAIL OPEN — better to answer
-    // than to go mute during an outage), explicitly woken, or judged directed at Yuri.
-    const addressed = cls.errored || cls.wakePhrase || cls.addressed;
+    // Addressed if: the wake phrase was used, the classifier judged it directed at
+    // Yuri, or the classifier was unreachable AND this isn't obvious side talk
+    // (fail-open, so an outage never makes her mute — but never fail-open INTO
+    // someone else's conversation).
+    const addressed = cls.wakePhrase || cls.addressed || (cls.errored && !cls.sideConversation);
     if (cls.errored) {
       console.warn('[YURI:daemon] Classifier unavailable — responding anyway (fail-open).');
     }
@@ -1444,6 +1661,15 @@ export class DaemonServer {
     if (addressed) {
       this.respondToUtterance(ws, session, base64Pcm, personId);
       return;
+    }
+
+    // Clearly NOT for her (a call, a meeting, someone else in the room): actively
+    // CLOSE the engagement window. Otherwise a stale window keeps re-qualifying the
+    // rest of the conversation and she drifts back into interrupting.
+    if (cls.sideConversation && this.engagedUntilMs > now) {
+      console.log('[YURI:daemon] Side conversation detected → disengaging (staying out of it).');
+      this.engagedUntilMs = 0;
+      this.engagedPersonId = undefined;
     }
 
     // Passive: heard but not for Yuri. Surface it to the UI and (optionally) remember it.
@@ -1467,6 +1693,7 @@ export class DaemonServer {
    *  answers, and (re)opens the engagement window. */
   private respondToUtterance(ws: WebSocket, session: any, base64Pcm: string, personId: string | undefined): void {
     const cfg = this.engagementCfg;
+    this.lastExchangeAt = Date.now();
     this.engagedUntilMs = Date.now() + cfg.windowMs;
     this.engagedPersonId = personId ?? this.engagedPersonId;
     this.pendingUserPersonId = personId ?? null;
@@ -1494,10 +1721,19 @@ export class DaemonServer {
    * acoustic ID is unavailable.
    */
   private resolveSpeaker(ws: WebSocket, session: any, embedding: Float32Array | null): string | undefined {
+    // No usable embedding (model unavailable, or the clip was too short to identify
+    // from) → keep whoever we already believe is speaking rather than guessing.
     if (!embedding) return this.currentPerson?.id;
 
     const cfg = this.engagementCfg;
-    const { person, isNew } = this.personStore.identify(embedding, cfg.knownPersonThreshold);
+    const { person, isNew, confidence } = this.personStore.identify(embedding, cfg.knownPersonThreshold);
+    console.log(
+      `[YURI:daemon] speaker ${isNew ? 'NEW' : 'matched'} ${person.displayName ?? person.id.slice(0, 8)} (confidence=${confidence.toFixed(2)}, threshold=${cfg.knownPersonThreshold})`,
+    );
+    // Enrol this utterance as another exemplar so recognition improves with use.
+    // Best-of-N exemplars is what makes a returning voice match; the running-average
+    // centroid is kept only for legacy/display purposes.
+    this.personStore.addVoiceprint(person.id, embedding);
     this.personStore.updateCentroid(person.id, embedding);
 
     // First time we've heard this voice this session → note it (diarization).
@@ -1550,15 +1786,24 @@ export class DaemonServer {
 
     const wavBase64 = pcm16ToWavBase64(base64Pcm16, 16000);
     const prompt =
-      'The audio is a short microphone clip that may contain speech from the user, ' +
-      'another person, a TV/background, or silence. Transcribe any speech, then judge ' +
-      'whether it is directed at a voice assistant named "Yuri".\n' +
-      '- addressed=true if the speaker is talking TO the assistant (a question, command, ' +
-      'or request to Yuri), or clearly says the wake phrase "Hey Yuri".\n' +
+      'You are the attention gate for a voice assistant named "Yuri". A short microphone clip ' +
+      'is provided. Yuri hears EVERYTHING in the room but must only respond when the user is ' +
+      'actually speaking TO her — not when the user is on a phone/video call, in a meeting, or ' +
+      'talking to another person. Transcribe any speech, then classify.\n' +
+      '- addressed=true ONLY if the speaker is clearly talking to the assistant: a direct ' +
+      'question, command, or request to Yuri, or the wake phrase "Hey Yuri".\n' +
       '- wakePhrase=true only if it contains "Hey Yuri" / "Yuri" as a direct address.\n' +
-      '- sideConversation=true if it is people talking to each other, background/TV ' +
-      'speech, or thinking aloud — NOT directed at the assistant.\n' +
-      'If unsure, prefer addressed=false. transcript should be the verbatim speech ("" if none).\n' +
+      '- sideConversation=true if the speech is NOT for the assistant. Strong signals of this:\n' +
+      '   • one side of a phone/video call — the user answers or reacts to someone you cannot ' +
+      'hear ("yeah… no, tell them Monday works", "can you hear me?", "sorry, you go ahead"),\n' +
+      '   • meeting/discussion talk, greetings or small talk aimed at a person ("hey, how are you", ' +
+      '"nice to meet you"), replies like "yes", "okay", "haha" with no reference to Yuri,\n' +
+      '   • background/TV speech, or the user thinking aloud.\n' +
+      'The call or meeting may be on another device (phone, another computer) — judge ONLY from ' +
+      'whether the words are aimed at Yuri, not from any assumption about what is on screen.\n' +
+      'When it is ambiguous, prefer addressed=false and sideConversation=true — staying silent ' +
+      'during a call is far better than interrupting it.\n' +
+      'transcript should be the verbatim speech ("" if none).\n' +
       'Respond ONLY with JSON {"transcript": string, "addressed": boolean, "wakePhrase": boolean, "sideConversation": boolean}.';
     const schema = {
       type: 'object',
@@ -1587,6 +1832,72 @@ export class DaemonServer {
       console.error('[YURI:daemon] Utterance classify error:', err?.message || err);
       return { ...empty, errored: true };
     }
+  }
+
+  /**
+   * A typed message from the app's composer (task, requirement, information, or a
+   * link to process). Typed input is EXPLICIT — it bypasses the audio engagement
+   * gate entirely: engage, persist as a user turn, echo to all windows, and inject
+   * into the live session as an actionable request (with the current screen frame
+   * attached when screen-share is active, same as addressed voice turns).
+   */
+  private handleUserText(session: any, text: string): void {
+    const personId = this.currentPerson?.id ?? null;
+    this.engagedUntilMs = Date.now() + this.engagementCfg.windowMs;
+    this.engagedPersonId = personId ?? this.engagedPersonId;
+    this.pendingUserPersonId = personId;
+    this.broadcast({ type: 'engagement', state: 'engaged' });
+    // Echo to every window so the typed message shows in all transcripts (the
+    // sender rendered it optimistically; dedupe is harmless for a display string).
+    this.broadcast({ type: 'user_transcription', text, typed: true });
+    activityLog.record({ kind: 'system', title: 'typed · message', status: 'ok', detail: text.slice(0, 120) });
+
+    // Persist immediately — typed text never flows through the ASR turn buffers.
+    const convId = this.currentConversationId;
+    if (convId) {
+      void (async () => {
+        try {
+          const emb = await embedText(text);
+          this.conversationStore.addMessage(convId, 'user', text, { embedding: emb, personId, meta: { typed: true } });
+        } catch (err) {
+          console.error('[YURI:daemon] Failed to persist typed message:', err);
+        }
+      })();
+    }
+
+    try {
+      if (this.lastVideoFrame) {
+        session.sendRealtimeInput({ video: { data: this.lastVideoFrame, mimeType: 'image/jpeg' } });
+      }
+      session.sendClientContent({
+        turns: [{
+          role: 'user',
+          parts: [{
+            text:
+              '[The user TYPED this in the app composer — it may be a task, a requirement, information worth remembering, or a link to process.]\n\n' +
+              `${text}\n\n` +
+              'Handle it per your playbook: act with your tools where action is called for, save durable information to memory, and if it needs background work announce briefly out loud that you are starting. Reply in speech as usual.',
+          }],
+        }],
+        turnComplete: true,
+      });
+    } catch (err) {
+      console.error('[YURI:daemon] Failed to inject typed message:', err);
+      activityLog.record({ kind: 'error', status: 'failed', title: 'typed message failed', detail: 'Could not deliver your typed message to the live session.' });
+    }
+  }
+
+  /** A snapshot of what Yuri is currently thinking about, oldest first. */
+  private currentThoughts(): Array<{ topic: string; runningForSeconds: number }> {
+    const now = Date.now();
+    return [...this.inflightThinks.values()]
+      .sort((a, b) => a.startedAt - b.startedAt)
+      .map((t) => ({ topic: t.topic, runningForSeconds: Math.round((now - t.startedAt) / 1000) }));
+  }
+
+  /** Push the in-flight thought list to every window (UI can show what she's working on). */
+  private broadcastThoughts(): void {
+    this.broadcast({ type: 'thoughts', thoughts: this.currentThoughts(), max: MAX_PARALLEL_THINKS });
   }
 
   /** Reads a person's profile markdown from ~/.yuri/people/<id>.md (undefined if none). */

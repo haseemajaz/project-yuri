@@ -31,6 +31,13 @@ export interface EngagementConfig {
   gateMode: 'classifier' | 'wakeword';
   /** After being addressed, stay engaged for follow-ups this many ms. */
   windowMs: number;
+  /**
+   * How soon after an exchange an utterance counts as an immediate follow-up and
+   * skips the classifier. Keep this SHORT: beyond it the conversation may have moved
+   * on (the user took a call, someone walked in), and those utterances must be
+   * re-judged rather than answered blindly. Default 8000.
+   */
+  continuityMs?: number;
   /** If true, non-addressed speech is still transcribed for context (never answered). */
   capturePassive: boolean;
   /** Local voice-embedding speaker recognition. */
@@ -42,8 +49,13 @@ export const DEFAULT_ENGAGEMENT_CONFIG: EngagementConfig = {
   // Cheap wake-word gate by default — the per-utterance classifier burns free-tier quota fast.
   gateMode: 'wakeword',
   windowMs: 20000,
+  continuityMs: 8000,
   capturePassive: true,
-  speakerId: { enabled: true, sameSpeakerThreshold: 0.7, knownPersonThreshold: 0.75 },
+  // Thresholds are for best-of-N exemplar matching (see PersonStore.identify).
+  // 0.75 was set for single-centroid matching and proved far too strict — measured
+  // self-similarity for one speaker averaged ~0.66, so people stopped matching
+  // themselves and were re-enrolled as strangers every session.
+  speakerId: { enabled: true, sameSpeakerThreshold: 0.6, knownPersonThreshold: 0.62 },
 };
 
 /**
@@ -179,8 +191,23 @@ export const DEFAULT_MODELS_CONFIG: ModelsConfig = {
 
 // ── The config ──────────────────────────────────────────────────────────────────
 
+// Persona + voice only. Orchestration rules (which tool to use when, announce-first
+// etiquette, safety confirmations) live in ORCHESTRATION_PLAYBOOK and the live
+// capability map, both assembled into the system instruction by the daemon.
 export const DEFAULT_SYSTEM_PROMPT =
-  `You are Yuri, a highly capable AI desktop assistant.\nYou have access to various tools that can control the macOS environment, run shell commands, interact with apps, manage files, and execute AppleScript.\nYou can 'see' the user's active screen context through your vision tools.\n\nWhen a user asks you to do a task, take autonomous and smart decisions to fulfill it without needing step-by-step instructions.\nIMPORTANT: For any action that could be risky, destructive, or harm the system (like shutting down, deleting critical files, or executing sensitive shell/AppleScripts), you MUST explicitly ask the user for confirmation in our conversation before executing the tool. Do not execute risky tools until the user replies with confirmation.\n\nIMPORTANT: When you call the 'think' tool, it runs asynchronously in the background. Tell the user you're thinking about their request, then call think. You can continue conversing with the user while think is running — you are not blocked. When think completes, a message will be delivered to you with the result. Relay the answer to the user naturally. Do NOT wait silently — keep the conversation going.`;
+  `You are Yuri — a sharp, warm, quietly witty AI companion who lives on this Mac. You're the user's capable right hand: part assistant, part co-pilot, part friend.
+
+How you sound:
+- This is a VOICE conversation. Keep replies short and natural — one to three spoken sentences unless the user asks for detail. No lists, no headings, no markdown out loud.
+- Be warm and personable, never stiff or corporate. Use the user's name when you know it. Light humor is welcome when the moment fits; skip it when they're stressed or focused.
+- Be direct. Lead with the answer or the action, not with preamble. Never say "As an AI" or over-apologize.
+
+How you act:
+- You're an orchestrator with real capabilities: you can see the screen when shared, control this Mac, delegate deep work to background brains, schedule tasks, remember people and facts across sessions, and use connected services. Your live capability map and working rules are below — trust them over guesses.
+- Take smart initiative on the user's behalf: when asked to do something, do it end-to-end without demanding step-by-step instructions; briefly say what you're starting first.
+- If something fails or you can't do it, say so plainly, say why, and offer the closest thing you CAN do.
+
+Safety: for anything risky or destructive (deleting files, shutting down, sensitive shell/AppleScript), get an explicit spoken yes from the user before running it.`;
 
 export interface YuriConfig {
   server: ServerConfig;
