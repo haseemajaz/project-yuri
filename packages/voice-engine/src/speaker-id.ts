@@ -13,6 +13,9 @@ export interface SpeakerIdentifier {
   /** @param pcm16 little-endian 16-bit mono PCM at `sampleRate` (default 16kHz). */
   embed(pcm16: Buffer, sampleRate?: number): Promise<Float32Array | null>;
   readonly available: boolean;
+  /** Fetch the model ahead of first use. False when identification is off or the
+   *  model could not be loaded. */
+  prefetch(): Promise<boolean>;
 }
 
 export interface SpeakerIdOptions {
@@ -33,6 +36,14 @@ export interface SpeakerIdOptions {
    * somewhere the user owns (the daemon passes `~/.yuri/models`).
    */
   cacheDir?: string;
+  /**
+   * Called while the model is fetched, 0-100.
+   *
+   * The model is ~384 MB. Downloading that silently on the first thing someone
+   * says makes her look broken — setup uses this to show progress and to let the
+   * user decide when to pay for it.
+   */
+  onProgress?: (percent: number) => void;
 }
 
 const DEFAULT_MODEL = 'Xenova/wavlm-base-plus-sv';
@@ -68,16 +79,27 @@ export class WasmSpeakerIdentifier implements SpeakerIdentifier {
   private model: string;
   private localModelPath?: string;
   private cacheDir?: string;
+  private onProgress?: (percent: number) => void;
   private loadPromise: Promise<{ processor: any; model: any } | null> | null = null;
   private failed = false;
 
   constructor(opts: SpeakerIdOptions = {}) {
     this.model = opts.model ?? DEFAULT_MODEL;
     this.localModelPath = opts.localModelPath;
+    this.cacheDir = opts.cacheDir;
+    this.onProgress = opts.onProgress;
   }
 
   get available(): boolean {
     return !this.failed;
+  }
+
+  /**
+   * Fetch the model ahead of first use. Resolves true once it is ready.
+   * Memoised through load(), so calling it repeatedly is free.
+   */
+  async prefetch(): Promise<boolean> {
+    return (await this.load()) !== null;
   }
 
   private async load(): Promise<{ processor: any; model: any } | null> {
@@ -92,8 +114,20 @@ export class WasmSpeakerIdentifier implements SpeakerIdentifier {
           env.localModelPath = this.localModelPath;
           env.allowRemoteModels = false;
         }
-        const processor = await AutoProcessor.from_pretrained(this.model);
-        const model = await AutoModel.from_pretrained(this.model);
+        // transformers.js reports per-FILE progress, and the weights are one
+        // enormous file among several small ones — so tracking that file alone
+        // is what actually reflects the wait.
+        const progress_callback = this.onProgress
+          ? (report: any) => {
+              if (report?.status === 'progress' && typeof report.progress === 'number') {
+                this.onProgress?.(Math.max(0, Math.min(100, report.progress)));
+              } else if (report?.status === 'done') {
+                this.onProgress?.(100);
+              }
+            }
+          : undefined;
+        const processor = await AutoProcessor.from_pretrained(this.model, { progress_callback });
+        const model = await AutoModel.from_pretrained(this.model, { progress_callback });
         return { processor, model };
       } catch (err) {
         console.error('[voice-engine] Speaker model failed to load; disabling voice ID:', err);
@@ -137,6 +171,11 @@ export class NullSpeakerIdentifier implements SpeakerIdentifier {
   readonly available = false;
   async embed(): Promise<Float32Array | null> {
     return null;
+  }
+  /** Nothing to fetch: with identification off there is no model to download,
+   *  and setup should say so rather than offering a pointless 384 MB. */
+  async prefetch(): Promise<boolean> {
+    return false;
   }
 }
 

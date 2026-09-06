@@ -1,7 +1,8 @@
-import { useCallback, useEffect, useState } from 'react'
+import { useCallback, useEffect, useRef, useState } from 'react'
 import { Rail, Stage } from './shell'
 import ErrorToaster from './ErrorToaster'
 import PushedModal from './PushedModal'
+import SetupGate, { useSetupNeeded } from './setup/SetupGate'
 import { useConnectionStore, type DisplayState } from '../stores/connection'
 import { useEngagementStore, type EngagementConfig } from '../stores/engagement'
 import type { ModelsConfig } from '../stores/models'
@@ -10,6 +11,7 @@ import { useScreenShare } from '../hooks/useScreenShare'
 import { useWakeWordSync } from '../hooks/useWakeWordSync'
 import { useSharedSession } from '../hooks/useSharedSession'
 import { subscribeMicMuted } from '../lib/mute'
+import { useSetupStore, type Permission } from '../stores/setup'
 
 /**
  * The dashboard window: rail | stage.
@@ -65,6 +67,49 @@ export default function Dashboard() {
 
   // Mute is shared across windows, and either one can set it.
   useEffect(subscribeMicMuted, [])
+
+  // ---- first-run setup -----------------------------------------------------
+  const setupNeeded = useSetupNeeded()
+  const hasKey = useSetupStore((s) => s.hasKey)
+  const setDaemonStatus = useSetupStore((s) => s.setDaemonStatus)
+  const setMicPermission = useSetupStore((s) => s.setMicPermission)
+  const setScreenPermission = useSetupStore((s) => s.setScreenPermission)
+
+  // Readiness has two halves and neither is on the daemon socket. The key comes
+  // from config.json via the main process; the permissions come from the OS.
+  // Deliberately NOT asked over the socket: the daemon starts a Live session for
+  // any client once a key exists, so merely checking would spend voice quota and
+  // take the microphone on every launch.
+  useEffect(() => {
+    const api = (window as any).yuri
+    if (!api?.getSetupState) return
+    void (async () => {
+      setDaemonStatus(await api.getSetupState())
+      setMicPermission((await api.getMediaPermission?.('microphone')) as Permission)
+      setScreenPermission((await api.getMediaPermission?.('screen')) as Permission)
+    })()
+  }, [setDaemonStatus, setMicPermission, setScreenPermission])
+
+  // Verifying and saving a key DO need the daemon, so open a key-less socket
+  // while the gate is up. Gated on hasKey === false specifically: that is exactly
+  // when the daemon will NOT start a Live session, so it costs no voice quota.
+  // (A mic-only problem needs no daemon at all, so it does not open one.)
+  useEffect(() => {
+    if (hasKey !== false) return
+    if (useConnectionStore.getState().status === 'disconnected') daemon.connect({ audio: false })
+  }, [hasKey, daemon])
+
+  // Setup just finished: swap the key-less socket for a real session so Yuri can
+  // actually hear them. Only when the gate was genuinely up — an install that was
+  // already fine must not start listening unbidden on launch.
+  const gateWasShown = useRef(false)
+  if (setupNeeded) gateWasShown.current = true
+
+  useEffect(() => {
+    if (hasKey === null || setupNeeded || !gateWasShown.current) return
+    daemon.disconnect()
+    sharedConnect()
+  }, [hasKey, setupNeeded, daemon, sharedConnect])
 
   // ---- the screen-capture loop -------------------------------------------
   useEffect(() => {
@@ -190,6 +235,19 @@ export default function Dashboard() {
         onAddGeminiKey={(key: string) => daemon.sendRawJSON({ type: 'add_gemini_key', key })}
         onRemoveGeminiKey={(index: number) => daemon.sendRawJSON({ type: 'remove_gemini_key', index })}
       />
+
+      {setupNeeded && (
+        <SetupGate
+          onVerifyKey={(key) => daemon.sendRawJSON({ type: 'verify_gemini_key', key })}
+          onSaveKey={(key) => {
+            daemon.sendRawJSON({ type: 'add_gemini_key', key })
+            // The daemon persists it; reflect it locally so the gate closes
+            // without waiting for a round trip it may not send to a key-less socket.
+            setDaemonStatus({ hasKey: true, keyCount: 1 })
+          }}
+          onDownloadModel={() => daemon.sendRawJSON({ type: 'download_speaker_model' })}
+        />
+      )}
 
       <ErrorToaster />
       <PushedModal />

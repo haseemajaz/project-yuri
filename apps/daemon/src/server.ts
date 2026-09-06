@@ -112,6 +112,8 @@ export class DaemonServer {
   private pendingUserPersonId: string | null = null;
   /** Distinct people heard this session (for "2 people are talking" awareness). */
   private sessionSpeakerIds = new Set<string>();
+  /** One download at a time — the model is ~384 MB. */
+  private speakerModelDownloading = false;
   /** Most recent screen-share frame (base64 JPEG), attached to addressed turns so
    *  Yuri answers about what the user is currently showing. */
   private lastVideoFrame: string | null = null;
@@ -392,13 +394,21 @@ export class DaemonServer {
         { type: 'usage_snapshot', snapshot: this.buildUsageSnapshot() },
         { type: 'models_config', config: this.currentModelsConfig() },
         { type: 'thinker_status', status: opencodeBrain.status },
+        { type: 'setup_status', status: this.setupStatus() },
       ]) {
         if (ws.readyState === WebSocket.OPEN) ws.send(JSON.stringify(m));
       }
       this.broadcastRoles();
 
-      // ONE shared Live session across all windows — start it only for the first client.
-      if (!this.activeSession && !this.sessionStarting && !this.reconnecting) {
+      // ONE shared Live session across all windows — start it only for the first
+      // client, and only once there is a key to start it WITH. A brand-new
+      // install has none: starting anyway sent a fatal `error`, which made the
+      // renderer drop the socket — and the setup flow needs that socket open to
+      // verify the key the user is about to paste. Note this must not `return`,
+      // or the message and cleanup handlers below never get registered and the
+      // connection goes deaf.
+      const readyToTalk = this.keyPool.keyCount > 0;
+      if (readyToTalk && !this.activeSession && !this.sessionStarting && !this.reconnecting) {
         this.sessionStarting = true;
         void this.connectLiveSession(ws).finally(() => { this.sessionStarting = false; });
       }
@@ -738,6 +748,24 @@ export class DaemonServer {
     this.keyPool = new GeminiKeyPool(this.geminiKeys());
     this.geminiClients.clear();
     this.embedders.clear();
+    // Setup watches this: adding the first key is what ends a fresh install's
+    // gate, and removing the last one puts it back.
+    this.broadcast({ type: 'setup_status', status: this.setupStatus() });
+  }
+
+  /**
+   * Open the Live session now that a key exists.
+   *
+   * A fresh install connects with no key, so the session is deliberately not
+   * started at connect time — without this the user would finish setup and still
+   * have to disconnect and reconnect before Yuri could hear them.
+   */
+  private startSessionIfReady(ws: WebSocket): void {
+    if (this.keyPool.keyCount === 0) return;
+    if (this.activeSession || this.sessionStarting || this.reconnecting) return;
+    if (this.clients.size === 0) return;
+    this.sessionStarting = true;
+    void this.connectLiveSession(ws).finally(() => { this.sessionStarting = false; });
   }
 
   /** Add a Gemini account key to the pool (persisted to config.json), then rebroadcast health. */
@@ -749,6 +777,7 @@ export class DaemonServer {
     this.rebuildKeyPool();
     activityLog.record({ kind: 'system', title: 'gemini · account added', status: 'ok', detail: `${this.keyPool.keyCount} accounts in rotation` });
     this.send(ws, { type: 'usage_snapshot', snapshot: this.buildUsageSnapshot() });
+    this.startSessionIfReady(ws);
   }
 
   /** Remove a Gemini key from the pool by index. */
@@ -1328,6 +1357,16 @@ export class DaemonServer {
     const session = this.activeSession;
 
     switch (payload.type) {
+      // Setup: prove a pasted key works before it is committed to config.
+      case 'verify_gemini_key':
+        void this.verifyGeminiKey(ws, String(payload.key ?? ''));
+        break;
+
+      // Setup: fetch the speaker-ID model up front instead of on first speech.
+      case 'download_speaker_model':
+        void this.downloadSpeakerModel(ws);
+        break;
+
       // The focused window claims audio ownership (mic + voice). Sent on window focus/show.
       case 'claim_session':
         this.primaryClient = ws;
@@ -1559,6 +1598,89 @@ export class DaemonServer {
         kind: 'error', status: 'failed', title: 'opencode failed to start',
         detail: status.detail?.slice(0, 200),
       });
+    }
+  }
+
+  /**
+   * Fetch the speaker-ID model on request, reporting progress.
+   *
+   * ~384 MB, so setup asks before spending it rather than having the first thing
+   * the user says stall behind a silent download. A dedicated identifier is used
+   * so the progress callback does not leak into the live one.
+   */
+  private async downloadSpeakerModel(ws: WebSocket): Promise<void> {
+    if (this.speakerModelDownloading) return;
+    this.speakerModelDownloading = true;
+    let lastSent = -1;
+    try {
+      const fetcher = createSpeakerIdentifier({
+        enabled: true,
+        cacheDir: MODEL_CACHE_DIR,
+        onProgress: (percent) => {
+          // Whole percents only: transformers reports continuously and this is a
+          // broadcast to every window.
+          const whole = Math.floor(percent);
+          if (whole === lastSent) return;
+          lastSent = whole;
+          this.broadcast({ type: 'speaker_model_progress', percent: whole });
+        },
+      });
+      const ok = await fetcher.prefetch();
+      this.broadcast({ type: 'speaker_model_progress', percent: 100, done: true, ok });
+      activityLog.record({
+        kind: 'system', title: 'speaker model', status: ok ? 'ok' : 'failed',
+        detail: ok ? 'downloaded — Yuri can recognise voices' : 'download failed',
+      });
+    } catch (err: any) {
+      this.broadcast({ type: 'speaker_model_progress', percent: 0, done: true, ok: false, error: String(err?.message ?? err).slice(0, 160) });
+    } finally {
+      this.speakerModelDownloading = false;
+    }
+  }
+
+  /**
+   * What still stands between this install and a working Yuri.
+   *
+   * Only the API key is decided here — microphone and screen permissions belong
+   * to the OS and are read by the Electron main process, which the daemon has no
+   * access to. The UI joins the two halves.
+   */
+  private setupStatus(): { hasKey: boolean; keyCount: number } {
+    return { hasKey: this.keyPool.keyCount > 0, keyCount: this.keyPool.keyCount };
+  }
+
+  /**
+   * Prove a key works before it is saved.
+   *
+   * `models.list` is a metadata call, not `generateContent`, so this does not
+   * spend from the free tier's 20-a-day budget — which matters, because the
+   * whole point is to catch a typo now instead of at the first thing she is
+   * asked to do.
+   */
+  private async verifyGeminiKey(ws: WebSocket, key: string): Promise<void> {
+    const trimmed = (key || '').trim();
+    if (!trimmed) {
+      this.send(ws, { type: 'gemini_key_verified', ok: false, error: 'Paste a key first.' });
+      return;
+    }
+    try {
+      const probe = new GoogleGenAI({ apiKey: trimmed, httpOptions: { headers: { 'User-Agent': 'yuri-daemon' } } });
+      const page = await probe.models.list();
+      let count = 0;
+      for await (const _ of page) { count++; if (count > 0) break; }
+      this.send(ws, { type: 'gemini_key_verified', ok: true });
+    } catch (err: any) {
+      // Google's message is long and mentions internals; keep the part a person
+      // can act on and let the activity log carry the rest.
+      const raw = String(err?.message ?? err);
+      const friendly = /API_KEY_INVALID|API key not valid/i.test(raw)
+        ? 'That key was rejected by Google — check you copied all of it.'
+        : /PERMISSION_DENIED|SERVICE_DISABLED/i.test(raw)
+          ? 'That key is valid but the Generative Language API is not enabled for its project.'
+          : /fetch failed|ENOTFOUND|ETIMEDOUT/i.test(raw)
+            ? 'Could not reach Google — check your connection and try again.'
+            : raw.slice(0, 160);
+      this.send(ws, { type: 'gemini_key_verified', ok: false, error: friendly });
     }
   }
 

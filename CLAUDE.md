@@ -152,6 +152,28 @@ Yuri calls it and never gets an answer.
 
 ---
 
+### First-run setup
+
+`components/setup/SetupGate.tsx` holds the stage until Yuri can work. Only two things block — a
+Gemini key and microphone permission; everything else is offered and never gates.
+
+- **Readiness has two halves that nothing else joins.** The key lives in `~/.yuri/config.json`;
+  microphone and screen permission belong to the OS. `stores/setup.ts` holds both and `isReady()`
+  derives the answer.
+- **Never ask the daemon whether a key exists.** The daemon starts a Gemini Live session for ANY
+  client once a key is configured, so opening a socket merely to check readiness spends voice
+  quota and takes the microphone on every launch. Main reads `config.json` directly
+  (`setup-state` IPC). A key-less socket is opened only when `hasKey === false` — precisely when
+  the daemon will not start a session.
+- **`hasKey === null` means "not yet known" and counts as ready**, so the gate never flashes over
+  a working install. Anything that acts on readiness must wait for it to stop being null, or it
+  will fire against a state that has not been determined.
+- **The mic prompt belongs to the mic step.** macOS asks once, ever. `connect({ audio: false })`
+  exists so nothing opens the microphone before the step that explains why — get that order wrong
+  and the user answers a prompt with no context and cannot be asked again.
+- `sendRawJSON` buffers while the socket is CONNECTING, so a message sent the instant setup opens
+  one is not silently dropped.
+
 ### The thinker (opencode)
 
 opencode is a **third-party CLI the user installs and owns** — Yuri drives *their* install through

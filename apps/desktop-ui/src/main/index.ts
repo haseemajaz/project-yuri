@@ -2,9 +2,10 @@ import { app, BrowserWindow, shell, session, Tray, Menu, nativeImage, ipcMain, d
 
 app.commandLine.appendSwitch('enable-features', 'WebRTCPipeWireCapturer')
 import { join } from 'path'
+import { homedir } from 'os'
 import { fork, ChildProcess } from 'child_process'
 import { Socket } from 'net'
-import { existsSync } from 'fs'
+import { existsSync, readFileSync } from 'fs'
 
 
 
@@ -396,6 +397,62 @@ app.whenReady().then(async () => {
     })
     tray.on('right-click', () => {
         tray?.popUpContextMenu(contextMenu)
+    })
+
+    /**
+     * OS permissions, for the setup flow.
+     *
+     * The daemon cannot answer any of this — permissions belong to the app
+     * bundle, not the child process — so the main process owns it and the UI
+     * joins it with the daemon's half of readiness.
+     */
+    /**
+     * Does this install have an API key yet?
+     *
+     * Read straight from ~/.yuri/config.json rather than asked over the daemon
+     * socket. Opening a socket just to ask would make the daemon start a Gemini
+     * Live session — it starts one for any client once a key exists — so merely
+     * checking readiness would spend voice quota and grab the mic on every
+     * launch. The file is the same source the daemon loads from.
+     */
+    ipcMain.handle('setup-state', () => {
+        try {
+            const raw = readFileSync(join(homedir(), '.yuri', 'config.json'), 'utf-8')
+            const keys = JSON.parse(raw)?.ai?.gemini?.keys
+            const keyCount = Array.isArray(keys) ? keys.filter(Boolean).length : 0
+            return { hasKey: keyCount > 0, keyCount }
+        } catch {
+            // No file yet is the normal first-run case, not an error.
+            return { hasKey: false, keyCount: 0 }
+        }
+    })
+
+    ipcMain.handle('media-permission', (_e, kind: 'microphone' | 'screen') => {
+        if (process.platform !== 'darwin') return 'granted'  // only macOS gates these
+        return systemPreferences.getMediaAccessStatus(kind)
+    })
+
+    ipcMain.handle('request-microphone', async () => {
+        if (process.platform !== 'darwin') return true
+        try {
+            return await systemPreferences.askForMediaAccess('microphone')
+        } catch {
+            return false
+        }
+    })
+
+    /**
+     * Open the relevant System Settings pane.
+     *
+     * macOS only ever shows its permission prompt ONCE. After a denial the app
+     * can no longer ask, so the only honest thing left is to take the user to
+     * the switch — screen recording never prompts at all.
+     */
+    ipcMain.handle('open-privacy-settings', (_e, kind: 'microphone' | 'screen') => {
+        if (process.platform !== 'darwin') return false
+        const pane = kind === 'screen' ? 'Privacy_ScreenCapture' : 'Privacy_Microphone'
+        void shell.openExternal(`x-apple.systempreferences:com.apple.preference.security?${pane}`)
+        return true
     })
 
     ipcMain.on('show-mini-window', () => {

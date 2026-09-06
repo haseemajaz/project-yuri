@@ -14,8 +14,13 @@ import { useChatHistoryStore } from '../stores/chat-history'
 import { useUsageStore } from '../stores/usage'
 import { useModelsStore } from '../stores/models'
 import { useThinkerStore } from '../stores/thinker'
+import { useSetupStore } from '../stores/setup'
 
 type ProjectDirsCallback = (dirs: string[]) => void;
+
+/** Thrown to jump out of the audio setup block on a probe connection. Not an
+ *  error — see connect()'s `audio` option. */
+class SkipAudio extends Error {}
 
 /** Browser tools whose whole effect is putting something on screen. */
 const DISPLAY_ONLY_TOOLS = new Set(['show_dashboard_modal'])
@@ -42,6 +47,10 @@ export function useDaemonSocket(port = 9600, onProjectDirs?: ProjectDirsCallback
   const pbQueueRef = useRef<PlaybackQueue | null>(null)
   /** Timestamp of Yuri's most recent output audio chunk — for half-duplex echo suppression. */
   const lastModelAudioAtRef = useRef(0)
+  /** Whether the current socket carries the mic, or is a setup-time probe. */
+  const audioEnabledRef = useRef(true)
+  /** Messages queued while the socket was still connecting. */
+  const outboxRef = useRef<string[]>([])
 
   const setStatus = useConnectionStore((s) => s.setStatus)
   const setDaemonState = useConnectionStore((s) => s.setDaemonState)
@@ -63,8 +72,20 @@ export function useDaemonSocket(port = 9600, onProjectDirs?: ProjectDirsCallback
     localStorage.setItem('yuri_memories', JSON.stringify(list))
   }, [])
 
-  const connect = useCallback(() => {
+  /**
+   * Open the socket.
+   *
+   * `audio: false` opens it WITHOUT touching the microphone. Setup needs the
+   * daemon's half of readiness (is there a key?) before the user has agreed to
+   * anything, and starting the mic to find that out would fire the macOS
+   * permission prompt with no explanation attached — which is the exact moment
+   * the setup flow exists to give context to. macOS only asks once, so getting
+   * that order wrong is not recoverable.
+   */
+  const connect = useCallback((opts: { audio?: boolean } = {}) => {
+    const withAudio = opts.audio !== false
     if (wsRef.current) return
+    audioEnabledRef.current = withAudio
     setStatus('connecting')
 
     const ws = new WebSocket(`ws://localhost:${port}`)
@@ -79,7 +100,9 @@ export function useDaemonSocket(port = 9600, onProjectDirs?: ProjectDirsCallback
 
     ws.onopen = async () => {
       setStatus('connected')
+      for (const queued of outboxRef.current.splice(0)) ws.send(queued)
       try {
+        if (!withAudio) throw new SkipAudio()
         const outCtx = new (window.AudioContext || (window as any).webkitAudioContext)({ sampleRate: 24000 })
         const pbQueue = new PlaybackQueue()
         pbQueue.init(outCtx)
@@ -148,9 +171,13 @@ export function useDaemonSocket(port = 9600, onProjectDirs?: ProjectDirsCallback
         }
         requestAnimationFrame(updateAnalyser)
       } catch (err: any) {
-        console.error('[Yuri] Mic startup failed:', err)
-        setError(`Microphone error: ${err.message || err}`)
-        ws.close()
+        if (err instanceof SkipAudio) {
+          // A deliberate probe, not a failure: socket only, no mic.
+        } else {
+          console.error('[Yuri] Mic startup failed:', err)
+          setError(`Microphone error: ${err.message || err}`)
+          ws.close()
+        }
       }
 
       ws.send(JSON.stringify({ type: 'mcp_get_servers' }))
@@ -284,6 +311,22 @@ export function useDaemonSocket(port = 9600, onProjectDirs?: ProjectDirsCallback
           case 'usage_update':
             if (payload.entry) useUsageStore.getState().upsertEntry(payload.entry);
             break;
+          case 'setup_status':
+            if (payload.status) useSetupStore.getState().setDaemonStatus(payload.status);
+            break;
+          case 'gemini_key_verified':
+            useSetupStore.getState().finishKeyCheck(!!payload.ok, payload.error);
+            break;
+          case 'speaker_model_progress': {
+            const setup = useSetupStore.getState();
+            if (payload.done) {
+              setup.setModelProgress(null);
+              setup.setModelReady(!!payload.ok);
+            } else {
+              setup.setModelProgress(typeof payload.percent === 'number' ? payload.percent : 0);
+            }
+            break;
+          }
           case 'thinker_status':
             if (payload.status) useThinkerStore.getState().setStatus(payload.status);
             break;
@@ -335,6 +378,7 @@ export function useDaemonSocket(port = 9600, onProjectDirs?: ProjectDirsCallback
   }, [port])
 
   const disconnect = useCallback(() => {
+    outboxRef.current = []
     if (streamerRef.current) {
       streamerRef.current.stop()
       streamerRef.current = null
@@ -479,8 +523,16 @@ export function useDaemonSocket(port = 9600, onProjectDirs?: ProjectDirsCallback
   }, [])
 
   const sendRawJSON = useCallback((data: Record<string, unknown>) => {
-    if (wsRef.current && wsRef.current.readyState === WebSocket.OPEN) {
-      wsRef.current.send(JSON.stringify(data))
+    const ws = wsRef.current
+    if (ws && ws.readyState === WebSocket.OPEN) {
+      ws.send(JSON.stringify(data))
+      return
+    }
+    // Still handshaking: hold it rather than dropping it. Setup opens the socket
+    // and sends the moment the user clicks, and silently losing that message
+    // made the button look dead.
+    if (ws && ws.readyState === WebSocket.CONNECTING) {
+      outboxRef.current.push(JSON.stringify(data))
     }
   }, [])
 
@@ -507,6 +559,8 @@ export function useDaemonSocket(port = 9600, onProjectDirs?: ProjectDirsCallback
   const daemonState = useConnectionStore((s) => s.daemonState)
 
   return {
+    /** True when the open socket has the mic attached (not a setup probe). */
+    audioEnabledRef,
     sendTextMessage,
     sendCancel,
     sendRawJSON,
