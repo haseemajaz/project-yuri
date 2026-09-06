@@ -6,12 +6,13 @@
   "scripts": {
     "dev": "electron-vite dev",
     "build": "electron-vite build",
-    "package": "electron-builder",
+    "package": "pnpm run stage:daemon-deps && electron-builder",
     "preview": "electron-vite preview",
     "typecheck": "tsc -p tsconfig.web.json --noEmit && tsc -p tsconfig.node.json --noEmit",
     "clean": "rm -rf out dist && pnpm --filter @yuri/daemon run clean",
     "test": "vitest run",
-    "test:watch": "vitest"
+    "test:watch": "vitest",
+    "stage:daemon-deps": "node scripts/stage-daemon-deps.mjs"
   },
   "dependencies": {
     "lucide-react": "^1.21.0",
@@ -28,6 +29,7 @@
     "electron": "^35.7.5",
     "electron-builder": "^25.1.8",
     "electron-vite": "^3.0.0",
+    "prebuild-install": "^7.1.3",
     "typescript": "^5.8.0",
     "vitest": "^3.2.6"
   },

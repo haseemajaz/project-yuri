@@ -112,6 +112,39 @@ Yuri calls it and never gets an answer.
   `.pnpm/...` is NOT shared with the hoisted copies. For `node dist/index.cjs` to load it, build
   the copy directly: `cd node_modules/better-sqlite3 && npm run build-release`. tsx/vitest resolve
   the `.pnpm` copy, so dev/tests can pass even when the root copy is unbuilt — don't be fooled.
+- **The packaged daemon runs on ELECTRON's Node, not yours.** `src/main/index.ts` starts it with
+  `fork(daemonPath)` — no command, so Electron runs it under `ELECTRON_RUN_AS_NODE` and the DMG
+  needs no system Node. It follows that its native modules must match **Electron's ABI** (133 on
+  Electron 35), not the workspace's system-Node ABI (137 on Node 24). `pnpm package` runs
+  `scripts/stage-daemon-deps.mjs` first, which fetches better-sqlite3's *electron* prebuild into
+  `resources/daemon-deps/` for `extraResources` to ship as `Resources/daemon/node_modules`.
+  Never pass a command name to `fork()` — its first argument is a module path, and
+  `fork('node', [path])` fails with `Cannot find module '<cwd>/node'`.
+- **A packaged app must be tested from OUTSIDE the repo.** The daemon bundle keeps its externals
+  external, so Node resolves them by walking up from `Resources/daemon/dist`. While `Yuri.app`
+  sits in `apps/desktop-ui/dist/`, that walk reaches the workspace's `node_modules` and everything
+  appears to work; from `/Applications` it dies on `require('better-sqlite3')`. Copy
+  `Yuri.app/Contents/Resources/daemon` to `/tmp` and run it there before believing a build.
+- **`npmRebuild: false` in the builder config is deliberate.** The staging script already produces
+  the right binary, and leaving the rebuild on made `@electron/rebuild` rewrite the `version` field
+  of this app's, the daemon's and the root `package.json` to `1.0.0` on every package run.
+- **The model cache MUST live outside the bundle.** transformers.js defaults `env.cacheDir` to a
+  `.cache` inside its own `node_modules`, which is read-only in an installed `.app` — so the first
+  speaker-ID attempt failed to write and voice recognition never worked when packaged. The daemon
+  passes `MODEL_CACHE_DIR` (`~/.yuri/models`); dev and the packaged app then share one download.
+  The 384 MB model is deliberately NOT bundled — it is fetched once into that directory.
+- **Don't switch the speaker model to the quantized (`q8`) variant.** It is 97 MB instead of
+  384 MB and tempting, but its embeddings agree with fp32 only ~0.63-0.76 by cosine similarity —
+  at or below the 0.7 `sameSpeakerThreshold` — so every voiceprint already enrolled in `yuri.db`
+  would stop matching its owner. It would need a re-enrolment migration, not just a flag.
+- **`shouldDrop()` in the staging script is load-bearing and tested.** `cpSync`'s filter runs on
+  directories too, so pruning an ancestor silently drops its whole subtree — an earlier regex
+  matched `bin/napi-v3/darwin` and shipped an onnxruntime with no binaries at all. The staged set
+  comes from walking ROOTS' dependency graph (hand-listing transitive deps was whack-a-mole:
+  sharp alone needs detect-libc, semver, `@img/sharp-*` and libvips), minus an `EXCLUDE` set —
+  `onnxruntime-web` (43 MB; transformers' Node build compiles its require to a webpack ignore id,
+  so it is never loaded), `prebuild-install` (install-time only) and `@types/node`. 40 packages,
+  ~64 MB.
 - **transformers.js model.** Defaults to downloading `Xenova/wavlm-base-plus-sv` on first use
   into `node_modules/@huggingface/transformers/.cache`. A corrupt/partial download throws
   `Protobuf parsing failed` — clear that cache to re-download. For packaged/offline builds,

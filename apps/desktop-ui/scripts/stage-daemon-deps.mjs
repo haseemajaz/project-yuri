@@ -1,0 +1,199 @@
+#!/usr/bin/env node
+/**
+ * Stages the daemon's runtime dependencies for packaging.
+ *
+ * The daemon ships as ONE esbuild bundle (apps/daemon/dist/index.cjs) with the
+ * modules it cannot bundle marked external — see the `--external:` flags in the
+ * daemon's build script. Those still have to exist on disk beside the bundle at
+ * runtime, and they did not: extraResources copied only `dist` and
+ * `package.json`, so the packaged daemon died on `require('better-sqlite3')`.
+ *
+ * It looked fine in testing purely because the built .app sat inside the repo,
+ * where Node's resolver walks up and finds the workspace's node_modules. From
+ * /Applications there is no such ancestor.
+ *
+ * Two things make this more than a copy:
+ *
+ *   ABI. The daemon runs under ELECTRON_RUN_AS_NODE (see src/main/index.ts), so
+ *   native modules must match ELECTRON's Node ABI (133 on Electron 35), not the
+ *   system Node the workspace installed for (137 on Node 24). better-sqlite3 is
+ *   node-gyp built, so its *electron* prebuild is fetched rather than compiled.
+ *   onnxruntime-node needs nothing: its binaries are napi-v3, and N-API is ABI
+ *   stable across runtimes.
+ *
+ *   Size. Measured naively the ML stack is ~644 MB, and almost none of it is
+ *   needed. onnxruntime-node ships binaries for six platforms; transformers is
+ *   mostly source maps and browser bundles. Pruned, the whole set is ~62 MB.
+ *
+ * The MODEL is not shipped at all. It is 384 MB, and it is downloaded once into
+ * ~/.yuri/models (MODEL_CACHE_DIR in the daemon) — writable, unlike the default
+ * cache location INSIDE node_modules, which is read-only in an installed .app
+ * and is the reason speaker ID could never initialise in a packaged build.
+ * The 97 MB quantized model was measured and rejected: its embeddings agree with
+ * fp32 only ~0.63-0.76 by cosine similarity, at or below the 0.7 same-speaker
+ * threshold, so every voiceprint already enrolled in yuri.db would stop matching
+ * its owner.
+ */
+import { execFileSync } from 'node:child_process'
+import { cpSync, existsSync, mkdirSync, readFileSync, rmSync } from 'node:fs'
+import { createRequire } from 'node:module'
+import { dirname, join, resolve } from 'node:path'
+import { fileURLToPath } from 'node:url'
+
+const require = createRequire(import.meta.url)
+const here = dirname(fileURLToPath(import.meta.url))
+const appDir = resolve(here, '..')
+const workspaceRoot = resolve(appDir, '..', '..')
+const outDir = join(appDir, 'resources', 'daemon-deps')
+const stageDir = join(outDir, 'node_modules')
+
+/**
+ * What the daemon needs at runtime but does not bundle. Everything these depend
+ * on is discovered from their manifests — hand-listing transitive deps turned
+ * into whack-a-mole (sharp alone pulls in detect-libc, semver and colour).
+ */
+const ROOTS = ['better-sqlite3', '@huggingface/transformers', 'onnxruntime-node', 'sharp']
+
+/** Needs an Electron-ABI rebuild (node-gyp, not N-API). */
+const NATIVE = new Set(['better-sqlite3'])
+
+/**
+ * Reachable from ROOTS but not needed at runtime. Excluded from the walk, so
+ * their own subtrees drop out too — together these are ~48 MB of the 114 MB a
+ * naive closure produces.
+ *
+ *   onnxruntime-web   43 MB, and dead weight: transformers' NODE build compiles
+ *                     its onnxruntime-web require to a webpack ignore id
+ *                     ("?8b6b"), so only onnxruntime-node is ever loaded.
+ *   prebuild-install  better-sqlite3's INSTALL-time helper (it is a normal
+ *                     dependency, not a dev one) and it drags in tar, rc,
+ *                     node-abi, simple-get…
+ *   @types/node       type declarations.
+ */
+const EXCLUDE = new Set(['onnxruntime-web', 'prebuild-install', '@types/node'])
+
+const electronVersion = require('electron/package.json').version
+
+/**
+ * Where a package lives, or null.
+ *
+ * Checks disk before asking the resolver: @huggingface/transformers does not
+ * expose "./package.json" in its `exports` map, so require.resolve of that
+ * subpath throws ERR_PACKAGE_PATH_NOT_EXPORTED even though the package is right
+ * there — which silently skipped the entire ML stack. Both roots are searched
+ * because these are dependencies of @yuri/voice-engine, so the hoisted linker
+ * puts them in the workspace root rather than this app.
+ */
+function packageDir(name) {
+  for (const from of [appDir, workspaceRoot]) {
+    const dir = join(from, 'node_modules', name)
+    if (existsSync(join(dir, 'package.json'))) return dir
+  }
+  return null
+}
+
+/**
+ * Every package reachable from ROOTS. optionalDependencies are included on
+ * purpose: that is how sharp's per-platform native halves (@img/sharp-<plat>)
+ * are declared, and transformers' Node build requires sharp at import time — for
+ * image models the daemon never touches — so without them nothing loads at all.
+ * Only what the installer actually put on disk is staged, which is naturally the
+ * host's platform set.
+ */
+function collect(roots) {
+  const found = new Map()
+  const missing = []
+  const queue = [...roots]
+  while (queue.length) {
+    const name = queue.shift()
+    if (found.has(name) || EXCLUDE.has(name)) continue
+    const dir = packageDir(name)
+    if (!dir) { missing.push(name); continue }
+    found.set(name, dir)
+    let manifest
+    try {
+      manifest = JSON.parse(readFileSync(join(dir, 'package.json'), 'utf8'))
+    } catch { continue }
+    for (const dep of [
+      ...Object.keys(manifest.dependencies ?? {}),
+      ...Object.keys(manifest.optionalDependencies ?? {}),
+    ]) queue.push(dep)
+  }
+  return { found, missing }
+}
+
+/**
+ * Whether a path inside a staged package should be dropped.
+ *
+ * `rel` is relative to the package root, with a leading slash. cpSync calls this
+ * for DIRECTORIES as well as files, and returning false prunes the whole subtree
+ * — so every rule must keep the ancestors of anything it wants to keep. Getting
+ * that wrong silently shipped an onnxruntime with no binaries at all.
+ */
+export function shouldDrop(rel) {
+  // Build inputs, and any model cache that leaked into node_modules.
+  if (/(^|\/)(deps|\.github|prebuilds|\.cache|test|tests|docs)(\/|$)/.test(rel)) return true
+  // Source maps: ~15 MB across these packages, never read at runtime.
+  if (rel.endsWith('.map')) return true
+  // Browser bundles and the standalone WASM runtime. The daemon loads the Node
+  // build, which uses onnxruntime-node natively.
+  if (/(^|\/)dist\/transformers(\.web)?(\.min)?\.(js|mjs|cjs)$/.test(rel)) return true
+  if (/(^|\/)dist\/ort-.*\.(wasm|mjs)$/.test(rel)) return true
+
+  // onnxruntime-node ships binaries for six platforms; keep only the host's.
+  // Compared segment by segment so `bin`, `bin/napi-v3` and `bin/napi-v3/darwin`
+  // all survive as ancestors of the one directory that is kept.
+  const m = rel.match(/^\/bin\/napi-v[0-9]+\/([^/]+)(?:\/([^/]+))?/)
+  if (m) {
+    if (m[1] !== process.platform) return true
+    if (m[2] && m[2] !== process.arch) return true
+  }
+  return false
+}
+
+// Importable for tests; only the CLI path stages anything.
+if (process.argv[1] && resolve(process.argv[1]) === resolve(fileURLToPath(import.meta.url))) {
+  console.log(`[stage] electron ${electronVersion} · ${process.platform}-${process.arch}`)
+
+  const { found, missing } = collect(ROOTS)
+  for (const name of ROOTS) {
+    if (missing.includes(name)) throw new Error(`[stage] required module not installed: ${name}`)
+  }
+  if (missing.length) console.log(`[stage] not installed, skipped: ${missing.join(', ')}`)
+
+  rmSync(outDir, { recursive: true, force: true })
+  mkdirSync(stageDir, { recursive: true })
+
+  for (const [name, src] of found) {
+    const dest = join(stageDir, name)
+    mkdirSync(dirname(dest), { recursive: true })   // scoped names have a directory level
+    cpSync(src, dest, {
+      recursive: true, dereference: true,
+      filter: (p) => !shouldDrop(p.slice(src.length)),
+    })
+  }
+  console.log(`[stage] staged ${found.size} packages`)
+
+  // Replace the system-ABI binary with Electron's. prebuild-install writes into
+  // build/Release, so the stale copy is dropped first.
+  for (const name of NATIVE) {
+    const dest = join(stageDir, name)
+    rmSync(join(dest, 'build'), { recursive: true, force: true })
+    execFileSync(
+      process.execPath,
+      [
+        require.resolve('prebuild-install/bin.js', { paths: [appDir, workspaceRoot] }),
+        '--runtime', 'electron',
+        '--target', electronVersion,
+        '--arch', process.arch,
+        '--platform', process.platform,
+      ],
+      { cwd: dest, stdio: ['ignore', 'ignore', 'inherit'] },
+    )
+    const binary = join(dest, 'build', 'Release', `${name.replace(/-/g, '_')}.node`)
+    if (!existsSync(binary)) throw new Error(`[stage] no Electron build produced for ${name}`)
+    console.log(`[stage] ${name}: electron ${electronVersion} prebuild in place`)
+  }
+
+  console.log('[stage] done')
+}

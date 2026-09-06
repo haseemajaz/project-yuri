@@ -22,6 +22,17 @@ import { configureRecall, embedText } from './brain/recall';
 import { extractAndStoreMemories, extractPersonProfile } from './brain/extract-memory';
 
 
+/**
+ * Where the speaker-ID model is cached.
+ *
+ * transformers.js otherwise caches into its own node_modules, which is read-only
+ * inside an installed .app — so in a packaged build the first download failed and
+ * voice recognition never came up. ~/.yuri is the user's, writable, and already
+ * where the rest of Yuri's state lives, so a model fetched in dev is reused by
+ * the packaged app and vice versa.
+ */
+const MODEL_CACHE_DIR = path.join(os.homedir(), '.yuri', 'models');
+
 const BROWSER_TOOLS = new Set(['openWebsite', 'setReminder', 'getTime', 'searchWeb', 'saveMemoryItem', 'show_dashboard_modal', 'set_mute']);
 
 /**
@@ -125,7 +136,7 @@ export class DaemonServer {
     this.toolAgent = toolAgent;
     this.mcpManager = mcpManager;
     const sid = config.engagement?.speakerId;
-    this.speakerId = createSpeakerIdentifier({ enabled: sid?.enabled !== false });
+    this.speakerId = createSpeakerIdentifier({ enabled: sid?.enabled !== false, cacheDir: MODEL_CACHE_DIR });
     this.keyPool = new GeminiKeyPool(this.geminiKeys());
 
     // Model-usage meter for the quota page. Limits are operator estimates (no
@@ -267,7 +278,7 @@ export class DaemonServer {
     const wasEnabled = this.engagementCfg.speakerEnabled;
     this.config.engagement = merged;
     if (merged.speakerId.enabled !== wasEnabled) {
-      this.speakerId = createSpeakerIdentifier({ enabled: merged.speakerId.enabled });
+      this.speakerId = createSpeakerIdentifier({ enabled: merged.speakerId.enabled, cacheDir: MODEL_CACHE_DIR });
     }
 
     try {

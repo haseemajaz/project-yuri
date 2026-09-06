@@ -23,6 +23,16 @@ export interface SpeakerIdOptions {
   model?: string;
   /** Directory holding vendored models; when set, remote downloads are disabled. */
   localModelPath?: string;
+  /**
+   * Where the downloaded model is cached.
+   *
+   * transformers.js defaults this to a `.cache` directory INSIDE its own
+   * node_modules, which is fatal once the app is installed: everything under a
+   * `.app` bundle is read-only, so the very first speaker-ID attempt failed to
+   * write and voice recognition never worked in a packaged build. Point it at
+   * somewhere the user owns (the daemon passes `~/.yuri/models`).
+   */
+  cacheDir?: string;
 }
 
 const DEFAULT_MODEL = 'Xenova/wavlm-base-plus-sv';
@@ -57,6 +67,7 @@ function bufferToInt16(buf: Buffer): Int16Array {
 export class WasmSpeakerIdentifier implements SpeakerIdentifier {
   private model: string;
   private localModelPath?: string;
+  private cacheDir?: string;
   private loadPromise: Promise<{ processor: any; model: any } | null> | null = null;
   private failed = false;
 
@@ -75,6 +86,8 @@ export class WasmSpeakerIdentifier implements SpeakerIdentifier {
       try {
         const tf: any = await import('@huggingface/transformers');
         const { AutoProcessor, AutoModel, env } = tf;
+        // Set BEFORE from_pretrained — transformers.js reads env at call time.
+        if (this.cacheDir) env.cacheDir = this.cacheDir;
         if (this.localModelPath) {
           env.localModelPath = this.localModelPath;
           env.allowRemoteModels = false;

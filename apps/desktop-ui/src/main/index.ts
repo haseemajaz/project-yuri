@@ -1,9 +1,10 @@
-import { app, BrowserWindow, shell, session, Tray, Menu, nativeImage, ipcMain, desktopCapturer, systemPreferences } from 'electron'
+import { app, BrowserWindow, shell, session, Tray, Menu, nativeImage, ipcMain, desktopCapturer, systemPreferences, dialog } from 'electron'
 
 app.commandLine.appendSwitch('enable-features', 'WebRTCPipeWireCapturer')
 import { join } from 'path'
 import { fork, ChildProcess } from 'child_process'
 import { Socket } from 'net'
+import { existsSync } from 'fs'
 
 
 
@@ -17,16 +18,8 @@ let miniWindow: BrowserWindow | null = null
 let mainWindow: BrowserWindow | null = null
 let daemonProcess: ChildProcess | null = null
 
-function getDaemonCommand(): { command: string; args: string[] } {
-    const isDev = process.env.NODE_ENV === 'development' || !app.isPackaged
-    if (isDev) {
-        const daemonSrc = join(__dirname, '..', '..', '..', '..', 'apps', 'daemon', 'src', 'index.ts')
-        return { command: 'npx', args: ['tsx', 'watch', daemonSrc] }
-    }
-    // When packaged, use the daemon bundled in the app's resources
-    const daemonPath = join(process.resourcesPath, 'daemon', 'dist', 'index.cjs')
-    return { command: 'node', args: [daemonPath] }
-}
+/** Why the daemon failed to start, for the dialog shown after waitForDaemon gives up. */
+let daemonFailure: string | null = null
 
 function spawnDaemon(): void {
     const isDev = process.env.NODE_ENV === 'development' || !app.isPackaged
@@ -37,23 +30,68 @@ function spawnDaemon(): void {
         return
     }
 
-    const { command, args } = getDaemonCommand()
+    // fork() takes a MODULE PATH, not a command. It used to be called as
+    // fork('node', [daemonPath]), which asks Node to run a module literally named
+    // `node` — so every packaged build died with
+    //   Cannot find module '<cwd>/node'
+    // and the app came up with no daemon at all: no ~/.yuri/config.json, no
+    // SQLite, nothing persisted.
+    //
+    // Passing the bundle directly also drops the dependency on a system Node
+    // being installed and on PATH. Electron's fork() runs the child with its own
+    // binary under ELECTRON_RUN_AS_NODE, so the daemon uses the Node that ships
+    // inside the app. That is why its native modules are staged against
+    // Electron's ABI — see scripts/stage-daemon-deps.mjs.
+    const daemonPath = join(process.resourcesPath, 'daemon', 'dist', 'index.cjs')
 
-    daemonProcess = fork(command, args, {
-        env: { ...process.env },
-        stdio: 'pipe',
-    })
+    if (!existsSync(daemonPath)) {
+        daemonFailure = `The daemon bundle is missing from the app (${daemonPath}).`
+        console.error(`[YURI:main] ${daemonFailure}`)
+        return
+    }
+
+    try {
+        daemonProcess = fork(daemonPath, [], {
+            // cwd matters: the daemon resolves its external modules by walking up
+            // from here, and Resources/daemon/node_modules is what the packaged
+            // app ships.
+            cwd: join(process.resourcesPath, 'daemon'),
+            env: { ...process.env },
+            stdio: 'pipe',
+        })
+    } catch (err) {
+        daemonFailure = `Could not start the daemon: ${(err as Error).message}`
+        console.error(`[YURI:main] ${daemonFailure}`)
+        return
+    }
 
     daemonProcess.stdout?.on('data', (data: Buffer) => {
         console.log(data.toString().trim())
     })
 
+    // Keep the tail of stderr: when the daemon dies on startup this is the only
+    // explanation anyone gets, and it is what the failure dialog shows.
+    let stderrTail = ''
     daemonProcess.stderr?.on('data', (data: Buffer) => {
-        console.error(data.toString().trim())
+        const text = data.toString()
+        stderrTail = (stderrTail + text).slice(-2000)
+        console.error(text.trim())
+    })
+
+    // Without a listener, an 'error' here is an unhandled EventEmitter error and
+    // takes the main process with it.
+    daemonProcess.on('error', (err) => {
+        daemonFailure = `Could not start the daemon: ${err.message}`
+        console.error(`[YURI:main] ${daemonFailure}`)
+        daemonProcess = null
     })
 
     daemonProcess.on('exit', (code) => {
         console.log(`[YURI:main] Daemon exited with code ${code}`)
+        if (code !== 0 && code !== null) {
+            const detail = stderrTail.trim().split('\n').slice(-4).join('\n')
+            daemonFailure = `The daemon exited with code ${code}.` + (detail ? `\n\n${detail}` : '')
+        }
         daemonProcess = null
     })
 }
@@ -300,7 +338,18 @@ app.whenReady().then(async () => {
         await waitForDaemon(port)
         console.log('[YURI:main] Daemon is ready')
     } catch (error) {
+        // The UI still opens — the tray and settings are worth having — but a
+        // window that silently cannot read your config or save anything is worse
+        // than an error, so say what happened.
         console.warn('[YURI:main] Daemon not ready, starting UI anyway:', error)
+        const detail = daemonFailure ?? `Nothing is listening on port ${port}.`
+        dialog.showMessageBox({
+            type: 'error',
+            title: 'Yuri could not start her daemon',
+            message: 'Yuri is running without her daemon, so she cannot read ~/.yuri/config.json, remember anything, or speak.',
+            detail,
+            buttons: ['Continue anyway'],
+        }).catch(() => { })
     }
 
 
