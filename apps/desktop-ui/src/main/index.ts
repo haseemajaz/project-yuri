@@ -10,6 +10,9 @@ import { Socket } from 'net'
 let isQuitting = false
 let tray: Tray | null = null
 
+// Set by electron-vite dev only; absent in a packaged build, where we load from disk.
+const rendererDevURL = process.env.ELECTRON_RENDERER_URL
+
 let miniWindow: BrowserWindow | null = null
 let mainWindow: BrowserWindow | null = null
 let daemonProcess: ChildProcess | null = null
@@ -139,8 +142,9 @@ function createMiniWindow() {
         miniWindow?.hide()
     })
 
-    if (process.env.NODE_ENV === 'development') {
-        miniWindow.loadURL('http://localhost:5173/#/mini')
+    // electron-vite injects the dev server's actual URL; the port shifts when 5173 is taken
+    if (rendererDevURL) {
+        miniWindow.loadURL(`${rendererDevURL}/#/mini`)
     } else {
         miniWindow.loadFile(join(__dirname, '../renderer/index.html'), { hash: 'mini' })
     }
@@ -241,8 +245,8 @@ function createWindow(): void {
         return { action: 'deny' }
     })
 
-    if (process.env.NODE_ENV === 'development') {
-        mainWindow.loadURL('http://localhost:5173')
+    if (rendererDevURL) {
+        mainWindow.loadURL(rendererDevURL)
         mainWindow.webContents.openDevTools()
     } else {
         mainWindow.loadFile(join(__dirname, '../renderer/index.html'))
