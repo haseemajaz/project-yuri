@@ -2,10 +2,10 @@ import { app, BrowserWindow, shell, session, Tray, Menu, nativeImage, ipcMain, d
 
 app.commandLine.appendSwitch('enable-features', 'WebRTCPipeWireCapturer')
 import { join } from 'path'
-import { homedir } from 'os'
 import { fork, ChildProcess } from 'child_process'
 import { Socket } from 'net'
-import { existsSync, readFileSync } from 'fs'
+import { readSetupState } from './setup-state'
+import { existsSync } from 'fs'
 
 
 
@@ -415,17 +415,7 @@ app.whenReady().then(async () => {
      * checking readiness would spend voice quota and grab the mic on every
      * launch. The file is the same source the daemon loads from.
      */
-    ipcMain.handle('setup-state', () => {
-        try {
-            const raw = readFileSync(join(homedir(), '.yuri', 'config.json'), 'utf-8')
-            const keys = JSON.parse(raw)?.ai?.gemini?.keys
-            const keyCount = Array.isArray(keys) ? keys.filter(Boolean).length : 0
-            return { hasKey: keyCount > 0, keyCount }
-        } catch {
-            // No file yet is the normal first-run case, not an error.
-            return { hasKey: false, keyCount: 0 }
-        }
-    })
+    ipcMain.handle('setup-state', () => readSetupState())
 
     ipcMain.handle('media-permission', (_e, kind: 'microphone' | 'screen') => {
         if (process.platform !== 'darwin') return 'granted'  // only macOS gates these
