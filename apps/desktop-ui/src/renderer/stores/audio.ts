@@ -3,6 +3,10 @@ import { create } from 'zustand'
 interface AudioState {
   isMicActive: boolean
   isPlaying: boolean
+  /** The user has muted the microphone: captured audio is dropped before it
+   *  reaches the daemon, so nothing they say gets to Yuri. Not persisted — a
+   *  restart should never leave her deaf with no visible reason. */
+  micMuted: boolean
   volume: number
   analyserData: number[]
   micFilterEcho: boolean
@@ -14,6 +18,7 @@ interface AudioState {
   wakeWordError: string | null
   setMicActive: (active: boolean) => void
   setPlaying: (playing: boolean) => void
+  setMicMuted: (muted: boolean) => void
   setVolume: (volume: number) => void
   setAnalyserData: (data: number[]) => void
   setMicFilterEcho: (enabled: boolean) => void
@@ -28,6 +33,7 @@ interface AudioState {
 export const useAudioStore = create<AudioState>((set) => ({
   isMicActive: false,
   isPlaying: false,
+  micMuted: false,
   volume: 0,
   analyserData: [],
   micFilterEcho: true,
@@ -44,6 +50,7 @@ export const useAudioStore = create<AudioState>((set) => ({
 
   setMicActive: (isMicActive) => set({ isMicActive }),
   setPlaying: (isPlaying) => set({ isPlaying }),
+  setMicMuted: (micMuted) => set({ micMuted }),
   setVolume: (volume) => set({ volume }),
   setAnalyserData: (analyserData) => set({ analyserData }),
   setMicFilterEcho: (micFilterEcho) => set({ micFilterEcho }),

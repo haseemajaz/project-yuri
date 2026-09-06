@@ -1,0 +1,100 @@
+import { useUIStore, type ViewId } from '../../stores/ui'
+import { useToolsStore } from '../../stores/tools'
+import { useActivityStore } from '../../stores/activity'
+
+/**
+ * The 56px icon rail: which nine places there are. Labels live in each view's
+ * own heading, which is where the user is looking once a view is open.
+ *
+ * Every icon keeps an aria-label — an icon-only nav with no accessible name is
+ * nine identical buttons to a screen reader.
+ */
+type Badge = 'busy' | 'errors'
+type Route = { id: ViewId; label: string; badge?: Badge; icon: React.ReactNode }
+
+const ROUTES: Route[] = [
+  {
+    id: 'chat', label: 'Conversation',
+    icon: <><rect x="3" y="5" width="18" height="13" rx="2.6" /><path d="M8 21l4-3" /><path d="M7.5 10h9M7.5 13.5h5.5" /></>,
+  },
+  {
+    id: 'screen', label: 'Screen sight',
+    icon: <><rect x="3" y="4.5" width="18" height="12" rx="2.4" /><path d="M8.5 19.5h7M12 16.5v3" /><circle cx="12" cy="10.5" r="2.4" /></>,
+  },
+  {
+    id: 'memory', label: 'Memory',
+    icon: <>
+      <path d="M9.5 4A3.5 3.5 0 0 0 6 7.5v1a3 3 0 0 0-1 5.7v1.3A3.5 3.5 0 0 0 8.5 19H10a2 2 0 0 0 2 2" />
+      <path d="M14.5 4A3.5 3.5 0 0 1 18 7.5v1a3 3 0 0 1 1 5.7v1.3a3.5 3.5 0 0 1-3.5 3.5H14a2 2 0 0 1-2 2" />
+      <path d="M12 3v18" />
+      <path d="M8 8.5h1a3 3 0 0 1 3 3" /><path d="M16 8.5h-1a3 3 0 0 0-3 3" />
+      <path d="M7 14h2a3 3 0 0 1 3 3" /><path d="M17 14h-2a3 3 0 0 0-3 3" />
+    </>,
+  },
+  {
+    id: 'tools', label: 'Tools & servers', badge: 'busy',
+    icon: <><circle cx="6" cy="6" r="2.4" /><circle cx="18" cy="12" r="2.4" /><circle cx="6" cy="18" r="2.4" /><path d="M8.2 7.1l7.6 3.8M8.2 16.9l7.6-3.8" /></>,
+  },
+  {
+    id: 'activity', label: 'Activity', badge: 'errors',
+    icon: <path d="M3 13h3.6l2-5.5 3 11L17 6.5l1.7 6.5H21" />,
+  },
+  {
+    id: 'usage', label: 'Usage & quota',
+    icon: <><path d="M4.5 18.5a8.5 8.5 0 1 1 15 0" /><path d="M12 14.5l3.6-3.8" /><circle cx="12" cy="15.5" r="1.3" /></>,
+  },
+  {
+    id: 'models', label: 'Models & keys',
+    icon: <><rect x="8" y="8" width="8" height="8" rx="2" /><path d="M10 4.5v3.5M14 4.5v3.5M10 16v3.5M14 16v3.5M4.5 10H8M4.5 14H8M16 10h3.5M16 14h3.5" /></>,
+  },
+]
+
+const SETUP: Route = {
+  id: 'settings', label: 'Settings',
+  icon: <><circle cx="12" cy="12" r="3" /><path d="M12 2v3M12 19v3M2 12h3M19 12h3M5 5l2 2M17 17l2 2M19 5l-2 2M7 17l-2 2" /></>,
+}
+
+function RailLink({ route, active, count, onPick }: {
+  route: Route; active: boolean; count: number; onPick: (id: ViewId) => void
+}) {
+  return (
+    <button
+      type="button"
+      className="ric"
+      title={route.label}
+      aria-label={count > 0 ? `${route.label} (${count})` : route.label}
+      aria-current={active ? 'true' : undefined}
+      onClick={() => onPick(route.id)}
+    >
+      <svg viewBox="0 0 24 24">{route.icon}</svg>
+      {count > 0 && <span className="ric-badge" aria-hidden="true">{count > 99 ? '99+' : count}</span>}
+    </button>
+  )
+}
+
+export default function Rail() {
+  const view = useUIStore((s) => s.view)
+  const setView = useUIStore((s) => s.setView)
+  const goHome = useUIStore((s) => s.goHome)
+
+  const busy = useToolsStore((s) => s.logs.filter((l) => l.status === 'pending').length)
+  const errors = useActivityStore(
+    (s) => s.events.filter((e) => e.status === 'failed' || e.kind === 'error').length,
+  )
+
+  // Clicking the view you are already on closes it and gives Yuri the stage
+  // back — the same gesture in and out, so the rail never becomes a trap.
+  const pick = (id: ViewId) => (view === id ? goHome() : setView(id))
+  const countFor = (b?: Badge) => (b === 'busy' ? busy : b === 'errors' ? errors : 0)
+
+  return (
+    <nav className="rail" aria-label="Views">
+      <button type="button" className="rail-mark" onClick={goHome} aria-label="Yuri — home">Y</button>
+      {ROUTES.map((r) => (
+        <RailLink key={r.id} route={r} active={view === r.id} count={countFor(r.badge)} onPick={pick} />
+      ))}
+      <span className="rail-spacer" aria-hidden="true" />
+      <RailLink route={SETUP} active={view === SETUP.id} count={0} onPick={pick} />
+    </nav>
+  )
+}

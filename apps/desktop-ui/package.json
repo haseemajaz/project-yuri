@@ -8,8 +8,10 @@
     "build": "electron-vite build",
     "package": "electron-builder",
     "preview": "electron-vite preview",
-    "typecheck": "tsc --noEmit",
-    "clean": "rm -rf out dist && pnpm --filter @yuri/daemon run clean"
+    "typecheck": "tsc -p tsconfig.web.json --noEmit && tsc -p tsconfig.node.json --noEmit",
+    "clean": "rm -rf out dist && pnpm --filter @yuri/daemon run clean",
+    "test": "vitest run",
+    "test:watch": "vitest"
   },
   "dependencies": {
     "lucide-react": "^1.21.0",
@@ -19,7 +21,6 @@
     "zustand": "^5.0.0"
   },
   "devDependencies": {
-    "@tailwindcss/vite": "^4.0.0",
     "@types/node": "^22.0.0",
     "@types/react": "^19.0.0",
     "@types/react-dom": "^19.0.0",
@@ -27,8 +28,8 @@
     "electron": "^35.7.5",
     "electron-builder": "^25.1.8",
     "electron-vite": "^3.0.0",
-    "tailwindcss": "^4.0.0",
-    "typescript": "^5.8.0"
+    "typescript": "^5.8.0",
+    "vitest": "^3.2.6"
   },
   "build": {
     "extends": "./electron-builder.config.js"

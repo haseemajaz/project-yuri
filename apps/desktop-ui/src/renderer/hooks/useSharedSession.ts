@@ -1,118 +1,64 @@
-import { useCallback, useEffect, useRef } from 'react'
-import { useConnectionStore, type ConnectionStatus, type DaemonState } from '../stores/connection'
-import { useConversationStore } from '../stores/conversation'
+import { useCallback, useEffect } from 'react'
+import { useConnectionStore } from '../stores/connection'
+import { post, subscribe } from '../lib/bus'
 
 /**
- * Makes the tray window and the main dashboard behave as ONE assistant.
+ * Makes the tray window and the dashboard behave as ONE assistant.
  *
- * The two windows are separate renderer processes with separate stores and separate
- * daemon sockets, and the daemon only tracks a single live session — so without this,
- * waking from the tray leaves the dashboard showing "disconnected" (and vice versa), and
- * connecting from both would clobber the daemon's session.
+ * The daemon was built for this: `clients` is a set, every state message is
+ * broadcast to all of them, a joining window is sent a full snapshot, and the
+ * single Gemini Live session is started for the first client and torn down only
+ * when the last one leaves. So BOTH windows hold their own socket and both get
+ * everything — activity, tool calls, memory, MCP, usage, models, transcripts.
  *
- * Model: exactly one window OWNS the live session (holds the real WebSocket + mic). The
- * owner broadcasts its session state over a BroadcastChannel; the other window mirrors it
- * into its own stores so both UIs match. A viewer never opens its own socket — its
- * connect/disconnect are routed to the owner.
+ * This hook therefore syncs *intent*, not state: connecting or disconnecting in
+ * either window does the same in the other, so the two can never disagree about
+ * whether Yuri is awake. State itself comes from the daemon, which is the only
+ * thing that actually knows it.
  *
- * Wrap the raw daemon connect/disconnect with this and use the returned versions instead.
+ * (It used to elect one "owner" window that alone held a socket, and mirror four
+ * fields to the other. That left the second window blind to everything else —
+ * and, worse, silently swallowed everything it tried to SEND, because it had no
+ * socket: a settings or model change made in the dashboard while the tray held
+ * the session was dropped, while the UI showed it applied.)
  */
 type SessionMessage =
-  | {
-      type: 'state'
-      ownerId: string
-      status: ConnectionStatus
-      daemonState: DaemonState
-      userTranscript: string
-      yuriTranscript: string
-    }
-  | { type: 'intent'; action: 'disconnect' }
-
-const asText = (v: unknown): string => (typeof v === 'string' ? v : '')
+  | { type: 'intent'; action: 'connect' | 'disconnect' }
+  /** A window that just opened, asking whether a session is already up. */
+  | { type: 'hello' }
 
 export function useSharedSession(connect: () => void, disconnect: () => void) {
-  const windowIdRef = useRef(Math.random().toString(36).slice(2))
-  const isOwnerRef = useRef(false)
-  const remoteActiveRef = useRef(false)
-
-  const channelRef = useRef<BroadcastChannel | null>(null)
-  if (channelRef.current === null && typeof BroadcastChannel !== 'undefined') {
-    channelRef.current = new BroadcastChannel('yuri-session')
-  }
-
-  const status = useConnectionStore((s) => s.status)
-  const daemonState = useConnectionStore((s) => s.daemonState)
-  const setStatus = useConnectionStore((s) => s.setStatus)
-  const setDaemonState = useConnectionStore((s) => s.setDaemonState)
-  const userTranscript = useConversationStore((s) => s.userTranscript)
-  const yuriTranscript = useConversationStore((s) => s.yuriTranscript)
-  const setUserTranscript = useConversationStore((s) => s.setUserTranscript)
-  const setYuriTranscript = useConversationStore((s) => s.setYuriTranscript)
-
-  const connectRef = useRef(connect)
-  connectRef.current = connect
-  const disconnectRef = useRef(disconnect)
-  disconnectRef.current = disconnect
-
-  // Owner: broadcast a state snapshot whenever the session changes.
   useEffect(() => {
-    if (!isOwnerRef.current) return
-    channelRef.current?.postMessage({
-      type: 'state',
-      ownerId: windowIdRef.current,
-      status,
-      daemonState,
-      userTranscript: asText(userTranscript),
-      yuriTranscript: asText(yuriTranscript),
-    } as SessionMessage)
-    if (status === 'disconnected') isOwnerRef.current = false
-  }, [status, daemonState, userTranscript, yuriTranscript])
-
-  // Receive: viewers mirror the owner's state; the owner executes remote intents.
-  useEffect(() => {
-    const channel = channelRef.current
-    if (!channel) return
-    const onMessage = (event: MessageEvent<SessionMessage>) => {
-      const msg = event.data
-      if (msg.type === 'state') {
-        if (isOwnerRef.current) return // I'm the source of truth; ignore.
-        remoteActiveRef.current = msg.status === 'connected' || msg.status === 'connecting'
-        setStatus(msg.status)
-        setDaemonState(msg.daemonState)
-        setUserTranscript(msg.userTranscript)
-        setYuriTranscript(msg.yuriTranscript)
-        if (msg.status === 'disconnected') remoteActiveRef.current = false
-      } else if (msg.type === 'intent' && msg.action === 'disconnect') {
-        if (isOwnerRef.current) disconnectRef.current()
+    const off = subscribe<SessionMessage>('yuri-session', (msg) => {
+      if (msg.type === 'intent') {
+        // Both are idempotent (connect no-ops when a socket exists, disconnect
+        // when it does not), so a window already in the right state does nothing.
+        if (msg.action === 'connect') connect()
+        else disconnect()
+      } else if (msg.type === 'hello') {
+        // Someone just opened. If we are live, tell them to join — otherwise the
+        // dashboard opened from the tray sits there showing "asleep" next to a
+        // Yuri who is mid-sentence.
+        if (useConnectionStore.getState().status !== 'disconnected') {
+          post<SessionMessage>('yuri-session', { type: 'intent', action: 'connect' })
+        }
       }
-    }
-    channel.addEventListener('message', onMessage)
-    return () => channel.removeEventListener('message', onMessage)
-  }, [setStatus, setDaemonState, setUserTranscript, setYuriTranscript])
+    })
+    post<SessionMessage>('yuri-session', { type: 'hello' })
+    return off
+    // connect/disconnect are stable useCallbacks from useDaemonSocket; listing
+    // them keeps the subscription honest if that ever stops being true.
+  }, [connect, disconnect])
 
   const sharedConnect = useCallback(() => {
-    // A session already owned by the other window — we're just a viewer of it.
-    if (remoteActiveRef.current && !isOwnerRef.current) return
-    isOwnerRef.current = true
-    connectRef.current()
-  }, [])
+    connect()
+    post<SessionMessage>('yuri-session', { type: 'intent', action: 'connect' })
+  }, [connect])
 
   const sharedDisconnect = useCallback(() => {
-    if (isOwnerRef.current) {
-      disconnectRef.current()
-      isOwnerRef.current = false
-    } else if (remoteActiveRef.current) {
-      // Ask the owning window to end the shared session.
-      channelRef.current?.postMessage({ type: 'intent', action: 'disconnect' } as SessionMessage)
-    }
-  }, [])
+    disconnect()
+    post<SessionMessage>('yuri-session', { type: 'intent', action: 'disconnect' })
+  }, [disconnect])
 
-  useEffect(() => {
-    return () => {
-      channelRef.current?.close()
-      channelRef.current = null
-    }
-  }, [])
-
-  return { sharedConnect, sharedDisconnect, isOwnerRef }
+  return { sharedConnect, sharedDisconnect }
 }

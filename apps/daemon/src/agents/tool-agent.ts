@@ -92,6 +92,7 @@ const TOOL_CATEGORIES: Record<string, string> = {
   web_search: 'web',
   // UI & system
   show_dashboard_modal: 'ui',
+  set_mute: 'ui',
   switch_model: 'system',
 };
 
@@ -143,6 +144,23 @@ export class ToolAgentImpl implements ToolAgent {
       handler: async (args) => {
         // This is a BROWSER_TOOL, so it's forwarded to the UI. The handler here is a fallback.
         return { id: crypto.randomUUID(), name: 'show_dashboard_modal', success: true, result: 'Dispatched to UI' };
+      },
+    });
+
+    this.registry.register({
+      name: 'set_mute',
+      description: "Mute or unmute the user's microphone when they ask you to (\"mute me\", \"stop listening\", \"mute yourself\", \"you can listen again\"). While muted, nothing they say reaches you — so say so before muting, and tell them the on-screen Mute button is how they turn it back on.",
+      parameters: {
+        muted: param('boolean', 'true to mute the microphone, false to unmute it', true),
+      },
+      permissionTier: PermissionTier.Safe,
+      handler: async (args) => {
+        // A BROWSER_TOOL: the mic lives in the renderer, so this is forwarded to
+        // the UI and this handler is only the fallback (see server.ts).
+        return {
+          id: crypto.randomUUID(), name: 'set_mute', success: true,
+          result: args.muted ? 'Microphone muted' : 'Microphone unmuted',
+        };
       },
     });
 

@@ -1,0 +1,65 @@
+/* ---- the orb ----
+   Yuri herself: a rotating point cloud on a full-stage canvas. The canvas takes
+   no pointer events — .orbhome (shell.css) is the control that sits over her. */
+.orb-canvas {
+   position: absolute;
+   inset: 0;
+   width: 100%;
+   height: 100%;
+   display: block;
+   pointer-events: none;
+}
+
+/* A ring around her while muted, so the state is legible even in a still
+   frame. Centred and sized from the LIVE position the canvas publishes each
+   frame, so it stays on her through the glide rather than snapping to where
+   she is going. Only opacity transitions — a transition on position would
+   fight the eased lerp driving it. */
+.mutering {
+   position: absolute;
+   left: var(--orb-live-x, 45%);
+   top: var(--orb-live-y, 47%);
+   width: calc(var(--orb-live-r, 160px) * 2 + 44px);
+   height: calc(var(--orb-live-r, 160px) * 2 + 44px);
+   transform: translate(-50%, -50%);
+   border-radius: 50%;
+   border: 1px dashed color-mix(in srgb, var(--danger) 45%, transparent);
+   pointer-events: none;
+   z-index: 3;
+   opacity: 0;
+   transition: opacity .35s ease;
+}
+
+.mutering[data-shown="true"] {
+   opacity: 1;
+}
+
+/* The one line that says why she has gone quiet, and how to undo it. It sits
+   in the naming stack (see Home.tsx), so it can never land on the wordmark. */
+.mutenote {
+   font-size: 11.5px;
+   letter-spacing: .05em;
+   color: var(--danger);
+   text-align: center;
+   padding: 0 16px;
+   animation: fade-in .35s ease;
+}
+
+@media (prefers-reduced-motion: reduce) {
+
+   .mutering {
+      transition: none;
+   }
+
+   .mutenote {
+      animation: none;
+   }
+}
+
+@media (max-width: 900px) {
+
+   .mutering,
+   .mutenote {
+      display: none;
+   }
+}

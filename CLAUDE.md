@@ -8,7 +8,9 @@ For product/architecture overview, see [README.md](./README.md).
 ## 1. The golden rules
 
 1. **Verify before claiming done.** A change is complete only after you have run, and shown
-   passing output for: `typecheck` → `test` → `build` for every affected package. Never say
+   passing output for: `typecheck` → `test` → `build` for every affected package. For
+   `desktop-ui`, `tsc --noEmit` against its solution-style `tsconfig.json` checks NOTHING —
+   its `typecheck` script runs `tsconfig.web.json` and `tsconfig.node.json` directly instead. Never say
    "fixed"/"working" without evidence. Tests failing or skipped must be stated plainly.
 2. **Don't commit or push unless explicitly asked.** The maintainer commits manually. No PRs,
    no `git commit`, no `git push` on your own initiative.
@@ -62,7 +64,10 @@ Quick local typecheck of one app without turbo overhead:
 | MCP lifecycle in daemon | `apps/daemon/src/mcp/server-manager.ts` |
 | Background tasks | `apps/daemon/src/tasks/task-scheduler.ts` |
 | Electron main (windows, tray, screen capture, daemon spawn) | `apps/desktop-ui/src/main/index.ts` |
-| Renderer UI | `apps/desktop-ui/src/renderer/{components,hooks,stores,lib}` |
+| Renderer UI shell (rail · stage · orb · dock) | `apps/desktop-ui/src/renderer/components/{shell,views,ui}` |
+| Design system (tokens, all styling) | `apps/desktop-ui/src/renderer/styles/*.css` |
+| Orb geometry + state derivation (pure) | `apps/desktop-ui/src/renderer/lib/orb.ts` |
+| Renderer state / transport | `apps/desktop-ui/src/renderer/{hooks,stores,lib}` |
 | Mic → daemon socket | `apps/desktop-ui/src/renderer/hooks/useDaemonSocket.ts` |
 | Utterance segmentation / audio | `apps/desktop-ui/src/renderer/lib/audio.ts` |
 
@@ -85,6 +90,11 @@ Existing inbound-to-UI types include: `audio`, `user_transcription`, `model_tran
 `status`, `interrupted`, `engagement`, `person`, `engagement_config`, `activity`,
 `activity_snapshot`, `memory_sync`, `mcp_servers_update`, `project_dirs`, `error`,
 `backend_tool_start`/`backend_tool_end`.
+
+**Browser tools** (`BROWSER_TOOLS` in `server.ts`) are the other half of the contract: the daemon
+forwards them as `tool_call` and the renderer executes them and replies with `tool_response`. Add a
+tool to *both* the set in `server.ts` and the `switch` in `useDaemonSocket.ts handleToolCall`, or
+Yuri calls it and never gets an answer.
 
 ---
 
@@ -152,6 +162,23 @@ a real failure in `console.error` alone.
   primary user) when it can't.
 - Voice embeddings/centroids reuse `cosineSim`/`blobToVec`/`vecToBlob` from memory-engine — use
   these, don't hand-roll vector math.
+- **Both windows hold their own socket.** The daemon is built for it: `clients` is a set, state is
+  broadcast to all of them, a joining window gets a full snapshot, and the single Live session is
+  started for the first client and closed when the last leaves. Don't reintroduce an "owner"
+  window that alone connects — the other one then sees almost nothing *and* has its outgoing
+  messages silently dropped. `useSharedSession` syncs **intent** (connect/disconnect), never state.
+- **Exactly one window is `primary`.** The daemon follows window focus (`claim_session`) and tells
+  each window its role (`session_role`). Primary alone plays her voice, feeds the mic, and
+  **executes** browser tools — `tool_call` is broadcast so both activity feeds agree, so anything
+  with a side effect must be gated on `isPrimary` or it runs twice. Display-only tools go in
+  `DISPLAY_ONLY_TOOLS` and are applied in every window.
+- **Cross-window channels come from `lib/bus.ts`.** Never create a `BroadcastChannel` in a
+  component and close it in a `[]`-deps cleanup: StrictMode's double-mount closes it and nothing
+  recreates it (creation happens during render), so the feature dies silently in dev only.
+- **Mute is cross-window.** Mute goes through `lib/mute.ts` (`setMicMutedShared`), never
+  `useAudioStore.setMicMuted` directly, or one window shows muted while the other keeps sending
+  her audio. Muting stops the mic, so she cannot hear "unmute": the on-screen button (top strip +
+  tray) is the only way back, and `set_mute`'s tool description tells her to say so before muting.
 
 ---
 

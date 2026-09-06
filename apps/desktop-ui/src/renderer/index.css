@@ -1,19 +1,17 @@
-@import url('https://fonts.googleapis.com/css2?family=Inter:wght@400;500;600;700&family=JetBrains+Mono:wght@400;500;600&display=swap');
-@import "tailwindcss";
+/* Yuri's design system, ported from yuri-code/frontend/app/globals.css.
+   Same tokens, same type, same shapes — Tailwind is gone from the renderer so
+   there is exactly one place a colour or a radius is decided.
 
-@theme {
-  --font-sans: "Inter", ui-sans-serif, system-ui, sans-serif;
-  --font-mono: "JetBrains Mono", ui-monospace, SFMono-Regular, monospace;
-}
+   Anton (display) and Archivo (body) are the two faces yuri-code loads through
+   next/font; here they come from Google Fonts directly, with real fallbacks so
+   a cold or offline start still reads correctly rather than dropping to Times. */
+@import url('https://fonts.googleapis.com/css2?family=Anton&family=Archivo:wght@400;500;600;700&display=swap');
 
-body {
-  background-color: #050508;
-  color: #f8fafc;
-  font-family: var(--font-sans);
-  overflow: hidden;
-}
-
-::-webkit-scrollbar { width: 6px; }
-::-webkit-scrollbar-track { background: rgba(15, 23, 42, 0.2); }
-::-webkit-scrollbar-thumb { background: rgba(148, 163, 184, 0.15); border-radius: 4px; }
-::-webkit-scrollbar-thumb:hover { background: rgba(148, 163, 184, 0.3); }
+@import './styles/base.css';
+@import './styles/shell.css';
+@import './styles/orb.css';
+@import './styles/dock.css';
+@import './styles/views.css';
+@import './styles/widgets.css';
+@import './styles/forms.css';
+@import './styles/overlays.css';

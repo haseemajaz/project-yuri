@@ -2,9 +2,32 @@ import { useEffect, useRef } from 'react'
 import { useConnectionStore } from '../stores/connection'
 import { useAudioStore } from '../stores/audio'
 
+/**
+ * The voice meter under the composer: layered sine waves whose amplitude is the
+ * live analyser peak — her output while she speaks, the mic otherwise.
+ *
+ * Every colour is read from the CSS tokens at mount rather than hardcoded, so
+ * the strip cannot drift from the rest of the palette the day a token changes.
+ * That is also why there is no colour-per-state here: the orb carries state,
+ * and a second thing shouting it in different colours was the old UI's problem.
+ */
+function token(name: string, fallback: string): string {
+  const v = getComputedStyle(document.documentElement).getPropertyValue(name).trim()
+  return v || fallback
+}
+
+/** `#rrggbb` → `rgba(r,g,b,a)`. The tokens are hex; the canvas needs alpha. */
+function withAlpha(hex: string, alpha: number): string {
+  const h = hex.replace('#', '')
+  const r = parseInt(h.slice(0, 2), 16)
+  const g = parseInt(h.slice(2, 4), 16)
+  const b = parseInt(h.slice(4, 6), 16)
+  return `rgba(${r},${g},${b},${alpha})`
+}
+
 export default function Waveform() {
   const canvasRef = useRef<HTMLCanvasElement>(null)
-  const animationRef = useRef<number>(0)
+  const rafRef = useRef(0)
   const phaseRef = useRef(0)
 
   const status = useConnectionStore((s) => s.status)
@@ -16,127 +39,110 @@ export default function Waveform() {
     const ctx = canvas.getContext('2d')
     if (!ctx) return
 
-    const dpr = window.devicePixelRatio || 1
+    const reduced = window.matchMedia?.('(prefers-reduced-motion: reduce)').matches ?? false
+    const acc = token('--acc', '#dd8a6a')
+    const dim = token('--dim', '#6f6a61')
 
-    const resizeCanvas = () => {
+    let w = 0, h = 0
+    const resize = () => {
+      const dpr = Math.min(window.devicePixelRatio || 1, 2)
       const rect = canvas.getBoundingClientRect()
-      canvas.width = rect.width * dpr
-      canvas.height = rect.height * dpr
-      ctx.scale(dpr, dpr)
+      w = rect.width
+      h = rect.height
+      canvas.width = Math.max(1, Math.round(w * dpr))
+      canvas.height = Math.max(1, Math.round(h * dpr))
+      // setTransform, not scale: scale() compounds on every resize, and the
+      // wave would creep off the canvas after a few window drags.
+      ctx.setTransform(dpr, 0, 0, dpr, 0, 0)
     }
-
-    resizeCanvas()
-    window.addEventListener('resize', resizeCanvas)
+    resize()
+    window.addEventListener('resize', resize)
+    const ro = typeof ResizeObserver !== 'undefined' ? new ResizeObserver(resize) : null
+    ro?.observe(canvas)
 
     const render = () => {
-      const width = canvas.width / dpr
-      const height = canvas.height / dpr
+      ctx.clearRect(0, 0, w, h)
+      phaseRef.current += reduced ? 0.02 : 0.08
 
-      ctx.clearRect(0, 0, width, height)
+      const audio = useAudioStore.getState()
+      const conn = useConnectionStore.getState()
+      const live = conn.status === 'connected'
+      const speaking = conn.daemonState === 'speaking'
+      // Muted, the strip flatlines on purpose: it is telling the truth about
+      // what is reaching Yuri, and dock.css labels it so it cannot be misread
+      // as a broken meter.
+      const silent = audio.micMuted && !speaking
 
-      phaseRef.current += 0.08
+      const data = audio.analyserData
+      let peak = 0
+      if (live && !silent && data.length > 0) {
+        for (let i = 0; i < data.length; i++) if (data[i] > peak) peak = data[i]
+      }
+      const level = Math.min(1, peak / 190)
 
-      let amplitude = 0
-      let waveCount = 4
-      let colors: string[] = []
-
-      const isConnected = status !== 'disconnected'
-      const analyserData = useAudioStore.getState().analyserData
-
-      if (!isConnected) {
-        amplitude = 0.02 + Math.sin(phaseRef.current * 0.2) * 0.005
-        colors = [
-          'rgba(75, 85, 99, 0.4)',
-          'rgba(107, 114, 128, 0.2)',
-          'rgba(156, 163, 175, 0.1)',
-          'rgba(255, 255, 255, 0.02)',
-        ]
+      let amplitude: number
+      let waveCount: number
+      let base: string
+      if (!live || silent) {
+        amplitude = 0.02
         waveCount = 2
-      } else if (status === 'connecting') {
-        amplitude = 0.15 + Math.sin(phaseRef.current * 0.4) * 0.08
-        colors = [
-          'rgba(245, 158, 11, 0.7)',
-          'rgba(239, 68, 68, 0.4)',
-          'rgba(245, 158, 11, 0.2)',
-          'rgba(251, 191, 36, 0.1)',
-        ]
+        base = dim
+      } else if (conn.status === 'connecting') {
+        amplitude = 0.12 + Math.sin(phaseRef.current * 0.4) * 0.05
         waveCount = 3
-      } else if (daemonState === 'speaking') {
-        const amp = analyserData.length > 0
-          ? Math.min(1, Math.max(...analyserData) / 128)
-          : 0.1 + Math.sin(phaseRef.current * 3) * 0.05
-        amplitude = Math.min(1.0, 0.1 + amp * 0.8)
-        colors = [
-          'rgba(168, 85, 247, 0.9)',
-          'rgba(236, 72, 153, 0.6)',
-          'rgba(139, 92, 246, 0.4)',
-          'rgba(168, 85, 247, 0.1)',
-        ]
-        waveCount = 5
+        base = dim
       } else {
-        const amp = analyserData.length > 0
-          ? Math.min(1, Math.max(...analyserData) / 128)
-          : 0.05 + Math.sin(phaseRef.current * 2) * 0.03
-        amplitude = Math.min(1.0, 0.05 + amp * 0.6)
-        colors = [
-          'rgba(6, 182, 212, 0.8)',
-          'rgba(59, 130, 246, 0.5)',
-          'rgba(14, 165, 233, 0.3)',
-          'rgba(6, 182, 212, 0.1)',
-        ]
+        amplitude = Math.min(1, 0.05 + level * (speaking ? 0.8 : 0.6))
         waveCount = 5
+        base = acc
       }
 
       ctx.save()
-      ctx.translate(0, height / 2)
-
+      ctx.translate(0, h / 2)
+      // Back to front, so the brightest line is drawn last and reads as the
+      // near edge of a stack rather than one of five equal strokes.
       for (let i = waveCount - 1; i >= 0; i--) {
         ctx.beginPath()
-
         const layerSign = i % 2 === 0 ? 1 : -1
-        const speedMultiplier = 1.0 - i * 0.15
-        const currentPhase = phaseRef.current * speedMultiplier * layerSign
+        const currentPhase = phaseRef.current * (1 - i * 0.15) * layerSign
         const waveFreq = 0.012 + i * 0.004
-        const waveAmp = amplitude * (height * 0.4) * (1.0 - i * 0.22)
+        const waveAmp = amplitude * (h * 0.4) * (1 - i * 0.22)
 
-        for (let x = 0; x < width; x++) {
-          const envelope = Math.sin((x / width) * Math.PI)
+        for (let x = 0; x < w; x++) {
+          // A half-sine envelope pins both ends to the centre line, so the wave
+          // never appears to be cut off by the edge of the box.
+          const envelope = Math.sin((x / w) * Math.PI)
           const y = Math.sin(x * waveFreq + currentPhase) * waveAmp * envelope
-          if (x === 0) {
-            ctx.moveTo(x, y)
-          } else {
-            ctx.lineTo(x, y)
-          }
+          if (x === 0) ctx.moveTo(x, y)
+          else ctx.lineTo(x, y)
         }
 
-        ctx.strokeStyle = colors[i] || colors[0]
-        ctx.lineWidth = i === 0 ? 2.5 : 1.2
-
-        if (i === 0 && isConnected) {
-          ctx.shadowColor = colors[0]
-          ctx.shadowBlur = 12
-        } else {
-          ctx.shadowBlur = 0
-        }
-
+        ctx.strokeStyle = withAlpha(base, Math.max(0.06, 0.85 - i * 0.19))
+        ctx.lineWidth = i === 0 ? 2 : 1.1
         ctx.stroke()
       }
-
       ctx.restore()
-      animationRef.current = requestAnimationFrame(render)
+
+      rafRef.current = requestAnimationFrame(render)
     }
 
-    render()
+    const visibility = () => {
+      cancelAnimationFrame(rafRef.current)
+      if (!document.hidden) rafRef.current = requestAnimationFrame(render)
+    }
+    document.addEventListener('visibilitychange', visibility)
+    rafRef.current = requestAnimationFrame(render)
 
     return () => {
-      window.removeEventListener('resize', resizeCanvas)
-      cancelAnimationFrame(animationRef.current)
+      cancelAnimationFrame(rafRef.current)
+      window.removeEventListener('resize', resize)
+      ro?.disconnect()
+      document.removeEventListener('visibilitychange', visibility)
     }
+    // status/daemonState are read through getState() inside the loop; they are
+    // listed so a reconnect re-reads the tokens, but the loop never restarts
+    // mid-wave because of a state tick.
   }, [status, daemonState])
 
-  return (
-    <div className="relative w-full h-full overflow-hidden flex items-center justify-center rounded-2xl bg-slate-950/40 border border-slate-900 shadow-inner">
-      <canvas ref={canvasRef} className="w-full h-full block" />
-    </div>
-  )
+  return <canvas ref={canvasRef} aria-hidden="true" />
 }

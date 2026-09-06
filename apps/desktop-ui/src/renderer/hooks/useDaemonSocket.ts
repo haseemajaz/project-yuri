@@ -2,6 +2,7 @@ import { useUIStore } from '../stores/ui'
 import { useMemoryStore } from '../stores/memory'
 import { useEffect, useRef, useCallback } from 'react'
 import { PlaybackQueue, AudioStreamer, UtteranceSegmenter } from '../lib/audio'
+import { setMicMutedShared } from '../lib/mute'
 import { useConnectionStore } from '../stores/connection'
 import { useConversationStore } from '../stores/conversation'
 import { useEngagementStore } from '../stores/engagement'
@@ -15,6 +16,24 @@ import { useModelsStore } from '../stores/models'
 
 type ProjectDirsCallback = (dirs: string[]) => void;
 
+/** Browser tools whose whole effect is putting something on screen. */
+const DISPLAY_ONLY_TOOLS = new Set(['show_dashboard_modal'])
+
+/**
+ * Apply a tool's on-screen effect without performing an action or answering it.
+ *
+ * `tool_call` is broadcast to every window but only the primary executes, so a
+ * modal Yuri pushes at the user would otherwise land only in whichever window
+ * happened to have focus — including the tray, which has nowhere to show it.
+ * Display-only tools are safe to apply everywhere: showing the same thing twice
+ * in two windows is the point, where opening the same URL twice is a bug.
+ */
+function applyDisplayOnlyTool(call: { name: string; args: Record<string, any> }): void {
+  if (call.name !== 'show_dashboard_modal') return
+  const { title, content, type } = call.args
+  useUIStore.getState().openModal(title, content, type || 'text')
+}
+
 export function useDaemonSocket(port = 9600, onProjectDirs?: ProjectDirsCallback) {
   const wsRef = useRef<WebSocket | null>(null)
   const streamerRef = useRef<AudioStreamer | null>(null)
@@ -26,8 +45,8 @@ export function useDaemonSocket(port = 9600, onProjectDirs?: ProjectDirsCallback
   const setStatus = useConnectionStore((s) => s.setStatus)
   const setDaemonState = useConnectionStore((s) => s.setDaemonState)
   const setError = useConnectionStore((s) => s.setError)
-  const setUserTranscript = useConversationStore((s) => s.setUserTranscript)
-  const setYuriTranscript = useConversationStore((s) => s.setYuriTranscript)
+  const pushUserText = useConversationStore((s) => s.pushUserText)
+  const pushYuriText = useConversationStore((s) => s.pushYuriText)
   const setAnalyserData = useAudioStore((s) => s.setAnalyserData)
   const addLog = useToolsStore((s) => s.addLog)
   const updateLog = useToolsStore((s) => s.updateLog)
@@ -77,6 +96,23 @@ export function useDaemonSocket(port = 9600, onProjectDirs?: ProjectDirsCallback
 
         const streamer = new AudioStreamer()
         await streamer.start((base64PCM) => {
+          // Muted: the mic keeps running (the analyser still drives the waveform,
+          // so the user can see the meter is alive and it is *we* who are not
+          // listening) but nothing is segmented or sent, so nothing reaches Yuri.
+          // Reset first — a half-built utterance from before the mute must not be
+          // flushed the moment it is lifted.
+          if (useAudioStore.getState().micMuted) {
+            segmenterRef.current?.reset()
+            return
+          }
+          // Both windows hold a mic so both waveforms stay live and switching
+          // focus costs no re-acquire, but only the window that owns audio may
+          // segment and send — the daemon drops the rest anyway, and building
+          // utterances twice is pure waste.
+          if (!useConnectionStore.getState().isPrimary) {
+            segmenterRef.current?.reset()
+            return
+          }
           // Half-duplex: ignore the mic while Yuri is speaking (and for a short tail after) so
           // her own voice — which slips past browser echo-cancellation — is never segmented into
           // an utterance that barges in on her current turn (she'd interrupt herself + repeat).
@@ -129,6 +165,11 @@ export function useDaemonSocket(port = 9600, onProjectDirs?: ProjectDirsCallback
           case 'status':
             setDaemonState(payload.state)
             break
+          case 'session_role':
+            // Who owns audio I/O. The daemon follows window focus, so this
+            // changes as the user moves between the tray and the dashboard.
+            useConnectionStore.getState().setPrimary(!!payload.primary)
+            break
           case 'audio':
             setDaemonState('speaking')
             lastModelAudioAtRef.current = Date.now()
@@ -140,19 +181,17 @@ export function useDaemonSocket(port = 9600, onProjectDirs?: ProjectDirsCallback
             break
           case 'model_transcription':
             setDaemonState('speaking')
-            setYuriTranscript((prev) => (prev ? prev + ' ' + payload.text : payload.text))
-            setUserTranscript('')
+            // The store owns the accumulation AND commits the other side's turn
+            // to the thread. These used to be called with updater functions the
+            // setters do not accept, which stored the function itself as the
+            // transcript — which is why nothing ever appeared on screen.
+            pushYuriText(payload.text)
             break
           case 'user_transcription':
             setDaemonState('listening')
-            if (payload.typed) {
-              // Typed composer message (broadcast to all windows): replace, don't
-              // append — the sending window already echoed it optimistically.
-              setUserTranscript(payload.text)
-            } else {
-              setUserTranscript((prev) => (prev ? prev + ' ' + payload.text : payload.text))
-            }
-            setYuriTranscript('')
+            // Typed composer message (broadcast to all windows): replace, don't
+            // append — the sending window already echoed it optimistically.
+            pushUserText(payload.text, !!payload.typed)
             break
           case 'engagement':
             useConversationStore.getState().setEngagement(payload.state === 'engaged' ? 'engaged' : 'passive')
@@ -184,13 +223,25 @@ export function useDaemonSocket(port = 9600, onProjectDirs?: ProjectDirsCallback
             })
             break
           case 'tool_call': {
-            // Browser tools run in the renderer and send no end event — log start + finish here
-            // so they show in the activity banner like backend tools.
+            // Browser tools run in the renderer and send no end event — log start
+            // + finish here so they show in the activity feed like backend tools.
+            //
+            // The call is BROADCAST to every window, so every window logs it and
+            // both feeds agree. Only the primary window actually runs it and
+            // answers, or opening a website with the tray and the dashboard both
+            // up would open it twice and send two responses for one call.
             const c = payload.call
             addLog({ id: c.id, name: c.name, args: c.args || {}, timestamp: Date.now(), status: 'pending' })
-            handleToolCall(c, ws).finally(() =>
-              updateLog(c.id, { status: 'success', endedAt: Date.now() }),
-            )
+            if (useConnectionStore.getState().isPrimary) {
+              handleToolCall(c, ws).finally(() =>
+                updateLog(c.id, { status: 'success', endedAt: Date.now() }),
+              )
+            } else {
+              // Display-only tools still apply here, so what Yuri pushes at the
+              // user appears in whichever window they are actually looking at.
+              applyDisplayOnlyTool(c)
+              updateLog(c.id, { status: 'success', endedAt: Date.now() })
+            }
             break
           }
                     case 'memory_sync':
@@ -318,6 +369,10 @@ export function useDaemonSocket(port = 9600, onProjectDirs?: ProjectDirsCallback
     }
     addLog(newLog)
 
+    // Applied in every window (see the tool_call case); the primary runs it here
+    // as well so the one code path that shows it is the same one everywhere.
+    if (DISPLAY_ONLY_TOOLS.has(call.name)) applyDisplayOnlyTool(call)
+
     let result: any = null
     try {
       switch (call.name) {
@@ -359,9 +414,9 @@ export function useDaemonSocket(port = 9600, onProjectDirs?: ProjectDirsCallback
           result = { success: true, query, summary: `Search results for "${query}": This is a simulated search response.` }
           break
         }
-                case 'show_dashboard_modal': {
-          const { title, content: modalContent, type } = call.args
-          useUIStore.getState().openModal(title, modalContent, type || 'text')
+        case 'show_dashboard_modal': {
+          // Display-only: every window already applied this above. The primary
+          // just owns the answer.
           result = { success: true, message: 'Modal displayed to user' }
           break
         }
@@ -369,6 +424,22 @@ export function useDaemonSocket(port = 9600, onProjectDirs?: ProjectDirsCallback
           const { key, value } = call.args
           addMemory(key, value)
           result = { success: true, message: `Saved memory: ${key} = ${value}` }
+          break
+        }
+        case 'set_mute': {
+          // The mic lives here, in the renderer, so muting is a UI action even
+          // though Yuri is the one deciding to take it. Both windows share one
+          // session, so the flag is broadcast rather than set locally (see
+          // useSharedSession) — otherwise the tray would keep feeding her audio
+          // the dashboard thinks it has cut.
+          const muted = call.args.muted !== false
+          setMicMutedShared(muted)
+          result = {
+            success: true,
+            message: muted
+              ? 'Microphone muted. The user must press the on-screen Mute button to bring it back — you will not hear them until they do.'
+              : 'Microphone unmuted. You can hear the user again.',
+          }
           break
         }
         default:
@@ -393,8 +464,9 @@ export function useDaemonSocket(port = 9600, onProjectDirs?: ProjectDirsCallback
     if (!text) return
     if (wsRef.current && wsRef.current.readyState === WebSocket.OPEN) {
       wsRef.current.send(JSON.stringify({ type: 'user_text', text }))
-      useConversationStore.getState().setUserTranscript(text)
-      useConversationStore.getState().setYuriTranscript('')
+      // Optimistic echo through the same path as speech, so a typed message
+      // lands in the thread beside spoken turns rather than beside them.
+      useConversationStore.getState().pushUserText(text, true)
     }
   }, [])
 

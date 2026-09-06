@@ -22,7 +22,7 @@ import { configureRecall, embedText } from './brain/recall';
 import { extractAndStoreMemories, extractPersonProfile } from './brain/extract-memory';
 
 
-const BROWSER_TOOLS = new Set(['openWebsite', 'setReminder', 'getTime', 'searchWeb', 'saveMemoryItem', 'show_dashboard_modal']);
+const BROWSER_TOOLS = new Set(['openWebsite', 'setReminder', 'getTime', 'searchWeb', 'saveMemoryItem', 'show_dashboard_modal', 'set_mute']);
 
 /**
  * How many `think` calls may reason in parallel. Each runs in its own opencode
@@ -383,6 +383,7 @@ export class DaemonServer {
       ]) {
         if (ws.readyState === WebSocket.OPEN) ws.send(JSON.stringify(m));
       }
+      this.broadcastRoles();
 
       // ONE shared Live session across all windows — start it only for the first client.
       if (!this.activeSession && !this.sessionStarting && !this.reconnecting) {
@@ -402,6 +403,9 @@ export class DaemonServer {
         this.clients.delete(ws);
         if (this.primaryClient === ws) {
           this.primaryClient = this.clients.values().next().value ?? null;
+          // The survivor is now the executor and has to hear about it, or a
+          // tool call after the tray closes is executed by nobody.
+          this.broadcastRoles();
         }
         // Tear down the shared session only when the LAST window disconnects.
         if (this.clients.size === 0) {
@@ -1314,6 +1318,7 @@ export class DaemonServer {
       // The focused window claims audio ownership (mic + voice). Sent on window focus/show.
       case 'claim_session':
         this.primaryClient = ws;
+        this.broadcastRoles();
         break;
 
       case 'audio':
@@ -1343,7 +1348,11 @@ export class DaemonServer {
         break;
 
       case 'video':
-        if (!session || ws !== this.primaryClient) return;
+        // Deliberately NOT gated on primaryClient the way mic audio is: that
+        // flag tracks which window owns AUDIO, and only the dashboard ever
+        // captures the screen. Gating on it meant clicking the tray silently
+        // stopped Yuri seeing the screen the dashboard was still sharing.
+        if (!session) return;
         if (payload.data) {
           // Remember the latest frame so it can be bound to the next addressed
           // turn (manual activity detection means loose frames aren't tied to a turn).
@@ -1524,6 +1533,23 @@ export class DaemonServer {
     const data = JSON.stringify(message);
     for (const c of this.clients) {
       if (c.readyState === WebSocket.OPEN) c.send(data);
+    }
+  }
+
+  /**
+   * Tell every window whether IT is the one that owns audio I/O.
+   *
+   * A window has to know, because two things must happen exactly once no matter
+   * how many windows are open: playing Yuri's voice, and EXECUTING a browser
+   * tool. `tool_call` is broadcast (every window logs it, so both activity feeds
+   * agree), so without this the tray and the dashboard would both open the same
+   * website and both answer the same call.
+   */
+  private broadcastRoles(): void {
+    for (const c of this.clients) {
+      if (c.readyState === WebSocket.OPEN) {
+        c.send(JSON.stringify({ type: 'session_role', primary: c === this.primaryClient }));
+      }
     }
   }
 

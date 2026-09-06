@@ -1,0 +1,278 @@
+/* ---- what every rail view is made of ----
+   Each view renders inside .vpanel. The heading sits beside the ✕, so the
+   padding-right keeps a long title off it. */
+.viewtitle {
+   font-family: var(--disp);
+   text-transform: uppercase;
+   font-size: 19px;
+   letter-spacing: .05em;
+   font-weight: 400;
+   margin: 0 0 4px;
+   padding-right: 34px;
+   color: var(--ink);
+}
+
+.viewsub {
+   font-size: 12.5px;
+   color: var(--mut);
+   margin: 0 0 18px;
+   padding-right: 34px;
+   line-height: 1.55;
+}
+
+.viewsec {
+   margin-bottom: 26px;
+}
+
+.viewsec:last-child {
+   margin-bottom: 0;
+}
+
+.viewsec>h3 {
+   font-family: var(--disp);
+   text-transform: uppercase;
+   font-size: 13px;
+   letter-spacing: .06em;
+   font-weight: 400;
+   color: var(--ink);
+   margin: 0 0 4px;
+   display: flex;
+   align-items: baseline;
+   justify-content: space-between;
+   gap: 10px;
+}
+
+.viewsec>h3 .ct {
+   font-family: var(--body);
+   font-size: 11.5px;
+   letter-spacing: 0;
+   text-transform: none;
+   color: var(--mut);
+}
+
+.viewsec .rule {
+   height: 1px;
+   background: var(--line);
+   margin: 8px 0 14px;
+}
+
+.viewsec>p {
+   font-size: 12.5px;
+   color: var(--mut);
+   margin: 0 0 12px;
+   line-height: 1.6;
+}
+
+/* A stack of rows — the shape most views are. */
+.rows {
+   display: flex;
+   flex-direction: column;
+   gap: 8px;
+}
+
+.row {
+   border: 1px solid var(--line);
+   border-radius: 10px;
+   background: var(--panel);
+   padding: 10px 12px;
+   display: flex;
+   align-items: flex-start;
+   gap: 10px;
+   min-width: 0;
+}
+
+.row.tight {
+   padding: 8px 11px;
+}
+
+.row-main {
+   display: block;
+   flex: 1;
+   min-width: 0;
+}
+
+/* display:block, not the default: several call sites render these as <span>
+   inside a button (a <div> inside a <button> is invalid), and inline spans ran
+   the title and its subtitle together on one line. */
+.row-title {
+   display: block;
+   font-size: 12.5px;
+   color: var(--ink);
+   font-weight: 600;
+   overflow-wrap: anywhere;
+}
+
+.row-sub {
+   display: block;
+   font-size: 11px;
+   color: var(--dim);
+   margin-top: 2px;
+   line-height: 1.5;
+   overflow-wrap: anywhere;
+}
+
+.row-sub.mono {
+   font-family: var(--mono);
+   font-size: 10.5px;
+}
+
+.row-time {
+   font-family: var(--mono);
+   font-size: 10.5px;
+   color: var(--dim);
+   flex: 0 0 auto;
+   font-variant-numeric: tabular-nums;
+}
+
+.row-actions {
+   display: flex;
+   align-items: center;
+   gap: 6px;
+   flex: 0 0 auto;
+}
+
+/* A left status bar, so a list of rows reads at a glance. */
+.row[data-tone="good"] {
+   border-left: 2px solid var(--good);
+}
+
+.row[data-tone="warn"] {
+   border-left: 2px solid var(--warn);
+}
+
+.row[data-tone="bad"] {
+   border-left: 2px solid var(--danger);
+}
+
+.row[data-tone="acc"] {
+   border-left: 2px solid var(--acc);
+}
+
+/* Long machine output (tool args, results, errors). */
+.code {
+   font-family: var(--mono);
+   font-size: 10.5px;
+   color: var(--mut);
+   background: var(--bg);
+   border: 1px solid var(--line);
+   border-radius: 7px;
+   padding: 7px 9px;
+   margin-top: 6px;
+   overflow-x: auto;
+   white-space: pre-wrap;
+   overflow-wrap: anywhere;
+   max-height: 220px;
+}
+
+/* ---- the usage view's quota meters ---- */
+.meter {
+   height: 5px;
+   border-radius: 999px;
+   background: var(--line);
+   overflow: hidden;
+   margin-top: 7px;
+}
+
+.meter>span {
+   display: block;
+   height: 100%;
+   border-radius: 999px;
+   background: var(--acc);
+   transition: width .4s ease;
+}
+
+.meter[data-tone="warn"]>span {
+   background: var(--warn);
+}
+
+.meter[data-tone="bad"]>span {
+   background: var(--danger);
+}
+
+.meter[data-tone="good"]>span {
+   background: var(--good);
+}
+
+.metercap {
+   display: flex;
+   justify-content: space-between;
+   gap: 10px;
+   font-family: var(--mono);
+   font-size: 10.5px;
+   color: var(--dim);
+   margin-top: 5px;
+   font-variant-numeric: tabular-nums;
+}
+
+/* ---- panel tabs (a view with more than one page) ---- */
+.ptabs {
+   display: flex;
+   gap: 2px;
+   border-bottom: 1px solid var(--line);
+   margin-bottom: 16px;
+   overflow-x: auto;
+}
+
+.ptabs::-webkit-scrollbar {
+   height: 0;
+}
+
+.ptabs button {
+   border: 0;
+   background: none;
+   color: var(--dim);
+   font-family: var(--body);
+   font-size: 11px;
+   letter-spacing: .1em;
+   text-transform: uppercase;
+   padding: 9px 10px;
+   border-bottom: 2px solid transparent;
+   margin-bottom: -1px;
+   white-space: nowrap;
+}
+
+.ptabs button[aria-selected="true"] {
+   color: var(--ink);
+   border-bottom-color: var(--acc);
+}
+
+.ptabs button:hover {
+   color: var(--mut);
+}
+
+/* ---- a chat-history transcript ---- */
+.tx {
+   display: flex;
+   flex-direction: column;
+   gap: 12px;
+}
+
+.tx-turn {
+   display: flex;
+   flex-direction: column;
+   gap: 3px;
+}
+
+.tx-who {
+   font-family: var(--disp);
+   font-size: 9.5px;
+   letter-spacing: .22em;
+   text-transform: uppercase;
+   color: var(--dim);
+}
+
+.tx-turn.her .tx-who {
+   color: var(--acc);
+}
+
+.tx-text {
+   font-size: 12.5px;
+   color: var(--ink);
+   line-height: 1.6;
+   white-space: pre-wrap;
+   overflow-wrap: anywhere;
+}
+
+.tx-turn.mine .tx-text {
+   color: var(--mut);
+}

@@ -9,7 +9,14 @@ interface ConnectionState {
   daemonState: DaemonState
   error: string | null
   retryCount: number
+  /** This window owns audio I/O for the shared session: it plays Yuri's voice,
+   *  feeds the mic, and is the one window that EXECUTES a browser tool. The
+   *  daemon decides (it follows window focus via `claim_session`) and tells each
+   *  window directly — never inferred locally, or two windows could both believe
+   *  it and run the same tool twice. */
+  isPrimary: boolean
   setStatus: (status: ConnectionStatus) => void
+  setPrimary: (isPrimary: boolean) => void
   setDaemonState: (state: DaemonState) => void
   setError: (error: string | null) => void
   setRetryCount: (count: number) => void
@@ -22,8 +29,10 @@ export const useConnectionStore = create<ConnectionState>((set) => ({
   daemonState: 'idle',
   error: null,
   retryCount: 0,
+  isPrimary: false,
 
   setStatus: (status) => set({ status }),
+  setPrimary: (isPrimary) => set({ isPrimary }),
   setDaemonState: (daemonState) => set({ daemonState }),
   setError: (error) => set({ error }),
   setRetryCount: (retryCount) => set({ retryCount }),
@@ -34,5 +43,6 @@ export const useConnectionStore = create<ConnectionState>((set) => ({
     daemonState: 'idle',
     error: null,
     retryCount: 0,
+    isPrimary: false,
   }),
 }))
