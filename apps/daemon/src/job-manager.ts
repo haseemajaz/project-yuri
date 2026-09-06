@@ -3,27 +3,7 @@ import * as fs from 'fs';
 import * as path from 'path';
 import * as os from 'os';
 import { opencodeBrain } from './brain/opencode-brain';
-
-/**
- * PATH for spawned agent CLIs. When the daemon is launched from an IDE/GUI (not a
- * login shell) it inherits a minimal PATH that misses the usual CLI install dirs —
- * that's how `spawn opencode ENOENT` happens even though `opencode` works in your
- * terminal. Append the well-known install locations.
- */
-function expandedPath(): string {
-  const home = os.homedir();
-  const extras = [
-    '/opt/homebrew/bin',
-    '/usr/local/bin',
-    path.join(home, '.local', 'bin'),
-    path.join(home, '.bun', 'bin'),
-    path.join(home, '.opencode', 'bin'),
-    path.join(home, '.npm-global', 'bin'),
-  ];
-  const parts = (process.env.PATH || '').split(':').filter(Boolean);
-  for (const e of extras) if (!parts.includes(e)) parts.push(e);
-  return parts.join(':');
-}
+import { expandedPath } from './system-path';
 
 export interface Job {
   id: string;

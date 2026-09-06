@@ -1,4 +1,5 @@
 import { useMCPServersStore, type MCPServerInfo } from '../../stores/mcp-servers'
+import { useThinkerStore } from '../../stores/thinker'
 import { useToolsStore, type ToolCallLog } from '../../stores/tools'
 import { Icon, Section } from '../ui'
 
@@ -22,6 +23,70 @@ function callTone(status: ToolCallLog['status']): 'good' | 'warn' | 'bad' {
 }
 
 /**
+ * The thinker: the user's own opencode CLI, which Yuri drives through its SDK.
+ *
+ * It gets its own section because it is the one dependency the user has to
+ * install themselves, and until they do, `think` and background agents silently
+ * do nothing useful. When it is missing this is a prompt, not an error report.
+ */
+function Thinker() {
+  const status = useThinkerStore((s) => s.status)
+
+  if (status.state === 'not-installed') {
+    return (
+      <div className="row" data-tone="warn">
+        <div className="row-main">
+          <div className="row-title">opencode isn't installed</div>
+          <div className="row-sub">
+            Yuri drives your own opencode CLI for deep thinking and background agents, so your
+            providers, models and MCP config all apply. She never installs it for you.
+            Once it's on your machine she picks it up — no restart.
+          </div>
+          <div className="frow">
+            <button
+              type="button"
+              className="btn primary"
+              onClick={() => window.open(status.installUrl, '_blank')}
+            >
+              <Icon name="external" /> Get opencode
+            </button>
+          </div>
+        </div>
+      </div>
+    )
+  }
+
+  if (status.state === 'failed') {
+    return (
+      <div className="row" data-tone="bad">
+        <div className="row-main">
+          <div className="row-title">
+            <span className="dotmark bad" aria-hidden="true" /> opencode failed to start
+          </div>
+          {status.binary && <div className="row-sub mono">{status.binary}</div>}
+          {status.detail && <pre className="code selectable">{status.detail}</pre>}
+        </div>
+      </div>
+    )
+  }
+
+  const ready = status.state === 'ready'
+  return (
+    <div className="row" data-tone={ready ? 'good' : undefined}>
+      <div className="row-main">
+        <div className="row-title">
+          <span className={`dotmark ${ready ? 'good' : ''}`} aria-hidden="true" />
+          {' '}opencode {ready ? 'connected' : 'ready to connect'}
+        </div>
+        <div className="row-sub mono">
+          {status.binary ?? 'found on PATH when she next needs it'}
+        </div>
+      </div>
+    </div>
+  )
+}
+
+/**
  * Her reach: which MCP servers are connected and what they expose, plus every
  * tool call she has made this session with its arguments and outcome.
  */
@@ -36,6 +101,13 @@ export default function ToolsView({ onReload, onRestartServer, onRemoveServer }:
     <>
       <h2 className="viewtitle">Tools</h2>
       <p className="viewsub">What she can reach, and what she has actually reached for.</p>
+
+      <Section
+        title="Thinker"
+        note="Deep reasoning and background agents run in opencode, on your machine."
+      >
+        <Thinker />
+      </Section>
 
       <Section
         title="Connected servers"

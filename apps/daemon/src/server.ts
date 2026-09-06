@@ -13,7 +13,7 @@ import { createSpeakerIdentifier, type SpeakerIdentifier } from '@yuri/voice-eng
 import { activityLog } from './activity-log';
 import { UsageMeter } from './usage-meter';
 import { OmniRouteProvider, type TextProvider, type StructuredRequest, type StructuredResult } from './providers/text-provider';
-import { opencodeBrain } from './brain/opencode-brain';
+import { opencodeBrain, type ThinkerStatus } from './brain/opencode-brain';
 import { resolveThinkerModels } from './brain/thinker-model';
 import { jobManager } from './job-manager';
 import { SpeechGate } from './speech-gate';
@@ -391,6 +391,7 @@ export class DaemonServer {
         { type: 'engagement_config', config: this.publicEngagementConfig() },
         { type: 'usage_snapshot', snapshot: this.buildUsageSnapshot() },
         { type: 'models_config', config: this.currentModelsConfig() },
+        { type: 'thinker_status', status: opencodeBrain.status },
       ]) {
         if (ws.readyState === WebSocket.OPEN) ws.send(JSON.stringify(m));
       }
@@ -518,6 +519,7 @@ export class DaemonServer {
   private applyModelSwitch(): void {
     const thinkerModels = resolveThinkerModels(this.config);
     opencodeBrain.configure(thinkerModels[0], thinkerModels.slice(1));
+    opencodeBrain.setOnStatusChange((status) => this.announceThinkerStatus(status));
   }
 
   /**
@@ -1536,6 +1538,30 @@ export class DaemonServer {
    * Broadcast state to ALL connected windows so main + tray stay in sync. (The `ws` arg is
    * retained for call-site clarity but ignored — there is one shared session, mirrored everywhere.)
    */
+  /**
+   * Tell every window whether the thinker can run.
+   *
+   * `not-installed` is recorded in the activity log as well, because it is the
+   * one thinker state the USER can fix — it earns a toast and a permanent entry
+   * naming the tool and where to get it. A genuine failure is logged too, but
+   * only once per state change: `think` can be called repeatedly and a toast per
+   * call would bury everything else.
+   */
+  private announceThinkerStatus(status: ThinkerStatus): void {
+    this.broadcast({ type: 'thinker_status', status });
+    if (status.state === 'not-installed') {
+      activityLog.record({
+        kind: 'error', status: 'failed', title: 'opencode is not installed',
+        detail: `Deep thinking and background agents need your own opencode CLI. Install it from ${status.installUrl} — Yuri picks it up without a restart.`,
+      });
+    } else if (status.state === 'failed') {
+      activityLog.record({
+        kind: 'error', status: 'failed', title: 'opencode failed to start',
+        detail: status.detail?.slice(0, 200),
+      });
+    }
+  }
+
   private send(_ws: WebSocket | null, message: Record<string, unknown>): void {
     this.broadcast(message);
   }

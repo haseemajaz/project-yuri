@@ -152,6 +152,28 @@ Yuri calls it and never gets an answer.
 
 ---
 
+### The thinker (opencode)
+
+opencode is a **third-party CLI the user installs and owns** — Yuri drives *their* install through
+`@opencode-ai/sdk`, so their providers, models, agents and MCP config all apply. She never bundles
+or auto-installs it.
+
+- **opencode >= 1.18 refuses to serve without a password.** It warns "server is unsecured" and
+  exits 1 with `ServeError`. `ensureServer()` generates a fresh random `OPENCODE_SERVER_PASSWORD`
+  per run and sets it on `process.env` — the SDK spawns `opencode serve` with `...process.env`,
+  so that is what reaches it.
+- **Don't use `createOpencode()`.** It builds its client with a `baseUrl` and nothing else, so it
+  cannot authenticate and every call comes back a bare 401. Use `createOpencodeServer()` +
+  `createOpencodeClient()` with HTTP Basic, username **`opencode`**, and that password.
+- **PATH.** A Finder-launched app inherits `/usr/bin:/bin:/usr/sbin:/sbin`, so `opencode` ENOENTs
+  even though it works in your terminal. `installSystemPath()` (src/system-path.ts) widens the
+  daemon's OWN `process.env.PATH` at startup — passing an env to our own spawns is not enough,
+  because the SDK spawns opencode itself. That module is the single source for this; it had drifted
+  into three copies.
+- **"Not installed" is its own state, not a failure.** `findExecutable('opencode')` is checked
+  before each start attempt (so installing it mid-session needs no restart), and the UI offers the
+  download instead of showing a stack trace — see `ThinkerStatus` and the Tools view.
+
 ## 6. Gemini quota — the dominant operational constraint
 
 Free tier = **20 `generateContent` requests/day per model**. The codebase already mitigates,

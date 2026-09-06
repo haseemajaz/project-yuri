@@ -13,6 +13,7 @@ import { useActivityStore } from '../stores/activity'
 import { useChatHistoryStore } from '../stores/chat-history'
 import { useUsageStore } from '../stores/usage'
 import { useModelsStore } from '../stores/models'
+import { useThinkerStore } from '../stores/thinker'
 
 type ProjectDirsCallback = (dirs: string[]) => void;
 
@@ -282,6 +283,9 @@ export function useDaemonSocket(port = 9600, onProjectDirs?: ProjectDirsCallback
             break;
           case 'usage_update':
             if (payload.entry) useUsageStore.getState().upsertEntry(payload.entry);
+            break;
+          case 'thinker_status':
+            if (payload.status) useThinkerStore.getState().setStatus(payload.status);
             break;
           case 'models_config':
             if (payload.config) useModelsStore.getState().setConfig(payload.config);
