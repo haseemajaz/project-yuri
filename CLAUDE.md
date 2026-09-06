@@ -164,7 +164,10 @@ or auto-installs it.
   so that is what reaches it.
 - **Don't use `createOpencode()`.** It builds its client with a `baseUrl` and nothing else, so it
   cannot authenticate and every call comes back a bare 401. Use `createOpencodeServer()` +
-  `createOpencodeClient()` with HTTP Basic, username **`opencode`**, and that password.
+  `createOpencodeClient()` with HTTP Basic, username **`opencode`**, and that password. This is
+  NOT a version-skew workaround — it was re-checked with the SDK pinned to exactly the CLI's
+  version (1.18.29) and `createOpencode()` is byte-for-byte the same there. Don't "simplify" it
+  back on a future bump without re-testing an actual `session.create`.
 - **PATH.** A Finder-launched app inherits `/usr/bin:/bin:/usr/sbin:/sbin`, so `opencode` ENOENTs
   even though it works in your terminal. `installSystemPath()` (src/system-path.ts) widens the
   daemon's OWN `process.env.PATH` at startup — passing an env to our own spawns is not enough,

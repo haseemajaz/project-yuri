@@ -14,7 +14,7 @@
   },
   "dependencies": {
     "@google/genai": "^2.9.0",
-    "@opencode-ai/sdk": "1.17.9",
+    "@opencode-ai/sdk": "1.18.29",
     "@yuri/agent-core": "workspace:*",
     "@yuri/mcp-client": "workspace:*",
     "@yuri/memory-engine": "workspace:*",
