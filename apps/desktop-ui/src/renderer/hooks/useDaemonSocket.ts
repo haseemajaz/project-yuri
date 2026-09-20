@@ -3,6 +3,7 @@ import { useMemoryStore } from '../stores/memory'
 import { useEffect, useRef, useCallback } from 'react'
 import { PlaybackQueue, AudioStreamer, UtteranceSegmenter } from '../lib/audio'
 import { setMicMutedShared } from '../lib/mute'
+import { isWindowVisible } from '../lib/visibility'
 import { useConnectionStore } from '../stores/connection'
 import { useConversationStore } from '../stores/conversation'
 import { useEngagementStore } from '../stores/engagement'
@@ -45,6 +46,11 @@ export function useDaemonSocket(port = 9600, onProjectDirs?: ProjectDirsCallback
   const streamerRef = useRef<AudioStreamer | null>(null)
   const segmenterRef = useRef<UtteranceSegmenter | null>(null)
   const pbQueueRef = useRef<PlaybackQueue | null>(null)
+  /** The analyser pump's rAF handle. Held so disconnect can actually stop it:
+   *  the loop used to re-arm on `wsRef.current` being truthy, so a reconnect
+   *  started a second pump while the first kept running against the new socket,
+   *  and every reconnect added another. */
+  const analyserRafRef = useRef(0)
   /** Timestamp of Yuri's most recent output audio chunk — for half-duplex echo suppression. */
   const lastModelAudioAtRef = useRef(0)
   /** Whether the current socket carries the mic, or is a setup-time probe. */
@@ -153,23 +159,39 @@ export function useDaemonSocket(port = 9600, onProjectDirs?: ProjectDirsCallback
         })
         streamerRef.current = streamer
 
+        // One scratch buffer for the whole session rather than two fresh
+        // typed arrays every frame: this runs at the display's rate for as
+        // long as the socket is open, so the allocations are the cost, not the
+        // read. fftSize is 256 on both analysers, so one size fits both.
+        let scratch: Uint8Array<ArrayBuffer> | null = null
+
         const updateAnalyser = () => {
+          analyserRafRef.current = requestAnimationFrame(updateAnalyser)
+
+          // Nothing renders this in a window that cannot be seen, and the tray
+          // window is created hidden and usually never opened — Chromium still
+          // calls it visible, so without this the pump ran there all session.
+          if (!isWindowVisible()) return
+
           const pb = pbQueueRef.current
           const st = streamerRef.current
           // While Yuri is speaking, visualize her output; otherwise visualize the mic (user speaking).
           // (pb.analyser always exists, so gate on isPlaying — else the mic wave never shows.)
-          if (pb?.isPlaying && pb.analyser) {
-            const data = new Uint8Array(pb.analyser.frequencyBinCount)
-            pb.analyser.getByteFrequencyData(data)
-            setAnalyserData(Array.from(data))
-          } else if (st?.analyser) {
-            const data = new Uint8Array(st.analyser.frequencyBinCount)
-            st.analyser.getByteFrequencyData(data)
-            setAnalyserData(Array.from(data))
+          const analyser = pb?.isPlaying && pb.analyser ? pb.analyser : st?.analyser
+          if (!analyser) return
+
+          if (!scratch || scratch.length !== analyser.frequencyBinCount) {
+            scratch = new Uint8Array(analyser.frequencyBinCount)
           }
-          if (wsRef.current) requestAnimationFrame(updateAnalyser)
+          analyser.getByteFrequencyData(scratch)
+          // The store's consumers (the orb, the waveform) read this array on
+          // their own frames and never hold it, but it still has to be a fresh
+          // array: handing out the scratch buffer would make every reader see
+          // the NEXT frame's samples the moment we overwrite it.
+          setAnalyserData(Array.from(scratch))
         }
-        requestAnimationFrame(updateAnalyser)
+        cancelAnimationFrame(analyserRafRef.current)
+        analyserRafRef.current = requestAnimationFrame(updateAnalyser)
       } catch (err: any) {
         if (err instanceof SkipAudio) {
           // A deliberate probe, not a failure: socket only, no mic.
@@ -379,6 +401,8 @@ export function useDaemonSocket(port = 9600, onProjectDirs?: ProjectDirsCallback
 
   const disconnect = useCallback(() => {
     outboxRef.current = []
+    cancelAnimationFrame(analyserRafRef.current)
+    analyserRafRef.current = 0
     if (streamerRef.current) {
       streamerRef.current.stop()
       streamerRef.current = null

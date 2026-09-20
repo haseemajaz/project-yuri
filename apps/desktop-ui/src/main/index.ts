@@ -161,6 +161,113 @@ function waitForDaemon(port: number, retries = 30, interval = 500): Promise<void
 }
 
 
+/**
+ * Tell a window whether it is actually on screen.
+ *
+ * Chromium's own answer is wrong for us: a BrowserWindow created with
+ * `show: false` and never shown reports `document.visibilityState === 'visible'`
+ * (verified on Electron 35 — `hide()`, `showInactive()+hide()` and `minimize()`
+ * all leave it 'visible'; only a real `show()` followed by `hide()` flips it,
+ * and that flashes the window at the user). The tray window is built at startup
+ * and usually never opened, so its renderer was animating the orb at full rate
+ * for the whole session — a measured ~18% CPU, plus its share of the GPU
+ * process, for pixels nobody could see.
+ *
+ * `isVisible()` in main is authoritative, so main pushes it. The renderer
+ * assumes visible until the first message, which keeps the main window drawing
+ * immediately on launch; the correction arrives a frame or two later.
+ */
+function trackVisibility(win: BrowserWindow) {
+    const push = () => {
+        if (win.isDestroyed()) return
+        win.webContents.send('window-visibility', win.isVisible() && !win.isMinimized())
+    }
+    // did-finish-load, not ready-to-show: a window that is never shown never
+    // fires ready-to-show, which is precisely the case this exists for.
+    win.webContents.on('did-finish-load', push)
+    // Listed one by one rather than looped: BrowserWindow.on is overloaded per
+    // event name, so a union of names matches no overload.
+    win.on('show', push)
+    win.on('hide', push)
+    win.on('minimize', push)
+    win.on('restore', push)
+}
+
+/**
+ * Wake a window that macOS hid and Chromium never woke up.
+ *
+ * cmd-H correctly marks the page hidden and stops its frame loop. Coming back
+ * does not reliably undo it: on Electron 35 the page can sit at
+ * visibilityState 'hidden' with requestAnimationFrame dead — measured at 0
+ * ticks in 2s — while main's own `isVisible()` says true. The window is on
+ * screen and frozen. This predates the visibility gate: a bare
+ * `document.hidden` guard was stuck exactly the same way, because the page
+ * never gets told it is visible again.
+ *
+ * Of the repairs tried (setBackgroundThrottling, focus, moveTop, invalidate,
+ * a bounds nudge, an opacity nudge) only hide-then-show actually clears it.
+ * That is a visible flash, so it is spent only on a window we have PROVEN is
+ * in the bad state — main says visible, the page says hidden. In the normal
+ * case this costs one `document.visibilityState` read and does nothing.
+ */
+/** Long enough for macOS to process the hide before the show. Measured: 50ms
+ *  and 150ms both wake the renderer, 0ms is a no-op (the two calls coalesce
+ *  and nothing happens) and 300ms lets the hidden state reassert. */
+const WAKE_CYCLE_MS = 150
+
+const pause = (ms: number) => new Promise<void>((r) => { setTimeout(r, ms) })
+
+/** Whether the RENDERER thinks it is hidden, as opposed to what main believes. */
+async function pageIsHidden(win: BrowserWindow): Promise<boolean> {
+    try {
+        return (await win.webContents.executeJavaScript('document.visibilityState', true)) === 'hidden'
+    } catch {
+        return false  // window went away mid-check; nothing to repair
+    }
+}
+
+let unfreezing = false
+async function unfreezeIfStuck(win: BrowserWindow) {
+    if (unfreezing || win.isDestroyed()) return
+    if (!win.isVisible() || win.isMinimized()) return
+    if (!(await pageIsHidden(win))) return
+    // Re-check after the await: the user may have hidden it again since.
+    if (win.isDestroyed() || !win.isVisible() || win.isMinimized()) return
+
+    unfreezing = true
+    console.log('[YURI:main] Window on screen but frozen after unhide — cycling it to wake the renderer')
+    try {
+        // The cycle does not always take: it landed 3 times in 4 under test, so
+        // the result is verified and retried rather than assumed.
+        for (let attempt = 0; attempt < 3; attempt++) {
+            if (win.isDestroyed() || !win.isVisible()) break
+            win.hide()
+            await pause(WAKE_CYCLE_MS)
+            if (win.isDestroyed()) break
+            win.show()
+            await pause(500)
+            if (win.isDestroyed() || !(await pageIsHidden(win))) break
+        }
+    } finally {
+        unfreezing = false
+    }
+}
+
+/** macOS only: nothing else hides an app out from under its renderer. */
+function watchForFrozenWindows() {
+    if (process.platform !== 'darwin') return
+    const wake = () => {
+        // A beat for the unhide to settle, or we read a transient 'hidden'
+        // and cycle a window that was about to recover on its own.
+        setTimeout(() => {
+            for (const w of BrowserWindow.getAllWindows()) void unfreezeIfStuck(w)
+        }, 400)
+    }
+    app.on('did-become-active', wake)
+    app.on('activate', wake)
+    app.on('browser-window-focus', wake)
+}
+
 function createMiniWindow() {
     miniWindow = new BrowserWindow({
         width: 350,
@@ -176,6 +283,8 @@ function createMiniWindow() {
             sandbox: false,
         },
     })
+
+    trackVisibility(miniWindow)
 
     miniWindow.on('blur', () => {
         miniWindow?.hide()
@@ -255,6 +364,8 @@ function createWindow(): void {
             sandbox: false,
         },
     })
+
+    trackVisibility(mainWindow)
 
     mainWindow.on('ready-to-show', () => {
         mainWindow?.show()
@@ -355,6 +466,8 @@ app.whenReady().then(async () => {
 
 
     createMiniWindow()
+
+    watchForFrozenWindows()
 
     // Setup Tray
     const iconPath = join(__dirname, '..', '..', 'tray-login.png')

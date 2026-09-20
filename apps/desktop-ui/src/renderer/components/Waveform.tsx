@@ -1,6 +1,7 @@
 import { useEffect, useRef } from 'react'
 import { useConnectionStore } from '../stores/connection'
 import { useAudioStore } from '../stores/audio'
+import { isWindowVisible, onWindowVisibilityChange } from '../lib/visibility'
 
 /**
  * The voice meter under the composer: layered sine waves whose amplitude is the
@@ -126,18 +127,20 @@ export default function Waveform() {
       rafRef.current = requestAnimationFrame(render)
     }
 
-    const visibility = () => {
+    // Same reason as the orb: a never-shown window calls itself visible, so
+    // `document.hidden` would leave this drawing into the tray window forever.
+    const visibility = (visible: boolean) => {
       cancelAnimationFrame(rafRef.current)
-      if (!document.hidden) rafRef.current = requestAnimationFrame(render)
+      if (visible) rafRef.current = requestAnimationFrame(render)
     }
-    document.addEventListener('visibilitychange', visibility)
-    rafRef.current = requestAnimationFrame(render)
+    const unsubscribe = onWindowVisibilityChange(visibility)
+    if (isWindowVisible()) rafRef.current = requestAnimationFrame(render)
 
     return () => {
       cancelAnimationFrame(rafRef.current)
       window.removeEventListener('resize', resize)
       ro?.disconnect()
-      document.removeEventListener('visibilitychange', visibility)
+      unsubscribe()
     }
     // status/daemonState are read through getState() inside the loop; they are
     // listed so a reconnect re-reads the tokens, but the loop never restarts

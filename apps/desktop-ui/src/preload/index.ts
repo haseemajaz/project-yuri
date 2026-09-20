@@ -28,4 +28,15 @@ contextBridge.exposeInMainWorld('yuri', {
    *  once macOS has already asked and been told no. */
   openPrivacySettings: (kind: 'microphone' | 'screen'): Promise<boolean> =>
     ipcRenderer.invoke('open-privacy-settings', kind),
+  /** Whether THIS window is on screen, pushed by main. `document.hidden` cannot
+   *  answer it: a BrowserWindow created with `show: false` and never shown
+   *  reports visibilityState 'visible', so every animation in it runs at full
+   *  rate against a window nobody can see. Main owns the truth; it sends the
+   *  current value once the page loads and again on every show/hide.
+   *  Returns an unsubscribe. */
+  onWindowVisibility: (cb: (visible: boolean) => void): (() => void) => {
+    const handler = (_e: unknown, visible: boolean) => cb(visible)
+    ipcRenderer.on('window-visibility', handler)
+    return () => { ipcRenderer.off('window-visibility', handler) }
+  },
 })

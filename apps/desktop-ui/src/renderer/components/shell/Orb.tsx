@@ -1,8 +1,9 @@
 import { useEffect, useRef } from 'react'
 import {
-  drift, look, orbState, persistence, pointCount, sphere, step, target,
-  ORB_HUE_MUTED, type Target,
+  drift, easeFor, fadeAlpha, look, orbState, pointCount, sphere, step, target,
+  FRAME_MS, ORB_FPS, ORB_FPS_DISCONNECTED, ORB_HUE_MUTED, ORB_MAX_DPR, type Target,
 } from '../../lib/orb'
+import { isWindowVisible, onWindowVisibilityChange } from '../../lib/visibility'
 import { useConnectionStore, type DisplayState } from '../../stores/connection'
 import { useAudioStore } from '../../stores/audio'
 import { useToolsStore } from '../../stores/tools'
@@ -70,7 +71,7 @@ export default function Orb({ engaged = false, mode = 'stage', className = '' }:
 
     let w = 0, h = 0
     const size = () => {
-      const dpr = Math.min(window.devicePixelRatio || 1, 2)
+      const dpr = Math.min(window.devicePixelRatio || 1, ORB_MAX_DPR)
       w = cv.clientWidth
       h = cv.clientHeight
       cv.width = Math.max(1, Math.round(w * dpr))
@@ -95,14 +96,34 @@ export default function Orb({ engaged = false, mode = 'stage', className = '' }:
     let pos: Target | null = null
     let t = 0
     let raf = 0
+    // Clock-driven, not frame-counted: see FRAME_MS. `last` gates the frame
+    // rate and `origin` anchors t, both in rAF's own timebase.
+    let origin = 0
+    let last = 0
+    // Read at the end of each drawn frame, so the cap can follow her state
+    // without the gate having to touch the stores on skipped frames.
+    let fps = ORB_FPS
     // Fast attack, slow release — the envelope that makes loudness read as
     // voice rather than as noise.
     let amp = 0
 
-    const frame = () => {
-      t += 1
+    const frame = (now: number) => {
+      raf = requestAnimationFrame(frame)
+
+      if (!origin) { origin = now; last = now - FRAME_MS }
+      // A 1ms tolerance: vsync never lands exactly on the budget, and an exact
+      // comparison drops every other frame into the next interval, which turns
+      // a 30fps cap into 20fps on a 60Hz panel.
+      if (now - last < 1000 / fps - 1) return
+      // Clamped: after a pause (hidden window, a stalled main thread) the gap
+      // is arbitrarily large, and an uncorrected one would snap her across the
+      // stage and wipe her wake in a single step.
+      const dtFrames = Math.min((now - last) / FRAME_MS, 4)
+      last = now
+      t = (now - origin) / FRAME_MS
+
       const to = home()
-      pos = pos ? step(pos, to) : to
+      pos = pos ? step(pos, to, easeFor(dtFrames)) : to
 
       const conn = useConnectionStore.getState()
       const audio = useAudioStore.getState()
@@ -146,7 +167,7 @@ export default function Orb({ engaged = false, mode = 'stage', className = '' }:
       if (reduced) {
         cx.clearRect(0, 0, w, h)
       } else {
-        cx.globalAlpha = 1 - persistence(st)
+        cx.globalAlpha = fadeAlpha(st, dtFrames)
         cx.fillStyle = bg
         cx.fillRect(0, 0, w, h)
         cx.globalAlpha = 1
@@ -162,7 +183,10 @@ export default function Orb({ engaged = false, mode = 'stage', className = '' }:
         for (let i = 0; i < raw.length; i++) if (raw[i] > peak) peak = raw[i]
         level = Math.min(1, peak / 190)
       }
-      amp = level > amp ? amp + (level - amp) * 0.5 : amp + (level - amp) * 0.08
+      // dt-corrected like the glide: an envelope applied 30 times a second
+      // instead of 60 would attack and release at half speed, which is audible
+      // as her reacting late to her own voice.
+      amp += (level - amp) * easeFor(dtFrames, level > amp ? 0.5 : 0.08)
 
       const l = look(st, t, amp)
       const hue = audio.micMuted ? blend(l.hue, ORB_HUE_MUTED, 0.72) : l.hue
@@ -223,23 +247,27 @@ export default function Orb({ engaged = false, mode = 'stage', className = '' }:
         cx.fillStyle = `rgba(${cr},${cg},${cb},${a.toFixed(3)})`
         cx.fillRect(sx, sy, px, px)
       }
-      raf = requestAnimationFrame(frame)
+
+      fps = display === 'disconnected' ? ORB_FPS_DISCONNECTED : ORB_FPS
     }
 
-    // A hidden window still services requestAnimationFrame in some builds, and
-    // 1500 points a frame is not a background cost worth paying.
-    const visibility = () => {
+    // 1500 points a frame is not a background cost worth paying. `document.hidden`
+    // alone does not cover it: the tray window is created with `show: false` and
+    // never shown, and Chromium calls that 'visible', so this loop ran all
+    // session against a window nobody could see. isWindowVisible() folds in
+    // main's answer, which is the only one that knows.
+    const visibility = (visible: boolean) => {
       cancelAnimationFrame(raf)
-      if (!document.hidden) raf = requestAnimationFrame(frame)
+      if (visible) raf = requestAnimationFrame(frame)
     }
-    document.addEventListener('visibilitychange', visibility)
-    raf = requestAnimationFrame(frame)
+    const unsubscribe = onWindowVisibilityChange(visibility)
+    if (isWindowVisible()) raf = requestAnimationFrame(frame)
 
     return () => {
       cancelAnimationFrame(raf)
       window.removeEventListener('resize', size)
       ro?.disconnect()
-      document.removeEventListener('visibilitychange', visibility)
+      unsubscribe()
     }
   }, [mode])
 

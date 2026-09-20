@@ -8,6 +8,47 @@
  * background constellation.
  */
 
+/** One frame at 60Hz, in ms. The orb's motion is written in frame units
+ *  (`look(state, t)` is all `Math.sin(t * k)`), so this is the conversion
+ *  between wall-clock time and that unit. Driving `t` from the clock rather
+ *  than from a frame counter is what keeps her speed identical on a 60Hz panel
+ *  and a 120Hz one — counted frames made her spin twice as fast on ProMotion,
+ *  and would have halved her speed the moment we capped the frame rate. */
+export const FRAME_MS = 1000 / 60
+
+/** The orb renders at 30fps, not at the display's rate. She is an ambient
+ *  background presence, and her cost is paint and compositing of a full-stage
+ *  canvas — halving the rate halves that, which is the single biggest lever on
+ *  a canvas this size. The motion is dt-corrected, so this changes how smooth
+ *  she is, never how fast. */
+export const ORB_FPS = 30
+/** Disconnected she has nothing to react to, so she costs even less. */
+export const ORB_FPS_DISCONNECTED = 15
+
+/** Device-pixel ceiling for her canvas. She is ~1500 translucent 1-2px squares;
+ *  at DPR 2 a full-stage canvas is ~4.1 megapixels re-rastered and re-uploaded
+ *  every frame, and the extra subpixel precision is invisible on squares this
+ *  small. 1.5 is ~44% fewer pixels than 2. */
+export const ORB_MAX_DPR = 1.5
+
+/** How opaque the per-frame background wash should be.
+ *
+ *  The canvas is faded rather than cleared, so motion leaves a wake:
+ *  `persistence(state)` of the previous frame survives each 60Hz frame. Once
+ *  the frame rate is capped or a frame is late, "per frame" stops meaning a
+ *  fixed amount of time, so the survival fraction has to be raised to the
+ *  number of 60Hz frames that actually elapsed — otherwise a 30fps orb trails
+ *  twice as long as a 60fps one. */
+export function fadeAlpha(state: OrbState, dtFrames: number): number {
+  return 1 - Math.pow(persistence(state), dtFrames)
+}
+
+/** The lerp constant corrected for elapsed time, for the same reason: an eased
+ *  lerp applied half as often glides half as fast. */
+export function easeFor(dtFrames: number, ease = EASE): number {
+  return 1 - Math.pow(1 - ease, dtFrames)
+}
+
 /** How much of the way to the target each frame moves. The motion is an eased
  *  lerp rather than a CSS transition: a transition animates between two
  *  committed values, so a target that moves mid-flight restarts it. Lerping

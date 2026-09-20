@@ -1,6 +1,7 @@
 import { describe, expect, it } from 'vitest'
 import {
-  CORNER, DOCK_W, drift, look, orbState, persistence, pointCount, sphere, step, target,
+  CORNER, DOCK_W, EASE, easeFor, fadeAlpha, drift, look, orbState, persistence, pointCount,
+  sphere, step, target,
 } from './orb'
 
 describe('target', () => {
@@ -166,3 +167,57 @@ describe('persistence', () => {
     }
   })
 })
+
+describe('fadeAlpha', () => {
+  it('matches the raw per-frame wash when exactly one 60Hz frame elapsed', () => {
+    for (const st of ['idle', 'listening', 'working', 'waiting', 'speaking'] as const) {
+      expect(fadeAlpha(st, 1)).toBeCloseTo(1 - persistence(st), 10)
+    }
+  })
+
+  it('leaves the SAME trail after a given time whatever the frame rate', () => {
+    // Two 60Hz frames must decay the wake exactly as far as one 30Hz frame:
+    // that equality is the whole point of the correction.
+    for (const st of ['idle', 'speaking'] as const) {
+      const survives = (alpha: number) => 1 - alpha
+      const twoAt60 = survives(fadeAlpha(st, 1)) ** 2
+      const oneAt30 = survives(fadeAlpha(st, 2))
+      expect(oneAt30).toBeCloseTo(twoAt60, 10)
+    }
+  })
+
+  it('stays a valid alpha across plausible and stalled frame gaps', () => {
+    for (const st of ['idle', 'listening', 'working', 'waiting', 'speaking'] as const) {
+      for (const dt of [0.5, 1, 2, 4, 20]) {
+        const a = fadeAlpha(st, dt)
+        expect(a).toBeGreaterThan(0)
+        expect(a).toBeLessThanOrEqual(1)
+      }
+    }
+  })
+
+  it('fades harder the longer the frame took', () => {
+    expect(fadeAlpha('speaking', 2)).toBeGreaterThan(fadeAlpha('speaking', 1))
+  })
+})
+
+describe('easeFor', () => {
+  it('is the plain ease constant at one 60Hz frame', () => {
+    expect(easeFor(1)).toBeCloseTo(EASE, 10)
+  })
+
+  it('glides the same distance per unit time at any frame rate', () => {
+    // Remaining distance after two 60Hz steps === after one 30Hz step.
+    const twoAt60 = (1 - easeFor(1)) ** 2
+    const oneAt30 = 1 - easeFor(2)
+    expect(oneAt30).toBeCloseTo(twoAt60, 10)
+  })
+
+  it('never overshoots the target, even after a long stall', () => {
+    for (const dt of [0.5, 1, 2, 4, 60]) {
+      expect(easeFor(dt)).toBeGreaterThan(0)
+      expect(easeFor(dt)).toBeLessThanOrEqual(1)
+    }
+  })
+})
+
