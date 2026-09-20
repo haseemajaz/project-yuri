@@ -2,7 +2,10 @@
 const path = require('path');
 
 module.exports = {
-  "appId": "com.yuri.app",
+  // Changing this makes macOS treat the build as a DIFFERENT app: TCC keys
+  // microphone and screen-recording grants to the bundle id, so an existing
+  // install has to grant them again. Worth knowing before bumping it again.
+  "appId": "ai.yuri.app",
   // The daemon's native modules are staged for Electron's ABI by
   // scripts/stage-daemon-deps.mjs, so there is nothing here for electron-builder
   // to rebuild. Leaving it on also let @electron/rebuild rewrite the `version`
