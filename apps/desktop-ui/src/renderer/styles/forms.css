@@ -1,0 +1,298 @@
+/* ---- controls ----
+   yuri-code's control language: a label above, a field in --panel, and pickers
+   as pill segments rather than native selects wherever there is room. */
+.field {
+   display: flex;
+   flex-direction: column;
+   gap: 5px;
+   margin-bottom: 12px;
+   min-width: 0;
+}
+
+.field>label,
+.flabel {
+   font-size: 10.5px;
+   letter-spacing: .13em;
+   text-transform: uppercase;
+   color: var(--dim);
+}
+
+.field .fhint {
+   font-size: 11px;
+   color: var(--dim);
+   line-height: 1.5;
+}
+
+input[type="text"],
+input[type="number"],
+input[type="password"],
+input[type="url"],
+textarea,
+select {
+   width: 100%;
+   min-width: 0;
+   background: var(--panel);
+   border: 1px solid var(--line2);
+   border-radius: 9px;
+   color: var(--ink);
+   font-family: var(--body);
+   font-size: 13px;
+   padding: 9px 11px;
+   outline: none;
+}
+
+textarea {
+   resize: vertical;
+   min-height: 68px;
+   line-height: 1.55;
+}
+
+input::placeholder,
+textarea::placeholder {
+   color: var(--dim);
+}
+
+input:focus,
+textarea:focus,
+select:focus {
+   border-color: var(--acc);
+}
+
+input:disabled,
+textarea:disabled,
+select:disabled {
+   color: var(--dim);
+   background: var(--bg);
+}
+
+select {
+   appearance: none;
+   cursor: pointer;
+   /* Room for the caret drawn by the wrapper below. */
+   padding-right: 30px;
+}
+
+.selwrap {
+   position: relative;
+   min-width: 0;
+}
+
+.selwrap::after {
+   content: "";
+   position: absolute;
+   right: 12px;
+   top: 50%;
+   width: 6px;
+   height: 6px;
+   border-right: 1.5px solid var(--mut);
+   border-bottom: 1.5px solid var(--mut);
+   transform: translateY(-70%) rotate(45deg);
+   pointer-events: none;
+}
+
+/* An explicit box: the native control's intrinsic height overflows its line
+   box, and the thumb was drawn over the label above it. */
+input[type="range"] {
+   display: block;
+   width: 100%;
+   height: 18px;
+   margin: 4px 0 2px;
+   accent-color: var(--acc);
+   background: none;
+   border: 0;
+   padding: 0;
+}
+
+/* ---- a labelled on/off switch ---- */
+.switch {
+   display: flex;
+   align-items: center;
+   justify-content: space-between;
+   gap: 14px;
+   padding: 10px 12px;
+   border: 1px solid var(--line);
+   border-radius: 10px;
+   background: var(--panel);
+   min-width: 0;
+}
+
+.switch-main {
+   min-width: 0;
+}
+
+.switch-title {
+   font-size: 12.5px;
+   color: var(--ink);
+   font-weight: 600;
+}
+
+.switch-sub {
+   font-size: 11px;
+   color: var(--dim);
+   margin-top: 2px;
+   line-height: 1.5;
+}
+
+.switch-btn {
+   position: relative;
+   width: 38px;
+   height: 21px;
+   flex: 0 0 auto;
+   border-radius: 999px;
+   border: 1px solid var(--line2);
+   background: var(--bg);
+   padding: 0;
+   transition: background .2s ease, border-color .2s ease;
+}
+
+.switch-btn::after {
+   content: "";
+   position: absolute;
+   top: 2px;
+   left: 2px;
+   width: 15px;
+   height: 15px;
+   border-radius: 50%;
+   background: var(--dim);
+   transition: transform .2s ease, background .2s ease;
+}
+
+.switch-btn[aria-checked="true"] {
+   background: color-mix(in srgb, var(--acc) 26%, var(--bg));
+   border-color: color-mix(in srgb, var(--acc) 55%, transparent);
+}
+
+.switch-btn[aria-checked="true"]::after {
+   transform: translateX(17px);
+   background: var(--acc);
+}
+
+/* ---- pill segments (a small set of mutually exclusive choices) ---- */
+/* align-self keeps it a pill: .field is a column flex container, so an
+   inline-flex child still stretches to the full width without this. */
+.seg {
+   align-self: flex-start;
+   max-width: 100%;
+   display: inline-flex;
+   flex-wrap: wrap;
+   gap: 3px;
+   background: var(--panel);
+   border: 1px solid var(--line2);
+   border-radius: 999px;
+   padding: 3px;
+}
+
+.seg button {
+   border: 0;
+   background: none;
+   color: var(--dim);
+   font-family: var(--body);
+   font-size: 10.5px;
+   letter-spacing: .11em;
+   text-transform: uppercase;
+   padding: 5px 11px;
+   border-radius: 999px;
+}
+
+.seg button:hover {
+   color: var(--mut);
+}
+
+.seg button[aria-pressed="true"] {
+   background: var(--acc);
+   color: var(--acc-ink);
+}
+
+/* ---- a form's action row ---- */
+.frow {
+   display: flex;
+   align-items: center;
+   gap: 9px;
+   flex-wrap: wrap;
+   margin-top: 10px;
+}
+
+.frow.split {
+   justify-content: space-between;
+}
+
+/* Small pill buttons — the size a form uses, where .talk/.ghost are too big. */
+.btn {
+   border: 1px solid var(--line2);
+   background: var(--panel);
+   color: var(--ink);
+   font-family: var(--body);
+   font-size: 11.5px;
+   padding: 8px 15px;
+   border-radius: 999px;
+   display: inline-flex;
+   align-items: center;
+   gap: 6px;
+}
+
+.btn:hover {
+   border-color: var(--mut);
+}
+
+.btn svg {
+   width: 13px;
+   height: 13px;
+   fill: none;
+   stroke: currentColor;
+   stroke-width: 1.9;
+   stroke-linecap: round;
+   stroke-linejoin: round;
+}
+
+.btn.primary {
+   background: var(--acc);
+   border-color: var(--acc);
+   color: var(--acc-ink);
+   font-weight: 600;
+}
+
+.btn.primary:hover {
+   filter: brightness(1.06);
+}
+
+.btn.danger {
+   color: var(--danger);
+   border-color: color-mix(in srgb, var(--danger) 40%, transparent);
+}
+
+.btn.danger:hover {
+   border-color: var(--danger);
+}
+
+.btn:disabled {
+   color: var(--dim);
+   border-color: var(--line);
+   background: var(--panel);
+   filter: none;
+}
+
+.ferror {
+   font-size: 11.5px;
+   color: var(--danger);
+   margin-top: 8px;
+   line-height: 1.5;
+}
+
+.fok {
+   font-size: 11.5px;
+   color: var(--good);
+   margin-top: 8px;
+}
+
+/* Two fields side by side where they fit. */
+.fgrid {
+   display: grid;
+   grid-template-columns: 1fr 1fr;
+   gap: 10px;
+}
+
+@media (max-width: 620px) {
+   .fgrid {
+      grid-template-columns: 1fr;
+   }
+}

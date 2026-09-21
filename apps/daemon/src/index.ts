@@ -1,9 +1,15 @@
 import { loadConfig } from './config';
 import { AgentOrchestrator } from './orchestrator';
 import { DaemonServer } from './server';
+import { installSystemPath } from './system-path';
 
 async function main(): Promise<void> {
   console.log('[YURI:daemon] Starting...');
+
+  // Before anything spawns. A Finder-launched app inherits a minimal PATH, and
+  // the opencode SDK spawns the CLI itself with no way to be handed an env — so
+  // widening our own is the only thing that reaches it.
+  installSystemPath();
 
   const config = loadConfig();
   console.log(`[YURI:daemon] AI provider: ${config.ai.primary}`);

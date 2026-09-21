@@ -137,7 +137,10 @@ export class AudioStreamer {
 
       const resampled = resampleBuffer(input, 16000, 16000)
       const pcm16 = floatToPCM16(resampled)
-      const base64 = arrayBufferToBase64(pcm16.buffer)
+      // `.buffer` is typed ArrayBufferLike (it could be a SharedArrayBuffer in
+      // principle); floatToPCM16 always allocates a plain ArrayBuffer, so this
+      // narrowing is safe and keeps the file typecheck-clean.
+      const base64 = arrayBufferToBase64(pcm16.buffer as ArrayBuffer)
       onAudioChunk(base64)
     }
 

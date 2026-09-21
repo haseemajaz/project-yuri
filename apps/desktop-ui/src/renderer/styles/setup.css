@@ -1,0 +1,137 @@
+/* ---- first-run setup ----
+   Holds the stage until Yuri can actually work. She stays visible behind it —
+   the orb is the app, and hiding her would make setup feel like a different
+   product than the one being set up. */
+.setup {
+   position: absolute;
+   inset: 0;
+   z-index: 8;
+   display: grid;
+   place-items: center;
+   padding: 28px;
+   /* Not opaque: she breathes through it, which is the point. */
+   background: color-mix(in srgb, var(--bg) 88%, transparent);
+   backdrop-filter: blur(6px);
+   animation: fade-in .35s ease;
+}
+
+.setup-card {
+   width: min(560px, 100%);
+   max-height: 100%;
+   background: rgba(26, 25, 23, .96);
+   border: 1px solid var(--line2);
+   border-radius: 14px;
+   padding: 26px 28px 24px;
+}
+
+.setup-card .viewtitle {
+   padding-right: 0;
+}
+
+.setup-card .viewsub {
+   padding-right: 0;
+   margin-bottom: 22px;
+}
+
+.setup-card .rule {
+   height: 1px;
+   background: var(--line);
+   margin: 24px 0 18px;
+}
+
+/* ---- one step ---- */
+.step {
+   display: flex;
+   gap: 13px;
+   align-items: flex-start;
+   padding: 14px 0;
+   border-top: 1px solid var(--line);
+}
+
+.step:first-of-type {
+   border-top: 0;
+   padding-top: 0;
+}
+
+.step-main {
+   flex: 1;
+   min-width: 0;
+}
+
+.step h3 {
+   font-family: var(--disp);
+   text-transform: uppercase;
+   font-size: 13px;
+   letter-spacing: .06em;
+   font-weight: 400;
+   color: var(--ink);
+   margin: 0 0 5px;
+}
+
+.step p {
+   margin: 0 0 10px;
+   line-height: 1.6;
+}
+
+.step .field {
+   margin-top: 10px;
+   margin-bottom: 4px;
+}
+
+.step .meter {
+   margin-top: 10px;
+}
+
+/* A completed step recedes: it is done, and the eye should fall on what is not. */
+.step[data-done="true"] h3 {
+   color: var(--mut);
+}
+
+/* The numbered marker, which becomes a tick. */
+.stepmark {
+   flex: 0 0 auto;
+   width: 24px;
+   height: 24px;
+   border-radius: 50%;
+   border: 1px solid var(--line2);
+   display: grid;
+   place-items: center;
+   font-family: var(--mono);
+   font-size: 11px;
+   color: var(--mut);
+   margin-top: 1px;
+}
+
+.stepmark.done {
+   border-color: color-mix(in srgb, var(--good) 55%, transparent);
+   color: var(--good);
+}
+
+/* Optional steps have no number — nothing is being counted, and a number would
+   imply they are on the critical path. */
+.step.optional {
+   padding-left: 37px;
+}
+
+.setup-optional-head {
+   font-family: var(--disp);
+   text-transform: uppercase;
+   font-size: 11px;
+   letter-spacing: .14em;
+   font-weight: 400;
+   color: var(--dim);
+   margin: 0 0 4px;
+}
+
+@media (prefers-reduced-motion: reduce) {
+   .setup {
+      animation: none;
+   }
+}
+
+@media (max-width: 900px) {
+   .setup {
+      position: fixed;
+      padding: 14px;
+   }
+}

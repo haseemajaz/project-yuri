@@ -1,5 +1,6 @@
-import { useEffect, useRef } from 'react'
+import { useEffect } from 'react'
 import { useAudioStore } from '../stores/audio'
+import { post, subscribe } from '../lib/bus'
 
 /**
  * Keeps wake-word state coherent across the two always-alive windows.
@@ -13,6 +14,10 @@ import { useAudioStore } from '../stores/audio'
  *
  * Each window also seeds its own store from localStorage on init, so this channel
  * only carries *live* changes while both windows are open.
+ *
+ * The channel comes from lib/bus so it survives StrictMode's double-mount — this
+ * hook used to create one during render and close it in a cleanup, which left it
+ * permanently dead in dev after the second mount.
  */
 type WakeWordMessage =
   | { type: 'config'; enabled: boolean }
@@ -26,16 +31,8 @@ export function useWakeWordSync(role: 'host' | 'control') {
   const status = useAudioStore((s) => s.wakeWordStatus)
   const error = useAudioStore((s) => s.wakeWordError)
 
-  const channelRef = useRef<BroadcastChannel | null>(null)
-  if (channelRef.current === null && typeof BroadcastChannel !== 'undefined') {
-    channelRef.current = new BroadcastChannel('yuri-wakeword')
-  }
-
   useEffect(() => {
-    const channel = channelRef.current
-    if (!channel) return
-    const onMessage = (event: MessageEvent<WakeWordMessage>) => {
-      const msg = event.data
+    return subscribe<WakeWordMessage>('yuri-wakeword', (msg) => {
       if (role === 'host' && msg.type === 'config') {
         // Applying remote config does not re-broadcast: the host never sends 'config'.
         setWakeWordEnabled(msg.enabled)
@@ -43,27 +40,18 @@ export function useWakeWordSync(role: 'host' | 'control') {
         setWakeWordStatus(msg.status)
         setWakeWordError(msg.error)
       }
-    }
-    channel.addEventListener('message', onMessage)
-    return () => channel.removeEventListener('message', onMessage)
+    })
   }, [role, setWakeWordEnabled, setWakeWordStatus, setWakeWordError])
 
   // Control broadcasts config changes to the host.
   useEffect(() => {
     if (role !== 'control') return
-    channelRef.current?.postMessage({ type: 'config', enabled } as WakeWordMessage)
+    post<WakeWordMessage>('yuri-wakeword', { type: 'config', enabled })
   }, [role, enabled])
 
   // Host broadcasts engine status to the control window for display.
   useEffect(() => {
     if (role !== 'host') return
-    channelRef.current?.postMessage({ type: 'status', status, error } as WakeWordMessage)
+    post<WakeWordMessage>('yuri-wakeword', { type: 'status', status, error })
   }, [role, status, error])
-
-  useEffect(() => {
-    return () => {
-      channelRef.current?.close()
-      channelRef.current = null
-    }
-  }, [])
 }

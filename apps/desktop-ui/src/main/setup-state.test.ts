@@ -1,0 +1,56 @@
+import { afterEach, describe, expect, it } from 'vitest'
+import { mkdirSync, mkdtempSync, writeFileSync } from 'fs'
+import { tmpdir } from 'os'
+import { join } from 'path'
+import { readSetupState } from './setup-state'
+
+/** A throwaway HOME containing exactly the config given (or none at all). */
+function homeWith(config?: unknown): string {
+  const home = mkdtempSync(join(tmpdir(), 'yuri-home-'))
+  if (config !== undefined) {
+    mkdirSync(join(home, '.yuri'), { recursive: true })
+    writeFileSync(
+      join(home, '.yuri', 'config.json'),
+      typeof config === 'string' ? config : JSON.stringify(config),
+    )
+  }
+  return home
+}
+
+describe('readSetupState', () => {
+  it('reports a virgin machine as not set up', () => {
+    // The genuine first run: no ~/.yuri at all.
+    expect(readSetupState(homeWith())).toEqual({ hasKey: false, keyCount: 0 })
+  })
+
+  it('reports a configured machine as set up, so setup is not asked for again', () => {
+    const home = homeWith({ ai: { gemini: { keys: ['AIzaOne', 'AIzaTwo'] } } })
+    expect(readSetupState(home)).toEqual({ hasKey: true, keyCount: 2 })
+  })
+
+  it('stays set up across launches — nothing is consumed by reading', () => {
+    const home = homeWith({ ai: { gemini: { keys: ['AIzaOne'] } } })
+    expect(readSetupState(home).hasKey).toBe(true)
+    expect(readSetupState(home).hasKey).toBe(true)
+    expect(readSetupState(home).hasKey).toBe(true)
+  })
+
+  it('does not count blank entries as keys', () => {
+    // An array of empty strings has a length but configures nothing; calling
+    // that "set up" sends the user back to the failure setup exists to prevent.
+    expect(readSetupState(homeWith({ ai: { gemini: { keys: ['', '   '] } } })))
+      .toEqual({ hasKey: false, keyCount: 0 })
+    expect(readSetupState(homeWith({ ai: { gemini: { keys: ['', 'AIzaReal'] } } })))
+      .toEqual({ hasKey: true, keyCount: 1 })
+  })
+
+  it('treats a config with no keys section as not set up', () => {
+    expect(readSetupState(homeWith({ voice: { language: 'en' } })).hasKey).toBe(false)
+    expect(readSetupState(homeWith({ ai: { gemini: {} } })).hasKey).toBe(false)
+  })
+
+  it('treats a malformed config as not set up rather than throwing', () => {
+    // Setup can repair a broken config; assuming it is fine cannot.
+    expect(readSetupState(homeWith('{ not json'))).toEqual({ hasKey: false, keyCount: 0 })
+  })
+})

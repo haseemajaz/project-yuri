@@ -1,9 +1,11 @@
-import { app, BrowserWindow, shell, session, Tray, Menu, nativeImage, ipcMain, desktopCapturer, systemPreferences } from 'electron'
+import { app, BrowserWindow, shell, session, Tray, Menu, nativeImage, ipcMain, desktopCapturer, systemPreferences, dialog } from 'electron'
 
 app.commandLine.appendSwitch('enable-features', 'WebRTCPipeWireCapturer')
 import { join } from 'path'
 import { fork, ChildProcess } from 'child_process'
 import { Socket } from 'net'
+import { readSetupState } from './setup-state'
+import { existsSync } from 'fs'
 
 
 
@@ -17,16 +19,8 @@ let miniWindow: BrowserWindow | null = null
 let mainWindow: BrowserWindow | null = null
 let daemonProcess: ChildProcess | null = null
 
-function getDaemonCommand(): { command: string; args: string[] } {
-    const isDev = process.env.NODE_ENV === 'development' || !app.isPackaged
-    if (isDev) {
-        const daemonSrc = join(__dirname, '..', '..', '..', '..', 'apps', 'daemon', 'src', 'index.ts')
-        return { command: 'npx', args: ['tsx', 'watch', daemonSrc] }
-    }
-    // When packaged, use the daemon bundled in the app's resources
-    const daemonPath = join(process.resourcesPath, 'daemon', 'dist', 'index.cjs')
-    return { command: 'node', args: [daemonPath] }
-}
+/** Why the daemon failed to start, for the dialog shown after waitForDaemon gives up. */
+let daemonFailure: string | null = null
 
 function spawnDaemon(): void {
     const isDev = process.env.NODE_ENV === 'development' || !app.isPackaged
@@ -37,23 +31,68 @@ function spawnDaemon(): void {
         return
     }
 
-    const { command, args } = getDaemonCommand()
+    // fork() takes a MODULE PATH, not a command. It used to be called as
+    // fork('node', [daemonPath]), which asks Node to run a module literally named
+    // `node` — so every packaged build died with
+    //   Cannot find module '<cwd>/node'
+    // and the app came up with no daemon at all: no ~/.yuri/config.json, no
+    // SQLite, nothing persisted.
+    //
+    // Passing the bundle directly also drops the dependency on a system Node
+    // being installed and on PATH. Electron's fork() runs the child with its own
+    // binary under ELECTRON_RUN_AS_NODE, so the daemon uses the Node that ships
+    // inside the app. That is why its native modules are staged against
+    // Electron's ABI — see scripts/stage-daemon-deps.mjs.
+    const daemonPath = join(process.resourcesPath, 'daemon', 'dist', 'index.cjs')
 
-    daemonProcess = fork(command, args, {
-        env: { ...process.env },
-        stdio: 'pipe',
-    })
+    if (!existsSync(daemonPath)) {
+        daemonFailure = `The daemon bundle is missing from the app (${daemonPath}).`
+        console.error(`[YURI:main] ${daemonFailure}`)
+        return
+    }
+
+    try {
+        daemonProcess = fork(daemonPath, [], {
+            // cwd matters: the daemon resolves its external modules by walking up
+            // from here, and Resources/daemon/node_modules is what the packaged
+            // app ships.
+            cwd: join(process.resourcesPath, 'daemon'),
+            env: { ...process.env },
+            stdio: 'pipe',
+        })
+    } catch (err) {
+        daemonFailure = `Could not start the daemon: ${(err as Error).message}`
+        console.error(`[YURI:main] ${daemonFailure}`)
+        return
+    }
 
     daemonProcess.stdout?.on('data', (data: Buffer) => {
         console.log(data.toString().trim())
     })
 
+    // Keep the tail of stderr: when the daemon dies on startup this is the only
+    // explanation anyone gets, and it is what the failure dialog shows.
+    let stderrTail = ''
     daemonProcess.stderr?.on('data', (data: Buffer) => {
-        console.error(data.toString().trim())
+        const text = data.toString()
+        stderrTail = (stderrTail + text).slice(-2000)
+        console.error(text.trim())
+    })
+
+    // Without a listener, an 'error' here is an unhandled EventEmitter error and
+    // takes the main process with it.
+    daemonProcess.on('error', (err) => {
+        daemonFailure = `Could not start the daemon: ${err.message}`
+        console.error(`[YURI:main] ${daemonFailure}`)
+        daemonProcess = null
     })
 
     daemonProcess.on('exit', (code) => {
         console.log(`[YURI:main] Daemon exited with code ${code}`)
+        if (code !== 0 && code !== null) {
+            const detail = stderrTail.trim().split('\n').slice(-4).join('\n')
+            daemonFailure = `The daemon exited with code ${code}.` + (detail ? `\n\n${detail}` : '')
+        }
         daemonProcess = null
     })
 }
@@ -122,6 +161,113 @@ function waitForDaemon(port: number, retries = 30, interval = 500): Promise<void
 }
 
 
+/**
+ * Tell a window whether it is actually on screen.
+ *
+ * Chromium's own answer is wrong for us: a BrowserWindow created with
+ * `show: false` and never shown reports `document.visibilityState === 'visible'`
+ * (verified on Electron 35 — `hide()`, `showInactive()+hide()` and `minimize()`
+ * all leave it 'visible'; only a real `show()` followed by `hide()` flips it,
+ * and that flashes the window at the user). The tray window is built at startup
+ * and usually never opened, so its renderer was animating the orb at full rate
+ * for the whole session — a measured ~18% CPU, plus its share of the GPU
+ * process, for pixels nobody could see.
+ *
+ * `isVisible()` in main is authoritative, so main pushes it. The renderer
+ * assumes visible until the first message, which keeps the main window drawing
+ * immediately on launch; the correction arrives a frame or two later.
+ */
+function trackVisibility(win: BrowserWindow) {
+    const push = () => {
+        if (win.isDestroyed()) return
+        win.webContents.send('window-visibility', win.isVisible() && !win.isMinimized())
+    }
+    // did-finish-load, not ready-to-show: a window that is never shown never
+    // fires ready-to-show, which is precisely the case this exists for.
+    win.webContents.on('did-finish-load', push)
+    // Listed one by one rather than looped: BrowserWindow.on is overloaded per
+    // event name, so a union of names matches no overload.
+    win.on('show', push)
+    win.on('hide', push)
+    win.on('minimize', push)
+    win.on('restore', push)
+}
+
+/**
+ * Wake a window that macOS hid and Chromium never woke up.
+ *
+ * cmd-H correctly marks the page hidden and stops its frame loop. Coming back
+ * does not reliably undo it: on Electron 35 the page can sit at
+ * visibilityState 'hidden' with requestAnimationFrame dead — measured at 0
+ * ticks in 2s — while main's own `isVisible()` says true. The window is on
+ * screen and frozen. This predates the visibility gate: a bare
+ * `document.hidden` guard was stuck exactly the same way, because the page
+ * never gets told it is visible again.
+ *
+ * Of the repairs tried (setBackgroundThrottling, focus, moveTop, invalidate,
+ * a bounds nudge, an opacity nudge) only hide-then-show actually clears it.
+ * That is a visible flash, so it is spent only on a window we have PROVEN is
+ * in the bad state — main says visible, the page says hidden. In the normal
+ * case this costs one `document.visibilityState` read and does nothing.
+ */
+/** Long enough for macOS to process the hide before the show. Measured: 50ms
+ *  and 150ms both wake the renderer, 0ms is a no-op (the two calls coalesce
+ *  and nothing happens) and 300ms lets the hidden state reassert. */
+const WAKE_CYCLE_MS = 150
+
+const pause = (ms: number) => new Promise<void>((r) => { setTimeout(r, ms) })
+
+/** Whether the RENDERER thinks it is hidden, as opposed to what main believes. */
+async function pageIsHidden(win: BrowserWindow): Promise<boolean> {
+    try {
+        return (await win.webContents.executeJavaScript('document.visibilityState', true)) === 'hidden'
+    } catch {
+        return false  // window went away mid-check; nothing to repair
+    }
+}
+
+let unfreezing = false
+async function unfreezeIfStuck(win: BrowserWindow) {
+    if (unfreezing || win.isDestroyed()) return
+    if (!win.isVisible() || win.isMinimized()) return
+    if (!(await pageIsHidden(win))) return
+    // Re-check after the await: the user may have hidden it again since.
+    if (win.isDestroyed() || !win.isVisible() || win.isMinimized()) return
+
+    unfreezing = true
+    console.log('[YURI:main] Window on screen but frozen after unhide — cycling it to wake the renderer')
+    try {
+        // The cycle does not always take: it landed 3 times in 4 under test, so
+        // the result is verified and retried rather than assumed.
+        for (let attempt = 0; attempt < 3; attempt++) {
+            if (win.isDestroyed() || !win.isVisible()) break
+            win.hide()
+            await pause(WAKE_CYCLE_MS)
+            if (win.isDestroyed()) break
+            win.show()
+            await pause(500)
+            if (win.isDestroyed() || !(await pageIsHidden(win))) break
+        }
+    } finally {
+        unfreezing = false
+    }
+}
+
+/** macOS only: nothing else hides an app out from under its renderer. */
+function watchForFrozenWindows() {
+    if (process.platform !== 'darwin') return
+    const wake = () => {
+        // A beat for the unhide to settle, or we read a transient 'hidden'
+        // and cycle a window that was about to recover on its own.
+        setTimeout(() => {
+            for (const w of BrowserWindow.getAllWindows()) void unfreezeIfStuck(w)
+        }, 400)
+    }
+    app.on('did-become-active', wake)
+    app.on('activate', wake)
+    app.on('browser-window-focus', wake)
+}
+
 function createMiniWindow() {
     miniWindow = new BrowserWindow({
         width: 350,
@@ -137,6 +283,8 @@ function createMiniWindow() {
             sandbox: false,
         },
     })
+
+    trackVisibility(miniWindow)
 
     miniWindow.on('blur', () => {
         miniWindow?.hide()
@@ -216,6 +364,8 @@ function createWindow(): void {
             sandbox: false,
         },
     })
+
+    trackVisibility(mainWindow)
 
     mainWindow.on('ready-to-show', () => {
         mainWindow?.show()
@@ -300,11 +450,24 @@ app.whenReady().then(async () => {
         await waitForDaemon(port)
         console.log('[YURI:main] Daemon is ready')
     } catch (error) {
+        // The UI still opens — the tray and settings are worth having — but a
+        // window that silently cannot read your config or save anything is worse
+        // than an error, so say what happened.
         console.warn('[YURI:main] Daemon not ready, starting UI anyway:', error)
+        const detail = daemonFailure ?? `Nothing is listening on port ${port}.`
+        dialog.showMessageBox({
+            type: 'error',
+            title: 'Yuri could not start her daemon',
+            message: 'Yuri is running without her daemon, so she cannot read ~/.yuri/config.json, remember anything, or speak.',
+            detail,
+            buttons: ['Continue anyway'],
+        }).catch(() => { })
     }
 
 
     createMiniWindow()
+
+    watchForFrozenWindows()
 
     // Setup Tray
     const iconPath = join(__dirname, '..', '..', 'tray-login.png')
@@ -347,6 +510,52 @@ app.whenReady().then(async () => {
     })
     tray.on('right-click', () => {
         tray?.popUpContextMenu(contextMenu)
+    })
+
+    /**
+     * OS permissions, for the setup flow.
+     *
+     * The daemon cannot answer any of this — permissions belong to the app
+     * bundle, not the child process — so the main process owns it and the UI
+     * joins it with the daemon's half of readiness.
+     */
+    /**
+     * Does this install have an API key yet?
+     *
+     * Read straight from ~/.yuri/config.json rather than asked over the daemon
+     * socket. Opening a socket just to ask would make the daemon start a Gemini
+     * Live session — it starts one for any client once a key exists — so merely
+     * checking readiness would spend voice quota and grab the mic on every
+     * launch. The file is the same source the daemon loads from.
+     */
+    ipcMain.handle('setup-state', () => readSetupState())
+
+    ipcMain.handle('media-permission', (_e, kind: 'microphone' | 'screen') => {
+        if (process.platform !== 'darwin') return 'granted'  // only macOS gates these
+        return systemPreferences.getMediaAccessStatus(kind)
+    })
+
+    ipcMain.handle('request-microphone', async () => {
+        if (process.platform !== 'darwin') return true
+        try {
+            return await systemPreferences.askForMediaAccess('microphone')
+        } catch {
+            return false
+        }
+    })
+
+    /**
+     * Open the relevant System Settings pane.
+     *
+     * macOS only ever shows its permission prompt ONCE. After a denial the app
+     * can no longer ask, so the only honest thing left is to take the user to
+     * the switch — screen recording never prompts at all.
+     */
+    ipcMain.handle('open-privacy-settings', (_e, kind: 'microphone' | 'screen') => {
+        if (process.platform !== 'darwin') return false
+        const pane = kind === 'screen' ? 'Privacy_ScreenCapture' : 'Privacy_Microphone'
+        void shell.openExternal(`x-apple.systempreferences:com.apple.preference.security?${pane}`)
+        return true
     })
 
     ipcMain.on('show-mini-window', () => {

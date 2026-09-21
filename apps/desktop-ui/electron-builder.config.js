@@ -2,7 +2,16 @@
 const path = require('path');
 
 module.exports = {
-  "appId": "com.yuri.app",
+  // Changing this makes macOS treat the build as a DIFFERENT app: TCC keys
+  // microphone and screen-recording grants to the bundle id, so an existing
+  // install has to grant them again. Worth knowing before bumping it again.
+  "appId": "ai.yuri.app",
+  // The daemon's native modules are staged for Electron's ABI by
+  // scripts/stage-daemon-deps.mjs, so there is nothing here for electron-builder
+  // to rebuild. Leaving it on also let @electron/rebuild rewrite the `version`
+  // field of this, the daemon's and the root package.json to 1.0.0 on every
+  // package run.
+  "npmRebuild": false,
   "productName": "Yuri",
   "copyright": "Copyright © 2025 Yuri",
   "mac": {
@@ -31,6 +40,11 @@ module.exports = {
     "createDesktopShortcut": true,
     "createStartMenuShortcut": true
   },
+  // The daemon runs as its own process out of Resources/daemon, so everything it
+  // needs at runtime has to land beside it. `dist` alone was not enough: the
+  // bundle marks better-sqlite3 and friends external, and without node_modules
+  // here the daemon dies on require() the moment the .app is anywhere other than
+  // inside the source repo. See scripts/stage-daemon-deps.mjs.
   "extraResources": [
     {
       "from": "../daemon/dist",
@@ -39,6 +53,10 @@ module.exports = {
     {
       "from": "../daemon/package.json",
       "to": "daemon/package.json"
+    },
+    {
+      "from": "resources/daemon-deps/node_modules",
+      "to": "daemon/node_modules"
     }
   ]
 };

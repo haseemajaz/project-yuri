@@ -8,7 +8,9 @@ For product/architecture overview, see [README.md](./README.md).
 ## 1. The golden rules
 
 1. **Verify before claiming done.** A change is complete only after you have run, and shown
-   passing output for: `typecheck` → `test` → `build` for every affected package. Never say
+   passing output for: `typecheck` → `test` → `build` for every affected package. For
+   `desktop-ui`, `tsc --noEmit` against its solution-style `tsconfig.json` checks NOTHING —
+   its `typecheck` script runs `tsconfig.web.json` and `tsconfig.node.json` directly instead. Never say
    "fixed"/"working" without evidence. Tests failing or skipped must be stated plainly.
 2. **Don't commit or push unless explicitly asked.** The maintainer commits manually. No PRs,
    no `git commit`, no `git push` on your own initiative.
@@ -62,7 +64,10 @@ Quick local typecheck of one app without turbo overhead:
 | MCP lifecycle in daemon | `apps/daemon/src/mcp/server-manager.ts` |
 | Background tasks | `apps/daemon/src/tasks/task-scheduler.ts` |
 | Electron main (windows, tray, screen capture, daemon spawn) | `apps/desktop-ui/src/main/index.ts` |
-| Renderer UI | `apps/desktop-ui/src/renderer/{components,hooks,stores,lib}` |
+| Renderer UI shell (rail · stage · orb · dock) | `apps/desktop-ui/src/renderer/components/{shell,views,ui}` |
+| Design system (tokens, all styling) | `apps/desktop-ui/src/renderer/styles/*.css` |
+| Orb geometry + state derivation (pure) | `apps/desktop-ui/src/renderer/lib/orb.ts` |
+| Renderer state / transport | `apps/desktop-ui/src/renderer/{hooks,stores,lib}` |
 | Mic → daemon socket | `apps/desktop-ui/src/renderer/hooks/useDaemonSocket.ts` |
 | Utterance segmentation / audio | `apps/desktop-ui/src/renderer/lib/audio.ts` |
 
@@ -86,6 +91,11 @@ Existing inbound-to-UI types include: `audio`, `user_transcription`, `model_tran
 `activity_snapshot`, `memory_sync`, `mcp_servers_update`, `project_dirs`, `error`,
 `backend_tool_start`/`backend_tool_end`.
 
+**Browser tools** (`BROWSER_TOOLS` in `server.ts`) are the other half of the contract: the daemon
+forwards them as `tool_call` and the renderer executes them and replies with `tool_response`. Add a
+tool to *both* the set in `server.ts` and the `switch` in `useDaemonSocket.ts handleToolCall`, or
+Yuri calls it and never gets an answer.
+
 ---
 
 ## 5. Build & native-dependency gotchas (these have bitten us)
@@ -102,12 +112,92 @@ Existing inbound-to-UI types include: `audio`, `user_transcription`, `model_tran
   `.pnpm/...` is NOT shared with the hoisted copies. For `node dist/index.cjs` to load it, build
   the copy directly: `cd node_modules/better-sqlite3 && npm run build-release`. tsx/vitest resolve
   the `.pnpm` copy, so dev/tests can pass even when the root copy is unbuilt — don't be fooled.
+- **The packaged daemon runs on ELECTRON's Node, not yours.** `src/main/index.ts` starts it with
+  `fork(daemonPath)` — no command, so Electron runs it under `ELECTRON_RUN_AS_NODE` and the DMG
+  needs no system Node. It follows that its native modules must match **Electron's ABI** (133 on
+  Electron 35), not the workspace's system-Node ABI (137 on Node 24). `pnpm package` runs
+  `scripts/stage-daemon-deps.mjs` first, which fetches better-sqlite3's *electron* prebuild into
+  `resources/daemon-deps/` for `extraResources` to ship as `Resources/daemon/node_modules`.
+  Never pass a command name to `fork()` — its first argument is a module path, and
+  `fork('node', [path])` fails with `Cannot find module '<cwd>/node'`.
+- **A packaged app must be tested from OUTSIDE the repo.** The daemon bundle keeps its externals
+  external, so Node resolves them by walking up from `Resources/daemon/dist`. While `Yuri.app`
+  sits in `apps/desktop-ui/dist/`, that walk reaches the workspace's `node_modules` and everything
+  appears to work; from `/Applications` it dies on `require('better-sqlite3')`. Copy
+  `Yuri.app/Contents/Resources/daemon` to `/tmp` and run it there before believing a build.
+- **`npmRebuild: false` in the builder config is deliberate.** The staging script already produces
+  the right binary, and leaving the rebuild on made `@electron/rebuild` rewrite the `version` field
+  of this app's, the daemon's and the root `package.json` to `1.0.0` on every package run.
+- **The model cache MUST live outside the bundle.** transformers.js defaults `env.cacheDir` to a
+  `.cache` inside its own `node_modules`, which is read-only in an installed `.app` — so the first
+  speaker-ID attempt failed to write and voice recognition never worked when packaged. The daemon
+  passes `MODEL_CACHE_DIR` (`~/.yuri/models`); dev and the packaged app then share one download.
+  The 384 MB model is deliberately NOT bundled — it is fetched once into that directory.
+- **Don't switch the speaker model to the quantized (`q8`) variant.** It is 97 MB instead of
+  384 MB and tempting, but its embeddings agree with fp32 only ~0.63-0.76 by cosine similarity —
+  at or below the 0.7 `sameSpeakerThreshold` — so every voiceprint already enrolled in `yuri.db`
+  would stop matching its owner. It would need a re-enrolment migration, not just a flag.
+- **`shouldDrop()` in the staging script is load-bearing and tested.** `cpSync`'s filter runs on
+  directories too, so pruning an ancestor silently drops its whole subtree — an earlier regex
+  matched `bin/napi-v3/darwin` and shipped an onnxruntime with no binaries at all. The staged set
+  comes from walking ROOTS' dependency graph (hand-listing transitive deps was whack-a-mole:
+  sharp alone needs detect-libc, semver, `@img/sharp-*` and libvips), minus an `EXCLUDE` set —
+  `onnxruntime-web` (43 MB; transformers' Node build compiles its require to a webpack ignore id,
+  so it is never loaded), `prebuild-install` (install-time only) and `@types/node`. 40 packages,
+  ~64 MB.
 - **transformers.js model.** Defaults to downloading `Xenova/wavlm-base-plus-sv` on first use
   into `node_modules/@huggingface/transformers/.cache`. A corrupt/partial download throws
   `Protobuf parsing failed` — clear that cache to re-download. For packaged/offline builds,
   vendor the model and set `localModelPath`.
 
 ---
+
+### First-run setup
+
+`components/setup/SetupGate.tsx` holds the stage until Yuri can work. Only two things block — a
+Gemini key and microphone permission; everything else is offered and never gates.
+
+- **Readiness has two halves that nothing else joins.** The key lives in `~/.yuri/config.json`;
+  microphone and screen permission belong to the OS. `stores/setup.ts` holds both and `isReady()`
+  derives the answer.
+- **Never ask the daemon whether a key exists.** The daemon starts a Gemini Live session for ANY
+  client once a key is configured, so opening a socket merely to check readiness spends voice
+  quota and takes the microphone on every launch. Main reads `config.json` directly
+  (`setup-state` IPC). A key-less socket is opened only when `hasKey === false` — precisely when
+  the daemon will not start a session.
+- **`hasKey === null` means "not yet known" and counts as ready**, so the gate never flashes over
+  a working install. Anything that acts on readiness must wait for it to stop being null, or it
+  will fire against a state that has not been determined.
+- **The mic prompt belongs to the mic step.** macOS asks once, ever. `connect({ audio: false })`
+  exists so nothing opens the microphone before the step that explains why — get that order wrong
+  and the user answers a prompt with no context and cannot be asked again.
+- `sendRawJSON` buffers while the socket is CONNECTING, so a message sent the instant setup opens
+  one is not silently dropped.
+
+### The thinker (opencode)
+
+opencode is a **third-party CLI the user installs and owns** — Yuri drives *their* install through
+`@opencode-ai/sdk`, so their providers, models, agents and MCP config all apply. She never bundles
+or auto-installs it.
+
+- **opencode >= 1.18 refuses to serve without a password.** It warns "server is unsecured" and
+  exits 1 with `ServeError`. `ensureServer()` generates a fresh random `OPENCODE_SERVER_PASSWORD`
+  per run and sets it on `process.env` — the SDK spawns `opencode serve` with `...process.env`,
+  so that is what reaches it.
+- **Don't use `createOpencode()`.** It builds its client with a `baseUrl` and nothing else, so it
+  cannot authenticate and every call comes back a bare 401. Use `createOpencodeServer()` +
+  `createOpencodeClient()` with HTTP Basic, username **`opencode`**, and that password. This is
+  NOT a version-skew workaround — it was re-checked with the SDK pinned to exactly the CLI's
+  version (1.18.29) and `createOpencode()` is byte-for-byte the same there. Don't "simplify" it
+  back on a future bump without re-testing an actual `session.create`.
+- **PATH.** A Finder-launched app inherits `/usr/bin:/bin:/usr/sbin:/sbin`, so `opencode` ENOENTs
+  even though it works in your terminal. `installSystemPath()` (src/system-path.ts) widens the
+  daemon's OWN `process.env.PATH` at startup — passing an env to our own spawns is not enough,
+  because the SDK spawns opencode itself. That module is the single source for this; it had drifted
+  into three copies.
+- **"Not installed" is its own state, not a failure.** `findExecutable('opencode')` is checked
+  before each start attempt (so installing it mid-session needs no restart), and the UI offers the
+  download instead of showing a stack trace — see `ThinkerStatus` and the Tools view.
 
 ## 6. Gemini quota — the dominant operational constraint
 
@@ -152,6 +242,23 @@ a real failure in `console.error` alone.
   primary user) when it can't.
 - Voice embeddings/centroids reuse `cosineSim`/`blobToVec`/`vecToBlob` from memory-engine — use
   these, don't hand-roll vector math.
+- **Both windows hold their own socket.** The daemon is built for it: `clients` is a set, state is
+  broadcast to all of them, a joining window gets a full snapshot, and the single Live session is
+  started for the first client and closed when the last leaves. Don't reintroduce an "owner"
+  window that alone connects — the other one then sees almost nothing *and* has its outgoing
+  messages silently dropped. `useSharedSession` syncs **intent** (connect/disconnect), never state.
+- **Exactly one window is `primary`.** The daemon follows window focus (`claim_session`) and tells
+  each window its role (`session_role`). Primary alone plays her voice, feeds the mic, and
+  **executes** browser tools — `tool_call` is broadcast so both activity feeds agree, so anything
+  with a side effect must be gated on `isPrimary` or it runs twice. Display-only tools go in
+  `DISPLAY_ONLY_TOOLS` and are applied in every window.
+- **Cross-window channels come from `lib/bus.ts`.** Never create a `BroadcastChannel` in a
+  component and close it in a `[]`-deps cleanup: StrictMode's double-mount closes it and nothing
+  recreates it (creation happens during render), so the feature dies silently in dev only.
+- **Mute is cross-window.** Mute goes through `lib/mute.ts` (`setMicMutedShared`), never
+  `useAudioStore.setMicMuted` directly, or one window shows muted while the other keeps sending
+  her audio. Muting stops the mic, so she cannot hear "unmute": the on-screen button (top strip +
+  tray) is the only way back, and `set_mute`'s tool description tells her to say so before muting.
 
 ---
 

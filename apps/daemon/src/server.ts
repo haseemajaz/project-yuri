@@ -13,7 +13,7 @@ import { createSpeakerIdentifier, type SpeakerIdentifier } from '@yuri/voice-eng
 import { activityLog } from './activity-log';
 import { UsageMeter } from './usage-meter';
 import { OmniRouteProvider, type TextProvider, type StructuredRequest, type StructuredResult } from './providers/text-provider';
-import { opencodeBrain } from './brain/opencode-brain';
+import { opencodeBrain, type ThinkerStatus } from './brain/opencode-brain';
 import { resolveThinkerModels } from './brain/thinker-model';
 import { jobManager } from './job-manager';
 import { SpeechGate } from './speech-gate';
@@ -22,7 +22,18 @@ import { configureRecall, embedText } from './brain/recall';
 import { extractAndStoreMemories, extractPersonProfile } from './brain/extract-memory';
 
 
-const BROWSER_TOOLS = new Set(['openWebsite', 'setReminder', 'getTime', 'searchWeb', 'saveMemoryItem', 'show_dashboard_modal']);
+/**
+ * Where the speaker-ID model is cached.
+ *
+ * transformers.js otherwise caches into its own node_modules, which is read-only
+ * inside an installed .app — so in a packaged build the first download failed and
+ * voice recognition never came up. ~/.yuri is the user's, writable, and already
+ * where the rest of Yuri's state lives, so a model fetched in dev is reused by
+ * the packaged app and vice versa.
+ */
+const MODEL_CACHE_DIR = path.join(os.homedir(), '.yuri', 'models');
+
+const BROWSER_TOOLS = new Set(['openWebsite', 'setReminder', 'getTime', 'searchWeb', 'saveMemoryItem', 'show_dashboard_modal', 'set_mute']);
 
 /**
  * How many `think` calls may reason in parallel. Each runs in its own opencode
@@ -101,6 +112,8 @@ export class DaemonServer {
   private pendingUserPersonId: string | null = null;
   /** Distinct people heard this session (for "2 people are talking" awareness). */
   private sessionSpeakerIds = new Set<string>();
+  /** One download at a time — the model is ~384 MB. */
+  private speakerModelDownloading = false;
   /** Most recent screen-share frame (base64 JPEG), attached to addressed turns so
    *  Yuri answers about what the user is currently showing. */
   private lastVideoFrame: string | null = null;
@@ -125,7 +138,7 @@ export class DaemonServer {
     this.toolAgent = toolAgent;
     this.mcpManager = mcpManager;
     const sid = config.engagement?.speakerId;
-    this.speakerId = createSpeakerIdentifier({ enabled: sid?.enabled !== false });
+    this.speakerId = createSpeakerIdentifier({ enabled: sid?.enabled !== false, cacheDir: MODEL_CACHE_DIR });
     this.keyPool = new GeminiKeyPool(this.geminiKeys());
 
     // Model-usage meter for the quota page. Limits are operator estimates (no
@@ -267,7 +280,7 @@ export class DaemonServer {
     const wasEnabled = this.engagementCfg.speakerEnabled;
     this.config.engagement = merged;
     if (merged.speakerId.enabled !== wasEnabled) {
-      this.speakerId = createSpeakerIdentifier({ enabled: merged.speakerId.enabled });
+      this.speakerId = createSpeakerIdentifier({ enabled: merged.speakerId.enabled, cacheDir: MODEL_CACHE_DIR });
     }
 
     try {
@@ -380,12 +393,22 @@ export class DaemonServer {
         { type: 'engagement_config', config: this.publicEngagementConfig() },
         { type: 'usage_snapshot', snapshot: this.buildUsageSnapshot() },
         { type: 'models_config', config: this.currentModelsConfig() },
+        { type: 'thinker_status', status: opencodeBrain.status },
+        { type: 'setup_status', status: this.setupStatus() },
       ]) {
         if (ws.readyState === WebSocket.OPEN) ws.send(JSON.stringify(m));
       }
+      this.broadcastRoles();
 
-      // ONE shared Live session across all windows — start it only for the first client.
-      if (!this.activeSession && !this.sessionStarting && !this.reconnecting) {
+      // ONE shared Live session across all windows — start it only for the first
+      // client, and only once there is a key to start it WITH. A brand-new
+      // install has none: starting anyway sent a fatal `error`, which made the
+      // renderer drop the socket — and the setup flow needs that socket open to
+      // verify the key the user is about to paste. Note this must not `return`,
+      // or the message and cleanup handlers below never get registered and the
+      // connection goes deaf.
+      const readyToTalk = this.keyPool.keyCount > 0;
+      if (readyToTalk && !this.activeSession && !this.sessionStarting && !this.reconnecting) {
         this.sessionStarting = true;
         void this.connectLiveSession(ws).finally(() => { this.sessionStarting = false; });
       }
@@ -402,6 +425,9 @@ export class DaemonServer {
         this.clients.delete(ws);
         if (this.primaryClient === ws) {
           this.primaryClient = this.clients.values().next().value ?? null;
+          // The survivor is now the executor and has to hear about it, or a
+          // tool call after the tray closes is executed by nobody.
+          this.broadcastRoles();
         }
         // Tear down the shared session only when the LAST window disconnects.
         if (this.clients.size === 0) {
@@ -503,6 +529,7 @@ export class DaemonServer {
   private applyModelSwitch(): void {
     const thinkerModels = resolveThinkerModels(this.config);
     opencodeBrain.configure(thinkerModels[0], thinkerModels.slice(1));
+    opencodeBrain.setOnStatusChange((status) => this.announceThinkerStatus(status));
   }
 
   /**
@@ -721,6 +748,24 @@ export class DaemonServer {
     this.keyPool = new GeminiKeyPool(this.geminiKeys());
     this.geminiClients.clear();
     this.embedders.clear();
+    // Setup watches this: adding the first key is what ends a fresh install's
+    // gate, and removing the last one puts it back.
+    this.broadcast({ type: 'setup_status', status: this.setupStatus() });
+  }
+
+  /**
+   * Open the Live session now that a key exists.
+   *
+   * A fresh install connects with no key, so the session is deliberately not
+   * started at connect time — without this the user would finish setup and still
+   * have to disconnect and reconnect before Yuri could hear them.
+   */
+  private startSessionIfReady(ws: WebSocket): void {
+    if (this.keyPool.keyCount === 0) return;
+    if (this.activeSession || this.sessionStarting || this.reconnecting) return;
+    if (this.clients.size === 0) return;
+    this.sessionStarting = true;
+    void this.connectLiveSession(ws).finally(() => { this.sessionStarting = false; });
   }
 
   /** Add a Gemini account key to the pool (persisted to config.json), then rebroadcast health. */
@@ -732,6 +777,7 @@ export class DaemonServer {
     this.rebuildKeyPool();
     activityLog.record({ kind: 'system', title: 'gemini · account added', status: 'ok', detail: `${this.keyPool.keyCount} accounts in rotation` });
     this.send(ws, { type: 'usage_snapshot', snapshot: this.buildUsageSnapshot() });
+    this.startSessionIfReady(ws);
   }
 
   /** Remove a Gemini key from the pool by index. */
@@ -1311,9 +1357,20 @@ export class DaemonServer {
     const session = this.activeSession;
 
     switch (payload.type) {
+      // Setup: prove a pasted key works before it is committed to config.
+      case 'verify_gemini_key':
+        void this.verifyGeminiKey(ws, String(payload.key ?? ''));
+        break;
+
+      // Setup: fetch the speaker-ID model up front instead of on first speech.
+      case 'download_speaker_model':
+        void this.downloadSpeakerModel(ws);
+        break;
+
       // The focused window claims audio ownership (mic + voice). Sent on window focus/show.
       case 'claim_session':
         this.primaryClient = ws;
+        this.broadcastRoles();
         break;
 
       case 'audio':
@@ -1343,7 +1400,11 @@ export class DaemonServer {
         break;
 
       case 'video':
-        if (!session || ws !== this.primaryClient) return;
+        // Deliberately NOT gated on primaryClient the way mic audio is: that
+        // flag tracks which window owns AUDIO, and only the dashboard ever
+        // captures the screen. Gating on it meant clicking the tray silently
+        // stopped Yuri seeing the screen the dashboard was still sharing.
+        if (!session) return;
         if (payload.data) {
           // Remember the latest frame so it can be bound to the next addressed
           // turn (manual activity detection means loose frames aren't tied to a turn).
@@ -1516,6 +1577,113 @@ export class DaemonServer {
    * Broadcast state to ALL connected windows so main + tray stay in sync. (The `ws` arg is
    * retained for call-site clarity but ignored — there is one shared session, mirrored everywhere.)
    */
+  /**
+   * Tell every window whether the thinker can run.
+   *
+   * `not-installed` is recorded in the activity log as well, because it is the
+   * one thinker state the USER can fix — it earns a toast and a permanent entry
+   * naming the tool and where to get it. A genuine failure is logged too, but
+   * only once per state change: `think` can be called repeatedly and a toast per
+   * call would bury everything else.
+   */
+  private announceThinkerStatus(status: ThinkerStatus): void {
+    this.broadcast({ type: 'thinker_status', status });
+    if (status.state === 'not-installed') {
+      activityLog.record({
+        kind: 'error', status: 'failed', title: 'opencode is not installed',
+        detail: `Deep thinking and background agents need your own opencode CLI. Install it from ${status.installUrl} — Yuri picks it up without a restart.`,
+      });
+    } else if (status.state === 'failed') {
+      activityLog.record({
+        kind: 'error', status: 'failed', title: 'opencode failed to start',
+        detail: status.detail?.slice(0, 200),
+      });
+    }
+  }
+
+  /**
+   * Fetch the speaker-ID model on request, reporting progress.
+   *
+   * ~384 MB, so setup asks before spending it rather than having the first thing
+   * the user says stall behind a silent download. A dedicated identifier is used
+   * so the progress callback does not leak into the live one.
+   */
+  private async downloadSpeakerModel(ws: WebSocket): Promise<void> {
+    if (this.speakerModelDownloading) return;
+    this.speakerModelDownloading = true;
+    let lastSent = -1;
+    try {
+      const fetcher = createSpeakerIdentifier({
+        enabled: true,
+        cacheDir: MODEL_CACHE_DIR,
+        onProgress: (percent) => {
+          // Whole percents only: transformers reports continuously and this is a
+          // broadcast to every window.
+          const whole = Math.floor(percent);
+          if (whole === lastSent) return;
+          lastSent = whole;
+          this.broadcast({ type: 'speaker_model_progress', percent: whole });
+        },
+      });
+      const ok = await fetcher.prefetch();
+      this.broadcast({ type: 'speaker_model_progress', percent: 100, done: true, ok });
+      activityLog.record({
+        kind: 'system', title: 'speaker model', status: ok ? 'ok' : 'failed',
+        detail: ok ? 'downloaded — Yuri can recognise voices' : 'download failed',
+      });
+    } catch (err: any) {
+      this.broadcast({ type: 'speaker_model_progress', percent: 0, done: true, ok: false, error: String(err?.message ?? err).slice(0, 160) });
+    } finally {
+      this.speakerModelDownloading = false;
+    }
+  }
+
+  /**
+   * What still stands between this install and a working Yuri.
+   *
+   * Only the API key is decided here — microphone and screen permissions belong
+   * to the OS and are read by the Electron main process, which the daemon has no
+   * access to. The UI joins the two halves.
+   */
+  private setupStatus(): { hasKey: boolean; keyCount: number } {
+    return { hasKey: this.keyPool.keyCount > 0, keyCount: this.keyPool.keyCount };
+  }
+
+  /**
+   * Prove a key works before it is saved.
+   *
+   * `models.list` is a metadata call, not `generateContent`, so this does not
+   * spend from the free tier's 20-a-day budget — which matters, because the
+   * whole point is to catch a typo now instead of at the first thing she is
+   * asked to do.
+   */
+  private async verifyGeminiKey(ws: WebSocket, key: string): Promise<void> {
+    const trimmed = (key || '').trim();
+    if (!trimmed) {
+      this.send(ws, { type: 'gemini_key_verified', ok: false, error: 'Paste a key first.' });
+      return;
+    }
+    try {
+      const probe = new GoogleGenAI({ apiKey: trimmed, httpOptions: { headers: { 'User-Agent': 'yuri-daemon' } } });
+      const page = await probe.models.list();
+      let count = 0;
+      for await (const _ of page) { count++; if (count > 0) break; }
+      this.send(ws, { type: 'gemini_key_verified', ok: true });
+    } catch (err: any) {
+      // Google's message is long and mentions internals; keep the part a person
+      // can act on and let the activity log carry the rest.
+      const raw = String(err?.message ?? err);
+      const friendly = /API_KEY_INVALID|API key not valid/i.test(raw)
+        ? 'That key was rejected by Google — check you copied all of it.'
+        : /PERMISSION_DENIED|SERVICE_DISABLED/i.test(raw)
+          ? 'That key is valid but the Generative Language API is not enabled for its project.'
+          : /fetch failed|ENOTFOUND|ETIMEDOUT/i.test(raw)
+            ? 'Could not reach Google — check your connection and try again.'
+            : raw.slice(0, 160);
+      this.send(ws, { type: 'gemini_key_verified', ok: false, error: friendly });
+    }
+  }
+
   private send(_ws: WebSocket | null, message: Record<string, unknown>): void {
     this.broadcast(message);
   }
@@ -1524,6 +1692,23 @@ export class DaemonServer {
     const data = JSON.stringify(message);
     for (const c of this.clients) {
       if (c.readyState === WebSocket.OPEN) c.send(data);
+    }
+  }
+
+  /**
+   * Tell every window whether IT is the one that owns audio I/O.
+   *
+   * A window has to know, because two things must happen exactly once no matter
+   * how many windows are open: playing Yuri's voice, and EXECUTING a browser
+   * tool. `tool_call` is broadcast (every window logs it, so both activity feeds
+   * agree), so without this the tray and the dashboard would both open the same
+   * website and both answer the same call.
+   */
+  private broadcastRoles(): void {
+    for (const c of this.clients) {
+      if (c.readyState === WebSocket.OPEN) {
+        c.send(JSON.stringify({ type: 'session_role', primary: c === this.primaryClient }));
+      }
     }
   }
 

@@ -2,8 +2,32 @@ import { spawn } from 'child_process';
 import * as fs from 'fs';
 import * as path from 'path';
 import * as os from 'os';
-import { createOpencode, type OpencodeClient } from '@opencode-ai/sdk';
+import { createOpencodeClient, createOpencodeServer, type OpencodeClient } from '@opencode-ai/sdk';
+import { randomBytes } from 'crypto';
+import { expandedPath, findExecutable } from '../system-path';
 import { extractProviderModels } from './thinker-model';
+
+/**
+ * Where to send someone who has not installed opencode.
+ *
+ * opencode is a third-party CLI the user installs and owns — Yuri connects to
+ * THEIR install through the SDK so their own providers, models, agents and MCP
+ * config all apply. She never bundles or auto-installs it.
+ */
+export const OPENCODE_INSTALL_URL = 'https://opencode.ai/docs/';
+
+/**
+ * Whether the thinker can run, and why not when it cannot.
+ *
+ * `not-installed` is deliberately its own state rather than a flavour of
+ * `failed`: it is fixed by the user in one step, so the UI can offer that step
+ * instead of showing them a stack trace.
+ */
+export type ThinkerStatus =
+  | { state: 'ready'; binary: string | null }
+  | { state: 'idle'; binary: string | null }
+  | { state: 'not-installed'; binary: null; installUrl: string }
+  | { state: 'failed'; binary: string | null; detail?: string };
 
 /** Concatenate the text parts of an opencode message (ignoring reasoning/step/tool parts). */
 function extractText(parts: any[] | undefined): string {
@@ -66,6 +90,10 @@ export class OpencodeBrain {
   /** Ordered model candidates: primary first, then fallbacks. Empty → opencode default. */
   private models: BrainModel[] = [];
   private sdkBroken = false;
+  /** The user has not installed opencode — an install, not a failure. */
+  private missingCli = false;
+  private failureDetail?: string;
+  private onStatusChange?: (status: ThinkerStatus) => void;
 
   /**
    * Set the model candidates. The first is the primary; the rest are fallbacks
@@ -79,13 +107,69 @@ export class OpencodeBrain {
     this.model = this.models[0];
   }
 
+  /**
+   * Where the user's opencode CLI is, or null if they have not installed it.
+   *
+   * opencode is a THIRD-PARTY tool the user installs themselves — Yuri drives it
+   * through the SDK, she does not ship it. Resolving the binary up front is what
+   * separates "you need to install this" from "it is installed and broke", which
+   * are completely different things to put in front of someone.
+   */
+  private locateCli(): string | null {
+    return findExecutable('opencode');
+  }
+
+  /** Why the thinker is unavailable, if it is. Surfaced in the UI. */
+  get status(): ThinkerStatus {
+    if (this.client) return { state: 'ready', binary: this.locateCli() };
+    if (this.missingCli) return { state: 'not-installed', binary: null, installUrl: OPENCODE_INSTALL_URL };
+    if (this.sdkBroken) return { state: 'failed', binary: this.locateCli(), detail: this.failureDetail };
+    return { state: 'idle', binary: this.locateCli() };
+  }
+
   /** Start the embedded server once. Returns null if it can't start (→ CLI fallback). */
   private async ensureServer(): Promise<OpencodeClient | null> {
-    if (this.sdkBroken) return null;
+    if (this.sdkBroken || this.missingCli) return null;
     if (this.client) return this.client;
+
+    // Checked before every start attempt rather than cached: the user can install
+    // opencode while Yuri is running, and should not have to restart her.
+    if (!this.locateCli()) {
+      this.missingCli = true;
+      this.failureDetail =
+        `opencode is not installed. Yuri drives your own opencode CLI for deep thinking and background agents — install it from ${OPENCODE_INSTALL_URL}, then ask her again.`;
+      console.warn(`[YURI:brain] ${this.failureDetail}`);
+      this.onStatusChange?.(this.status);
+      return null;
+    }
+
     if (!this.serverPromise) {
       this.serverPromise = (async () => {
-        const { client, server } = await createOpencode({});
+        // The SDK spawns opencode itself, inheriting our environment — so PATH has
+        // to be right on US, not on a child we hand an env to.
+        process.env.PATH = expandedPath();
+
+        // opencode >= 1.18 REFUSES to serve without a password: it warns "server
+        // is unsecured" and exits 1 with `ServeError`, which is what made the
+        // thinker look broken. A fresh random one per run is better than a fixed
+        // value anyway — the server is loopback-only and nothing but this daemon
+        // ever talks to it, so the password never has to be remembered.
+        const password = randomBytes(24).toString('hex');
+        process.env.OPENCODE_SERVER_PASSWORD = password;
+
+        const server = await createOpencodeServer({});
+
+        // createOpencode() builds its client with a baseUrl and nothing else, so
+        // it cannot authenticate against a server that now demands it — every
+        // call came back a bare 401. The server asks for HTTP Basic with the
+        // username `opencode`.
+        const client = createOpencodeClient({
+          baseUrl: server.url,
+          headers: {
+            Authorization: `Basic ${Buffer.from(`opencode:${password}`).toString('base64')}`,
+          },
+        });
+
         console.log(`[YURI:brain] opencode brain server ready at ${server.url}`);
         return { client, close: server.close };
       })();
@@ -94,13 +178,30 @@ export class OpencodeBrain {
       const { client, close } = await this.serverPromise;
       this.client = client;
       this.closeServer = close;
+      this.failureDetail = undefined;
+      this.onStatusChange?.(this.status);
       return client;
     } catch (err) {
+      this.failureDetail = (err as Error).message;
       console.error('[YURI:brain] Failed to start opencode SDK server, falling back to CLI:', err);
       this.sdkBroken = true;
       this.serverPromise = null;
+      this.onStatusChange?.(this.status);
       return null;
     }
+  }
+
+  /** Retry a start that previously failed — e.g. after the user installs opencode. */
+  reset(): void {
+    this.missingCli = false;
+    this.sdkBroken = false;
+    this.serverPromise = null;
+    this.failureDetail = undefined;
+  }
+
+  /** Wire the daemon's "tell the UI" handler. */
+  setOnStatusChange(fn: (status: ThinkerStatus) => void): void {
+    this.onStatusChange = fn;
   }
 
   /** Create a fresh, isolated opencode session (one per consult / per job). */
@@ -404,17 +505,21 @@ export class OpencodeBrain {
 
   /** Legacy path: one-shot `opencode run` child process. Used only as a fallback. */
   private consultViaCli(prompt: string, cwd: string, timeoutMs: number): Promise<string> {
+    // No binary means no fallback either. Say so in words Yuri can read out,
+    // rather than letting her spawn ENOENT and report a generic failure — the
+    // user can fix this in one step, but only if they are told what it is.
+    if (!this.locateCli()) {
+      return Promise.resolve(
+        `I can't think deeply about that yet — the opencode CLI isn't installed on this machine. ` +
+        `It's a separate tool I drive for reasoning and background agents; install it from ${OPENCODE_INSTALL_URL} ` +
+        `and I'll pick it up without a restart.`,
+      );
+    }
     return new Promise<string>((resolve) => {
       let settled = false;
-      // Same GUI-launch PATH gap as job-manager: append well-known CLI install dirs
-      // so `opencode` resolves even when the daemon wasn't started from a login shell.
-      const home = os.homedir();
-      const extraBins = ['/opt/homebrew/bin', '/usr/local/bin', path.join(home, '.local', 'bin'), path.join(home, '.bun', 'bin'), path.join(home, '.opencode', 'bin')];
-      const pathParts = (process.env.PATH || '').split(':').filter(Boolean);
-      for (const e of extraBins) if (!pathParts.includes(e)) pathParts.push(e);
       const child = spawn('opencode', ['run', prompt], {
         cwd,
-        env: { ...process.env, PATH: pathParts.join(':'), FORCE_COLOR: '0', NO_COLOR: '1' },
+        env: { ...process.env, PATH: expandedPath(), FORCE_COLOR: '0', NO_COLOR: '1' },
         detached: true,
         stdio: ['ignore', 'pipe', 'pipe'],
       });

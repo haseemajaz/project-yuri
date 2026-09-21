@@ -1,0 +1,149 @@
+import { useUIStore } from '../../stores/ui'
+import type { DisplayState } from '../../stores/connection'
+import Orb from './Orb'
+import TopBar from './TopBar'
+import Home from './Home'
+import Dock from './Dock'
+import Doing from './Doing'
+import {
+  ActivityView, ChatView, MemoryView, ModelsView, ScreenView, SettingsView, ToolsView, UsageView,
+} from '../views'
+
+/**
+ * The stage: everything to the right of the rail. Every piece is absolutely
+ * placed over the orb's canvas, which is the design's whole point — a view
+ * appears BESIDE Yuri rather than replacing the space she occupies, so she is
+ * never hidden and never has to be re-introduced.
+ *
+ * "Engaged" is derived, not stored twice: a view is open iff `view !== 'home'`,
+ * and `touched` covers the one thing that is not a view — the composer taking
+ * focus. Anything that changes the view clears `touched` (see the ui store), so
+ * a stale flag can never leave her stuck in the corner.
+ */
+export interface StageProps {
+  displayState: DisplayState
+  screenSharingActive: boolean
+  screenAnalysisPaused: boolean
+  visionProcessing: boolean
+  screenShareError: string | null
+  daemonState: string
+  projectDirs: string[]
+  onToggleConnection: () => void
+  onStartScreenShare: () => void
+  onStopScreenShare: () => void
+  onToggleScreenPause: () => void
+  onSendText: (text: string) => void
+  onUpdateProjectDirs: (dirs: string[]) => void
+  onUpdateEngagement: Parameters<typeof SettingsView>[0]['onUpdateEngagement']
+  onMcpAddServer: (config: Record<string, unknown>) => void
+  onMcpRestartServer: (name: string) => void
+  onMcpRemoveServer: (name: string) => void
+  onMcpReload: () => void
+  onRequestConversations: () => void
+  onUpdateModels: Parameters<typeof ModelsView>[0]['onUpdate']
+  onRequestAvailableModels: () => void
+  onAddGeminiKey: (key: string) => void
+  onRemoveGeminiKey: (index: number) => void
+}
+
+export default function Stage(props: StageProps) {
+  const view = useUIStore((s) => s.view)
+  const touched = useUIStore((s) => s.touched)
+  const goHome = useUIStore((s) => s.goHome)
+
+  const panelOpen = view !== 'home'
+  const engaged = panelOpen || touched
+
+  const toggleScreenShare = () =>
+    props.screenSharingActive ? props.onStopScreenShare() : props.onStartScreenShare()
+
+  return (
+    <main className="stage">
+      <Orb engaged={engaged} />
+
+      <TopBar
+        displayState={props.displayState}
+        screenSharingActive={props.screenSharingActive}
+        onToggleConnection={props.onToggleConnection}
+        onToggleScreenShare={toggleScreenShare}
+      />
+
+      <Doing />
+
+      {/* The panel stays mounted so its open/close transition can run. Rendering
+          it only when open would make a view appear with no transition and
+          vanish with none. */}
+      <section className="vpanel scrollarea" data-open={panelOpen} aria-hidden={!panelOpen}>
+        <button
+          type="button" className="vpanel-close" onClick={goHome}
+          aria-label="Close and return to Yuri"
+        >
+          ✕
+        </button>
+
+        {view === 'chat' && <ChatView onRequest={props.onRequestConversations} />}
+        {view === 'screen' && (
+          <ScreenView
+            screenSharingActive={props.screenSharingActive}
+            screenAnalysisPaused={props.screenAnalysisPaused}
+            visionProcessing={props.visionProcessing}
+            screenShareError={props.screenShareError}
+            daemonState={props.daemonState}
+            onStartShare={props.onStartScreenShare}
+            onStopShare={props.onStopScreenShare}
+            onTogglePause={props.onToggleScreenPause}
+          />
+        )}
+        {view === 'memory' && <MemoryView />}
+        {view === 'tools' && (
+          <ToolsView
+            onReload={props.onMcpReload}
+            onRestartServer={props.onMcpRestartServer}
+            onRemoveServer={props.onMcpRemoveServer}
+          />
+        )}
+        {view === 'activity' && <ActivityView />}
+        {view === 'usage' && <UsageView />}
+        {view === 'models' && (
+          <ModelsView
+            onUpdate={props.onUpdateModels}
+            onRequestAvailable={props.onRequestAvailableModels}
+            onAddKey={props.onAddGeminiKey}
+            onRemoveKey={props.onRemoveGeminiKey}
+          />
+        )}
+        {view === 'settings' && (
+          <SettingsView
+            displayState={props.displayState}
+            projectDirs={props.projectDirs}
+            onUpdateProjectDirs={props.onUpdateProjectDirs}
+            onUpdateEngagement={props.onUpdateEngagement}
+            onMcpAddServer={props.onMcpAddServer}
+          />
+        )}
+      </section>
+
+      <Home
+        away={engaged}
+        displayState={props.displayState}
+        screenSharing={props.screenSharingActive}
+      />
+
+      {/* The orb is a canvas with pointer-events off, so returning home by
+          clicking her needs a real control over where she sits. It is only
+          hittable while she is in the corner. */}
+      <button
+        type="button"
+        className="orbhome"
+        data-shown={engaged}
+        onClick={goHome}
+        aria-label="Back to Yuri"
+        tabIndex={engaged ? 0 : -1}
+      >
+        <span>Yuri</span>
+      </button>
+
+      <Dock displayState={props.displayState} onSendText={props.onSendText} />
+    </main>
+  )
+}
