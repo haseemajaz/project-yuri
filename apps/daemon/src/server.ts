@@ -17,6 +17,7 @@ import { opencodeBrain, type ThinkerStatus } from './brain/opencode-brain';
 import { resolveThinkerModels } from './brain/thinker-model';
 import { jobManager } from './job-manager';
 import { SpeechGate } from './speech-gate';
+import { DroppedTurnBreaker, ThinkingState } from './thinking-state';
 import { buildActiveMemoryBlock, buildRecentConversationsBlock, buildProjectDirsBlock, buildSystemInstruction, buildPersonBlock, buildModelsBlock, buildCapabilityBlock, ORCHESTRATION_PLAYBOOK, type CurrentPerson } from './system-instruction';
 import { configureRecall, embedText } from './brain/recall';
 import { extractAndStoreMemories, extractPersonProfile } from './brain/extract-memory';
@@ -122,6 +123,12 @@ export class DaemonServer {
   /** Grace tail after Yuri stops speaking, during which mic input is still treated
    *  as her own echo (speaker→mic bleed arrives slightly late). */
   private selfEchoUntilMs = 0;
+  /** The gap between the user's turn ending and her voice starting, surfaced as
+   *  `status: thinking` so the UI shows her working out an answer instead of
+   *  still listening. */
+  private readonly thinking = new ThinkingState((state) => this.broadcast({ type: 'status', state }));
+  /** Stops the reconnect loop when Gemini keeps killing sessions mid-turn. */
+  private readonly droppedTurns = new DroppedTurnBreaker();
   /** When the last real exchange with Yuri happened — gates the tight fast path so a
    *  conversation that has moved on (a call, another person) gets re-classified. */
   private lastExchangeAt = 0;
@@ -939,6 +946,49 @@ export class DaemonServer {
       // Identity holder so onclose can tell an unexpected drop (still the active session)
       // from a deliberate close/reconnect (active session already swapped or nulled).
       let liveSession: any = null;
+      // >>> TEMP-LIVE-DUMP — diagnostic for the "Internal error encountered" loop. REMOVE.
+      {
+        const dumpDir = '/private/tmp/claude-501/-Users-ankur-Projects-project-yuri/b8dbd070-2882-4861-8f76-b0d3825cf742/scratchpad/live-dump';
+        fs.mkdirSync(dumpDir, { recursive: true });
+        const file = path.join(dumpDir, `session-${Date.now()}.jsonl`);
+        const t0 = Date.now();
+        const log = (o: Record<string, unknown>) => {
+          try { fs.appendFileSync(file, JSON.stringify({ ms: Date.now() - t0, ...o }) + '\n'); } catch { /* best effort */ }
+        };
+        const live: any = ai.live;
+        {
+          live.__origConnect ??= live.connect.bind(live);
+          const orig = live.__origConnect;
+          live.connect = async (params: any) => {
+            const { callbacks, ...rest } = params;
+            log({ kind: 'setup', params: rest });
+            const wrapped = {
+              ...callbacks,
+              onmessage: (m: any) => {
+                const sc = m?.serverContent;
+                log({
+                  kind: 'recv',
+                  keys: Object.keys(m ?? {}),
+                  audio: !!sc?.modelTurn?.parts?.some((x: any) => x.inlineData),
+                  text: sc?.outputTranscription?.text ?? sc?.inputTranscription?.text,
+                  turnComplete: sc?.turnComplete, interrupted: sc?.interrupted,
+                  toolCall: m?.toolCall?.functionCalls?.map((f: any) => f.name),
+                });
+                return callbacks.onmessage(m);
+              },
+              onclose: (e: any) => { log({ kind: 'close', code: e?.code, reason: e?.reason }); return callbacks.onclose(e); },
+              onerror: (e: any) => { log({ kind: 'error', message: String(e?.message ?? e) }); return callbacks.onerror(e); },
+            };
+            const sess = await orig({ ...rest, callbacks: wrapped });
+            for (const m of ['sendRealtimeInput', 'sendClientContent', 'sendToolResponse']) {
+              const fn = sess[m].bind(sess);
+              sess[m] = (arg: any) => { log({ kind: 'send', method: m, arg }); return fn(arg); };
+            }
+            return sess;
+          };
+        }
+      }
+      // <<< TEMP-LIVE-DUMP
       const session = await ai.live.connect({
         model: voiceModel,
         config: {
@@ -969,12 +1019,15 @@ export class DaemonServer {
               if (audioChunk) {
                 // She's speaking now → hold any background injections until this turn ends.
                 this.speechGate?.noteTurnStart();
+                this.thinking.answered();
+                this.droppedTurns.noteAnswered();
                 // Voice plays only in the focused window (avoids double playback across windows).
                 this.sendToPrimary({ type: 'audio', data: audioChunk });
               }
 
               if (msg.serverContent?.interrupted) {
                 this.speechGate?.noteInterrupted();
+                this.thinking.cancel();
                 this.send(ws, { type: 'interrupted' });
               }
 
@@ -993,6 +1046,7 @@ export class DaemonServer {
               if (msg.serverContent?.turnComplete) {
                 // Turn finished → release the next held injection (if any), in order.
                 this.speechGate?.noteTurnComplete();
+                this.thinking.cancel();
                 // Keep ignoring mic input briefly: the tail of her speech is still
                 // travelling speaker→mic and would otherwise look like a new utterance.
                 this.selfEchoUntilMs = Date.now() + 1200;
@@ -1031,6 +1085,16 @@ export class DaemonServer {
             if (liveSession && this.activeSession === liveSession) {
               const why = String(e?.reason ?? '');
               console.warn('[YURI:daemon] Live session closed unexpectedly:', why);
+              // Died while the user was still waiting for an answer: that is a
+              // failure they can hear (silence), so it must reach the toaster —
+              // once per streak, since the breaker below ends the streak anyway.
+              const midTurn = this.thinking.active;
+              if (this.droppedTurns.noteClosed(midTurn) === 1 && midTurn) {
+                activityLog.record({
+                  kind: 'error', status: 'failed', title: 'Voice session dropped',
+                  detail: `Gemini closed the session before Yuri could answer (${why || 'no reason given'}). Reconnecting…`,
+                });
+              }
               // Pass the reason through — reconnectLiveSession uses it to drop a stale
               // resumption handle ("Precondition check failed") and to stop entirely on quota.
               void this.reconnectLiveSession(`closed: ${why}`);
@@ -1100,6 +1164,18 @@ export class DaemonServer {
       this.reconnectFailures = 0;
       return;
     }
+    // Gemini keeps killing fresh sessions mid-turn. Every reconnect "succeeds",
+    // so the bound below never sees a failure — this is the one that stops it.
+    if (this.droppedTurns.tripped) {
+      console.error(`[YURI:daemon] Live session died mid-turn ${this.droppedTurns.count}x in a row — not reconnecting.`);
+      activityLog.record({
+        kind: 'error', status: 'failed', title: 'Voice session keeps failing',
+        detail: `Gemini ended ${this.droppedTurns.count} sessions in a row before Yuri could answer (${reason.replace(/^closed:\s*/, '') || 'no reason given'}). Stopped retrying — this is on Google's side or in what was sent, not your mic. Toggle the orb to try again.`,
+      });
+      this.thinking.cancel();
+      this.broadcast({ type: 'status', state: 'idle' });
+      return;
+    }
     // Bound the storm: back off, and give up after a few consecutive failures so we
     // don't re-inject the 40k system prompt over and over (which also made Yuri
     // repeat herself after every reconnect).
@@ -1129,6 +1205,7 @@ export class DaemonServer {
       const old = this.activeSession;
       this.activeSession = null;
       if (this.speechGate) { this.speechGate.clear(); this.speechGate = null; }
+      this.thinking.cancel();
       if (old) { try { old.close(); } catch { /* already gone */ } }
 
       const target = this.primaryClient ?? this.clients.values().next().value ?? null;
@@ -1719,6 +1796,9 @@ export class DaemonServer {
   }
 
   private closeSession(): void {
+    this.thinking.cancel();
+    // The user reconnecting by hand is their "try again".
+    this.droppedTurns.reset();
     import('./tasks/task-scheduler').then(m => { try { m.getTaskScheduler().setSpeakBridge(null); } catch {} }).catch(() => {});
     if (this.speechGate) {
       this.speechGate.clear();
@@ -1894,6 +1974,7 @@ export class DaemonServer {
       session.sendRealtimeInput({ activityEnd: {} });
       // A model response is now incoming — hold background injections until it completes.
       this.speechGate?.noteTurnStart();
+      this.thinking.start();
     } catch (err) {
       console.error('[YURI:daemon] Failed to forward addressed utterance:', err);
     }
@@ -2066,6 +2147,7 @@ export class DaemonServer {
         }],
         turnComplete: true,
       });
+      this.thinking.start();
     } catch (err) {
       console.error('[YURI:daemon] Failed to inject typed message:', err);
       activityLog.record({ kind: 'error', status: 'failed', title: 'typed message failed', detail: 'Could not deliver your typed message to the live session.' });

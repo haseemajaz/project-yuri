@@ -238,7 +238,10 @@ export function useDaemonSocket(port = 9600, onProjectDirs?: ProjectDirsCallback
             pushYuriText(payload.text)
             break
           case 'user_transcription':
-            setDaemonState('listening')
+            // The transcript of a turn keeps arriving after the turn has ended,
+            // so it must not knock "thinking" back to listening — the daemon
+            // ends thinking itself, when her voice starts.
+            if (useConnectionStore.getState().daemonState !== 'thinking') setDaemonState('listening')
             // Typed composer message (broadcast to all windows): replace, don't
             // append — the sending window already echoed it optimistically.
             pushUserText(payload.text, !!payload.typed)

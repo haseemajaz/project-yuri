@@ -1,41 +1,27 @@
 import { useEffect, useRef } from 'react'
 import {
-  drift, easeFor, fadeAlpha, look, orbState, pointCount, sphere, step, target,
-  FRAME_MS, ORB_FPS, ORB_FPS_DISCONNECTED, ORB_HUE_MUTED, ORB_MAX_DPR, type Target,
+  drift, easeFor, fadeAlpha, orbState, pointCount, step, target,
+  FRAME_MS, ORB_FPS, ORB_FPS_DISCONNECTED, ORB_MAX_DPR, type Target,
 } from '../../lib/orb'
+import { createOrbRenderer } from '../../lib/orb-render'
 import { isWindowVisible, onWindowVisibilityChange } from '../../lib/visibility'
 import { useConnectionStore, type DisplayState } from '../../stores/connection'
 import { useAudioStore } from '../../stores/audio'
 import { useToolsStore } from '../../stores/tools'
 
 /**
- * Yuri herself: a rotating point cloud on a full-stage canvas. Every number
- * comes from lib/orb.ts; this file owns the canvas, the frame loop, and the two
- * things that keep it from burning a laptop battery — a cloud sized to the
- * machine, and a loop that stops when nothing can see it.
+ * Yuri herself: a particle cloud on a full-stage canvas that morphs between a
+ * form per state — amber dust while she listens, violet ribbons while she
+ * thinks, a pink rim-lit blob while she speaks. Every number comes from
+ * lib/orb.ts and the particles live in lib/orb-render.ts; this file owns the
+ * canvas, the frame loop, and the two things that keep it from burning a laptop
+ * battery — a cloud sized to the machine, and a loop that stops when nothing
+ * can see it.
  *
  * Nothing here goes through React state. The loop reads the stores with
  * getState() on each frame: `analyserData` updates ~60 times a second, and
  * subscribing to it would re-render the whole stage at that rate.
  */
-function rgb(hex: string): [number, number, number] {
-  return [
-    parseInt(hex.slice(1, 3), 16),
-    parseInt(hex.slice(3, 5), 16),
-    parseInt(hex.slice(5, 7), 16),
-  ]
-}
-
-/** Blend toward the muted hue. Not a hard swap: at 1 she would be a grey ball,
- *  and she is still Yuri while muted — just drained. */
-function blend(hex: string, toward: string, k: number): string {
-  const [r1, g1, b1] = rgb(hex)
-  const [r2, g2, b2] = rgb(toward)
-  const mix = (a: number, b: number) => Math.round(a + (b - a) * k)
-  return `#${[mix(r1, r2), mix(g1, g2), mix(b1, b2)]
-    .map((v) => v.toString(16).padStart(2, '0')).join('')}`
-}
-
 interface OrbProps {
   /** Something has taken the stage (a view is open, or the composer has focus)
    *  and she yields it, gliding to the top-right corner. Ignored in mini mode. */
@@ -67,7 +53,7 @@ export default function Orb({ engaged = false, mode = 'stage', className = '' }:
     // rectangle the day --bg changes.
     const bg = (getComputedStyle(document.documentElement)
       .getPropertyValue('--bg') || '#1a1917').trim()
-    const pts = sphere(pointCount(reduced, navigator.hardwareConcurrency || 8))
+    const orb = createOrbRenderer(pointCount(reduced, navigator.hardwareConcurrency || 8))
 
     let w = 0, h = 0
     const size = () => {
@@ -127,7 +113,10 @@ export default function Orb({ engaged = false, mode = 'stage', className = '' }:
 
       const conn = useConnectionStore.getState()
       const audio = useAudioStore.getState()
+      // The daemon's own "thinking" counts as work in flight, so she shows the
+      // ribbons for it exactly as she does for a running tool.
       const busy = useToolsStore.getState().logs.filter((l) => l.status === 'pending').length
+        + (conn.daemonState === 'thinking' ? 1 : 0)
 
       let display: DisplayState
       if (conn.status === 'disconnected') display = 'disconnected'
@@ -188,65 +177,14 @@ export default function Orb({ engaged = false, mode = 'stage', className = '' }:
       // as her reacting late to her own voice.
       amp += (level - amp) * easeFor(dtFrames, level > amp ? 0.5 : 0.08)
 
-      const l = look(st, t, amp)
-      const hue = audio.micMuted ? blend(l.hue, ORB_HUE_MUTED, 0.72) : l.hue
-      const alpha = audio.micMuted ? l.alpha * 0.62 : l.alpha
-      const { spin, jitter, scale, wave, waveDepth } = l
-
       // A slow wander, so she is never perfectly still. Applied to the drawn
       // position only — never to `pos` itself, or the lerp would chase the
       // drift and the two would compound into a wobble.
       const dr = reduced ? { dx: 0, dy: 0 } : drift(t, pos.r)
-      const cxp = pos.x + dr.dx
-      const cyp = pos.y + dr.dy
-
-      // Her core. A uniform shell of points reads as an object; something
-      // brighter at the centre reads as a thing with an inside. It breathes
-      // with her voice, which is the whole reason it is here.
-      const coreR = pos.r * (0.42 + amp * 0.22)
-      const g = cx.createRadialGradient(cxp, cyp, 0, cxp, cyp, coreR)
-      const [cr0, cg0, cb0] = rgb(hue)
-      g.addColorStop(0, `rgba(${cr0},${cg0},${cb0},${(0.16 + amp * 0.2).toFixed(3)})`)
-      g.addColorStop(0.55, `rgba(${cr0},${cg0},${cb0},${(0.05 + amp * 0.07).toFixed(3)})`)
-      g.addColorStop(1, `rgba(${cr0},${cg0},${cb0},0)`)
-      cx.fillStyle = g
-      cx.beginPath()
-      cx.arc(cxp, cyp, coreR, 0, Math.PI * 2)
-      cx.fill()
-
-      const [cr, cg, cb] = rgb(hue)
-      const rot = t * spin
-      const ca = Math.cos(rot), sa = Math.sin(rot)
-      const ct = Math.cos(0.42), stl = Math.sin(0.42)   // fixed axial tilt
-
-      for (let i = 0; i < pts.length; i++) {
-        const [x, y, z] = pts[i]
-        const x1 = x * ca - z * sa
-        const z1 = x * sa + z * ca
-        const y1 = y * ct - z1 * stl
-        const z2 = y * stl + z1 * ct
-        // Weak perspective (d = 1.9) so the near face reads as nearer without
-        // the cloud looking like a fisheye lens.
-        const k = 1.9 / (1.9 - z2 * 0.55)
-        // Turbulence (working) and the speaking ripple are both per-point
-        // radial displacements, so they compose into one multiplier. The ripple
-        // is phased BY DEPTH, which is what makes it read as a wave travelling
-        // out through the cloud rather than the whole sphere throbbing.
-        let disp = 1
-        if (jitter) disp += Math.sin(t * 0.05 + i * 0.7) * jitter
-        if (wave) disp += Math.sin(waveDepth - z2 * 3.2) * wave
-        const sx = cxp + x1 * pos.r * k * disp * scale
-        const sy = cyp + y1 * pos.r * k * disp * scale
-        // Depth keys both brightness and size: that pairing is what makes a
-        // flat scatter of squares read as a sphere. The far side keeps a real
-        // floor rather than fading to nothing, so she reads as distant rather
-        // than dim.
-        const depth = (z2 + 1) / 2
-        const a = alpha * (0.45 + depth * 0.55)
-        const px = 0.85 + depth * 1.25
-        cx.fillStyle = `rgba(${cr},${cg},${cb},${a.toFixed(3)})`
-        cx.fillRect(sx, sy, px, px)
-      }
+      orb.draw(cx, {
+        x: pos.x + dr.dx, y: pos.y + dr.dy, r: pos.r,
+        state: st, amp, t, dtFrames, muted: audio.micMuted,
+      })
 
       fps = display === 'disconnected' ? ORB_FPS_DISCONNECTED : ORB_FPS
     }

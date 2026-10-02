@@ -25,7 +25,7 @@ export const ORB_FPS = 30
 /** Disconnected she has nothing to react to, so she costs even less. */
 export const ORB_FPS_DISCONNECTED = 15
 
-/** Device-pixel ceiling for her canvas. She is ~1500 translucent 1-2px squares;
+/** Device-pixel ceiling for her canvas. She is ~6000 translucent 1-2px squares;
  *  at DPR 2 a full-stage canvas is ~4.1 megapixels re-rastered and re-uploaded
  *  every frame, and the extra subpixel precision is invisible on squares this
  *  small. 1.5 is ~44% fewer pixels than 2. */
@@ -106,14 +106,27 @@ export function sphere(n: number): [number, number, number][] {
   return out
 }
 
-/** Yuri's colour on the canvas.
+/** Yuri's colours on the canvas — one per thing she can be doing, so the
+ *  state can be read from colour alone, in peripheral vision, before the shape
+ *  has finished morphing. Each one is a design token (styles/base.css), not a
+ *  new colour:
  *
- *  Brighter than the `--acc` token (#dd8a6a) the rest of the UI uses, and
- *  deliberately so: the orb is ~1500 translucent 1px squares with per-point
- *  depth attenuation, so the same hex that reads as warm terracotta on a solid
- *  button reads as muddy brown in a point cloud. The token stays the accent for
- *  chrome; this is what that accent has to become to survive the renderer. */
-export const ORB_HUE = '#ffb489'
+ *    ORB_HUE           listening / idle — `--warn` (#d8b07a), warm sand
+ *    ORB_HUE_THINKING  thinking — `--plan` (#93a6c9), the slate the app already
+ *                      uses for planned work, and the one cool colour, so work
+ *                      in flight never reads as either half of a conversation
+ *    ORB_HUE_SPEAKING  speaking — `--acc` (#dd8a6a), Yuri's own terracotta
+ *
+ *  Each is lifted brighter AND more saturated than its token, and deliberately
+ *  so — additive blending pushes overlapping points toward white, so a token
+ *  at its own chroma washes out to grey at the limb. And the orb is
+ *  thousands of translucent 1px squares with per-point depth attenuation, so
+ *  the same hex that reads as warm terracotta on a solid button reads as muddy
+ *  brown in a point cloud. The tokens stay the colours for chrome; these are
+ *  what those colours have to become to survive the renderer. */
+export const ORB_HUE = '#f0bd78'
+export const ORB_HUE_THINKING = '#86a4ee'
+export const ORB_HUE_SPEAKING = '#ff8f66'
 /** The waiting pulse runs a touch warmer, so "something needs you" is a
  *  temperature change and not only a brightness one. */
 export const ORB_HUE_WAITING = '#ffb281'
@@ -122,28 +135,36 @@ export const ORB_HUE_WAITING = '#ffb281'
  *  merely idle. */
 export const ORB_HUE_MUTED = '#9a9186'
 
+/** The form her particles gather into. Every particle has a home in every
+ *  shape (see `shapePoint`), and the renderer eases each one toward its home in
+ *  the current shape, so a state change is a morph rather than a cut. */
+export type OrbShape = 'sphere' | 'ribbons' | 'blob'
+
 /** How each state looks. `amp` is live loudness in 0..1.
  *
- *  Each state gets a distinct KIND of motion, not just a different speed,
+ *  Each state gets a distinct FORM, not just a different speed or colour,
  *  because speed alone is not legible on a rotating point cloud:
  *
- *    idle       slow breathing — at rest, not switched off
- *    listening  the cloud TIGHTENS as the user speaks — leaning in
- *    speaking   it SWELLS with her own voice, with a ripple travelling outward,
- *               so the sound looks like it comes from her
- *    working    fast spin plus turbulence — churning
+ *    idle       a dim amber sphere, slowly breathing — at rest, not switched off
+ *    listening  a soft amber shell of dust that TIGHTENS as the user speaks —
+ *               leaning in
+ *    working    the sphere unravels into tangled violet ribbons that stream and
+ *               twist — thought in motion
+ *    speaking   a dense pink rim-lit blob whose surface heaves with her own
+ *               voice, so the sound looks like it comes from her
  *    waiting    a strong slow pulse; the one state that costs the user time, so
  *               the one that should catch peripheral vision
- */
+ *
+ *  `deform` is the blob's surface displacement and is zero outside speaking. */
 export function look(state: OrbState, t: number, amp = 0): {
-  hue: string; alpha: number; spin: number; jitter: number; scale: number
-  wave: number; waveDepth: number
+  hue: string; alpha: number; spin: number; scale: number
+  shape: OrbShape; deform: number
 } {
   // NaN has to be caught explicitly: Math.max(0, Math.min(1, NaN)) is NaN,
   // which propagates into every coordinate and draws nothing at all — she would
   // simply vanish.
   const a = Number.isFinite(amp) ? Math.max(0, Math.min(1, amp)) : 0
-  const still = { jitter: 0, wave: 0, waveDepth: 0 }
+  const still = { shape: 'sphere' as OrbShape, deform: 0 }
 
   if (state === 'waiting') {
     // Brightness and a slight squash on the same phase, so the pulse reads even
@@ -157,12 +178,14 @@ export function look(state: OrbState, t: number, amp = 0): {
 
   if (state === 'speaking') {
     return {
-      hue: ORB_HUE,
+      hue: ORB_HUE_SPEAKING, shape: 'blob',
       // Floored, so a quiet passage does not make her vanish mid-sentence.
       alpha: 0.86 + a * 0.14,
-      spin: 0.0075, jitter: 0,
-      scale: 1 + a * 0.18,
-      wave: 0.03 + a * 0.06, waveDepth: t * 0.11,
+      spin: 0.005,
+      scale: 1 + a * 0.08,
+      // Floored too: even between words the surface keeps a slow heave, so
+      // she still reads as mid-sentence rather than as a ball that froze.
+      deform: 0.03 + a * 0.07,
     }
   }
 
@@ -176,14 +199,132 @@ export function look(state: OrbState, t: number, amp = 0): {
   }
 
   if (state === 'working') {
-    return { ...still, hue: ORB_HUE, alpha: 1, spin: 0.0125, jitter: 0.02, scale: 1 }
+    return { ...still, hue: ORB_HUE_THINKING, shape: 'ribbons', alpha: 1, spin: 0.006, scale: 1 }
   }
 
   // idle: small and slow, but motion — she should not read as a frozen image.
   return {
-    ...still, hue: ORB_HUE, alpha: 0.88, spin: 0.0028,
+    ...still, hue: ORB_HUE, alpha: 0.7, spin: 0.0028,
     scale: 1 + Math.sin(t * 0.016) * 0.02,
   }
+}
+
+/** A small seeded PRNG (mulberry32). The cloud's scatter has to be the same on
+ *  every mount and in every test, and Math.random cannot be seeded. */
+export function rng(seed: number): () => number {
+  let a = seed >>> 0
+  return () => {
+    a = (a + 0x6d2b79f5) >>> 0
+    let r = Math.imul(a ^ (a >>> 15), 1 | a)
+    r = (r + Math.imul(r ^ (r >>> 7), 61 | r)) ^ r
+    return ((r ^ (r >>> 14)) >>> 0) / 4294967296
+  }
+}
+
+/** Everything that makes one particle itself, fixed at mount.
+ *
+ *  `d*` is its direction on the sphere; `fuzz` how far inside the surface it
+ *  sits (the shell is a volume of dust, not a skin); `rib`/`u`/`v` its place on
+ *  a ribbon (which one, how far along, how far across); `s` a free 0..1 phase. */
+export interface Seed {
+  dx: number; dy: number; dz: number
+  fuzz: number
+  rib: number; u: number; v: number
+  s: number
+}
+
+/** Tangled ribbons, each a closed Lissajous loop. Small coprime frequencies so
+ *  the loops cross each other rather than nest; distinct drift rates (`w`) so
+ *  the tangle keeps re-knotting itself and never visibly repeats. */
+export const RIBBONS: { f: [number, number, number]; p: [number, number, number]; w: [number, number, number] }[] = [
+  { f: [1, 2, 1], p: [0.0, 1.1, 0.4], w: [0.0042, 0.0031, 0.0037] },
+  { f: [2, 1, 3], p: [1.7, 0.3, 2.2], w: [0.0033, 0.0047, 0.0026] },
+  { f: [1, 3, 2], p: [3.1, 2.4, 1.0], w: [0.0039, 0.0024, 0.0044] },
+  { f: [3, 2, 1], p: [0.6, 4.0, 3.3], w: [0.0028, 0.0036, 0.0049] },
+]
+/** Half-width of a ribbon, in radii. */
+export const RIBBON_WIDTH = 0.075
+/** How fast particles stream along their ribbon, in loops per frame. */
+export const RIBBON_FLOW = 0.0011
+
+export function seeds(n: number, seed = 0x59757269): Seed[] {
+  const r = rng(seed)
+  // Each direction is nudged off the Fibonacci lattice by about one particle
+  // spacing: on a dense rim-lit skin the lattice's spiral rows show through as
+  // a visible grid, where dust should read as grain.
+  const j = 1.6 * Math.sqrt(4 * Math.PI / Math.max(1, n))
+  return sphere(n).map(([x, y, z]) => {
+    const nx = x + (r() - 0.5) * j, ny = y + (r() - 0.5) * j, nz = z + (r() - 0.5) * j
+    const nl = Math.hypot(nx, ny, nz) || 1
+    const dx = nx / nl, dy = ny / nl, dz = nz / nl
+    const q = r()
+    // Squared, so most dust sits near the surface and thins toward the
+    // middle — that falloff is what makes a shell read as round.
+    const fuzz = -0.2 * q * q + 0.03 * r()
+    const across = r() * 2 - 1
+    return {
+      dx, dy, dz, fuzz,
+      rib: Math.floor(r() * RIBBONS.length) % RIBBONS.length,
+      u: r(),
+      // Pushed toward the edges: a ribbon whose edges are denser than its
+      // middle reads as a surface with a twist, not as a fat line.
+      v: Math.sign(across) * Math.pow(Math.abs(across), 0.6),
+      s: r(),
+    }
+  })
+}
+
+/** Where particle `p` lives in `shape` at time `t`, written into `out[o..o+2]`
+ *  in unit-radius model space. Written into a buffer rather than returned,
+ *  because this runs for every particle on every frame. */
+export function shapePoint(
+  shape: OrbShape, p: Seed, t: number, deform: number,
+  out: Float32Array | number[], o = 0,
+): void {
+  if (shape === 'ribbons') {
+    const R = RIBBONS[p.rib]
+    const th = (p.u + t * RIBBON_FLOW) * Math.PI * 2
+    const ax = R.f[0] * th + R.p[0] + t * R.w[0]
+    const ay = R.f[1] * th + R.p[1] + t * R.w[1]
+    const az = R.f[2] * th + R.p[2] + t * R.w[2]
+    // The curve and its tangent, analytically.
+    const cx = Math.sin(ax), cy = Math.sin(ay), cz = Math.cos(az)
+    let tx = R.f[0] * Math.cos(ax), ty = R.f[1] * Math.cos(ay), tz = -R.f[2] * Math.sin(az)
+    const tl = Math.hypot(tx, ty, tz) || 1
+    tx /= tl; ty /= tl; tz /= tl
+    // Across-the-ribbon axis: tangent x up, falling back to x where the tangent
+    // is vertical and that cross product vanishes.
+    let wx = -tz, wy = 0, wz = tx
+    const wl = Math.hypot(wx, wz)
+    if (wl < 1e-3) { wx = 1; wz = 0 } else { wx /= wl; wz /= wl }
+    // Binormal, so the ribbon can twist about its own tangent.
+    const bx = ty * wz - tz * wy, by = tz * wx - tx * wz, bz = tx * wy - ty * wx
+    const tw = th * 1.5 + t * 0.006 + p.rib
+    const c = Math.cos(tw) * p.v * RIBBON_WIDTH, s = Math.sin(tw) * p.v * RIBBON_WIDTH
+    // Flattened vertically: the tangle is wider than it is tall, which keeps it
+    // reading as one object in the orb's footprint rather than a scribble.
+    out[o] = cx * 0.85 + wx * c + bx * s
+    out[o + 1] = cy * 0.52 + wy * c + by * s
+    out[o + 2] = cz * 0.7 + wz * c + bz * s
+    return
+  }
+
+  let rad: number
+  if (shape === 'blob') {
+    // Low-frequency, so the surface heaves like a body rather than ripples like
+    // water; two terms on unrelated axes and rates, so it never settles into a
+    // visible loop.
+    const n = Math.sin(3 * p.dx + t * 0.045) * Math.cos(2 * p.dy - t * 0.037)
+      + 0.6 * Math.sin(2 * p.dz + 3 * p.dy + t * 0.061)
+    // A thin skin: the blob is a dense surface, the sphere a volume of dust.
+    rad = 1 + p.fuzz * 0.2 + n * deform
+  } else {
+    // A faint per-particle shimmer, so the dust twinkles rather than sits.
+    rad = 1 + p.fuzz + Math.sin(t * 0.05 + p.s * 40) * 0.012
+  }
+  out[o] = p.dx * rad
+  out[o + 1] = p.dy * rad
+  out[o + 2] = p.dz * rad
 }
 
 /** Her state, in priority order.
@@ -209,12 +350,13 @@ export function orbState(
   return 'idle'
 }
 
-/** Points to draw. The full cloud is 1500; a device that told us it prefers
+/** Points to draw. The full cloud is 6000 — the ribbons and the rim-lit blob
+ *  only read as surfaces when they are dense; a device that told us it prefers
  *  reduced motion, or one without the pixel budget, gets the cheaper cloud
  *  rather than a stuttering one. */
 export function pointCount(reducedMotion: boolean, cores: number): number {
-  if (reducedMotion) return 500
-  return cores <= 4 ? 600 : 1500
+  if (reducedMotion) return 900
+  return cores <= 4 ? 2400 : 6000
 }
 
 /** A slow wander of her centre, in pixels, so she is never perfectly still.

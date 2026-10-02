@@ -1,7 +1,8 @@
 import { describe, expect, it } from 'vitest'
 import {
   CORNER, DOCK_W, EASE, easeFor, fadeAlpha, drift, look, orbState, persistence, pointCount,
-  sphere, step, target,
+  seeds, shapePoint, sphere, step, target, rng,
+  ORB_HUE, ORB_HUE_SPEAKING, ORB_HUE_THINKING, RIBBONS,
 } from './orb'
 
 describe('target', () => {
@@ -81,11 +82,22 @@ describe('look', () => {
     expect(look('listening', 0, 0.8).scale).toBeLessThan(1)
   })
 
-  it('only ripples while speaking', () => {
-    expect(look('speaking', 0, 0.5).wave).toBeGreaterThan(0)
+  it('only deforms while speaking', () => {
+    expect(look('speaking', 0, 0.5).deform).toBeGreaterThan(0)
     for (const s of ['idle', 'listening', 'working', 'waiting'] as const) {
-      expect(look(s, 0, 0.5).wave).toBe(0)
+      expect(look(s, 0, 0.5).deform).toBe(0)
     }
+  })
+
+  it('gives listening, thinking and speaking each their own form and colour', () => {
+    const l = look('listening', 0), w = look('working', 0), s = look('speaking', 0)
+    expect([l.shape, w.shape, s.shape]).toEqual(['sphere', 'ribbons', 'blob'])
+    expect(new Set([l.hue, w.hue, s.hue]).size).toBe(3)
+    expect([l.hue, w.hue, s.hue]).toEqual([ORB_HUE, ORB_HUE_THINKING, ORB_HUE_SPEAKING])
+  })
+
+  it('heaves harder the louder she speaks', () => {
+    expect(look('speaking', 0, 1).deform).toBeGreaterThan(look('speaking', 0, 0).deform)
   })
 
   it('keeps alpha on screen for every state and amplitude', () => {
@@ -132,9 +144,8 @@ describe('orbState', () => {
 
 describe('pointCount', () => {
   it('drops the cloud for reduced motion and for a weak machine', () => {
-    expect(pointCount(true, 16)).toBe(500)
-    expect(pointCount(false, 4)).toBe(600)
-    expect(pointCount(false, 16)).toBe(1500)
+    expect(pointCount(true, 16)).toBeLessThan(pointCount(false, 4))
+    expect(pointCount(false, 4)).toBeLessThan(pointCount(false, 16))
   })
 })
 
@@ -221,3 +232,76 @@ describe('easeFor', () => {
   })
 })
 
+
+describe('rng', () => {
+  it('is deterministic for a seed and stays in [0, 1)', () => {
+    const a = rng(7), b = rng(7)
+    for (let i = 0; i < 500; i++) {
+      const v = a()
+      expect(v).toBe(b())
+      expect(v).toBeGreaterThanOrEqual(0)
+      expect(v).toBeLessThan(1)
+    }
+  })
+})
+
+describe('seeds', () => {
+  it('gives every particle a valid ribbon and a shell inside the sphere', () => {
+    for (const p of seeds(800)) {
+      expect(p.rib).toBeGreaterThanOrEqual(0)
+      expect(p.rib).toBeLessThan(RIBBONS.length)
+      expect(Math.abs(p.v)).toBeLessThanOrEqual(1)
+      expect(p.fuzz).toBeLessThan(0.05)
+      expect(p.fuzz).toBeGreaterThan(-0.25)
+    }
+  })
+
+  it('is the same cloud on every mount', () => {
+    expect(seeds(50)).toEqual(seeds(50))
+  })
+})
+
+describe('shapePoint', () => {
+  const ps = seeds(600)
+  const out = new Float32Array(3)
+  const at = (shape: 'sphere' | 'ribbons' | 'blob', t: number, deform = 0) =>
+    ps.map((p) => { shapePoint(shape, p, t, deform, out); return [out[0], out[1], out[2]] })
+
+  it('keeps every shape finite and within her footprint', () => {
+    for (const shape of ['sphere', 'ribbons', 'blob'] as const) {
+      for (const t of [0, 123.4, 9999]) {
+        for (const [x, y, z] of at(shape, t, 0.2)) {
+          for (const v of [x, y, z]) expect(Number.isFinite(v)).toBe(true)
+          expect(Math.hypot(x, y, z)).toBeLessThan(1.6)
+        }
+      }
+    }
+  })
+
+  it('makes the sphere a shell of dust near the surface', () => {
+    for (const [x, y, z] of at('sphere', 50)) {
+      const r = Math.hypot(x, y, z)
+      expect(r).toBeGreaterThan(0.75)
+      expect(r).toBeLessThan(1.06)
+    }
+  })
+
+  it('makes the blob a perfect sphere skin only when not deforming', () => {
+    const still = at('blob', 50, 0).map(([x, y, z]) => Math.hypot(x, y, z))
+    const heaving = at('blob', 50, 0.2).map(([x, y, z]) => Math.hypot(x, y, z))
+    const spread = (rs: number[]) => Math.max(...rs) - Math.min(...rs)
+    expect(spread(heaving)).toBeGreaterThan(spread(still) * 2)
+  })
+
+  it('streams the ribbons over time', () => {
+    const a = at('ribbons', 0), b = at('ribbons', 60)
+    const moved = a.filter((p, i) => Math.hypot(p[0] - b[i][0], p[1] - b[i][1], p[2] - b[i][2]) > 0.01)
+    expect(moved.length).toBeGreaterThan(a.length * 0.9)
+  })
+
+  it('lays the ribbon tangle out wider than it is tall', () => {
+    const pts = at('ribbons', 10)
+    const span = (k: number) => Math.max(...pts.map((p) => p[k])) - Math.min(...pts.map((p) => p[k]))
+    expect(span(0)).toBeGreaterThan(span(1))
+  })
+})
