@@ -222,7 +222,7 @@ export interface YuriConfig {
 
 export const DEFAULT_CONFIG: YuriConfig = {
   server: { port: 9600, host: 'localhost' },
-  voice: { language: 'gu-IN', voiceName: 'Kore', pushToTalkKey: ' ', systemPrompt: DEFAULT_SYSTEM_PROMPT },
+  voice: { language: 'en-IN', voiceName: 'Kore', pushToTalkKey: ' ', systemPrompt: DEFAULT_SYSTEM_PROMPT },
   engagement: DEFAULT_ENGAGEMENT_CONFIG,
   ai: {
     primary: 'gemini',

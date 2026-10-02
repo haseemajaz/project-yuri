@@ -946,49 +946,6 @@ export class DaemonServer {
       // Identity holder so onclose can tell an unexpected drop (still the active session)
       // from a deliberate close/reconnect (active session already swapped or nulled).
       let liveSession: any = null;
-      // >>> TEMP-LIVE-DUMP — diagnostic for the "Internal error encountered" loop. REMOVE.
-      {
-        const dumpDir = '/private/tmp/claude-501/-Users-ankur-Projects-project-yuri/b8dbd070-2882-4861-8f76-b0d3825cf742/scratchpad/live-dump';
-        fs.mkdirSync(dumpDir, { recursive: true });
-        const file = path.join(dumpDir, `session-${Date.now()}.jsonl`);
-        const t0 = Date.now();
-        const log = (o: Record<string, unknown>) => {
-          try { fs.appendFileSync(file, JSON.stringify({ ms: Date.now() - t0, ...o }) + '\n'); } catch { /* best effort */ }
-        };
-        const live: any = ai.live;
-        {
-          live.__origConnect ??= live.connect.bind(live);
-          const orig = live.__origConnect;
-          live.connect = async (params: any) => {
-            const { callbacks, ...rest } = params;
-            log({ kind: 'setup', params: rest });
-            const wrapped = {
-              ...callbacks,
-              onmessage: (m: any) => {
-                const sc = m?.serverContent;
-                log({
-                  kind: 'recv',
-                  keys: Object.keys(m ?? {}),
-                  audio: !!sc?.modelTurn?.parts?.some((x: any) => x.inlineData),
-                  text: sc?.outputTranscription?.text ?? sc?.inputTranscription?.text,
-                  turnComplete: sc?.turnComplete, interrupted: sc?.interrupted,
-                  toolCall: m?.toolCall?.functionCalls?.map((f: any) => f.name),
-                });
-                return callbacks.onmessage(m);
-              },
-              onclose: (e: any) => { log({ kind: 'close', code: e?.code, reason: e?.reason }); return callbacks.onclose(e); },
-              onerror: (e: any) => { log({ kind: 'error', message: String(e?.message ?? e) }); return callbacks.onerror(e); },
-            };
-            const sess = await orig({ ...rest, callbacks: wrapped });
-            for (const m of ['sendRealtimeInput', 'sendClientContent', 'sendToolResponse']) {
-              const fn = sess[m].bind(sess);
-              sess[m] = (arg: any) => { log({ kind: 'send', method: m, arg }); return fn(arg); };
-            }
-            return sess;
-          };
-        }
-      }
-      // <<< TEMP-LIVE-DUMP
       const session = await ai.live.connect({
         model: voiceModel,
         config: {
