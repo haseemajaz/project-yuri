@@ -123,6 +123,33 @@ export class ConversationStore {
     }));
   }
 
+  /**
+   * Conversations that never got a summary but have something to summarize,
+   * newest first. A conversation is only summarized when the last window
+   * disconnects cleanly — a quit, a daemon restart or a fresh voice reconnect
+   * left most of them unsummarized, so Yuri forgot them. `exceptId` is the
+   * conversation in progress.
+   */
+  listUnsummarized(limit = 3, exceptId?: string, minMessages = 2): ConversationMeta[] {
+    const rows = this.db
+      .prepare(
+        `SELECT c.id, c.started_at, c.ended_at, c.summary FROM conversations c
+         WHERE (c.summary IS NULL OR c.summary = '') AND c.id != ?
+           AND (SELECT COUNT(*) FROM messages m WHERE m.conversation_id = c.id) >= ?
+         ORDER BY c.started_at DESC LIMIT ?`,
+      )
+      .all(exceptId ?? '', minMessages, limit) as any[];
+    return rows.map((r) => ({ id: r.id, startedAt: r.started_at, endedAt: r.ended_at ?? null, summary: r.summary ?? null }));
+  }
+
+  /** Mark every still-open conversation except `exceptId` as ended (no summary).
+   *  For orphans too old to be worth a summary call. Returns how many. */
+  closeOrphans(exceptId?: string): number {
+    return this.db
+      .prepare('UPDATE conversations SET ended_at = COALESCE(ended_at, started_at) WHERE ended_at IS NULL AND id != ?')
+      .run(exceptId ?? '').changes;
+  }
+
   /** Most recent conversation summaries (for connect-time context injection). */
   getRecentSummaries(n = 5): ConversationSummary[] {
     const rows = this.db

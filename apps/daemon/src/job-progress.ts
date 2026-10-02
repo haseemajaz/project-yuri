@@ -141,3 +141,26 @@ export function opencodeWebPath(directory?: string, sessionId?: string): string 
   const dir = Buffer.from(directory, 'utf8').toString('base64').replace(/\+/g, '-').replace(/\//g, '_').replace(/=+$/, '');
   return sessionId ? `/${dir}/session/${encodeURIComponent(sessionId)}` : `/${dir}`;
 }
+
+const partsText = (parts: any[] | undefined): string =>
+  (parts ?? []).filter((p) => p?.type === 'text' && typeof p.text === 'string').map((p) => p.text.trim()).filter(Boolean).join('\n');
+
+/**
+ * What a finished opencode session amounts to, for Yuri's memory. The outcome
+ * is opencode's own COMPACTED summary when it made one (an assistant message
+ * flagged `summary: true` — written to carry a long session forward, so it is
+ * exactly the "where we left off" for that work), otherwise its final answer.
+ */
+export function sessionDigest(messages: any[], diffs: any[] = []): { outcome: string; files: string[]; compacted: boolean } {
+  const assistants = (messages ?? []).filter((m) => m?.info?.role === 'assistant');
+  const compactions = assistants.filter((m) => m.info?.summary === true && partsText(m.parts));
+  const latestCompaction = compactions[compactions.length - 1];
+  const lastWithText = [...assistants].reverse().find((m) => partsText(m.parts));
+  const files = [...new Set((diffs ?? []).map((d) => d?.file).filter((f): f is string => typeof f === 'string' && f.length > 0))];
+  if (latestCompaction) {
+    // Work done AFTER the last compaction is not in it — append the final word.
+    const tail = lastWithText && lastWithText !== latestCompaction ? `\n\nThen: ${partsText(lastWithText.parts)}` : '';
+    return { outcome: partsText(latestCompaction.parts) + tail, files, compacted: true };
+  }
+  return { outcome: lastWithText ? partsText(lastWithText.parts) : '', files, compacted: false };
+}

@@ -136,6 +136,23 @@ function migrate(db: DB): void {
       PRIMARY KEY (provider, model, day)
     );
     CREATE INDEX IF NOT EXISTS idx_model_usage_day ON model_usage(day);
+
+    -- What background agents did, so Yuri remembers past work across restarts:
+    -- the outcome (opencode's compacted summary, or the final answer), what it
+    -- touched, and the session it ran in (to reopen or continue it).
+    CREATE TABLE IF NOT EXISTS work_log (
+      id          TEXT PRIMARY KEY,
+      agent       TEXT NOT NULL,
+      task        TEXT NOT NULL,
+      status      TEXT NOT NULL,
+      outcome     TEXT,
+      files       TEXT,
+      session_id  TEXT,
+      directory   TEXT,
+      started_at  INTEGER NOT NULL,
+      ended_at    INTEGER
+    );
+    CREATE INDEX IF NOT EXISTS idx_work_log_started ON work_log(started_at);
   `);
 
   // Idempotently add columns introduced after the original schema shipped.

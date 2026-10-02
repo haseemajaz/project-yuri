@@ -28,6 +28,8 @@ export { PersonStore } from './person-store';
 export type { Person, IdentifyResult } from './person-store';
 
 export { TaskStore } from './task-store';
+export { WorkLogStore, OUTCOME_CAP } from './work-log-store';
+export type { WorkLogEntry } from './work-log-store';
 export type { TaskKind, TaskStatus, TaskAction, StopWhen, BackgroundTask } from './task-store';
 
 export { UsageStore, usageDayKey } from './usage-store';

@@ -6,6 +6,7 @@ import { homedir } from 'os'
 import { fork, ChildProcess } from 'child_process'
 import { Socket } from 'net'
 import { readSetupState } from './setup-state'
+import { shouldCycle } from './unfreeze'
 import { existsSync } from 'fs'
 
 
@@ -307,14 +308,26 @@ async function pageIsHidden(win: BrowserWindow): Promise<boolean> {
 }
 
 let unfreezing = false
+/** When each window was last cycled — see UNFREEZE_COOLDOWN_MS. */
+const lastCycle = new Map<number, number>()
 async function unfreezeIfStuck(win: BrowserWindow) {
     if (unfreezing || win.isDestroyed()) return
-    if (!win.isVisible() || win.isMinimized()) return
-    if (!(await pageIsHidden(win))) return
-    // Re-check after the await: the user may have hidden it again since.
-    if (win.isDestroyed() || !win.isVisible() || win.isMinimized()) return
+    const check = async () => !win.isDestroyed() && shouldCycle({
+        // Only Yuri's own pages. The opencode window is a third-party page —
+        // and, overlapping the main window, it was what kept reading "hidden".
+        own: win === mainWindow || win === miniWindow,
+        visible: win.isVisible(),
+        minimized: win.isMinimized(),
+        focused: win.isFocused(),
+        pageHidden: await pageIsHidden(win),
+        msSinceLastCycle: lastCycle.has(win.id) ? Date.now() - lastCycle.get(win.id)! : null,
+    })
+    if (!(await check())) return
+    // Re-check after the await: the user may have hidden or left it since.
+    if (!(await check())) return
 
     unfreezing = true
+    lastCycle.set(win.id, Date.now())
     console.log('[YURI:main] Window on screen but frozen after unhide — cycling it to wake the renderer')
     try {
         // The cycle does not always take: it landed 3 times in 4 under test, so
@@ -336,16 +349,20 @@ async function unfreezeIfStuck(win: BrowserWindow) {
 /** macOS only: nothing else hides an app out from under its renderer. */
 function watchForFrozenWindows() {
     if (process.platform !== 'darwin') return
-    const wake = () => {
+    const wake = (win?: BrowserWindow) => {
         // A beat for the unhide to settle, or we read a transient 'hidden'
         // and cycle a window that was about to recover on its own.
         setTimeout(() => {
-            for (const w of BrowserWindow.getAllWindows()) void unfreezeIfStuck(w)
+            // Only the window the user just brought forward. Every OTHER window
+            // may be covered, and macOS reports a covered window as hidden too —
+            // checking all of them is what turned this into a loop.
+            const w = win && !win.isDestroyed() ? win : BrowserWindow.getFocusedWindow()
+            if (w) void unfreezeIfStuck(w)
         }, 400)
     }
-    app.on('did-become-active', wake)
-    app.on('activate', wake)
-    app.on('browser-window-focus', wake)
+    app.on('did-become-active', () => wake())
+    app.on('activate', () => wake())
+    app.on('browser-window-focus', (_e, w) => wake(w))
 }
 
 function createMiniWindow() {

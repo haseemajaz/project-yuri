@@ -1,6 +1,6 @@
 import { describe, it, expect } from 'vitest';
 import type { MemoryEntry } from '@yuri/memory-engine';
-import { buildActiveMemoryBlock, buildPersonBlock, buildModelsBlock } from './system-instruction';
+import { ago, buildActiveMemoryBlock, buildPersonBlock, buildModelsBlock, buildRecentWorkBlock, buildWorkingStateBlock } from './system-instruction';
 
 describe('buildModelsBlock', () => {
   it('states the active provider+model and that voice/embeddings stay on Gemini', () => {
@@ -243,5 +243,35 @@ describe('buildSystemInstruction with recentConversations', () => {
     const dirs = out.indexOf('DIRS');
     expect(mem).toBeLessThan(recent);
     expect(recent).toBeLessThan(dirs);
+  });
+});
+
+describe('working memory blocks', () => {
+  const now = Date.UTC(2026, 9, 3, 12);
+  it('renders where we left off with its age, and nothing when empty', () => {
+    const out = buildWorkingStateBlock('## Current focus\n- orb redesign', now - 3 * 3600_000, now);
+    expect(out).toContain('WHERE WE LEFT OFF (updated 3h ago)');
+    expect(out).toContain('orb redesign');
+    expect(out).toContain('do NOT ask them to re-explain');
+    expect(buildWorkingStateBlock('   ', now, now)).toBe('');
+    expect(buildWorkingStateBlock(undefined, undefined, now)).toBe('');
+  });
+
+  it('lists recent agent work with outcome, files and session', () => {
+    const out = buildRecentWorkBlock([{
+      id: 'job_1', agent: 'opencode', task: 'Analyze the repo', status: 'completed',
+      outcome: 'Found three issues\n in the build', files: ['a.ts', 'b.ts'], sessionId: 'ses_9', startedAt: now - 2 * 86400_000,
+    }], now);
+    expect(out).toContain('[completed] opencode job job_1, 2 days ago: Analyze the repo');
+    expect(out).toContain('Outcome: Found three issues in the build');
+    expect(out).toContain('Files: a.ts, b.ts');
+    expect(out).toContain('opencode session: ses_9');
+    expect(buildRecentWorkBlock([], now)).toBe('');
+  });
+
+  it('formats ages', () => {
+    expect(ago(now - 30_000, now)).toBe('just now');
+    expect(ago(now - 5 * 60_000, now)).toBe('5 min ago');
+    expect(ago(now - 40 * 3600_000, now)).toBe('2 days ago');
   });
 });

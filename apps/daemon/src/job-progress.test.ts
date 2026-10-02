@@ -1,5 +1,5 @@
 import { describe, expect, it } from 'vitest';
-import { formatClaudeEvent, formatOpencodeMessages, jobSettled, LineSplitter, opencodeWebPath } from './job-progress';
+import { formatClaudeEvent, formatOpencodeMessages, jobSettled, LineSplitter, opencodeWebPath, sessionDigest } from './job-progress';
 
 describe('formatClaudeEvent', () => {
   it('shows the start, text, tool calls and their results', () => {
@@ -94,5 +94,30 @@ describe('opencodeWebPath', () => {
   it('falls back to the home page or the project page', () => {
     expect(opencodeWebPath()).toBe('/');
     expect(opencodeWebPath('/a')).toBe('/L2E');
+  });
+});
+
+describe('sessionDigest', () => {
+  const asst = (text: string, summary = false) => ({ info: { role: 'assistant', ...(summary ? { summary: true } : {}) }, parts: [{ type: 'text', text }] });
+  const user = (text: string) => ({ info: { role: 'user' }, parts: [{ type: 'text', text }] });
+
+  it('uses the final answer when the session was never compacted', () => {
+    expect(sessionDigest([user('task'), asst('step'), asst('Final: 3 issues')], [{ file: 'a.ts' }, { file: 'a.ts' }, { file: 'b.ts' }]))
+      .toEqual({ outcome: 'Final: 3 issues', files: ['a.ts', 'b.ts'], compacted: false });
+  });
+
+  it('prefers the latest compacted summary, plus anything said after it', () => {
+    const d = sessionDigest([user('t'), asst('old summary', true), asst('more'), asst('new summary', true), asst('Done, tests pass')]);
+    expect(d.compacted).toBe(true);
+    expect(d.outcome).toBe('new summary\n\nThen: Done, tests pass');
+  });
+
+  it('does not repeat the summary when it is the last word', () => {
+    expect(sessionDigest([asst('only summary', true)]).outcome).toBe('only summary');
+  });
+
+  it('copes with an empty or tool-only session', () => {
+    expect(sessionDigest([])).toEqual({ outcome: '', files: [], compacted: false });
+    expect(sessionDigest([{ info: { role: 'assistant' }, parts: [{ type: 'tool' }] }]).outcome).toBe('');
   });
 });

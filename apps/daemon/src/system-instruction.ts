@@ -52,6 +52,48 @@ export function buildRecentConversationsBlock(summaries: ConversationSummary[]):
   return lines.join('\n');
 }
 
+/** "3h ago", "2 days ago" — how stale a memory is matters as much as what it says. */
+export function ago(ts: number, now = Date.now()): string {
+  const m = Math.max(0, Math.floor((now - ts) / 60_000));
+  if (m < 1) return 'just now';
+  if (m < 60) return `${m} min ago`;
+  const h = Math.round(m / 60);
+  if (h < 36) return `${h}h ago`;
+  return `${Math.round(h / 24)} days ago`;
+}
+
+/**
+ * The "where we left off" note (~/.yuri/state.md), kept up to date at the end
+ * of every conversation. It goes near the TOP of her prompt: it is the single
+ * thing that stops the user having to re-explain what they were doing.
+ */
+export function buildWorkingStateBlock(stateMd: string | undefined, updatedAt: number | undefined, now = Date.now()): string {
+  const body = stateMd?.trim();
+  if (!body) return '';
+  return [
+    `--- WHERE WE LEFT OFF${updatedAt ? ` (updated ${ago(updatedAt, now)})` : ''} ---`,
+    body,
+    'Pick up from here: refer to this naturally when the user returns ("last time we were on …"), and do NOT ask them to re-explain anything that is in it. ' +
+      'If it is clearly out of date, say so and ask what changed.',
+  ].join('\n');
+}
+
+/** What the background agents did recently — the work the conversation summaries miss. */
+export function buildRecentWorkBlock(
+  entries: Array<{ id: string; agent: string; task: string; status: string; outcome?: string; files?: string[]; sessionId?: string; startedAt: number }>,
+  now = Date.now(),
+): string {
+  if (!entries.length) return '';
+  const lines = ['--- RECENT AGENT WORK (background jobs, newest first) ---'];
+  for (const e of entries) {
+    lines.push(`- [${e.status}] ${e.agent} job ${e.id}, ${ago(e.startedAt, now)}: ${e.task.slice(0, 200)}`);
+    if (e.outcome) lines.push(`  Outcome: ${e.outcome.replace(/\s+/g, ' ').slice(0, 500)}`);
+    if (e.files?.length) lines.push(`  Files: ${e.files.slice(0, 12).join(', ')}${e.files.length > 12 ? ', …' : ''}`);
+    if (e.sessionId) lines.push(`  opencode session: ${e.sessionId}`);
+  }
+  return lines.join('\n');
+}
+
 /**
  * Renders the project directories block so Yuri knows which user projects to work with.
  * Returns '' when none are configured.
@@ -253,6 +295,10 @@ export interface SystemInstructionParts {
   projectDirs?: string;
   /** Pre-formatted models/capabilities block from buildModelsBlock, or '' */
   modelsContext?: string;
+  /** buildWorkingStateBlock — where we left off. */
+  workingState?: string;
+  /** buildRecentWorkBlock — what background agents did. */
+  recentWork?: string;
   /** Which background agents are enabled (agent-policy.ts agentsPromptBlock). */
   agentsContext?: string;
 }
@@ -267,9 +313,11 @@ export function buildSystemInstruction(parts: SystemInstructionParts): string {
   if (parts.orchestrationPlaybook) sections.push(parts.orchestrationPlaybook);
   if (parts.playbook) sections.push(parts.playbook);
   if (parts.userProfile) sections.push(`--- USER PROFILE (user.md) ---\n${parts.userProfile}`);
+  if (parts.workingState) sections.push(parts.workingState);
   if (parts.currentPerson) sections.push(parts.currentPerson);
   if (parts.activeMemory) sections.push(parts.activeMemory);
   if (parts.recentConversations) sections.push(parts.recentConversations);
+  if (parts.recentWork) sections.push(parts.recentWork);
   if (parts.projectDirs) sections.push(parts.projectDirs);
   if (parts.modelsContext) sections.push(parts.modelsContext);
   if (parts.agentsContext) sections.push(parts.agentsContext);

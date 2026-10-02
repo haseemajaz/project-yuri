@@ -6,7 +6,7 @@ import { createOpencodeClient, createOpencodeServer, type OpencodeClient } from 
 import { randomBytes } from 'crypto';
 import { expandedPath, findExecutable } from '../system-path';
 import { extractProviderModels, runnableModels } from './thinker-model';
-import { formatOpencodeMessages, jobSettled } from '../job-progress';
+import { formatOpencodeMessages, jobSettled, sessionDigest } from '../job-progress';
 import { activityLog, describeError } from '../activity-log';
 import { toPermissionReplied, toPermissionRequest, type PermissionReply, type PermissionRequest } from './permissions';
 
@@ -316,6 +316,18 @@ export class OpencodeBrain {
       }
       await new Promise((r) => setTimeout(r, 2000));
     }
+  }
+
+  /** What a finished session amounts to (sessionDigest), for Yuri's memory. */
+  async digestSession(sessionId: string, directory: string): Promise<{ outcome: string; files: string[]; compacted: boolean } | null> {
+    const client = this.client;
+    if (!client) return null;
+    const [ms, df]: any[] = await Promise.all([
+      client.session.messages({ path: { id: sessionId }, query: { directory } }).catch(() => null),
+      client.session.diff({ path: { id: sessionId }, query: { directory } }).catch(() => null),
+    ]);
+    if (!Array.isArray(ms?.data)) return null;
+    return sessionDigest(ms.data, Array.isArray(df?.data) ? df.data : []);
   }
 
   /** Approvals still waiting for an answer, oldest first. */

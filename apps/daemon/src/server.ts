@@ -8,7 +8,7 @@ import { DEFAULT_USAGE_CONFIG, DEFAULT_MODELS_CONFIG, DEFAULT_GEMINI_MODEL_GROUP
 import { GeminiKeyPool } from './providers/gemini-key-pool';
 import type { ToolAgent } from './agents/tool-agent';
 import type { MCPServerManager } from './mcp/server-manager';
-import { persistentMemory, ConversationStore, PersonStore, UsageStore, createGeminiEmbedder, type Embedder, type StoredMessage } from '@yuri/memory-engine';
+import { persistentMemory, ConversationStore, PersonStore, UsageStore, WorkLogStore, createGeminiEmbedder, type Embedder, type StoredMessage } from '@yuri/memory-engine';
 import { createSpeakerIdentifier, type SpeakerIdentifier } from '@yuri/voice-engine';
 import { activityLog, describeError } from './activity-log';
 import { UsageMeter } from './usage-meter';
@@ -22,7 +22,7 @@ import { isPermissionReply, type PermissionRequest } from './brain/permissions';
 import { KNOWN_AGENTS } from '@yuri/shared-types';
 import { SpeechGate } from './speech-gate';
 import { DroppedTurnBreaker, ThinkingState } from './thinking-state';
-import { buildActiveMemoryBlock, buildRecentConversationsBlock, buildProjectDirsBlock, buildSystemInstruction, buildPersonBlock, buildModelsBlock, buildCapabilityBlock, ORCHESTRATION_PLAYBOOK, type CurrentPerson } from './system-instruction';
+import { buildActiveMemoryBlock, buildRecentConversationsBlock, buildRecentWorkBlock, buildWorkingStateBlock, buildProjectDirsBlock, buildSystemInstruction, buildPersonBlock, buildModelsBlock, buildCapabilityBlock, ORCHESTRATION_PLAYBOOK, type CurrentPerson } from './system-instruction';
 import { configureRecall, embedText } from './brain/recall';
 import { extractAndStoreMemories, extractPersonProfile } from './brain/extract-memory';
 
@@ -68,6 +68,11 @@ export function pcm16ToWavBase64(base64Pcm: string, sampleRate: number): string 
   header.writeUInt32LE(pcm.length, 40);
   return Buffer.concat([header, pcm]).toString('base64');
 }
+
+/** The "where we left off" note, in ~/.yuri — plain markdown the user can read and edit. */
+const WORKING_STATE_FILE = 'state.md';
+/** Missed conversations summarized on startup (each is one memory-model call). */
+const MEMORY_CATCHUP_MAX = 3;
 
 export class DaemonServer {
   private wss: WebSocketServer | null = null;
@@ -131,6 +136,11 @@ export class DaemonServer {
    *  `status: thinking` so the UI shows her working out an answer instead of
    *  still listening. */
   private readonly thinking = new ThinkingState((state) => this.broadcast({ type: 'status', state }));
+  /** What background agents did, across restarts (RECENT AGENT WORK in her prompt). */
+  private readonly workLog = new WorkLogStore();
+  /** Summaries run one at a time: each merges into ~/.yuri/state.md, and two
+   *  merging at once would each overwrite the other's update. */
+  private memoryQueue: Promise<void> = Promise.resolve();
   /** Stops the reconnect loop when Gemini keeps killing sessions mid-turn. */
   private readonly droppedTurns = new DroppedTurnBreaker();
   /** When the last real exchange with Yuri happened — gates the tight fast path so a
@@ -253,7 +263,27 @@ export class DaemonServer {
   }
 
   /** Deliver a finished background job's result: queue a spoken update + a desktop notification. */
+  /** Remember what a background job did, for her next session. opencode jobs use
+   *  the session's own digest (its compacted summary when it made one). */
+  private async recordWork(job: Job, tail: string): Promise<void> {
+    let outcome = (tail || '').trim();
+    let files: string[] | undefined;
+    if (job.agent === 'opencode' && job.sessionId && job.cwd) {
+      const d = await opencodeBrain.digestSession(job.sessionId, job.cwd).catch(() => null);
+      if (d) {
+        if (d.outcome) outcome = d.outcome;
+        if (d.files.length) files = d.files;
+      }
+    }
+    if (job.error && job.status !== 'completed') outcome = `${job.error}${outcome ? ` — ${outcome}` : ''}`;
+    this.workLog.record({
+      id: job.id, agent: job.agent, task: job.task, status: job.status, outcome: outcome || undefined, files,
+      sessionId: job.sessionId, directory: job.cwd, startedAt: job.startTime, endedAt: job.endTime,
+    });
+  }
+
   private handleJobComplete(job: Job, tail: string): void {
+    void this.recordWork(job, tail).catch((e) => console.error('[YURI:daemon] Failed to record work:', e));
     const verb = job.status === 'completed' ? 'finished' : job.status;
     const summary = (tail || '').trim().slice(-500) || '(no output captured)';
     // The whole log tail, not the 800-char excerpt Yuri is told about: when a job
@@ -412,6 +442,8 @@ export class DaemonServer {
 
     this.wss.on('listening', () => {
       console.log(`[YURI:daemon] WebSocket server listening on ${host}:${p}`);
+      // After startup settles: summarize what the last run never got to.
+      setTimeout(() => this.catchUpMemory(), 15_000);
     });
 
     persistentMemory.onChange = (memories) => {
@@ -1031,6 +1063,10 @@ ${agentsPromptBlock(agents)}` }] }],
     this.userTurnBuffer = '';
     this.modelTurnBuffer = '';
     if (!opts.resumeHandle) {
+      // A fresh session used to just start a new conversation, orphaning the
+      // old one unsummarized — the main reason she forgot. Summarize it first.
+      const replaced = this.currentConversationId;
+      if (replaced) this.enqueueSummary(replaced);
       this.currentConversationId = this.conversationStore.startConversation();
       this.engagedUntilMs = 0;
       this.engagedPersonId = undefined;
@@ -1055,6 +1091,11 @@ ${agentsPromptBlock(agents)}` }] }],
     const recentConversations = buildRecentConversationsBlock(
       this.conversationStore.getRecentSummaries(5),
     );
+    // Where we left off + what her background agents did — so the user does
+    // not have to re-explain after a restart.
+    const state = this.readWorkingState();
+    const workingState = buildWorkingStateBlock(state.text, state.updatedAt);
+    const recentWork = buildRecentWorkBlock(this.workLog.recent(5));
 
     // MCP status (for logging/activity; MCP tools appear in the capability map below).
     const mcpServers = this.mcpManager.getStatus();
@@ -1088,6 +1129,8 @@ ${agentsPromptBlock(agents)}` }] }],
       projectDirs,
       modelsContext,
       agentsContext: agentsPromptBlock(this.config.agents),
+      workingState,
+      recentWork,
     });
     console.log(`[YURI:daemon] System instruction assembled (${systemInstruction.length} chars, ${this.toolAgent.getRegistry().list().length} tools mapped)`);
 
@@ -2376,9 +2419,24 @@ ${agentsPromptBlock(agents)}` }] }],
     const convId = this.currentConversationId;
     if (!convId) return;
     this.currentConversationId = undefined;
+    try { await this.flushTurn(); } catch (err) { console.error('[YURI:daemon] Failed to flush turn:', err); }
+    await this.enqueueSummary(convId);
+  }
 
+  /** Queue a conversation for summarizing; resolves when it is done. */
+  private enqueueSummary(convId: string): Promise<void> {
+    const run = this.memoryQueue.then(() => this.summarizeConversation(convId));
+    this.memoryQueue = run.catch(() => {});
+    return run;
+  }
+
+  /**
+   * Summarize one conversation: durable facts and preferences, a summary, and the
+   * updated "where we left off" note. ONE text-model call, as before — the note
+   * rides along in the same structured reply, so it costs no extra quota.
+   */
+  private async summarizeConversation(convId: string): Promise<void> {
     try {
-      await this.flushTurn();
       const transcript = this.conversationStore.getRecentMessages(convId, 200);
       let summary = '';
       // Memory needs at least one Gemini key in the pool (or OmniRoute fallback handles it).
@@ -2386,10 +2444,14 @@ ${agentsPromptBlock(agents)}` }] }],
         // Memory/profiles go through the pooled text provider (rotates Gemini keys×models,
         // OmniRoute fallback). It self-records usage, so no usage callback is needed.
         const { provider, model } = this.resolveTextProvider();
-        const result = await extractAndStoreMemories(provider, model, transcript);
+        const result = await extractAndStoreMemories(provider, model, transcript, {
+          previousState: this.readWorkingState().text,
+          recentWork: buildRecentWorkBlock(this.workLog.recent(5)),
+        });
         summary = result.summary;
+        if (result.state) this.writeYuriFile(WORKING_STATE_FILE, `${result.state.trim()}\n`);
         console.log(
-          `[YURI:daemon] Conversation summarized; +${result.factsAdded} facts, +${result.preferencesAdded} preferences`,
+          `[YURI:daemon] Conversation summarized; +${result.factsAdded} facts, +${result.preferencesAdded} preferences${result.state ? ', state updated' : ''}`,
         );
         await this.updatePersonProfiles(provider, model, transcript);
       }
@@ -2398,6 +2460,38 @@ ${agentsPromptBlock(agents)}` }] }],
       console.error('[YURI:daemon] Failed to finalize conversation:', err);
       try { this.conversationStore.endConversation(convId); } catch {}
     }
+  }
+
+  /** The "where we left off" note and when it was last written. */
+  private readWorkingState(): { text?: string; updatedAt?: number } {
+    const text = this.readYuriFile(WORKING_STATE_FILE);
+    let updatedAt: number | undefined;
+    try { updatedAt = fs.statSync(path.join(os.homedir(), '.yuri', WORKING_STATE_FILE)).mtimeMs; } catch { /* none yet */ }
+    return { text, updatedAt };
+  }
+
+  /**
+   * Catch up on conversations the last run never summarized (it was quit, the
+   * daemon restarted, or a reconnect replaced it). Only the most recent few:
+   * each costs one call against the memory model's ~20/day free quota, and the
+   * newest matter most. Older orphans are closed without one.
+   */
+  private catchUpMemory(): void {
+    if (this.keyPool.keyCount === 0) return;
+    const pending = this.conversationStore.listUnsummarized(MEMORY_CATCHUP_MAX, this.currentConversationId);
+    if (pending.length) {
+      console.log(`[YURI:daemon] Memory catch-up: summarizing ${pending.length} conversation(s) the last run missed`);
+      activityLog.record({
+        kind: 'system', status: 'info', title: 'memory · catching up',
+        detail: `Summarizing ${pending.length} conversation(s) that were never summarized, so she remembers them.`,
+      });
+    }
+    // Oldest first, so the working-state note is merged in the order it happened.
+    const chain = [...pending].reverse().reduce<Promise<void>>((p, c) => p.then(() => this.enqueueSummary(c.id)), Promise.resolve());
+    void chain.then(() => {
+      const closed = this.conversationStore.closeOrphans(this.currentConversationId);
+      if (closed) console.log(`[YURI:daemon] Memory catch-up: closed ${closed} older unsummarized conversation(s)`);
+    });
   }
 
   /**

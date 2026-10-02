@@ -6,6 +6,8 @@ export interface ExtractionResult {
   summary: string;
   factsAdded: number;
   preferencesAdded: number;
+  /** The updated "where we left off" note (markdown), or '' if none came back. */
+  state: string;
 }
 
 /**
@@ -38,9 +40,17 @@ const MEMORY_SCHEMA = {
     summary: { type: 'string' },
     facts: { type: 'array', items: { type: 'string' } },
     preferences: { type: 'array', items: { type: 'string' } },
+    state: { type: 'string' },
   },
-  required: ['summary', 'facts', 'preferences'],
+  required: ['summary', 'facts', 'preferences', 'state'],
 };
+
+/** What the working-state note is merged FROM: the last note, and what the
+ *  background agents did since. Both optional — a first run has neither. */
+export interface ExtractionContext {
+  previousState?: string;
+  recentWork?: string;
+}
 
 /**
  * After a conversation ends, distill durable memory from the transcript via the active
@@ -55,8 +65,9 @@ export async function extractAndStoreMemories(
   provider: TextProvider,
   model: string,
   transcript: StoredMessage[],
+  ctx: ExtractionContext = {},
 ): Promise<ExtractionResult> {
-  const empty: ExtractionResult = { summary: '', factsAdded: 0, preferencesAdded: 0 };
+  const empty: ExtractionResult = { summary: '', factsAdded: 0, preferencesAdded: 0, state: '' };
   const dialogue = transcript
     .filter((m) => m.role === 'user' || m.role === 'assistant')
     .map((m) => `${m.role === 'user' ? 'User' : 'Yuri'}: ${m.content}`)
@@ -68,17 +79,23 @@ export async function extractAndStoreMemories(
       model,
       userText:
         'You are Yuri\'s memory. Read this conversation transcript and extract durable, long-term memory about the USER (not transient chit-chat).\n' +
-        '- summary: one or two sentences capturing what this conversation was about.\n' +
+        '- summary: two to four sentences on what this conversation was about — name the projects, files, features and decisions involved, so it is useful months later.\n' +
         '- facts: durable facts about the user, their projects, people, tools, or decisions worth remembering long-term. Empty if none.\n' +
         '- preferences: standing preferences ("always open links in Chrome", "prefers concise answers"). Empty if none.\n' +
         'Do NOT include one-off requests, greetings, or things that are only true today.\n' +
-        'Respond ONLY with a JSON object of shape {"summary": string, "facts": string[], "preferences": string[]}.\n\n' +
+        '- state: the UPDATED "where we left off" note Yuri reads at the start of her next session, so the user never has to re-explain. ' +
+        'Merge the PREVIOUS NOTE with this conversation and the recent agent work: keep what is still true, update what changed, drop what is finished or stale. ' +
+        'Markdown with exactly these sections, each a few short bullets: "## Current focus", "## Open threads", "## Decisions", "## Next steps". ' +
+        'Concrete (project names, file paths, feature names, who/what is blocked). Under 250 words. If there is nothing worth carrying over, return the previous note unchanged.\n' +
+        'Respond ONLY with a JSON object of shape {"summary": string, "facts": string[], "preferences": string[], "state": string}.\n\n' +
+        `PREVIOUS NOTE:\n${ctx.previousState?.trim() || '(none yet)'}\n\n` +
+        `RECENT AGENT WORK:\n${ctx.recentWork?.trim() || '(none)'}\n\n` +
         `TRANSCRIPT:\n${dialogue}`,
       schema: MEMORY_SCHEMA,
       temperature: 0.2,
     }));
 
-    const parsed = result.data as { summary?: string; facts?: string[]; preferences?: string[] } | null;
+    const parsed = result.data as { summary?: string; facts?: string[]; preferences?: string[]; state?: string } | null;
     if (!parsed) return empty;
 
     let factsAdded = 0;
@@ -97,7 +114,7 @@ export async function extractAndStoreMemories(
       if (created) preferencesAdded++;
     }
 
-    return { summary: (parsed.summary ?? '').trim(), factsAdded, preferencesAdded };
+    return { summary: (parsed.summary ?? '').trim(), factsAdded, preferencesAdded, state: (parsed.state ?? '').trim() };
   } catch (err) {
     console.error('[memory:extract] failed:', err);
     return empty;
