@@ -223,6 +223,8 @@ export default function Dashboard() {
         onStopScreenShare={screenShare.stopScreenShare}
         onToggleScreenPause={() => screenShare.setScreenAnalysisPaused(!screenShare.screenAnalysisPaused)}
         onSendText={daemon.sendTextMessage}
+        onCancelJob={(id: string) => daemon.sendRawJSON({ type: 'cancel_job', id })}
+        onUpdateAgents={(agents) => daemon.sendRawJSON({ type: 'update_agents', agents })}
         onUpdateProjectDirs={handleUpdateProjectDirs}
         onUpdateEngagement={handleUpdateEngagement}
         onMcpAddServer={daemon.mcpAddServer}

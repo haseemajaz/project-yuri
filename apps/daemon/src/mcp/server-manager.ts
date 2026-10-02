@@ -4,7 +4,7 @@ import { PermissionTier } from '@yuri/shared-types';
 import type { MCPServerEntry } from '@yuri/shared-types';
 import { MCPClient } from '@yuri/mcp-client';
 import type { MCPTool, MCPServerStatus } from '@yuri/mcp-client';
-import { activityLog } from '../activity-log';
+import { activityLog, describeError } from '../activity-log';
 
 const MCP_TOOL_PREFIX = 'mcp_';
 
@@ -165,6 +165,17 @@ export class MCPServerManager {
         status: 'failed',
         title: `MCP '${config.name}' failed to connect`,
         detail: (err instanceof Error ? err.message : String(err)).slice(0, 240),
+        debug: {
+          error: describeError(err),
+          // Env VALUES are left out on purpose — they are usually tokens.
+          facts: {
+            server: config.name,
+            transport: String((config as any).transport ?? ''),
+            command: [(config as any).command, ...(((config as any).args as string[]) ?? [])].filter(Boolean).join(' '),
+            url: String((config as any).url ?? ''),
+            'env keys': Object.keys(((config as any).env as Record<string, string>) ?? {}).join(', '),
+          },
+        },
       });
       throw err;
     }

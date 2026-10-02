@@ -4,6 +4,7 @@ import * as path from 'path';
 import * as os from 'os';
 import { opencodeBrain } from './brain/opencode-brain';
 import { expandedPath } from './system-path';
+import { formatClaudeEvent, LineSplitter } from './job-progress';
 
 export interface Job {
   id: string;
@@ -13,6 +14,15 @@ export interface Job {
   status: 'running' | 'completed' | 'failed' | 'cancelled';
   logFile: string;
   startTime: number;
+  /** The model the agent was told to use, when it takes one (Settings → Background agents). */
+  model?: string;
+  /** Set when it ends — what the Activity view shows when a job fails. */
+  endTime?: number;
+  cwd?: string;
+  exitCode?: number | null;
+  signal?: string | null;
+  /** Why it failed, when the reason is not just an exit code (spawn error, SDK error). */
+  error?: string;
 }
 
 export class JobManager {
@@ -22,6 +32,33 @@ export class JobManager {
   private sdkAborts = new Map<string, AbortController>();
   /** Called when a dispatched job finishes (success/fail), with a short tail of its output. */
   public onComplete: ((job: Job, tail: string) => void) | null = null;
+  /** Called on dispatch and on every status change — drives the job's tab in the UI. */
+  public onUpdate: ((job: Job) => void) | null = null;
+  /** Called with new readable progress: `append` adds lines, `replace` is the whole transcript so far. */
+  public onOutput: ((id: string, text: string, mode: 'append' | 'replace') => void) | null = null;
+  /** The live progress of each job, tail-capped, so a window that opens mid-job sees it. */
+  private outputs = new Map<string, string>();
+  private static readonly OUTPUT_CAP = 30_000;
+
+  private changed(job: Job): void {
+    try { this.onUpdate?.(job); } catch (e) { console.error('[YURI:jobs] onUpdate failed:', e); }
+  }
+
+  private emit(id: string, text: string, mode: 'append' | 'replace'): void {
+    if (!text) return;
+    const prev = mode === 'append' ? this.outputs.get(id) ?? '' : '';
+    let next = mode === 'append' ? (prev ? `${prev}\n${text}` : text) : text;
+    if (next.length > JobManager.OUTPUT_CAP) next = next.slice(-JobManager.OUTPUT_CAP);
+    this.outputs.set(id, next);
+    try { this.onOutput?.(id, text, mode); } catch (e) { console.error('[YURI:jobs] onOutput failed:', e); }
+  }
+
+  /** Every job this session, newest first, with its progress so far. */
+  public list(): Array<Job & { output: string }> {
+    return [...this.jobs.values()]
+      .sort((a, b) => b.startTime - a.startTime)
+      .map((j) => ({ ...j, output: this.outputs.get(j.id) ?? '' }));
+  }
 
   constructor() {
     if (!fs.existsSync(this.jobsDir)) {
@@ -29,7 +66,7 @@ export class JobManager {
     }
   }
 
-  public dispatch(agent: 'opencode' | 'claude', task: string, cwd?: string): Job {
+  public dispatch(agent: 'opencode' | 'claude', task: string, cwd?: string, opts: { model?: string } = {}): Job {
     const id = `job_${crypto.randomUUID().split('-')[0]}`;
     const logFile = path.join(this.jobsDir, `${id}.log`);
 
@@ -53,7 +90,14 @@ export class JobManager {
 
     if (agent === 'claude') {
       cmd = 'claude';
-      args = ['--print', task];
+      // stream-json (which --print requires --verbose for) emits each step as it
+      // happens — text, tool calls, results — so the job's tab shows what it is
+      // doing instead of nothing until it ends. Turned into readable lines below.
+      args = ['--print', task, '--output-format', 'stream-json', '--verbose'];
+      // Its own model, set in Yuri — NOT the user's Claude Code default, which
+      // can be an alias that only resolves interactively (e.g. a gateway's
+      // "coder"), and then every job dies with "unrecognized_model".
+      if (opts.model) args.push('--model', opts.model);
     } else {
       throw new Error(`Unknown agent: ${agent}`);
     }
@@ -65,12 +109,22 @@ export class JobManager {
       stdio: ['ignore', 'pipe', 'pipe']
     });
 
+    const lines = new LineSplitter();
+    const onLine = (line: string) => {
+      let text: string | null = line;
+      try { text = formatClaudeEvent(JSON.parse(line)); } catch { /* not JSON — keep the raw line */ }
+      if (!text) return;
+      fs.appendFileSync(logFile, `${text}\n`);
+      this.emit(id, text, 'append');
+    };
     child.stdout.on('data', (data) => {
-      fs.appendFileSync(logFile, data.toString());
+      for (const line of lines.push(data.toString())) onLine(line);
     });
 
     child.stderr.on('data', (data) => {
-      fs.appendFileSync(logFile, data.toString());
+      const text = data.toString();
+      fs.appendFileSync(logFile, text);
+      this.emit(id, text.trimEnd(), 'append');
     });
 
     // CRITICAL: without an 'error' listener, a failed spawn (e.g. the CLI missing
@@ -80,10 +134,14 @@ export class JobManager {
       const j = this.jobs.get(id);
       if (!j || j.status !== 'running') return;
       j.status = 'failed';
+      j.endTime = Date.now();
+      j.error = `${err.code ? `${err.code}: ` : ''}${err.message}`;
       const hint = err.code === 'ENOENT'
         ? `The '${cmd}' command was not found on the daemon's PATH. Install it (or check \`which ${cmd}\` in your terminal) and restart Yuri.`
         : err.message;
       try { fs.appendFileSync(logFile, `\n--- Failed to start: ${err.message} ---\n${hint}\n`); } catch { /* ok */ }
+      this.emit(id, `✗ Failed to start: ${hint}`, 'append');
+      this.changed(j);
       console.error(`[YURI:jobs] ${agent} job ${id} failed to start:`, err.message);
       try { this.onComplete?.(j, `Could not start the ${agent} agent: ${hint}`); } catch (e) { console.error('[YURI:jobs] onComplete failed:', e); }
     });
@@ -95,16 +153,25 @@ export class JobManager {
       pid: child.pid,
       status: 'running',
       logFile,
-      startTime: Date.now()
+      startTime: Date.now(),
+      cwd: cwd || defaultWorkspace,
+      model: opts.model,
     };
 
     this.jobs.set(id, job);
+    this.changed(job);
 
-    child.on('close', (code) => {
+    child.on('close', (code, signal) => {
+      for (const line of lines.flush()) onLine(line);
       const finishedJob = this.jobs.get(id);
       if (finishedJob && finishedJob.status === 'running') {
         finishedJob.status = code === 0 ? 'completed' : 'failed';
+        finishedJob.endTime = Date.now();
+        finishedJob.exitCode = code;
+        finishedJob.signal = signal;
         fs.appendFileSync(logFile, `\n--- Process exited with code ${code} ---`);
+        if (code !== 0) this.emit(id, `✗ exited with code ${code}${signal ? ` (${signal})` : ''}`, 'append');
+        this.changed(finishedJob);
         // Notify listeners (daemon → proactive spoken update + desktop notification) with a log tail.
         let tail = '';
         try { tail = fs.readFileSync(logFile, 'utf8').slice(-800); } catch { /* ok */ }
@@ -126,20 +193,24 @@ export class JobManager {
       status: 'running',
       logFile,
       startTime: Date.now(),
+      cwd,
     };
     this.jobs.set(id, job);
+    this.changed(job);
     fs.appendFileSync(logFile, '[via embedded opencode SDK server — no CLI]\n');
 
     const controller = new AbortController();
     this.sdkAborts.set(id, controller);
 
     opencodeBrain
-      .runJob(task, cwd, { signal: controller.signal })
+      .runJob(task, cwd, { signal: controller.signal, onProgress: (t) => this.emit(id, t, 'replace') })
       .then((text) => {
         const j = this.jobs.get(id);
         if (!j || j.status !== 'running') return; // cancelled meanwhile
         j.status = 'completed';
+        j.endTime = Date.now();
         fs.appendFileSync(logFile, `${text}\n--- Completed at ${new Date().toISOString()} ---\n`);
+        this.changed(j);
         try { this.onComplete?.(j, text.slice(-800)); } catch (e) { console.error('[YURI:jobs] onComplete failed:', e); }
       })
       .catch((err: any) => {
@@ -148,7 +219,11 @@ export class JobManager {
         const aborted = err?.name === 'AbortError';
         j.status = aborted ? 'cancelled' : 'failed';
         const msg = aborted ? 'Cancelled (or timed out).' : (err?.message || String(err));
+        j.endTime = Date.now();
+        j.error = msg;
         fs.appendFileSync(logFile, `\n--- ${j.status}: ${msg} ---\n`);
+        this.emit(id, `✗ ${j.status}: ${msg}`, 'append');
+        this.changed(j);
         console.error(`[YURI:jobs] opencode SDK job ${id} ${j.status}:`, msg);
         if (!aborted) {
           try { this.onComplete?.(j, `The opencode job failed: ${msg.slice(0, 400)}`); } catch (e) { console.error('[YURI:jobs] onComplete failed:', e); }
@@ -185,21 +260,30 @@ export class JobManager {
     const sdkAbort = this.sdkAborts.get(id);
     if (job && job.status === 'running' && sdkAbort) {
       job.status = 'cancelled';
+      job.endTime = Date.now();
       sdkAbort.abort();
       this.sdkAborts.delete(id);
       try { fs.appendFileSync(job.logFile, '\n--- Cancelled by Yuri ---'); } catch { /* ok */ }
+      this.emit(id, '■ cancelled', 'append');
+      this.changed(job);
       return true;
     }
     if (job && job.status === 'running' && job.pid) {
       try {
         process.kill(-job.pid); // kill process group
         job.status = 'cancelled';
+        job.endTime = Date.now();
         fs.appendFileSync(job.logFile, `\n--- Cancelled by Yuri ---`);
+        this.emit(id, '■ cancelled', 'append');
+        this.changed(job);
         return true;
       } catch (e) {
         try {
           process.kill(job.pid);
           job.status = 'cancelled';
+          job.endTime = Date.now();
+          this.emit(id, '■ cancelled', 'append');
+          this.changed(job);
           return true;
         } catch (err) {}
       }

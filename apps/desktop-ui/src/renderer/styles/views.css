@@ -276,3 +276,126 @@
 .tx-turn.mine .tx-text {
    color: var(--mut);
 }
+
+/* ---- activity details ----
+   The evidence under an expanded Activity row. Everything spends tokens. */
+.row.expandable {
+   cursor: pointer;
+}
+
+.row.expandable:hover,
+.row.expandable:focus-visible {
+   border-color: var(--line2);
+}
+
+.row.expandable:focus-visible {
+   outline: 1px solid var(--acc);
+   outline-offset: 1px;
+}
+
+.actdebug-hint {
+   margin-left: 8px;
+   font-family: var(--mono);
+   font-size: 10px;
+   font-weight: 400;
+   letter-spacing: .04em;
+   color: var(--dim);
+}
+
+.actdebug {
+   margin-top: 10px;
+   padding-top: 10px;
+   border-top: 1px solid var(--line);
+   display: grid;
+   gap: 10px;
+   cursor: auto;
+   min-width: 0;
+}
+
+.actdebug h4 {
+   margin: 0 0 4px;
+   font-size: 10px;
+   font-weight: 600;
+   letter-spacing: .1em;
+   text-transform: uppercase;
+   color: var(--mut);
+}
+
+.actdebug-note {
+   text-transform: none;
+   letter-spacing: 0;
+   font-weight: 400;
+   color: var(--dim);
+}
+
+.actdebug-pre {
+   margin: 0;
+   max-height: 220px;
+   overflow: auto;
+   padding: 8px 10px;
+   border-radius: 8px;
+   background: var(--bg);
+   border: 1px solid var(--line);
+   font-family: var(--mono);
+   font-size: 10.5px;
+   line-height: 1.5;
+   color: var(--ink);
+   white-space: pre-wrap;
+   overflow-wrap: anywhere;
+}
+
+.actdebug-pre.bad {
+   color: var(--danger);
+   border-color: color-mix(in srgb, var(--danger) 35%, var(--line));
+}
+
+.actdebug-facts {
+   margin: 0;
+   display: grid;
+   grid-template-columns: max-content 1fr;
+   gap: 3px 12px;
+   font-size: 11px;
+}
+
+/* Each fact is a wrapper div for valid <dl> markup; contents joins it to the grid. */
+.actdebug-facts > div {
+   display: contents;
+}
+
+.actdebug-facts dt {
+   color: var(--dim);
+   font-family: var(--mono);
+   font-size: 10.5px;
+}
+
+.actdebug-facts dd {
+   margin: 0;
+   color: var(--ink);
+   font-family: var(--mono);
+   font-size: 10.5px;
+   overflow-wrap: anywhere;
+}
+
+.actdebug-trace {
+   margin: 0;
+   padding-left: 18px;
+   font-family: var(--mono);
+   font-size: 10.5px;
+   line-height: 1.6;
+   color: var(--ink);
+   overflow-wrap: anywhere;
+}
+
+.actdebug-actions {
+   display: flex;
+   align-items: center;
+   flex-wrap: wrap;
+   gap: 8px;
+}
+
+.actdebug-path {
+   font-size: 10px;
+   color: var(--dim);
+   overflow-wrap: anywhere;
+   min-width: 0;
+}

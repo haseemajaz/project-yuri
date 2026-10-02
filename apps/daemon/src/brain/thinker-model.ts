@@ -64,3 +64,35 @@ export function extractProviderModels(providersResponse: any, providerID: string
   if (!p || !p.models || typeof p.models !== 'object') return [];
   return Object.keys(p.models);
 }
+
+/**
+ * Split thinker candidates into those opencode can actually run and those it
+ * cannot, from the `config.providers()` response.
+ *
+ * A pin to a provider opencode doesn't have (e.g. `omniroute` when it is not in
+ * the user's opencode config) is rejected with a bare "Unexpected server error"
+ * — not a model-level error a retry could fix — so every think burned one failed
+ * attempt per such candidate before reaching a model that works. Dropping them up
+ * front is what keeps a stale pin from making every think slow.
+ *
+ * A model id is only checked when the provider lists its models; a provider with
+ * no model list is trusted. An unreadable response keeps everything, so a hiccup
+ * here never strands the thinker on fewer models than it was given.
+ */
+export function runnableModels(
+  models: BrainModel[],
+  providersResponse: any,
+): { keep: BrainModel[]; dropped: BrainModel[] } {
+  const root = providersResponse?.data ?? providersResponse;
+  const providers = root?.providers;
+  if (!Array.isArray(providers)) return { keep: models, dropped: [] };
+  const keep: BrainModel[] = [];
+  const dropped: BrainModel[] = [];
+  for (const m of models) {
+    const p = providers.find((x: any) => x?.id === m.providerID);
+    const listed = p?.models && typeof p.models === 'object' ? Object.keys(p.models) : null;
+    if (p && (!listed || listed.length === 0 || listed.includes(m.modelID))) keep.push(m);
+    else dropped.push(m);
+  }
+  return { keep, dropped };
+}

@@ -1,5 +1,6 @@
 import { useMemo, useState } from 'react'
 import { useActivityStore, type ActivityEvent, type ActivityKind } from '../../stores/activity'
+import { debugText, hasDebug } from '../../lib/activity-debug'
 
 /** Which token each kind of event borrows. Everything is a token — no hex here. */
 const KIND_TONE: Record<ActivityKind, 'good' | 'warn' | 'bad' | 'acc' | ''> = {
@@ -30,6 +31,63 @@ function toneFor(e: ActivityEvent): 'good' | 'warn' | 'bad' | 'acc' | '' {
 }
 
 /**
+ * The evidence behind one entry: the real error, the facts around it, what was
+ * tried, the tail of what it printed, and the log on disk. Shown inline under
+ * the row so a failure can be diagnosed without opening a terminal.
+ */
+function DebugPanel({ e }: { e: ActivityEvent }) {
+  const d = e.debug ?? {}
+  const [copied, setCopied] = useState(false)
+  const copy = async () => {
+    try {
+      await navigator.clipboard.writeText(debugText(e))
+      setCopied(true)
+      setTimeout(() => setCopied(false), 1500)
+    } catch { /* clipboard denied — the text is still on screen */ }
+  }
+  const reveal = () => { void (window as any).yuri?.revealLog?.(d.logFile) }
+  return (
+    <div className="actdebug" onClick={(ev) => ev.stopPropagation()}>
+      {d.error && (
+        <section>
+          <h4>Error</h4>
+          <pre className="actdebug-pre bad selectable">{d.error}</pre>
+        </section>
+      )}
+      {d.facts && Object.keys(d.facts).length > 0 && (
+        <section>
+          <h4>Facts</h4>
+          <dl className="actdebug-facts selectable">
+            {Object.entries(d.facts).map(([k, v]) => (
+              <div key={k}><dt>{k}</dt><dd>{String(v)}</dd></div>
+            ))}
+          </dl>
+        </section>
+      )}
+      {d.trace && d.trace.length > 0 && (
+        <section>
+          <h4>What was tried</h4>
+          <ol className="actdebug-trace selectable">
+            {d.trace.map((l, i) => <li key={i}>{l}</li>)}
+          </ol>
+        </section>
+      )}
+      {d.output && (
+        <section>
+          <h4>Output <span className="actdebug-note">(last lines)</span></h4>
+          <pre className="actdebug-pre selectable">{d.output}</pre>
+        </section>
+      )}
+      <div className="actdebug-actions">
+        <button type="button" className="btn" onClick={copy}>{copied ? 'Copied' : 'Copy details'}</button>
+        {d.logFile && <button type="button" className="btn" onClick={reveal} title={d.logFile}>Show log</button>}
+        {d.logFile && <span className="actdebug-path mono selectable">{d.logFile}</span>}
+      </div>
+    </div>
+  )
+}
+
+/**
  * Everything Yuri has done, newest first: tool calls, background thinking,
  * scheduled tasks, MCP lifecycle, and every failure. This is where a toast the
  * user missed can be found again.
@@ -38,6 +96,14 @@ export default function ActivityView() {
   const events = useActivityStore((s) => s.events)
   const clear = useActivityStore((s) => s.clear)
   const [filter, setFilter] = useState(0)
+  // Keyed by refId-or-id, matching the store's upsert key, so an entry that is
+  // updated in place (running → failed) stays open across the update.
+  const [open, setOpen] = useState<Set<string>>(() => new Set())
+  const toggle = (k: string) => setOpen((s) => {
+    const n = new Set(s)
+    if (n.has(k)) n.delete(k); else n.add(k)
+    return n
+  })
 
   const kinds = FILTERS[filter].kinds
   const rows = useMemo(
@@ -75,19 +141,36 @@ export default function ActivityView() {
         </div>
       ) : (
         <div className="rows">
-          {rows.map((e) => (
-            <div key={e.id} className="row tight" data-tone={toneFor(e) || undefined}>
-              <div className="row-main">
-                <div className="row-title">
-                  {e.title}
-                  {' '}
-                  <span className={`pill ${toneFor(e)}`} style={{ marginLeft: 4 }}>{e.status}</span>
+          {rows.map((e) => {
+            const key = e.refId ?? e.id
+            const expandable = hasDebug(e)
+            const isOpen = expandable && open.has(key)
+            return (
+              <div
+                key={e.id}
+                className={`row tight${expandable ? ' expandable' : ''}`}
+                data-tone={toneFor(e) || undefined}
+                data-open={isOpen || undefined}
+                role={expandable ? 'button' : undefined}
+                tabIndex={expandable ? 0 : undefined}
+                aria-expanded={expandable ? isOpen : undefined}
+                onClick={expandable ? () => toggle(key) : undefined}
+                onKeyDown={expandable ? (ev) => { if (ev.key === 'Enter' || ev.key === ' ') { ev.preventDefault(); toggle(key) } } : undefined}
+              >
+                <div className="row-main">
+                  <div className="row-title">
+                    {e.title}
+                    {' '}
+                    <span className={`pill ${toneFor(e)}`} style={{ marginLeft: 4 }}>{e.status}</span>
+                    {expandable && <span className="actdebug-hint">{isOpen ? 'hide details' : 'details'}</span>}
+                  </div>
+                  {e.detail && <div className="row-sub mono">{e.detail}</div>}
+                  {isOpen && <DebugPanel e={e} />}
                 </div>
-                {e.detail && <div className="row-sub mono">{e.detail}</div>}
+                <span className="row-time">{rel(e.ts)}</span>
               </div>
-              <span className="row-time">{rel(e.ts)}</span>
-            </div>
-          ))}
+            )
+          })}
         </div>
       )}
     </>

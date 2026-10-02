@@ -1,9 +1,13 @@
 import { useMCPServersStore, type MCPServerInfo } from '../../stores/mcp-servers'
 import { useThinkerStore } from '../../stores/thinker'
+import { useAgentsStore, type AgentSettings, type KnownAgent } from '../../stores/agents'
+import { useEffect, useState } from 'react'
 import { useToolsStore, type ToolCallLog } from '../../stores/tools'
-import { Icon, Section } from '../ui'
+import { Icon, Section, Switch } from '../ui'
 
 interface ToolsViewProps {
+  /** Send a Background agents change: `{ [agentId]: { enabled?, model? } }`. */
+  onUpdateAgents: (agents: Record<string, Partial<AgentSettings>>) => void
   onReload: () => void
   onRestartServer: (name: string) => void
   onRemoveServer: (name: string) => void
@@ -87,10 +91,82 @@ function Thinker() {
 }
 
 /**
+ * The model field for an agent that takes one. Local while typing and sent on
+ * Enter or blur — sending per keystroke would rewrite config.json and re-brief
+ * Yuri for every character. Re-syncs when the daemon's value changes (the
+ * other window, or a rejected value being reverted).
+ */
+function ModelField({ agent, value, onCommit }: { agent: KnownAgent; value: string; onCommit: (m: string) => void }) {
+  const [draft, setDraft] = useState(value)
+  useEffect(() => setDraft(value), [value])
+  const commit = () => { if (draft.trim() !== value) onCommit(draft.trim()) }
+  return (
+    <div className="field" style={{ marginBottom: 0, marginTop: 8 }}>
+      <label htmlFor={`agent-model-${agent.id}`}>Model</label>
+      <input
+        id={`agent-model-${agent.id}`}
+        type="text"
+        className="mono"
+        value={draft}
+        placeholder={agent.defaultModel ?? 'default'}
+        spellCheck={false}
+        onChange={(e) => setDraft(e.target.value)}
+        onBlur={commit}
+        onKeyDown={(e) => { if (e.key === 'Enter') { e.preventDefault(); commit() } }}
+      />
+      <span className="fhint">
+        Passed as <span className="mono">--model</span>. An alias (sonnet, opus, haiku) or a full model id.
+        Empty uses {agent.defaultModel ? <span className="mono">{agent.defaultModel}</span> : 'its default'}.
+      </span>
+    </div>
+  )
+}
+
+/**
+ * Which agents Yuri may hand a long job to. Off means she is told it is
+ * unavailable and the daemon refuses it — not just hidden from her.
+ */
+function BackgroundAgents({ onUpdate }: { onUpdate: ToolsViewProps['onUpdateAgents'] }) {
+  const { known, agents, loaded } = useAgentsStore()
+  if (!loaded) return <div className="empty"><b>Waiting for the daemon</b>Connect to see her agents.</div>
+  const enabledCount = known.filter((a) => agents[a.id]?.enabled).length
+  return (
+    <div className="rows">
+      {known.map((a) => {
+        const s = agents[a.id] ?? { enabled: true }
+        return (
+          <div key={a.id} className="row" data-tone={s.enabled ? 'good' : undefined}>
+            <div className="row-main">
+              <Switch
+                id={`agent-${a.id}`}
+                title={a.label}
+                sub={a.description}
+                checked={s.enabled}
+                onChange={(enabled) => onUpdate({ [a.id]: { enabled } })}
+              />
+              {a.takesModel && s.enabled && (
+                <ModelField agent={a} value={s.model ?? ''} onCommit={(model) => onUpdate({ [a.id]: { model } })} />
+              )}
+            </div>
+          </div>
+        )
+      })}
+      {enabledCount === 0 && (
+        <div className="row" data-tone="warn">
+          <div className="row-main">
+            <div className="row-sub">Every agent is off — she will do long jobs with her other tools, or say she can't.</div>
+          </div>
+        </div>
+      )}
+    </div>
+  )
+}
+
+/**
  * Her reach: which MCP servers are connected and what they expose, plus every
  * tool call she has made this session with its arguments and outcome.
  */
-export default function ToolsView({ onReload, onRestartServer, onRemoveServer }: ToolsViewProps) {
+export default function ToolsView({ onUpdateAgents, onReload, onRestartServer, onRemoveServer }: ToolsViewProps) {
   const servers = useMCPServersStore((s) => s.servers)
   const logs = useToolsStore((s) => s.logs)
   const clearLogs = useToolsStore((s) => s.clearLogs)
@@ -107,6 +183,13 @@ export default function ToolsView({ onReload, onRestartServer, onRemoveServer }:
         note="Deep reasoning and background agents run in opencode, on your machine."
       >
         <Thinker />
+      </Section>
+
+      <Section
+        title="Background agents"
+        note="Who she may hand a long job to. She only uses the ones switched on, and is told the moment you change this."
+      >
+        <BackgroundAgents onUpdate={onUpdateAgents} />
       </Section>
 
       <Section

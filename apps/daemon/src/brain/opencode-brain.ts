@@ -5,7 +5,9 @@ import * as os from 'os';
 import { createOpencodeClient, createOpencodeServer, type OpencodeClient } from '@opencode-ai/sdk';
 import { randomBytes } from 'crypto';
 import { expandedPath, findExecutable } from '../system-path';
-import { extractProviderModels } from './thinker-model';
+import { extractProviderModels, runnableModels } from './thinker-model';
+import { formatOpencodeMessages } from '../job-progress';
+import { activityLog, describeError } from '../activity-log';
 
 /**
  * Where to send someone who has not installed opencode.
@@ -89,6 +91,8 @@ export class OpencodeBrain {
   private model: BrainModel | undefined;
   /** Ordered model candidates: primary first, then fallbacks. Empty → opencode default. */
   private models: BrainModel[] = [];
+  /** `models` minus any opencode cannot run — checked once per configure(). */
+  private usable: BrainModel[] | null = null;
   private sdkBroken = false;
   /** The user has not installed opencode — an install, not a failure. */
   private missingCli = false;
@@ -105,6 +109,37 @@ export class OpencodeBrain {
       (m): m is BrainModel => !!(m && m.providerID && m.modelID),
     );
     this.model = this.models[0];
+    this.usable = null;
+  }
+
+  /**
+   * The configured candidates opencode can actually run. Checked against its
+   * provider list once per configure(), so a pin to a provider it doesn't have
+   * (which it rejects with a bare "Unexpected server error") is skipped instead
+   * of costing a failed attempt on every think. Surfaced once, as a toast — the
+   * pin lives in ~/.yuri/config.json and only the user can fix it.
+   */
+  private async usableModels(client: OpencodeClient): Promise<BrainModel[]> {
+    if (this.usable) return this.usable;
+    if (this.models.length === 0) return (this.usable = []);
+    let res: any = null;
+    try {
+      res = await client.config.providers();
+    } catch (err) {
+      // Unknown is not "unusable": keep the pin and let the fallback chain cope.
+      console.warn('[YURI:brain] could not read opencode providers; using pin as-is:', err);
+      return this.models;
+    }
+    const { keep, dropped } = runnableModels(this.models, res);
+    if (dropped.length) {
+      const names = dropped.map((m) => `${m.providerID}/${m.modelID}`).join(', ');
+      console.warn(`[YURI:brain] skipping thinker model(s) opencode cannot run: ${names}`);
+      activityLog.record({
+        kind: 'error', status: 'failed', title: 'Thinker model not available',
+        detail: `opencode has no provider/model for ${names}, so ${keep.length ? 'the rest of the pin' : "opencode's default model"} is used instead. Fix or remove ai.thinker in ~/.yuri/config.json.`,
+      });
+    }
+    return (this.usable = keep);
   }
 
   /**
@@ -283,13 +318,42 @@ export class OpencodeBrain {
       return this.consultViaCli(prompt, cwd, timeoutMs);
     }
 
+    // Every attempt, in order — the same lines the console gets, but kept so the
+    // Activity view can show WHY a think was slow or failed without a terminal.
+    const trace: string[] = [];
+    const facts = () => ({
+      models: modelDesc,
+      prompt: `${prompt.length} chars (~${Math.round(prompt.length / 4)} tokens)`,
+      timeout: `${timeoutMs / 1000}s`,
+      duration: `${((Date.now() - t0) / 1000).toFixed(1)}s`,
+      cwd,
+      task: task.slice(0, 200),
+    });
     try {
-      const answer = await this.consultViaSdk(client, prompt, cwd, timeoutMs);
+      const answer = await this.consultViaSdk(client, prompt, cwd, timeoutMs, trace);
       console.log(`[YURI:brain] think done in ${((Date.now() - t0) / 1000).toFixed(1)}s — model=${modelDesc}, answer=${answer.length} chars`);
+      // It worked, but only after falling back — worth knowing, because every
+      // think is paying for those failed attempts.
+      if (trace.some((l) => /failed|hung/.test(l))) {
+        activityLog.record({
+          kind: 'think', status: 'info', title: 'think · answered after fallback',
+          detail: trace.filter((l) => /failed|hung/.test(l)).length + ' model attempt(s) failed before one answered',
+          debug: { trace, facts: facts() },
+        });
+      }
       return answer;
     } catch (err: any) {
       // A broken session is the most common cause — reset so the next call is clean.
       this.resetSession();
+      // Timeout and provider-unavailable end the think; anything else gets one
+      // more try through the CLI below, so it is not (yet) a failure.
+      const final = err?.name === 'AbortError' || err?.message === 'timeout' || err?.message === 'provider-unavailable';
+      trace.push(final ? `gave up: ${err?.message ?? err}` : `SDK failed (${err?.message ?? err}) — retrying once via the opencode CLI`);
+      activityLog.record({
+        kind: 'think', status: final ? 'failed' : 'info', title: final ? 'think · failed' : 'think · retrying via CLI',
+        detail: `${err?.message === 'timeout' ? 'Timed out' : err?.message === 'provider-unavailable' ? 'Every model returned a provider error' : String(err?.message ?? err).slice(0, 120)} — ${task.slice(0, 80)}`,
+        debug: { error: describeError(err), trace, facts: facts() },
+      });
       if (err?.name === 'AbortError' || err?.message === 'timeout') {
         // Don't double-wait by also running the (equally slow) CLI; answer gracefully.
         // A timeout with NO preceding "opencode error"/"provider error" lines means the
@@ -318,6 +382,7 @@ export class OpencodeBrain {
     prompt: string,
     cwd: string,
     timeoutMs: number,
+    trace: string[] = [],
   ): Promise<string> {
     // Each consult gets its OWN session. Yuri fires several thinks in parallel, and a
     // shared session made them steal each other's answers: readLatestAssistantText
@@ -332,7 +397,10 @@ export class OpencodeBrain {
     // opencode's own default. On any model-level failure we ADVANCE to the next
     // candidate (fresh session — a failed model can taint session state) instead
     // of hammering the broken one.
-    const candidates: (BrainModel | null)[] = [...this.models, null];
+    const usable = await this.usableModels(client);
+    const skipped = this.models.filter((m) => !usable.includes(m));
+    if (skipped.length) trace.push(`skipped (opencode has no such provider/model): ${skipped.map((m) => `${m.providerID}/${m.modelID}`).join(', ')}`);
+    const candidates: (BrainModel | null)[] = [...usable, null];
     let candidateIdx = 0;
     const maxAttempts = candidates.length + 1;
     let sawProviderError = false;
@@ -347,6 +415,7 @@ export class OpencodeBrain {
       const from = candidates[candidateIdx];
       candidateIdx++;
       const to = candidates[candidateIdx];
+      trace.push(`${from ? `${from.providerID}/${from.modelID}` : 'opencode default'} failed: ${reason}`);
       console.warn(
         `[YURI:brain] ${from ? `${from.providerID}/${from.modelID}` : 'default'} failed (${reason.slice(0, 160)}) — falling back to ${to ? `${to.providerID}/${to.modelID}` : 'opencode default'}`,
       );
@@ -383,6 +452,7 @@ export class OpencodeBrain {
         if (err?.name === 'AbortError') {
           // This route HUNG (no response within its slice) — a congested/dead
           // free-tier route. Try the next candidate with the remaining budget.
+          trace.push(`attempt ${attempt}: ${current ? `${current.providerID}/${current.modelID}` : 'opencode default'} hung for ${((Date.now() - attemptStart) / 1000).toFixed(0)}s`);
           console.warn(
             `[YURI:brain] attempt ${attempt}/${maxAttempts} hung for ${((Date.now() - attemptStart) / 1000).toFixed(0)}s (model=${current ? `${current.providerID}/${current.modelID}` : 'opencode default'}) — abandoning this route`,
           );
@@ -392,6 +462,7 @@ export class OpencodeBrain {
         throw err;
       }
       clearTimeout(timer);
+      trace.push(`attempt ${attempt}: ${current ? `${current.providerID}/${current.modelID}` : 'opencode default'} returned in ${((Date.now() - attemptStart) / 1000).toFixed(1)}s`);
       // If you never see this line after "think start", the prompt call itself is
       // hanging (upstream never responds) — that's what precedes a timeout.
       console.log(
@@ -439,7 +510,7 @@ export class OpencodeBrain {
   async runJob(
     task: string,
     cwd: string,
-    opts: { timeoutMs?: number; signal?: AbortSignal } = {},
+    opts: { timeoutMs?: number; signal?: AbortSignal; onProgress?: (transcript: string) => void } = {},
   ): Promise<string> {
     const timeoutMs = opts.timeoutMs ?? 15 * 60_000; // heavy builds get 15 min
     const client = await this.ensureServer();
@@ -454,8 +525,25 @@ export class OpencodeBrain {
     // Propagate external cancellation (cancel_agent_task) into the SDK call.
     const onExternalAbort = () => controller.abort();
     opts.signal?.addEventListener('abort', onExternalAbort, { once: true });
+    // session.prompt only resolves when the job is DONE, so progress comes from
+    // reading the session's messages while it runs. Local HTTP to our own
+    // opencode server — no model calls — and only re-sent when it changed.
+    let last = '';
+    let polling = false;
+    const poll = async () => {
+      if (!opts.onProgress || polling) return;
+      polling = true;
+      try {
+        const res: any = await client.session.messages({ path: { id: sessionId }, query: { directory: cwd } });
+        const text = formatOpencodeMessages(res?.data ?? []);
+        if (text && text !== last) { last = text; opts.onProgress(text); }
+      } catch { /* transient — the next tick retries */ }
+      finally { polling = false; }
+    };
+    const progress = opts.onProgress ? setInterval(() => { void poll(); }, 2000) : null;
     try {
-      const model = this.models[0]; // primary pin; opencode default when unpinned
+      // Primary pin, minus anything opencode can't run; opencode default when none.
+      const model = (await this.usableModels(client))[0];
       const res: any = await client.session.prompt({
         path: { id: sessionId },
         query: { directory: cwd },
@@ -477,6 +565,7 @@ export class OpencodeBrain {
       return text || '(job finished with no text output)';
     } finally {
       clearTimeout(timer);
+      if (progress) { clearInterval(progress); await poll(); }
       opts.signal?.removeEventListener('abort', onExternalAbort);
     }
   }

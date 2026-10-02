@@ -2,7 +2,7 @@ import * as fs from 'fs';
 import * as path from 'path';
 import * as os from 'os';
 import type { YuriConfig } from '@yuri/shared-types';
-import { DEFAULT_CONFIG, DEFAULT_ENGAGEMENT_CONFIG, DEFAULT_GEMINI_MODEL_GROUPS } from '@yuri/shared-types';
+import { DEFAULT_CONFIG, DEFAULT_ENGAGEMENT_CONFIG, DEFAULT_GEMINI_MODEL_GROUPS, resolveAgents } from '@yuri/shared-types';
 
 function findProjectRoot(start: string): string | null {
   let current = path.resolve(start)
@@ -75,6 +75,9 @@ export function loadConfig(): YuriConfig {
     usage: { ...DEFAULT_CONFIG.usage, ...raw.usage },
     mcpServers: raw.mcpServers,
     projectDirs: raw.projectDirs,
+    // Resolved against the registry so every known agent has explicit settings,
+    // and one added in a later version appears with its defaults.
+    agents: resolveAgents(raw.agents),
   };
 
   // Optional env overrides (non-secret operational settings; keys/models are dashboard-managed).

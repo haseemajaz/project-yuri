@@ -1,0 +1,83 @@
+import { describe, expect, it } from 'vitest';
+import { resolveAgents, enabledAgentIds } from '@yuri/shared-types';
+import { agentsPromptBlock, applyAgentsUpdate, checkDispatch, dispatchToolText } from './agent-policy';
+
+describe('resolveAgents', () => {
+  it('fills every known agent from defaults when nothing is configured', () => {
+    const r = resolveAgents(undefined);
+    expect(r.opencode).toEqual({ enabled: true });
+    expect(r.claude).toEqual({ enabled: true, model: 'sonnet' });
+  });
+
+  it('overlays config, ignoring bad values and a blank model', () => {
+    const r = resolveAgents({ claude: { enabled: false, model: '  ' }, opencode: { enabled: 'yes' as any } });
+    expect(r.claude).toEqual({ enabled: false, model: 'sonnet' });
+    expect(r.opencode.enabled).toBe(true);
+  });
+
+  it('only gives a model to agents that take one', () => {
+    expect(resolveAgents({ opencode: { enabled: true, model: 'x' } }).opencode).toEqual({ enabled: true });
+  });
+
+  it('lists enabled agents in registry order', () => {
+    expect(enabledAgentIds({ opencode: { enabled: false } })).toEqual(['claude']);
+  });
+});
+
+describe('checkDispatch', () => {
+  it('allows an enabled agent and hands claude its model', () => {
+    expect(checkDispatch('claude', { claude: { enabled: true, model: 'opus' } })).toEqual({ ok: true, agent: 'claude', model: 'opus' });
+    expect(checkDispatch(' OpenCode ', undefined)).toEqual({ ok: true, agent: 'opencode' });
+  });
+
+  it('refuses a disabled agent and names the ones she can use', () => {
+    const r = checkDispatch('claude', { claude: { enabled: false } });
+    expect(r.ok).toBe(false);
+    if (!r.ok) {
+      expect(r.error).toContain('turned off');
+      expect(r.error).toContain('Enabled agents: opencode');
+    }
+  });
+
+  it('refuses an unknown agent', () => {
+    const r = checkDispatch('gpt', undefined);
+    expect(r.ok).toBe(false);
+  });
+});
+
+describe('dispatchToolText / agentsPromptBlock', () => {
+  it('only offers enabled agents', () => {
+    const t = dispatchToolText({ claude: { enabled: false } });
+    expect(t.agentParam).toContain('"opencode"');
+    expect(t.agentParam).not.toContain('"claude"');
+    expect(agentsPromptBlock({ claude: { enabled: false } })).toContain('claude (Claude Code): DISABLED');
+  });
+
+  it('tells her not to call the tool when every agent is off', () => {
+    const off = { claude: { enabled: false }, opencode: { enabled: false } };
+    expect(dispatchToolText(off).description).toContain('Do not call this tool');
+    expect(agentsPromptBlock(off)).toContain('No background agent is available');
+  });
+});
+
+describe('applyAgentsUpdate', () => {
+  it('toggles an agent and sets a model', () => {
+    const { agents, rejected } = applyAgentsUpdate(undefined, { claude: { enabled: false, model: 'claude-opus-5-5' } });
+    expect(agents.claude).toEqual({ enabled: false, model: 'claude-opus-5-5' });
+    expect(agents.opencode).toEqual({ enabled: true });
+    expect(rejected).toEqual([]);
+  });
+
+  it('rejects a model that would be read as a flag, keeping the old one', () => {
+    const { agents, rejected } = applyAgentsUpdate({ claude: { enabled: true, model: 'opus' } }, { claude: { model: '--dangerously-skip-permissions' } });
+    expect(agents.claude?.model).toBe('opus');
+    expect(rejected).toHaveLength(1);
+    expect(applyAgentsUpdate(undefined, { claude: { model: 'a b' } }).rejected).toHaveLength(1);
+  });
+
+  it('clears to the default model on an empty value, and ignores unknown agents', () => {
+    const { agents } = applyAgentsUpdate({ claude: { enabled: true, model: 'opus' } }, { claude: { model: '' }, gpt: { enabled: true } });
+    expect(agents.claude?.model).toBe('sonnet');
+    expect('gpt' in agents).toBe(false);
+  });
+});

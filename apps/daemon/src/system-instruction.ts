@@ -253,6 +253,8 @@ export interface SystemInstructionParts {
   projectDirs?: string;
   /** Pre-formatted models/capabilities block from buildModelsBlock, or '' */
   modelsContext?: string;
+  /** Which background agents are enabled (agent-policy.ts agentsPromptBlock). */
+  agentsContext?: string;
 }
 
 /** Assembles the final system instruction in fixed order, omitting empty sections. */
@@ -270,6 +272,7 @@ export function buildSystemInstruction(parts: SystemInstructionParts): string {
   if (parts.recentConversations) sections.push(parts.recentConversations);
   if (parts.projectDirs) sections.push(parts.projectDirs);
   if (parts.modelsContext) sections.push(parts.modelsContext);
+  if (parts.agentsContext) sections.push(parts.agentsContext);
 
   return sections.join('\n\n');
 }

@@ -1,6 +1,7 @@
 // apps/daemon/src/tasks/task-scheduler.ts
 import type { TaskStore, BackgroundTask, TaskAction, StopWhen, TaskKind } from '@yuri/memory-engine';
 import type { ActivityLog } from '../activity-log';
+import { describeError } from '../activity-log';
 import { evaluateStopWhen } from './stop-when';
 
 export type RunActionFn = (action: TaskAction) => Promise<{ text: string; exitZero?: boolean }>;
@@ -135,7 +136,11 @@ export class TaskScheduler {
       return await this.runAction(l.task.action);
     } catch (err: any) {
       this.activityLog.record({ kind: 'error', title: `task · ${l.task.label}`, status: 'failed',
-        detail: String(err?.message ?? err).slice(0, 160) });
+        detail: String(err?.message ?? err).slice(0, 160),
+        debug: {
+          error: describeError(err),
+          facts: { task: l.task.label, id: String((l.task as any).id ?? ''), action: JSON.stringify(l.task.action) },
+        } });
       return { text: `error: ${err?.message ?? err}` };
     }
   }

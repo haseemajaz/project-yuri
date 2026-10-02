@@ -209,6 +209,67 @@ How you act:
 
 Safety: for anything risky or destructive (deleting files, shutting down, sensitive shell/AppleScript), get an explicit spoken yes from the user before running it.`;
 
+/**
+ * The background agents Yuri can hand a long job to (`dispatch_subagent`).
+ *
+ * This list is the ONE place an agent is declared: the settings UI, Yuri's
+ * prompt, the tool's allowed values and the defaults are all derived from it.
+ * Adding an agent = an entry here + a runner in apps/daemon/src/job-manager.ts.
+ */
+export const KNOWN_AGENTS = [
+  {
+    id: 'opencode',
+    label: 'opencode',
+    description: 'Your opencode CLI, through the same server as her thinking. Uses your opencode providers and models.',
+    /** opencode's model comes from its own config (or the thinker pin), not from here. */
+    takesModel: false,
+  },
+  {
+    id: 'claude',
+    label: 'Claude Code',
+    description: 'Your Claude Code CLI (`claude --print`), with your Claude login. Uses your Claude usage.',
+    takesModel: true,
+    /** Passed as `claude --model`. An alias like sonnet or opus, or a full model id. */
+    defaultModel: 'sonnet',
+  },
+] as const;
+
+export type AgentId = (typeof KNOWN_AGENTS)[number]['id'];
+
+export interface AgentSettings {
+  /** Off: Yuri is told it is unavailable and dispatch_subagent refuses it. */
+  enabled: boolean;
+  /** For agents that take one (KNOWN_AGENTS[].takesModel). Empty → the agent's own default. */
+  model?: string;
+}
+
+/** Keyed by agent id. Missing agents fall back to DEFAULT_AGENTS. */
+export type AgentsConfig = Partial<Record<AgentId, AgentSettings>>;
+
+export const DEFAULT_AGENTS: Record<AgentId, AgentSettings> = Object.fromEntries(
+  KNOWN_AGENTS.map((a) => [a.id, { enabled: true, ...('defaultModel' in a ? { model: a.defaultModel } : {}) }]),
+) as Record<AgentId, AgentSettings>;
+
+/** Every known agent with its effective settings: defaults, overlaid by config. */
+export function resolveAgents(cfg: AgentsConfig | undefined): Record<AgentId, AgentSettings> {
+  const out = {} as Record<AgentId, AgentSettings>;
+  for (const a of KNOWN_AGENTS) {
+    const user = cfg?.[a.id];
+    const def = DEFAULT_AGENTS[a.id];
+    out[a.id] = {
+      enabled: typeof user?.enabled === 'boolean' ? user.enabled : def.enabled,
+      ...(a.takesModel ? { model: (typeof user?.model === 'string' && user.model.trim()) || def.model } : {}),
+    };
+  }
+  return out;
+}
+
+/** The ids Yuri may dispatch to right now, in registry order. */
+export function enabledAgentIds(cfg: AgentsConfig | undefined): AgentId[] {
+  const r = resolveAgents(cfg);
+  return KNOWN_AGENTS.map((a) => a.id).filter((id) => r[id].enabled);
+}
+
 export interface YuriConfig {
   server: ServerConfig;
   voice: VoiceConfig;
@@ -218,6 +279,8 @@ export interface YuriConfig {
   mcpServers?: MCPServerEntry[];
   /** Absolute paths to project directories Yuri can access and assist with. */
   projectDirs?: string[];
+  /** Which background agents Yuri may use, and their models. */
+  agents?: AgentsConfig;
 }
 
 export const DEFAULT_CONFIG: YuriConfig = {

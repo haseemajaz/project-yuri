@@ -1,6 +1,6 @@
 import { describe, it, expect } from 'vitest';
 import type { YuriConfig } from '@yuri/shared-types';
-import { resolveThinkerModel, resolveThinkerModels, extractProviderModels } from './thinker-model';
+import { resolveThinkerModel, resolveThinkerModels, extractProviderModels, runnableModels } from './thinker-model';
 
 describe('extractProviderModels', () => {
   const resp = {
@@ -96,5 +96,42 @@ describe('resolveThinkerModels (candidate chain)', () => {
 
   it('returns [] when nothing is configured (opencode picks)', () => {
     expect(resolveThinkerModels(cfg({ primary: 'gemini', gemini: { keys: [], models: {} } }))).toEqual([]);
+  });
+});
+
+describe('runnableModels', () => {
+  const providers = {
+    data: {
+      providers: [
+        { id: 'opencode', models: { 'nemotron-3-ultra-free': {}, 'big-pickle': {} } },
+        { id: 'google', models: {} },
+      ],
+    },
+  };
+
+  it('drops a pin to a provider opencode does not have', () => {
+    const r = runnableModels(
+      [{ providerID: 'omniroute', modelID: 'opencode/nemotron-3-ultra-free' }, { providerID: 'opencode', modelID: 'big-pickle' }],
+      providers,
+    );
+    expect(r.keep).toEqual([{ providerID: 'opencode', modelID: 'big-pickle' }]);
+    expect(r.dropped).toEqual([{ providerID: 'omniroute', modelID: 'opencode/nemotron-3-ultra-free' }]);
+  });
+
+  it('drops a model the provider does not list', () => {
+    const r = runnableModels([{ providerID: 'opencode', modelID: 'no-such-model' }], providers);
+    expect(r.keep).toEqual([]);
+    expect(r.dropped).toHaveLength(1);
+  });
+
+  it('trusts a provider that lists no models', () => {
+    const r = runnableModels([{ providerID: 'google', modelID: 'anything' }], providers);
+    expect(r.keep).toHaveLength(1);
+  });
+
+  it('keeps everything when the response is unreadable', () => {
+    const models = [{ providerID: 'omniroute', modelID: 'x' }];
+    expect(runnableModels(models, null).keep).toEqual(models);
+    expect(runnableModels(models, { data: {} }).keep).toEqual(models);
   });
 });

@@ -34,6 +34,9 @@ contextBridge.exposeInMainWorld('yuri', {
    *  rate against a window nobody can see. Main owns the truth; it sends the
    *  current value once the page loads and again on every show/hide.
    *  Returns an unsubscribe. */
+  /** Reveal a log under ~/.yuri in Finder (the Activity view's "Show log").
+   *  Resolves false for anything outside ~/.yuri or a file that is gone. */
+  revealLog: (path: string): Promise<boolean> => ipcRenderer.invoke('reveal-log', path),
   onWindowVisibility: (cb: (visible: boolean) => void): (() => void) => {
     const handler = (_e: unknown, visible: boolean) => cb(visible)
     ipcRenderer.on('window-visibility', handler)

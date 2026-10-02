@@ -10,12 +10,14 @@ import type { ToolAgent } from './agents/tool-agent';
 import type { MCPServerManager } from './mcp/server-manager';
 import { persistentMemory, ConversationStore, PersonStore, UsageStore, createGeminiEmbedder, type Embedder, type StoredMessage } from '@yuri/memory-engine';
 import { createSpeakerIdentifier, type SpeakerIdentifier } from '@yuri/voice-engine';
-import { activityLog } from './activity-log';
+import { activityLog, describeError } from './activity-log';
 import { UsageMeter } from './usage-meter';
 import { OmniRouteProvider, type TextProvider, type StructuredRequest, type StructuredResult } from './providers/text-provider';
 import { opencodeBrain, type ThinkerStatus } from './brain/opencode-brain';
 import { resolveThinkerModels } from './brain/thinker-model';
-import { jobManager } from './job-manager';
+import { jobManager, type Job } from './job-manager';
+import { agentsPromptBlock, applyAgentsUpdate } from './agents/agent-policy';
+import { KNOWN_AGENTS } from '@yuri/shared-types';
 import { SpeechGate } from './speech-gate';
 import { DroppedTurnBreaker, ThinkingState } from './thinking-state';
 import { buildActiveMemoryBlock, buildRecentConversationsBlock, buildProjectDirsBlock, buildSystemInstruction, buildPersonBlock, buildModelsBlock, buildCapabilityBlock, ORCHESTRATION_PLAYBOOK, type CurrentPerson } from './system-instruction';
@@ -204,6 +206,8 @@ export class DaemonServer {
     });
 
     // Let Yuri switch her own provider/model by voice (persists + broadcasts to UI).
+    // Settings → Background agents decides which agents dispatch_subagent may use.
+    this.toolAgent.setAgentSettings(() => this.config.agents);
     this.toolAgent.setSwitchModel((provider, model) => {
       const current = this.currentModelsConfig();
       const merged: ModelsConfig = {
@@ -230,15 +234,43 @@ export class DaemonServer {
     // When a background job (dispatch_subagent) finishes — even after the stream stopped — Yuri
     // proactively reports it (queued + spoken on reconnect) and fires a desktop notification.
     jobManager.onComplete = (job, tail) => this.handleJobComplete(job, tail);
+    // Each background agent gets a live tab in the dock: its status, and what it
+    // is doing as it does it. Broadcast — both windows show the same jobs.
+    jobManager.onUpdate = (job) => this.broadcast({ type: 'job_update', job });
+    jobManager.onOutput = (id, text, mode) => this.broadcast({ type: 'job_output', id, text, mode });
   }
 
   /** Deliver a finished background job's result: queue a spoken update + a desktop notification. */
-  private handleJobComplete(job: { id: string; agent: string; task: string; status: string }, tail: string): void {
+  private handleJobComplete(job: Job, tail: string): void {
     const verb = job.status === 'completed' ? 'finished' : job.status;
     const summary = (tail || '').trim().slice(-500) || '(no output captured)';
+    // The whole log tail, not the 800-char excerpt Yuri is told about: when a job
+    // fails, the reason is almost always in its last lines (stderr, a stack trace).
+    let output = tail;
+    try { output = fs.readFileSync(job.logFile, 'utf8'); } catch { /* keep the excerpt */ }
+    const failed = job.status !== 'completed';
+    const why = job.error
+      ?? (job.signal ? `killed by ${job.signal}` : job.exitCode != null && job.exitCode !== 0 ? `exited with code ${job.exitCode}` : undefined);
     activityLog.record({
-      kind: 'job', title: `job · ${job.agent} ${verb}`, status: job.status === 'completed' ? 'ok' : 'failed',
-      refId: job.id, detail: String(job.task).slice(0, 120),
+      kind: 'job', title: `job · ${job.agent} ${verb}`, status: failed ? 'failed' : 'ok',
+      refId: job.id,
+      // Lead with WHY when it failed; the task is still in the debug facts.
+      detail: failed && why ? `${why} — ${String(job.task).slice(0, 100)}` : String(job.task).slice(0, 120),
+      debug: {
+        error: failed ? why : undefined,
+        output,
+        logFile: job.logFile,
+        facts: {
+          job: job.id,
+          agent: job.agent,
+          status: job.status,
+          'exit code': job.exitCode ?? '',
+          signal: job.signal ?? '',
+          duration: job.endTime ? `${((job.endTime - job.startTime) / 1000).toFixed(1)}s` : '',
+          cwd: job.cwd ?? '',
+          task: String(job.task),
+        },
+      },
     });
     // Queue-or-speak: delivered immediately if streaming, else when the user re-streams.
     import('./tasks/task-scheduler').then((m) => {
@@ -334,6 +366,12 @@ export class DaemonServer {
       detail: daily
         ? `Daily free-tier limit hit on ${model} (account ${keyIndex + 1}/${this.keyPool.keyCount}). Rotating to the next key/model.`
         : `Rate limit on ${model} (account ${keyIndex + 1}) — rotating.`,
+      // Google's own 429 text names the exact limit (per-minute vs per-day, which
+      // metric) and the retry delay — the summary above only paraphrases it.
+      debug: {
+        error: message,
+        facts: { model, account: `${keyIndex + 1}/${this.keyPool.keyCount}`, limit: daily ? 'daily' : 'rate', 'retry after': `${Math.round(this.retryDelayMs(message) / 1000)}s` },
+      },
     });
   }
 
@@ -395,11 +433,13 @@ export class DaemonServer {
       for (const m of [
         { type: 'memory_sync', memories: persistentMemory.getMemories() },
         { type: 'activity_snapshot', events: activityLog.list() },
+        { type: 'jobs_snapshot', jobs: jobManager.list() },
         { type: 'mcp_servers_update', servers: this.mcpManager.getStatus() },
         { type: 'project_dirs', dirs: this.config.projectDirs || [] },
         { type: 'engagement_config', config: this.publicEngagementConfig() },
         { type: 'usage_snapshot', snapshot: this.buildUsageSnapshot() },
         { type: 'models_config', config: this.currentModelsConfig() },
+        this.agentsConfigMessage(),
         { type: 'thinker_status', status: opencodeBrain.status },
         { type: 'setup_status', status: this.setupStatus() },
       ]) {
@@ -554,6 +594,45 @@ export class DaemonServer {
       return 'A non-empty primaryModel is required.';
     }
     return null;
+  }
+
+  /** The agents settings for the UI, with the registry so a newly added agent
+   *  shows up in Settings without a UI change. */
+  private agentsConfigMessage(): Record<string, unknown> {
+    return { type: 'agents_config', agents: this.config.agents ?? {}, known: KNOWN_AGENTS };
+  }
+
+  /** Apply + persist a Background agents change, and tell Yuri at once — her
+   *  prompt and tool list are fixed for the session, so without this she would
+   *  keep offering a disabled agent until the next reconnect. */
+  private handleUpdateAgents(incoming: unknown, session: any): void {
+    const { agents, rejected } = applyAgentsUpdate(this.config.agents, incoming);
+    this.config.agents = agents;
+    try { this.saveConfig(); } catch (err) { console.error('[YURI:daemon] Failed to persist agents config:', err); }
+    this.toolAgent.refreshAgentTool();
+    this.broadcast(this.agentsConfigMessage());
+    if (rejected.length) {
+      activityLog.record({
+        kind: 'error', status: 'failed', title: 'agents · model rejected',
+        detail: `Not a valid model name: ${rejected.join(', ')}. Kept the previous model.`,
+        debug: { facts: { rejected: rejected.join(', ') } },
+      });
+    }
+    activityLog.record({
+      kind: 'system', status: 'ok', title: 'agents · updated',
+      detail: KNOWN_AGENTS.map((a) => `${a.id} ${agents[a.id]?.enabled ? 'on' : 'off'}${agents[a.id]?.model ? ` (${agents[a.id]!.model})` : ''}`).join(' · '),
+    });
+    if (session) {
+      try {
+        session.sendClientContent({
+          turns: [{ role: 'user', parts: [{ text: `[System] The user changed which background agents you may use. This replaces what you were told before:
+${agentsPromptBlock(agents)}` }] }],
+          turnComplete: false,
+        });
+      } catch (e) {
+        console.error('[YURI:daemon] Failed to tell the live session about agents:', e);
+      }
+    }
   }
 
   /** Apply + persist a UI/voice-driven model switch, rebroadcast, and inform the live session. */
@@ -937,6 +1016,7 @@ export class DaemonServer {
       recentConversations,
       projectDirs,
       modelsContext,
+      agentsContext: agentsPromptBlock(this.config.agents),
     });
     console.log(`[YURI:daemon] System instruction assembled (${systemInstruction.length} chars, ${this.toolAgent.getRegistry().list().length} tools mapped)`);
 
@@ -1050,6 +1130,10 @@ export class DaemonServer {
                 activityLog.record({
                   kind: 'error', status: 'failed', title: 'Voice session dropped',
                   detail: `Gemini closed the session before Yuri could answer (${why || 'no reason given'}). Reconnecting…`,
+                  debug: {
+                    error: `WebSocket close ${e?.code ?? '?'}: ${why || '(no reason)'}`,
+                    facts: { model: voiceModel, 'close code': e?.code ?? '', 'mid-turn drops': this.droppedTurns.count, 'resume handle': !!this.sessionResumptionHandle },
+                  },
                 });
               }
               // Pass the reason through — reconnectLiveSession uses it to drop a stale
@@ -1128,6 +1212,7 @@ export class DaemonServer {
       activityLog.record({
         kind: 'error', status: 'failed', title: 'Voice session keeps failing',
         detail: `Gemini ended ${this.droppedTurns.count} sessions in a row before Yuri could answer (${reason.replace(/^closed:\s*/, '') || 'no reason given'}). Stopped retrying — this is on Google's side or in what was sent, not your mic. Toggle the orb to try again.`,
+        debug: { error: reason, facts: { 'consecutive mid-turn drops': this.droppedTurns.count } },
       });
       this.thinking.cancel();
       this.broadcast({ type: 'status', state: 'idle' });
@@ -1174,6 +1259,7 @@ export class DaemonServer {
       activityLog.record({
         kind: 'error', title: 'session · reconnect', status: 'failed',
         detail: String(e?.message ?? e).slice(0, 160),
+        debug: { error: describeError(e), facts: { reason, attempt: this.reconnectFailures, resumed: !!handle } },
       });
     } finally {
       this.reconnecting = false;
@@ -1255,7 +1341,11 @@ export class DaemonServer {
       activityLog.record({
         kind, title: `${kind} · ${name}`, status: 'running', refId: id,
         detail: name === 'think' ? String((args?.task ?? '')).slice(0, 120) : undefined,
+        // What she called it WITH — half of debugging a tool failure is seeing
+        // that the arguments were wrong.
+        debug: { facts: { tool: name, call: id, args: args && Object.keys(args).length ? JSON.stringify(args) : '' } },
       });
+      const toolStart = Date.now();
       this.send(ws, { type: 'backend_tool_start', call: { id, name, args: args || {} } });
 
       if (name === 'think') {
@@ -1329,6 +1419,17 @@ export class DaemonServer {
           // it and immediately re-dispatches the task.
           const failed = !result.success ||
             /taking me longer than expected|took too long|temporarily unavailable|couldn't reach my reasoning|exited with an error|didn't get a clear answer/i.test(text);
+          // The entry said "thinking in background" since dispatch; settle it now,
+          // or a think that timed out stays green forever. The model-by-model
+          // trace of WHY is recorded by the brain itself ("think · …" entry).
+          activityLog.update(id, {
+            status: failed ? 'failed' : 'ok',
+            detail: failed ? `Did not finish: ${text.slice(0, 120)}` : `Finished thinking about "${topic}"`,
+            debug: {
+              ...(failed ? { error: text } : { output: text }),
+              facts: { duration: `${((Date.now() - toolStart) / 1000).toFixed(1)}s` },
+            },
+          });
           if (failed) {
             this.speechGate?.submit(`[System] Your thinking about "${topic}" did NOT complete (it timed out or errored). Details: ${text}\n\nBriefly tell the user that this one didn't finish, name what it was about, and ASK whether they want you to retry or take a different approach. Do NOT call think again for it unless they say yes.`);
           } else {
@@ -1340,6 +1441,7 @@ export class DaemonServer {
           this.inflightThinks.delete(taskKey);
           this.broadcastThoughts();
           console.error('[YURI:daemon] Background think failed:', err);
+          activityLog.update(id, { status: 'failed', detail: `Think crashed: ${String(err?.message ?? err).slice(0, 120)}`, debug: { error: describeError(err) } });
         });
         return;
       }
@@ -1350,6 +1452,13 @@ export class DaemonServer {
         activityLog.update(id, {
           status: result.success ? 'ok' : 'failed',
           detail: String(result.success ? (result.result ?? 'ok') : result.error).slice(0, 160),
+          debug: {
+            // capture_screen's result is a base64 JPEG — nothing to read there.
+            ...(result.success
+              ? (name === 'capture_screen' ? {} : { output: typeof result.result === 'string' ? result.result : JSON.stringify(result.result ?? '') })
+              : { error: String(result.error ?? 'failed with no error message') }),
+            facts: { duration: `${((Date.now() - toolStart) / 1000).toFixed(1)}s` },
+          },
         });
         this.send(ws, { type: 'backend_tool_end', id, success: result.success, result: result.success ? result.result || 'Success' : result.error });
         if (name === 'capture_screen' && result.success && result.result) {
@@ -1369,7 +1478,10 @@ export class DaemonServer {
           });
         }
       } catch (err: any) {
-        activityLog.update(id, { status: 'failed', detail: String(err.message).slice(0, 160) });
+        activityLog.update(id, {
+          status: 'failed', detail: String(err.message).slice(0, 160),
+          debug: { error: describeError(err), facts: { duration: `${((Date.now() - toolStart) / 1000).toFixed(1)}s` } },
+        });
         this.send(ws, { type: 'backend_tool_end', id, success: false, result: err.message });
         session.sendToolResponse({
           functionResponses: [{ id, name, response: { output: { success: false, error: err.message } } }],
@@ -1379,7 +1491,10 @@ export class DaemonServer {
       // Browser tools execute in the UI; we don't get a completion here, so
       // record a single event when dispatched (still real Yuri activity).
       const detail = args && Object.keys(args).length ? JSON.stringify(args).slice(0, 140) : undefined;
-      activityLog.record({ kind: 'tool', title: `tool · ${name}`, status: 'ok', detail });
+      activityLog.record({
+        kind: 'tool', title: `tool · ${name}`, status: 'ok', detail,
+        debug: { facts: { tool: name, call: id, runs: 'in the app window', args: detail ? JSON.stringify(args) : '' } },
+      });
       this.send(ws, {
         type: 'tool_call',
         call: { name, args: args || {}, id },
@@ -1399,6 +1514,23 @@ export class DaemonServer {
       // Setup: fetch the speaker-ID model up front instead of on first speech.
       case 'download_speaker_model':
         void this.downloadSpeakerModel(ws);
+        break;
+
+      // Settings → Background agents: turn agents on/off, set claude's model.
+      case 'update_agents':
+        this.handleUpdateAgents(payload.agents, session);
+        break;
+
+      // The Cancel button on a job's tab. The same path as Yuri's cancel_agent_task,
+      // so a cancel from either side lands identically (status, log, tab).
+      case 'cancel_job':
+        if (typeof payload.id === 'string' && !jobManager.cancel(payload.id)) {
+          activityLog.record({
+            kind: 'job', status: 'failed', title: 'job · cancel failed', refId: `cancel-${payload.id}`,
+            detail: `Could not cancel ${payload.id} — it may have already finished.`,
+            debug: { facts: { job: payload.id } },
+          });
+        }
         break;
 
       // The focused window claims audio ownership (mic + voice). Sent on window focus/show.
@@ -2107,7 +2239,10 @@ export class DaemonServer {
       this.thinking.start();
     } catch (err) {
       console.error('[YURI:daemon] Failed to inject typed message:', err);
-      activityLog.record({ kind: 'error', status: 'failed', title: 'typed message failed', detail: 'Could not deliver your typed message to the live session.' });
+      activityLog.record({
+        kind: 'error', status: 'failed', title: 'typed message failed', detail: 'Could not deliver your typed message to the live session.',
+        debug: { error: describeError(err), facts: { message: text.slice(0, 200) } },
+      });
     }
   }
 

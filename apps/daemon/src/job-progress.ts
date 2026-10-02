@@ -1,0 +1,112 @@
+// apps/daemon/src/job-progress.ts
+//
+// Turns what a background agent emits into readable progress lines, for the
+// job's tab in the UI and its log file. Pure — no I/O — so it can be tested
+// against recorded events.
+
+/** Keep one line short: a tool input can be a whole file. */
+function clip(s: string, n = 160): string {
+  const one = s.replace(/\s+/g, ' ').trim();
+  return one.length > n ? `${one.slice(0, n)}…` : one;
+}
+
+/** The most telling field of a tool input, so `Read` shows its path, `Bash` its command. */
+function brief(input: unknown): string {
+  if (!input || typeof input !== 'object') return '';
+  const o = input as Record<string, unknown>;
+  for (const k of ['command', 'file_path', 'filePath', 'path', 'pattern', 'url', 'query', 'description', 'prompt']) {
+    if (typeof o[k] === 'string' && o[k]) return clip(o[k] as string, 120);
+  }
+  try { return clip(JSON.stringify(o), 120); } catch { return ''; }
+}
+
+function resultText(content: unknown): string {
+  if (typeof content === 'string') return content;
+  if (Array.isArray(content)) {
+    return content.map((c: any) => (typeof c?.text === 'string' ? c.text : '')).join(' ');
+  }
+  return '';
+}
+
+/**
+ * One `claude --output-format stream-json` event as readable lines, or null for
+ * events with nothing to show. Unknown shapes are ignored rather than dumped:
+ * the CLI adds event types over time and raw JSON in the tab is noise.
+ */
+export function formatClaudeEvent(evt: any): string | null {
+  if (!evt || typeof evt !== 'object') return null;
+  if (evt.type === 'system' && evt.subtype === 'init') {
+    return `▸ started${evt.model ? ` · ${evt.model}` : ''}${evt.cwd ? ` · ${evt.cwd}` : ''}`;
+  }
+  if (evt.type === 'assistant' && Array.isArray(evt.message?.content)) {
+    const lines: string[] = [];
+    for (const c of evt.message.content) {
+      if (c?.type === 'text' && c.text?.trim()) lines.push(c.text.trim());
+      else if (c?.type === 'tool_use') lines.push(`→ ${c.name}${brief(c.input) ? `  ${brief(c.input)}` : ''}`);
+    }
+    return lines.length ? lines.join('\n') : null;
+  }
+  if (evt.type === 'user' && Array.isArray(evt.message?.content)) {
+    const lines: string[] = [];
+    for (const c of evt.message.content) {
+      if (c?.type !== 'tool_result') continue;
+      const text = clip(resultText(c.content), 200);
+      lines.push(`${c.is_error ? '✗' : '←'} ${text || (c.is_error ? 'error' : 'done')}`);
+    }
+    return lines.length ? lines.join('\n') : null;
+  }
+  if (evt.type === 'result') {
+    const secs = typeof evt.duration_ms === 'number' ? ` in ${(evt.duration_ms / 1000).toFixed(1)}s` : '';
+    const head = evt.is_error || (evt.subtype && evt.subtype !== 'success')
+      ? `■ failed${secs}${evt.subtype && evt.subtype !== 'success' ? ` (${evt.subtype})` : ''}`
+      : `■ finished${secs}`;
+    return typeof evt.result === 'string' && evt.result.trim() ? `${head}\n\n${evt.result.trim()}` : head;
+  }
+  return null;
+}
+
+/**
+ * Splits a stream of stdout chunks into whole lines. stream-json is one event
+ * per line, but a chunk can end mid-line, so the remainder is carried over.
+ */
+export class LineSplitter {
+  private rest = '';
+  push(chunk: string): string[] {
+    const text = this.rest + chunk;
+    const lines = text.split('\n');
+    this.rest = lines.pop() ?? '';
+    return lines.filter((l) => l.trim());
+  }
+  /** Whatever is left once the stream closes. */
+  flush(): string[] {
+    const last = this.rest.trim();
+    this.rest = '';
+    return last ? [last] : [];
+  }
+}
+
+/**
+ * An opencode session's messages (the `session.messages` response) as a
+ * readable transcript: the agent's text, and each tool step with its status.
+ * The user's own prompt is skipped — it is the task, already shown above.
+ */
+export function formatOpencodeMessages(messages: any[]): string {
+  const out: string[] = [];
+  for (const m of messages ?? []) {
+    if (m?.info?.role !== 'assistant') continue;
+    for (const p of m.parts ?? []) {
+      if (p?.type === 'text' && p.text?.trim()) out.push(p.text.trim());
+      else if (p?.type === 'tool') {
+        const st = p.state ?? {};
+        const mark = st.status === 'completed' ? '←' : st.status === 'error' ? '✗' : '→';
+        const what = st.title || brief(st.input);
+        out.push(`${mark} ${p.tool}${what ? `  ${clip(what, 120)}` : ''}${st.status === 'error' && st.error ? ` — ${clip(String(st.error), 160)}` : ''}`);
+      }
+    }
+    if (m.info?.error) {
+      const e = m.info.error;
+      out.push(`✗ ${e?.data?.message || e?.name || 'error'}`);
+    }
+  }
+  return out.join('\n');
+}

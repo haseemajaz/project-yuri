@@ -1,5 +1,6 @@
 import { PermissionTier } from '@yuri/shared-types';
-import type { ToolResult } from '@yuri/shared-types';
+import type { ToolResult, AgentsConfig } from '@yuri/shared-types';
+import { checkDispatch, dispatchToolText } from './agent-policy';
 
 import { jobManager } from '../job-manager';
 import { persistentMemory } from '@yuri/memory-engine';
@@ -36,6 +37,10 @@ export interface ToolAgent {
   setListThoughts(fn: () => Array<{ topic: string; runningForSeconds: number }>): void;
   /** Wire the daemon's "switch provider/model" handler. Returns a human-readable status line. */
   setSwitchModel(fn: (provider: string | undefined, model: string | undefined) => string): void;
+  /** Wire the daemon's live background-agent settings (Settings → Background agents). */
+  setAgentSettings(fn: () => AgentsConfig | undefined): void;
+  /** Re-derive dispatch_subagent's description from the current agent settings. */
+  refreshAgentTool(): void;
   runTaskAction(action: { type: string; command?: string; toolName?: string; args?: Record<string, unknown>; text?: string }): Promise<{ text: string; exitZero?: boolean }>;
 }
 
@@ -103,6 +108,7 @@ export class ToolAgentImpl implements ToolAgent {
   private availabilityFn: ((busy: boolean, minutes: number | undefined) => string) | null = null;
   private listThoughtsFn: (() => Array<{ topic: string; runningForSeconds: number }>) | null = null;
   private switchModelFn: ((provider: string | undefined, model: string | undefined) => string) | null = null;
+  private agentSettingsFn: (() => AgentsConfig | undefined) | null = null;
 
   constructor() {
     this.registry = new ToolRegistry();
@@ -128,6 +134,25 @@ export class ToolAgentImpl implements ToolAgent {
 
   setSwitchModel(fn: (provider: string | undefined, model: string | undefined) => string): void {
     this.switchModelFn = fn;
+  }
+
+  setAgentSettings(fn: () => AgentsConfig | undefined): void {
+    this.agentSettingsFn = fn;
+    this.refreshAgentTool();
+  }
+
+  /**
+   * The tool's description lists only the agents the user has enabled, so the
+   * model is offered exactly what it may use. It is read when the Live session
+   * starts (getToolDeclarations), so a change mid-session is ALSO told to her
+   * directly by the daemon — this keeps the next session right.
+   */
+  refreshAgentTool(): void {
+    const tool = this.registry.get('dispatch_subagent');
+    if (!tool) return;
+    const text = dispatchToolText(this.agentSettingsFn?.());
+    tool.description = text.description;
+    if (tool.parameters.agent) tool.parameters.agent.description = text.agentParam;
   }
 
   private registerAll(): void {
@@ -195,8 +220,14 @@ export class ToolAgentImpl implements ToolAgent {
       },
       permissionTier: PermissionTier.Safe,
       handler: async (args) => {
+        // The guard: a disabled agent is refused here even if she asks for it —
+        // the description and her prompt tell her, this makes it true.
+        const check = checkDispatch(args.agent, this.agentSettingsFn?.());
+        if (!check.ok) {
+          return { id: crypto.randomUUID(), name: 'dispatch_subagent', success: false, error: check.error };
+        }
         try {
-          const job = jobManager.dispatch(args.agent as any, args.task as string, args.workingDir as string);
+          const job = jobManager.dispatch(check.agent as any, args.task as string, args.workingDir as string, { model: check.model });
           // Auto-save to persistent memory so UI sees it
           persistentMemory.addMemory(
             `${(args.agent as string).toUpperCase()} JOB [${job.id}]`,
@@ -207,6 +238,9 @@ export class ToolAgentImpl implements ToolAgent {
           activityLog.record({
             kind: 'job', title: `job · ${args.agent}`, status: 'running',
             refId: job.id, detail: String(args.task).slice(0, 120),
+            // The log path from the start, so a job that hangs can be inspected
+            // while it is still running.
+            debug: { logFile: job.logFile, facts: { job: job.id, agent: job.agent, model: job.model ?? '', cwd: job.cwd ?? '', task: String(args.task) } },
           });
           return {
             id: crypto.randomUUID(), name: 'dispatch_subagent', success: true,

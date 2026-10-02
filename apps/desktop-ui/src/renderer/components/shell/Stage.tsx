@@ -33,6 +33,8 @@ export interface StageProps {
   onStopScreenShare: () => void
   onToggleScreenPause: () => void
   onSendText: (text: string) => void
+  onCancelJob: (id: string) => void
+  onUpdateAgents: (agents: Record<string, { enabled?: boolean; model?: string }>) => void
   onUpdateProjectDirs: (dirs: string[]) => void
   onUpdateEngagement: Parameters<typeof SettingsView>[0]['onUpdateEngagement']
   onMcpAddServer: (config: Record<string, unknown>) => void
@@ -97,6 +99,7 @@ export default function Stage(props: StageProps) {
         {view === 'memory' && <MemoryView />}
         {view === 'tools' && (
           <ToolsView
+            onUpdateAgents={props.onUpdateAgents}
             onReload={props.onMcpReload}
             onRestartServer={props.onMcpRestartServer}
             onRemoveServer={props.onMcpRemoveServer}
@@ -143,7 +146,7 @@ export default function Stage(props: StageProps) {
         <span>Yuri</span>
       </button>
 
-      <Dock displayState={props.displayState} onSendText={props.onSendText} />
+      <Dock displayState={props.displayState} onSendText={props.onSendText} onCancelJob={props.onCancelJob} />
     </main>
   )
 }

@@ -11,6 +11,8 @@ import { useToolsStore } from '../stores/tools'
 import { useAudioStore } from '../stores/audio'
 import { useMCPServersStore } from '../stores/mcp-servers'
 import { useActivityStore } from '../stores/activity'
+import { useJobsStore } from '../stores/jobs'
+import { useAgentsStore } from '../stores/agents'
 import { useChatHistoryStore } from '../stores/chat-history'
 import { useUsageStore } from '../stores/usage'
 import { useModelsStore } from '../stores/models'
@@ -326,6 +328,22 @@ export function useDaemonSocket(port = 9600, onProjectDirs?: ProjectDirsCallback
             break;
           case 'activity_snapshot':
             if (payload.events) useActivityStore.getState().setSnapshot(payload.events);
+            break;
+          // Which background agents Yuri may use (Tools → Background agents).
+          case 'agents_config':
+            if (Array.isArray(payload.known)) useAgentsStore.getState().set(payload.known, payload.agents ?? {});
+            break;
+          // Background agent jobs — each gets a live tab in the dock.
+          case 'jobs_snapshot':
+            if (Array.isArray(payload.jobs)) useJobsStore.getState().snapshot(payload.jobs);
+            break;
+          case 'job_update':
+            if (payload.job?.id) useJobsStore.getState().upsert(payload.job);
+            break;
+          case 'job_output':
+            if (typeof payload.id === 'string' && typeof payload.text === 'string') {
+              useJobsStore.getState().output(payload.id, payload.text, payload.mode === 'replace' ? 'replace' : 'append');
+            }
             break;
           case 'conversations':
             if (payload.conversations) useChatHistoryStore.getState().setSessions(payload.conversations);

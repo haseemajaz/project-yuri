@@ -4,7 +4,9 @@ import { useConnectionStore, type DisplayState } from '../../stores/connection'
 import { useAudioStore } from '../../stores/audio'
 import { useToolsStore } from '../../stores/tools'
 import { useUIStore } from '../../stores/ui'
+import { useJobsStore, visibleJobs } from '../../stores/jobs'
 import Waveform from '../Waveform'
+import JobPanel, { jobTone } from './JobPanel'
 
 /**
  * The dock: the bottom-right panel that carries the live conversation.
@@ -14,11 +16,13 @@ import Waveform from '../Waveform'
  * away. That is why it lives in Stage above the view panel rather than inside
  * any one view.
  */
-type Tab = 'thread' | 'doing'
+/** `job:<id>` is a background agent's own tab — one per dispatched job. */
+type Tab = 'thread' | 'doing' | `job:${string}`
 
 interface DockProps {
   displayState: DisplayState
   onSendText: (text: string) => void
+  onCancelJob: (id: string) => void
 }
 
 /** Friendly present-tense label for what Yuri is doing. */
@@ -63,7 +67,7 @@ function statusLine(display: DisplayState, muted: boolean, busy: number, error: 
   return { cls: '', lead: 'Listening', task: 'go ahead' }
 }
 
-export default function Dock({ displayState, onSendText }: DockProps) {
+export default function Dock({ displayState, onSendText, onCancelJob }: DockProps) {
   const messages = useConversationStore((s) => s.messages)
   const userTranscript = useConversationStore((s) => s.userTranscript)
   const yuriTranscript = useConversationStore((s) => s.yuriTranscript)
@@ -74,6 +78,14 @@ export default function Dock({ displayState, onSendText }: DockProps) {
 
   const [tab, setTab] = useState<Tab>('thread')
   const [draft, setDraft] = useState('')
+
+  const jobsState = useJobsStore()
+  const jobs = visibleJobs(jobsState)
+  const activeJob = tab.startsWith('job:') ? jobsState.jobs[tab.slice(4)] : undefined
+  // A closed (or never-seen, after a reconnect) job's tab falls back to the thread.
+  useEffect(() => {
+    if (tab.startsWith('job:') && (!activeJob || jobsState.dismissed[activeJob.id])) setTab('thread')
+  }, [tab, activeJob, jobsState.dismissed])
 
   const connected = displayState !== 'disconnected' && displayState !== 'connecting'
   const busy = logs.filter((l) => l.status === 'pending').length
@@ -97,7 +109,7 @@ export default function Dock({ displayState, onSendText }: DockProps) {
     const el = scrollRef.current
     if (el) el.scrollTop = el.scrollHeight
     updateFades()
-  }, [messages, userTranscript, yuriTranscript, tab, updateFades])
+  }, [messages, userTranscript, yuriTranscript, tab, activeJob?.output, updateFades])
 
   useEffect(() => {
     window.addEventListener('resize', updateFades)
@@ -131,6 +143,29 @@ export default function Dock({ displayState, onSendText }: DockProps) {
         >
           Doing{busy > 0 ? ` (${busy})` : ''}
         </button>
+        {jobs.map((j) => {
+          const key: Tab = `job:${j.id}`
+          return (
+            <span key={j.id} className="tab-job">
+              <button
+                type="button" role="tab" className="tab"
+                aria-selected={tab === key} onClick={() => setTab(key)}
+                title={j.task}
+              >
+                <span className={`dotmark ${jobTone(j.status)}`} aria-hidden="true" />
+                {j.agent} · {j.id.replace(/^job_/, '').slice(0, 4)}
+              </button>
+              {j.status !== 'running' && (
+                <button
+                  type="button" className="tab-close" aria-label={`Close ${j.agent} job tab`}
+                  onClick={() => jobsState.dismiss(j.id)}
+                >
+                  ×
+                </button>
+              )}
+            </span>
+          )
+        })}
         <span className="dlive">
           <span
             className={`dotmark ${busy > 0 ? 'good' : muted ? 'bad' : connected ? 'acc' : ''}`}
@@ -139,9 +174,11 @@ export default function Dock({ displayState, onSendText }: DockProps) {
         </span>
       </div>
 
-      <div className={`dstatus ${status.cls}`}>
-        <b>{status.lead}</b> {status.task}
-      </div>
+      {!activeJob && (
+        <div className={`dstatus ${status.cls}`}>
+          <b>{status.lead}</b> {status.task}
+        </div>
+      )}
 
       <div className="dthread-wrap" ref={wrapRef}>
         <div
@@ -156,7 +193,9 @@ export default function Dock({ displayState, onSendText }: DockProps) {
             updateFades()
           }}
         >
-          {tab === 'thread' ? (
+          {activeJob ? (
+            <JobPanel job={activeJob} onCancel={onCancelJob} />
+          ) : tab === 'thread' ? (
             empty ? (
               <div className="dthread-empty">
                 Nothing said yet. Connect, then talk — or type below.

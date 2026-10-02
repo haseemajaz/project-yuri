@@ -3,6 +3,16 @@ import { create } from 'zustand'
 export type ActivityKind = 'tool' | 'think' | 'job' | 'task' | 'mcp' | 'error' | 'system'
 export type ActivityStatus = 'running' | 'ok' | 'failed' | 'info'
 
+/** The evidence behind an entry, shown when it is expanded. Mirrors the
+ *  daemon's ActivityDebug (apps/daemon/src/activity-log.ts). */
+export interface ActivityDebug {
+  error?: string
+  output?: string
+  facts?: Record<string, string | number | boolean>
+  trace?: string[]
+  logFile?: string
+}
+
 export interface ActivityEvent {
   id: string
   ts: number
@@ -11,6 +21,7 @@ export interface ActivityEvent {
   detail?: string
   status: ActivityStatus
   refId?: string
+  debug?: ActivityDebug
 }
 
 interface ActivityState {

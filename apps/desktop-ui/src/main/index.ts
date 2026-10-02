@@ -1,7 +1,8 @@
 import { app, BrowserWindow, shell, session, Tray, Menu, nativeImage, ipcMain, desktopCapturer, systemPreferences, dialog } from 'electron'
 
 app.commandLine.appendSwitch('enable-features', 'WebRTCPipeWireCapturer')
-import { join } from 'path'
+import { join, resolve, sep } from 'path'
+import { homedir } from 'os'
 import { fork, ChildProcess } from 'child_process'
 import { Socket } from 'net'
 import { readSetupState } from './setup-state'
@@ -555,6 +556,20 @@ app.whenReady().then(async () => {
         if (process.platform !== 'darwin') return false
         const pane = kind === 'screen' ? 'Privacy_ScreenCapture' : 'Privacy_Microphone'
         void shell.openExternal(`x-apple.systempreferences:com.apple.preference.security?${pane}`)
+        return true
+    })
+
+    /**
+     * Show a log file from the Activity view in Finder. Confined to ~/.yuri:
+     * the path arrives from the renderer, and an unchecked one would let any
+     * page script reveal (and so locate) arbitrary files.
+     */
+    ipcMain.handle('reveal-log', (_e, p: unknown) => {
+        if (typeof p !== 'string') return false
+        const root = resolve(homedir(), '.yuri') + sep
+        const target = resolve(p)
+        if (!target.startsWith(root) || !existsSync(target)) return false
+        shell.showItemInFolder(target)
         return true
     })
 
