@@ -37,6 +37,9 @@ contextBridge.exposeInMainWorld('yuri', {
   /** Reveal a log under ~/.yuri in Finder (the Activity view's "Show log").
    *  Resolves false for anything outside ~/.yuri or a file that is gone. */
   revealLog: (path: string): Promise<boolean> => ipcRenderer.invoke('reveal-log', path),
+  /** Open opencode's web UI in its own window (see main's openOpencodeWindow). */
+  openOpencode: (args: { url: string; username: string; password: string; path?: string }): Promise<boolean> =>
+    ipcRenderer.invoke('open-opencode', args),
   onWindowVisibility: (cb: (visible: boolean) => void): (() => void) => {
     const handler = (_e: unknown, visible: boolean) => cb(visible)
     ipcRenderer.on('window-visibility', handler)

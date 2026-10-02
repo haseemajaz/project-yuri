@@ -13,6 +13,7 @@ import { useMCPServersStore } from '../stores/mcp-servers'
 import { useActivityStore } from '../stores/activity'
 import { useJobsStore } from '../stores/jobs'
 import { useAgentsStore } from '../stores/agents'
+import { usePermissionsStore } from '../stores/permissions'
 import { useChatHistoryStore } from '../stores/chat-history'
 import { useUsageStore } from '../stores/usage'
 import { useModelsStore } from '../stores/models'
@@ -328,6 +329,24 @@ export function useDaemonSocket(port = 9600, onProjectDirs?: ProjectDirsCallback
             break;
           case 'activity_snapshot':
             if (payload.events) useActivityStore.getState().setSnapshot(payload.events);
+            break;
+          // opencode approvals — a session is paused until one is answered.
+          case 'permission_snapshot':
+            if (Array.isArray(payload.requests)) usePermissionsStore.getState().snapshot(payload.requests);
+            break;
+          case 'permission_request':
+            if (payload.request?.id) usePermissionsStore.getState().add(payload.request);
+            break;
+          case 'permission_resolved':
+            if (typeof payload.id === 'string') usePermissionsStore.getState().resolve(payload.id);
+            break;
+          // Answer to an "Open in opencode" click (sent only to this window).
+          case 'opencode_web':
+            if (payload.ok) {
+              void (window as any).yuri?.openOpencode?.({
+                url: payload.url, username: payload.username, password: payload.password, path: payload.path,
+              })
+            }
             break;
           // Which background agents Yuri may use (Tools → Background agents).
           case 'agents_config':

@@ -398,8 +398,12 @@
    color: var(--mut);
 }
 
-.jobpanel-cancel {
+.jobpanel-actions {
    margin-left: auto;
+   display: inline-flex;
+   gap: 6px;
+   flex-wrap: wrap;
+   justify-content: flex-end;
 }
 
 .jobpanel-task,

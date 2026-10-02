@@ -110,3 +110,34 @@ export function formatOpencodeMessages(messages: any[]): string {
   }
   return out.join('\n');
 }
+
+/**
+ * Whether an opencode job started with `promptAsync` has finished.
+ *
+ * `promptAsync` returns before the session turns busy, so "idle" right after
+ * starting means NOT YET STARTED, not done. It is done once the session is no
+ * longer busy AND there is evidence it ran: it was seen busy, its last reply is
+ * marked completed, or long enough has passed that a run too quick to catch
+ * must already be over.
+ */
+export function jobSettled(s: {
+  status: 'idle' | 'busy' | 'retry' | undefined;
+  sawBusy: boolean;
+  lastAssistantCompleted: boolean;
+  elapsedMs: number;
+}): boolean {
+  if (s.status === 'busy' || s.status === 'retry') return false;
+  return s.sawBusy || s.lastAssistantCompleted || s.elapsedMs > 15_000;
+}
+
+/**
+ * The opencode web UI's address for a session: `/<dir>/session/<id>`, where
+ * `<dir>` is the directory as URL-safe base64 without padding — mirroring the
+ * web app's own encoder (its `cn()`), so "Open in opencode" lands on the job.
+ * No directory → the UI's home.
+ */
+export function opencodeWebPath(directory?: string, sessionId?: string): string {
+  if (!directory) return '/';
+  const dir = Buffer.from(directory, 'utf8').toString('base64').replace(/\+/g, '-').replace(/\//g, '_').replace(/=+$/, '');
+  return sessionId ? `/${dir}/session/${encodeURIComponent(sessionId)}` : `/${dir}`;
+}

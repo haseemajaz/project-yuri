@@ -23,7 +23,12 @@ export function jobTone(status: JobView['status']): 'warn' | 'good' | 'bad' | ''
  * it happens. The body is the dock's scroll area, so the transcript follows the
  * newest line the same way the conversation does.
  */
-export default function JobPanel({ job, onCancel }: { job: JobView; onCancel: (id: string) => void }) {
+export default function JobPanel({ job, onCancel, onOpenOpencode }: {
+  job: JobView
+  onCancel: (id: string) => void
+  /** Open this job's session in the opencode window. */
+  onOpenOpencode: (job: JobView) => void
+}) {
   const running = job.status === 'running'
   const [now, setNow] = useState(() => Date.now())
   // Tick only while it runs; a finished job's duration is fixed.
@@ -41,12 +46,19 @@ export default function JobPanel({ job, onCancel }: { job: JobView; onCancel: (i
       <div className="jobpanel-head">
         <span className={`dotmark ${jobTone(job.status)}`} aria-hidden="true" />
         <b>{job.agent}</b>
-        <span className="jobpanel-status">{job.status} · {elapsed(job, now)}</span>
-        {running && (
-          <button type="button" className="btn danger jobpanel-cancel" onClick={() => onCancel(job.id)}>
-            Cancel
-          </button>
-        )}
+        <span className="jobpanel-status">{job.status} · {elapsed(job, now)}{job.model ? ` · ${job.model}` : ''}</span>
+        <span className="jobpanel-actions">
+          {job.agent === 'opencode' && job.sessionId && (
+            <button type="button" className="btn" onClick={() => onOpenOpencode(job)} title="See the full session, live, in opencode — and talk to it">
+              Open in opencode
+            </button>
+          )}
+          {running && (
+            <button type="button" className="btn danger" onClick={() => onCancel(job.id)}>
+              Cancel
+            </button>
+          )}
+        </span>
       </div>
       {job.task && <p className="jobpanel-task selectable">{job.task}</p>}
       {job.cwd && <p className="jobpanel-cwd mono selectable">{job.cwd}</p>}

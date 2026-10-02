@@ -6,8 +6,9 @@ import { createOpencodeClient, createOpencodeServer, type OpencodeClient } from 
 import { randomBytes } from 'crypto';
 import { expandedPath, findExecutable } from '../system-path';
 import { extractProviderModels, runnableModels } from './thinker-model';
-import { formatOpencodeMessages } from '../job-progress';
+import { formatOpencodeMessages, jobSettled } from '../job-progress';
 import { activityLog, describeError } from '../activity-log';
+import { toPermissionReplied, toPermissionRequest, type PermissionReply, type PermissionRequest } from './permissions';
 
 /**
  * Where to send someone who has not installed opencode.
@@ -86,6 +87,14 @@ export interface BrainModel {
 export class OpencodeBrain {
   private serverPromise: Promise<{ client: OpencodeClient; close: () => void }> | null = null;
   private client: OpencodeClient | null = null;
+  /** Where the embedded server listens — its web UI is served at this root. */
+  private serverUrl: string | null = null;
+  /** Approvals opencode is waiting on, by request id (see permissions.ts). */
+  private pending = new Map<string, PermissionRequest>();
+  /** A session stopped to ask for approval — shown as a toast in Yuri. */
+  public onPermission: ((req: PermissionRequest) => void) | null = null;
+  /** It was answered — here, in the opencode window, or by the session ending. */
+  public onPermissionResolved: ((id: string, reply: string) => void) | null = null;
   private closeServer: (() => void) | null = null;
   private sessionId: string | null = null;
   private model: BrainModel | undefined;
@@ -192,7 +201,11 @@ export class OpencodeBrain {
         const password = randomBytes(24).toString('hex');
         process.env.OPENCODE_SERVER_PASSWORD = password;
 
-        const server = await createOpencodeServer({});
+        // The SDK's default port is fixed (4096), so it collides with the user's
+        // own `opencode serve`/`opencode web`. YURI_OPENCODE_PORT moves Yuri's.
+        const port = Number(process.env.YURI_OPENCODE_PORT) || undefined;
+        const server = await createOpencodeServer(port ? { port } : {});
+        this.serverUrl = server.url;
 
         // createOpencode() builds its client with a baseUrl and nothing else, so
         // it cannot authenticate against a server that now demands it — every
@@ -214,6 +227,7 @@ export class OpencodeBrain {
       this.client = client;
       this.closeServer = close;
       this.failureDetail = undefined;
+      void this.watchEvents(client);
       this.onStatusChange?.(this.status);
       return client;
     } catch (err) {
@@ -258,6 +272,74 @@ export class OpencodeBrain {
     console.log(`[YURI:brain] opencode warm-up session: ${id} (cwd=${cwd})`);
     this.sessionId = id;
     return id;
+  }
+
+  /**
+   * How to reach the embedded server's web UI (served at its root), starting the
+   * server if it isn't up. The password is per-run (see ensureServer); null when
+   * opencode can't start, e.g. not installed.
+   */
+  async webAccess(): Promise<{ url: string; username: string; password: string } | null> {
+    const client = await this.ensureServer();
+    const password = process.env.OPENCODE_SERVER_PASSWORD;
+    if (!client || !this.serverUrl || !password) return null;
+    return { url: this.serverUrl, username: 'opencode', password };
+  }
+
+  /**
+   * Follow the server's event stream for EVERY directory (jobs run in many) and
+   * track the approvals it is waiting on. Reconnects while this client is live;
+   * a stream that drops would otherwise leave every later approval unanswered.
+   */
+  private async watchEvents(client: OpencodeClient): Promise<void> {
+    while (this.client === client) {
+      try {
+        const res: any = await client.global.event();
+        for await (const ev of res.stream) {
+          if (this.client !== client) return;
+          const directory = typeof ev?.directory === 'string' ? ev.directory : '';
+          const payload = ev?.payload ?? ev;
+          const req = toPermissionRequest(payload, directory);
+          if (req) {
+            this.pending.set(req.id, req);
+            try { this.onPermission?.(req); } catch (e) { console.error('[YURI:brain] onPermission failed:', e); }
+            continue;
+          }
+          const done = toPermissionReplied(payload);
+          if (done && this.pending.delete(done.id)) {
+            try { this.onPermissionResolved?.(done.id, done.reply); } catch (e) { console.error('[YURI:brain] onPermissionResolved failed:', e); }
+          }
+        }
+      } catch (err) {
+        if (this.client !== client) return;
+        console.warn('[YURI:brain] opencode event stream dropped — reconnecting:', (err as Error)?.message ?? err);
+      }
+      await new Promise((r) => setTimeout(r, 2000));
+    }
+  }
+
+  /** Approvals still waiting for an answer, oldest first. */
+  listPermissions(): PermissionRequest[] {
+    return [...this.pending.values()].sort((a, b) => a.askedAt - b.askedAt);
+  }
+
+  /** Answer an approval. opencode then emits permission.replied, which clears it. */
+  async replyPermission(id: string, reply: PermissionReply): Promise<{ ok: boolean; error?: string }> {
+    const req = this.pending.get(id);
+    if (!req) return { ok: false, error: 'That request was already answered or has expired.' };
+    const client = this.client;
+    if (!client) return { ok: false, error: "Yuri's opencode server is not running." };
+    try {
+      const res: any = await client.postSessionIdPermissionsPermissionId({
+        path: { id: req.sessionId, permissionID: id },
+        query: { directory: req.directory },
+        body: { response: reply },
+      });
+      if (res?.error) return { ok: false, error: typeof res.error === 'string' ? res.error : JSON.stringify(res.error) };
+      return { ok: true };
+    } catch (err) {
+      return { ok: false, error: (err as Error)?.message ?? String(err) };
+    }
   }
 
   /** Drop the current session so the next consult starts a fresh context. */
@@ -510,7 +592,13 @@ export class OpencodeBrain {
   async runJob(
     task: string,
     cwd: string,
-    opts: { timeoutMs?: number; signal?: AbortSignal; onProgress?: (transcript: string) => void } = {},
+    opts: {
+      timeoutMs?: number;
+      signal?: AbortSignal;
+      onProgress?: (transcript: string) => void;
+      /** The opencode session the job runs in — for "Open in opencode". */
+      onSession?: (sessionId: string) => void;
+    } = {},
   ): Promise<string> {
     const timeoutMs = opts.timeoutMs ?? 15 * 60_000; // heavy builds get 15 min
     const client = await this.ensureServer();
@@ -519,54 +607,59 @@ export class OpencodeBrain {
     const sessionId = await this.createSession(client, cwd);
     if (!sessionId) throw new Error('could not create an opencode job session');
     console.log(`[YURI:brain] job session created: ${sessionId} (cwd=${cwd})`);
+    opts.onSession?.(sessionId);
 
-    const controller = new AbortController();
-    const timer = setTimeout(() => controller.abort(), timeoutMs);
-    // Propagate external cancellation (cancel_agent_task) into the SDK call.
-    const onExternalAbort = () => controller.abort();
-    opts.signal?.addEventListener('abort', onExternalAbort, { once: true });
-    // session.prompt only resolves when the job is DONE, so progress comes from
-    // reading the session's messages while it runs. Local HTTP to our own
-    // opencode server — no model calls — and only re-sent when it changed.
-    let last = '';
-    let polling = false;
-    const poll = async () => {
-      if (!opts.onProgress || polling) return;
-      polling = true;
-      try {
-        const res: any = await client.session.messages({ path: { id: sessionId }, query: { directory: cwd } });
-        const text = formatOpencodeMessages(res?.data ?? []);
-        if (text && text !== last) { last = text; opts.onProgress(text); }
-      } catch { /* transient — the next tick retries */ }
-      finally { polling = false; }
+    // promptAsync, NOT prompt: `session.prompt` holds one HTTP request open until
+    // the whole job is done, and Node's fetch (undici) gives up on a response
+    // that hasn't started after 300s — every job past 5 minutes died with a bare
+    // "fetch failed". Start it, then watch the session settle instead.
+    const model = (await this.usableModels(client))[0];
+    const started: any = await client.session.promptAsync({
+      path: { id: sessionId },
+      query: { directory: cwd },
+      body: { ...(model ? { model } : {}), parts: [{ type: 'text', text: task }] },
+    });
+    if (started?.error) {
+      throw new Error(typeof started.error === 'string' ? started.error : JSON.stringify(started.error));
+    }
+
+    const abortSession = async () => {
+      try { await client.session.abort({ path: { id: sessionId }, query: { directory: cwd } }); } catch { /* already gone */ }
     };
-    const progress = opts.onProgress ? setInterval(() => { void poll(); }, 2000) : null;
-    try {
-      // Primary pin, minus anything opencode can't run; opencode default when none.
-      const model = (await this.usableModels(client))[0];
-      const res: any = await client.session.prompt({
-        path: { id: sessionId },
-        query: { directory: cwd },
-        body: {
-          ...(model ? { model } : {}),
-          parts: [{ type: 'text', text: task }],
-        },
-        signal: controller.signal,
-      });
-      if (res?.error) {
-        throw new Error(typeof res.error === 'string' ? res.error : JSON.stringify(res.error));
+    const t0 = Date.now();
+    let sawBusy = false;
+    let lastTranscript = '';
+    let messages: any[] = [];
+    for (;;) {
+      if (opts.signal?.aborted) {
+        await abortSession();
+        const e = new Error('cancelled'); e.name = 'AbortError'; throw e;
       }
-      const infoError = res?.data?.info?.error;
-      if (infoError) {
-        throw new Error(infoError?.data?.message || infoError?.name || 'provider error');
+      if (Date.now() - t0 > timeoutMs) {
+        await abortSession();
+        throw new Error(`timed out after ${Math.round(timeoutMs / 60_000)} min`);
       }
-      let text = extractText(res?.data?.parts);
-      if (!text) text = await this.readLatestAssistantText(client, sessionId, cwd);
-      return text || '(job finished with no text output)';
-    } finally {
-      clearTimeout(timer);
-      if (progress) { clearInterval(progress); await poll(); }
-      opts.signal?.removeEventListener('abort', onExternalAbort);
+      await new Promise((r) => setTimeout(r, 2000));
+      // Local HTTP to our own opencode server — no model calls.
+      const [st, ms]: any[] = await Promise.all([
+        client.session.status({ query: { directory: cwd } }).catch(() => null),
+        client.session.messages({ path: { id: sessionId }, query: { directory: cwd } }).catch(() => null),
+      ]);
+      if (Array.isArray(ms?.data)) messages = ms.data;
+      const status = st?.data?.[sessionId]?.type as 'idle' | 'busy' | 'retry' | undefined;
+      if (status === 'busy' || status === 'retry') sawBusy = true;
+      const transcript = formatOpencodeMessages(messages);
+      if (opts.onProgress && transcript && transcript !== lastTranscript) {
+        lastTranscript = transcript;
+        opts.onProgress(transcript);
+      }
+      const lastAssistant = [...messages].reverse().find((m) => m?.info?.role === 'assistant');
+      if (jobSettled({ status, sawBusy, lastAssistantCompleted: !!lastAssistant?.info?.time?.completed, elapsedMs: Date.now() - t0 })) {
+        const err = lastAssistant?.info?.error;
+        if (err) throw new Error(err?.data?.message || err?.name || 'provider error');
+        const text = extractText(lastAssistant?.parts) || (await this.readLatestAssistantText(client, sessionId, cwd));
+        return text || '(job finished with no text output)';
+      }
     }
   }
 
@@ -656,6 +749,12 @@ export class OpencodeBrain {
     try { this.closeServer?.(); } catch { /* ignore */ }
     this.closeServer = null;
     this.client = null;
+    // A stopped server can't take an answer — clear its toasts rather than
+    // leave buttons that do nothing.
+    for (const id of this.pending.keys()) {
+      try { this.onPermissionResolved?.(id, 'expired'); } catch { /* ok */ }
+    }
+    this.pending.clear();
     this.serverPromise = null;
     this.sessionId = null;
   }

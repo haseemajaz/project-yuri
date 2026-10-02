@@ -11,6 +11,85 @@ import { existsSync } from 'fs'
 
 
 let isQuitting = false
+
+/**
+ * opencode's own web UI, served by the opencode server Yuri runs for her thinker
+ * and background agents — the live view of every job session. One window,
+ * reused; closing it only hides it, so it is a click away while a job runs.
+ */
+let opencodeWindow: BrowserWindow | null = null
+/** Credentials for exactly one origin: Yuri's own opencode server. Answered to
+ *  HTTP Basic challenges from that origin and nothing else. */
+let opencodeAuth: { origin: string; username: string; password: string } | null = null
+
+function isLocalOpencodeUrl(raw: string): URL | null {
+    try {
+        const u = new URL(raw)
+        return u.protocol === 'http:' && (u.hostname === '127.0.0.1' || u.hostname === 'localhost') ? u : null
+    } catch {
+        return null
+    }
+}
+
+function openOpencodeWindow(args: { url: string; username: string; password: string; path?: string }): boolean {
+    const base = isLocalOpencodeUrl(args.url)
+    if (!base || typeof args.password !== 'string' || !args.password) return false
+    const path = typeof args.path === 'string' && args.path.startsWith('/') ? args.path : '/'
+    opencodeAuth = { origin: base.origin, username: args.username || 'opencode', password: args.password }
+    const target = new URL(path, base.origin).toString()
+
+    if (opencodeWindow && !opencodeWindow.isDestroyed()) {
+        if (opencodeWindow.webContents.getURL() !== target) void opencodeWindow.loadURL(target)
+        if (opencodeWindow.isMinimized()) opencodeWindow.restore()
+        opencodeWindow.show()
+        opencodeWindow.focus()
+        return true
+    }
+
+    opencodeWindow = new BrowserWindow({
+        width: 1180,
+        height: 780,
+        minWidth: 520,
+        minHeight: 420,
+        title: 'opencode — Yuri',
+        backgroundColor: '#1a1917',
+        icon: join(__dirname, 'app-logo.png'),
+        // A third-party page: no preload, so it never sees Yuri's bridge.
+        webPreferences: { sandbox: true, contextIsolation: true, nodeIntegration: false },
+    })
+    const origin = base.origin
+    // Links out of opencode (docs, GitHub) go to the user's browser; the window
+    // itself stays on Yuri's opencode server.
+    opencodeWindow.webContents.setWindowOpenHandler(({ url }) => {
+        if (!url.startsWith(origin)) void shell.openExternal(url)
+        else void opencodeWindow?.loadURL(url)
+        return { action: 'deny' }
+    })
+    opencodeWindow.webContents.on('will-navigate', (e, url) => {
+        if (!url.startsWith(origin)) { e.preventDefault(); void shell.openExternal(url) }
+    })
+    // Hide, don't destroy: it is meant to be dipped into while a job runs.
+    opencodeWindow.on('close', (e) => {
+        if (!isQuitting) { e.preventDefault(); opencodeWindow?.hide() }
+    })
+    opencodeWindow.on('closed', () => { opencodeWindow = null })
+    void opencodeWindow.loadURL(target)
+    return true
+}
+
+// The opencode server asks for HTTP Basic. Answer only for its exact origin,
+// only from the opencode window — every other challenge gets the default UI.
+app.on('login', (event, webContents, details, _authInfo, callback) => {
+    if (!opencodeAuth || !opencodeWindow || opencodeWindow.isDestroyed()) return
+    if (webContents?.id !== opencodeWindow.webContents.id) return
+    try {
+        if (new URL(details.url).origin !== opencodeAuth.origin) return
+    } catch {
+        return
+    }
+    event.preventDefault()
+    callback(opencodeAuth.username, opencodeAuth.password)
+})
 let tray: Tray | null = null
 
 // Set by electron-vite dev only; absent in a packaged build, where we load from disk.
@@ -572,6 +651,11 @@ app.whenReady().then(async () => {
         shell.showItemInFolder(target)
         return true
     })
+
+    /** Open (or re-show) the opencode window. The renderer passes what the daemon
+     *  answered to `open_opencode`; only a loopback http URL is accepted. */
+    ipcMain.handle('open-opencode', (_e, args: { url: string; username: string; password: string; path?: string }) =>
+        openOpencodeWindow(args ?? ({} as any)))
 
     ipcMain.on('show-mini-window', () => {
         if (miniWindow?.isVisible()) {

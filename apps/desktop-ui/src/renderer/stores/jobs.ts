@@ -13,6 +13,10 @@ export interface JobInfo {
   signal?: string | null
   error?: string
   logFile?: string
+  /** opencode jobs: the session it runs in, for "Open in opencode". */
+  sessionId?: string
+  /** The model it was told to use, when the agent takes one. */
+  model?: string
 }
 
 export interface JobView extends JobInfo {

@@ -14,6 +14,8 @@ export interface Job {
   status: 'running' | 'completed' | 'failed' | 'cancelled';
   logFile: string;
   startTime: number;
+  /** The opencode session an opencode job runs in — opened by "Open in opencode". */
+  sessionId?: string;
   /** The model the agent was told to use, when it takes one (Settings → Background agents). */
   model?: string;
   /** Set when it ends — what the Activity view shows when a job fails. */
@@ -203,7 +205,11 @@ export class JobManager {
     this.sdkAborts.set(id, controller);
 
     opencodeBrain
-      .runJob(task, cwd, { signal: controller.signal, onProgress: (t) => this.emit(id, t, 'replace') })
+      .runJob(task, cwd, {
+        signal: controller.signal,
+        onProgress: (t) => this.emit(id, t, 'replace'),
+        onSession: (sid) => { job.sessionId = sid; this.changed(job); },
+      })
       .then((text) => {
         const j = this.jobs.get(id);
         if (!j || j.status !== 'running') return; // cancelled meanwhile

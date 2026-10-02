@@ -178,3 +178,81 @@
       animation: none;
    }
 }
+
+/* ---- approval toasts ----
+   opencode is paused until one of these is answered, so they stay until then
+   and sit above the error toasts. Amber, not red: a question, not a failure. */
+.toaststack {
+   position: fixed;
+   top: 14px;
+   right: 14px;
+   z-index: 70;
+   display: flex;
+   flex-direction: column;
+   gap: 8px;
+   width: 340px;
+   max-width: calc(100vw - 28px);
+   pointer-events: none;
+}
+
+/* Inside the stack the two lists flow; the stack does the positioning. */
+.toaststack .toasts {
+   position: static;
+   width: auto;
+   max-width: none;
+}
+
+.toast.approval {
+   border-color: color-mix(in srgb, var(--warn) 50%, transparent);
+}
+
+.toast.approval svg,
+.toast.approval .toast-title {
+   color: var(--warn);
+}
+
+.toast.approval .toast-detail b {
+   color: var(--ink);
+   font-weight: 600;
+}
+
+.approval-target {
+   margin-top: 6px;
+   padding: 5px 7px;
+   border-radius: 6px;
+   background: var(--bg);
+   border: 1px solid var(--line);
+   font-size: 10.5px;
+   color: var(--ink);
+   overflow-wrap: anywhere;
+}
+
+.approval-task {
+   margin-top: 5px;
+   font-size: 10.5px;
+   color: var(--dim);
+   white-space: nowrap;
+   overflow: hidden;
+   text-overflow: ellipsis;
+}
+
+.approval-actions {
+   display: flex;
+   flex-wrap: wrap;
+   gap: 6px;
+   margin-top: 9px;
+}
+
+.approval-actions .btn {
+   padding-top: 5px;
+   padding-bottom: 5px;
+   font-size: 11.5px;
+}
+
+/* The external-link icon button inherits .toast svg sizing; keep it in line. */
+.approval-actions .btn svg {
+   width: 12px;
+   height: 12px;
+   margin: 0;
+   color: currentColor;
+}

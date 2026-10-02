@@ -17,6 +17,8 @@ import { opencodeBrain, type ThinkerStatus } from './brain/opencode-brain';
 import { resolveThinkerModels } from './brain/thinker-model';
 import { jobManager, type Job } from './job-manager';
 import { agentsPromptBlock, applyAgentsUpdate } from './agents/agent-policy';
+import { opencodeWebPath } from './job-progress';
+import { isPermissionReply, type PermissionRequest } from './brain/permissions';
 import { KNOWN_AGENTS } from '@yuri/shared-types';
 import { SpeechGate } from './speech-gate';
 import { DroppedTurnBreaker, ThinkingState } from './thinking-state';
@@ -238,6 +240,16 @@ export class DaemonServer {
     // is doing as it does it. Broadcast — both windows show the same jobs.
     jobManager.onUpdate = (job) => this.broadcast({ type: 'job_update', job });
     jobManager.onOutput = (id, text, mode) => this.broadcast({ type: 'job_output', id, text, mode });
+    // opencode approvals: a session stops and waits until someone answers, so
+    // each one becomes a toast in every window (and a word from Yuri).
+    opencodeBrain.onPermission = (req) => this.handlePermissionAsked(req);
+    opencodeBrain.onPermissionResolved = (id, reply) => {
+      this.broadcast({ type: 'permission_resolved', id, reply });
+      activityLog.update(`perm-${id}`, {
+        status: reply === 'reject' ? 'failed' : reply === 'expired' ? 'info' : 'ok',
+        detail: reply === 'reject' ? 'Denied' : reply === 'always' ? 'Allowed (always, for this pattern)' : reply === 'once' ? 'Allowed once' : 'No longer waiting',
+      });
+    };
   }
 
   /** Deliver a finished background job's result: queue a spoken update + a desktop notification. */
@@ -434,6 +446,7 @@ export class DaemonServer {
         { type: 'memory_sync', memories: persistentMemory.getMemories() },
         { type: 'activity_snapshot', events: activityLog.list() },
         { type: 'jobs_snapshot', jobs: jobManager.list() },
+        { type: 'permission_snapshot', requests: opencodeBrain.listPermissions().map((r) => this.withJob(r)) },
         { type: 'mcp_servers_update', servers: this.mcpManager.getStatus() },
         { type: 'project_dirs', dirs: this.config.projectDirs || [] },
         { type: 'engagement_config', config: this.publicEngagementConfig() },
@@ -594,6 +607,64 @@ export class DaemonServer {
       return 'A non-empty primaryModel is required.';
     }
     return null;
+  }
+
+  /** A permission request plus which background job asked, when it was one. */
+  private withJob(req: PermissionRequest): PermissionRequest & { job?: { id: string; agent: string; task: string } } {
+    const job = jobManager.list().find((j) => j.sessionId === req.sessionId);
+    return job ? { ...req, job: { id: job.id, agent: job.agent, task: job.task } } : req;
+  }
+
+  private handlePermissionAsked(req: PermissionRequest): void {
+    const r = this.withJob(req);
+    this.broadcast({ type: 'permission_request', request: r });
+    const who = r.job ? `${r.job.agent} job ${r.job.id.replace(/^job_/, '').slice(0, 4)}` : 'Her thinking';
+    activityLog.record({
+      kind: r.job ? 'job' : 'think', status: 'running', title: 'approval needed', refId: `perm-${req.id}`,
+      detail: `${who} ${req.action}${req.target ? `: ${req.target}` : ''}`,
+      debug: {
+        facts: {
+          permission: req.kind, request: req.id, session: req.sessionId, directory: req.directory,
+          patterns: req.patterns.join(', '), 'always allows': req.always.join(', '),
+          ...(r.job ? { job: r.job.id, task: r.job.task } : {}),
+        },
+      },
+    });
+    this.sendToPrimary({ type: 'notify', title: 'Yuri — approval needed', body: `${who} ${req.action}` });
+    // The session is stalled until someone answers; say so once, out loud.
+    this.speechGate?.submit(
+      `[System] ${who} is paused waiting for the user's approval: it ${req.action}${req.target ? ` (${req.target})` : ''}. ` +
+      'Tell the user in ONE short sentence that it needs their approval on screen. Do not answer it yourself.',
+    );
+  }
+
+  private async handlePermissionReply(id: unknown, reply: unknown): Promise<void> {
+    if (typeof id !== 'string' || !isPermissionReply(reply)) return;
+    const res = await opencodeBrain.replyPermission(id, reply);
+    if (!res.ok) {
+      // Already answered elsewhere (the opencode window) or gone — clear it here too.
+      this.broadcast({ type: 'permission_resolved', id, reply: 'expired' });
+      activityLog.update(`perm-${id}`, { status: 'failed', detail: res.error ?? 'Could not send the answer', debug: { error: res.error } });
+    }
+  }
+
+  private async handleOpenOpencode(ws: WebSocket, payload: any): Promise<void> {
+    const reply = (m: Record<string, unknown>) => {
+      if (ws.readyState === WebSocket.OPEN) ws.send(JSON.stringify(m));
+    };
+    const access = await opencodeBrain.webAccess().catch(() => null);
+    if (!access) {
+      activityLog.record({
+        kind: 'error', status: 'failed', title: 'opencode window unavailable',
+        detail: "Yuri's opencode server isn't running, so there is nothing to open. Check Tools → Thinker.",
+        debug: { facts: { thinker: opencodeBrain.status.state } },
+      });
+      reply({ type: 'opencode_web', ok: false });
+      return;
+    }
+    const directory = typeof payload.directory === 'string' ? payload.directory : undefined;
+    const sessionId = typeof payload.sessionId === 'string' ? payload.sessionId : undefined;
+    reply({ type: 'opencode_web', ok: true, ...access, path: opencodeWebPath(directory, sessionId) });
   }
 
   /** The agents settings for the UI, with the registry so a newly added agent
@@ -1514,6 +1585,18 @@ ${agentsPromptBlock(agents)}` }] }],
       // Setup: fetch the speaker-ID model up front instead of on first speech.
       case 'download_speaker_model':
         void this.downloadSpeakerModel(ws);
+        break;
+
+      // An approval toast's Allow once / Always / Deny.
+      case 'permission_reply':
+        void this.handlePermissionReply(payload.id, payload.reply);
+        break;
+
+      // "Open in opencode": where the embedded server's web UI is, and how to sign
+      // in. Answered to the ASKING window only — never broadcast — because it
+      // carries the server's password.
+      case 'open_opencode':
+        void this.handleOpenOpencode(ws, payload);
         break;
 
       // Settings → Background agents: turn agents on/off, set claude's model.

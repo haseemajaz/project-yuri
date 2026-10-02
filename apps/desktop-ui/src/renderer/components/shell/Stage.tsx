@@ -34,6 +34,7 @@ export interface StageProps {
   onToggleScreenPause: () => void
   onSendText: (text: string) => void
   onCancelJob: (id: string) => void
+  onOpenOpencode: (sessionId?: string, directory?: string) => void
   onUpdateAgents: (agents: Record<string, { enabled?: boolean; model?: string }>) => void
   onUpdateProjectDirs: (dirs: string[]) => void
   onUpdateEngagement: Parameters<typeof SettingsView>[0]['onUpdateEngagement']
@@ -100,6 +101,7 @@ export default function Stage(props: StageProps) {
         {view === 'tools' && (
           <ToolsView
             onUpdateAgents={props.onUpdateAgents}
+            onOpenOpencode={() => props.onOpenOpencode()}
             onReload={props.onMcpReload}
             onRestartServer={props.onMcpRestartServer}
             onRemoveServer={props.onMcpRemoveServer}
@@ -146,7 +148,7 @@ export default function Stage(props: StageProps) {
         <span>Yuri</span>
       </button>
 
-      <Dock displayState={props.displayState} onSendText={props.onSendText} onCancelJob={props.onCancelJob} />
+      <Dock displayState={props.displayState} onSendText={props.onSendText} onCancelJob={props.onCancelJob} onOpenOpencode={props.onOpenOpencode} />
     </main>
   )
 }

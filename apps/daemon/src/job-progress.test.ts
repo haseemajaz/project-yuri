@@ -1,5 +1,5 @@
 import { describe, expect, it } from 'vitest';
-import { formatClaudeEvent, formatOpencodeMessages, LineSplitter } from './job-progress';
+import { formatClaudeEvent, formatOpencodeMessages, jobSettled, LineSplitter, opencodeWebPath } from './job-progress';
 
 describe('formatClaudeEvent', () => {
   it('shows the start, text, tool calls and their results', () => {
@@ -58,5 +58,41 @@ describe('formatOpencodeMessages', () => {
   it('surfaces a message-level provider error', () => {
     expect(formatOpencodeMessages([{ info: { role: 'assistant', error: { name: 'ProviderError', data: { message: 'rate limited' } } }, parts: [] }]))
       .toBe('✗ rate limited');
+  });
+});
+
+describe('jobSettled', () => {
+  const base = { status: 'idle' as const, sawBusy: false, lastAssistantCompleted: false, elapsedMs: 2000 };
+  it('does not treat the idle moment before it starts as done', () => {
+    expect(jobSettled(base)).toBe(false);
+  });
+  it('is never done while busy or retrying', () => {
+    expect(jobSettled({ ...base, status: 'busy', sawBusy: true })).toBe(false);
+    expect(jobSettled({ ...base, status: 'retry', sawBusy: true, elapsedMs: 60_000 })).toBe(false);
+  });
+  it('is done once idle after running, or with a completed reply', () => {
+    expect(jobSettled({ ...base, sawBusy: true })).toBe(true);
+    expect(jobSettled({ ...base, lastAssistantCompleted: true })).toBe(true);
+    expect(jobSettled({ ...base, status: undefined, sawBusy: true })).toBe(true);
+  });
+  it('gives a run too quick to catch a grace period, then calls it done', () => {
+    expect(jobSettled({ ...base, elapsedMs: 16_000 })).toBe(true);
+  });
+});
+
+describe('opencodeWebPath', () => {
+  it('encodes the directory the way the web UI does', () => {
+    // btoa('/Users/ankur/x') = 'L1VzZXJzL2Fua3VyL3g=' → padding stripped
+    expect(opencodeWebPath('/Users/ankur/x', 'ses_1')).toBe('/L1VzZXJzL2Fua3VyL3g/session/ses_1');
+  });
+  it('uses URL-safe characters and keeps non-ASCII paths intact', () => {
+    const p = opencodeWebPath('/tmp/ü?>');
+    expect(p.slice(1)).toMatch(/^[A-Za-z0-9_-]+$/);
+    const dir = p.slice(1).replace(/-/g, '+').replace(/_/g, '/');
+    expect(Buffer.from(dir, 'base64').toString('utf8')).toBe('/tmp/ü?>');
+  });
+  it('falls back to the home page or the project page', () => {
+    expect(opencodeWebPath()).toBe('/');
+    expect(opencodeWebPath('/a')).toBe('/L2E');
   });
 });

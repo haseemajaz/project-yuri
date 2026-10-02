@@ -1,6 +1,7 @@
 import { useCallback, useEffect, useRef, useState } from 'react'
 import { Rail, Stage } from './shell'
 import ErrorToaster from './ErrorToaster'
+import ApprovalToasts from './ApprovalToasts'
 import PushedModal from './PushedModal'
 import SetupGate, { useSetupNeeded } from './setup/SetupGate'
 import { useConnectionStore, type DisplayState } from '../stores/connection'
@@ -225,6 +226,7 @@ export default function Dashboard() {
         onSendText={daemon.sendTextMessage}
         onCancelJob={(id: string) => daemon.sendRawJSON({ type: 'cancel_job', id })}
         onUpdateAgents={(agents) => daemon.sendRawJSON({ type: 'update_agents', agents })}
+        onOpenOpencode={(sessionId?: string, directory?: string) => daemon.sendRawJSON({ type: 'open_opencode', sessionId, directory })}
         onUpdateProjectDirs={handleUpdateProjectDirs}
         onUpdateEngagement={handleUpdateEngagement}
         onMcpAddServer={daemon.mcpAddServer}
@@ -251,7 +253,14 @@ export default function Dashboard() {
         />
       )}
 
-      <ErrorToaster />
+      {/* One stack: approvals (they block work) above problems. */}
+      <div className="toaststack">
+        <ApprovalToasts
+          onReply={(id, reply) => daemon.sendRawJSON({ type: 'permission_reply', id, reply })}
+          onOpen={(sessionId, directory) => daemon.sendRawJSON({ type: 'open_opencode', sessionId, directory })}
+        />
+        <ErrorToaster />
+      </div>
       <PushedModal />
     </div>
   )

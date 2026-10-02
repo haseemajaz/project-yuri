@@ -8,6 +8,8 @@ import { Icon, Section, Switch } from '../ui'
 interface ToolsViewProps {
   /** Send a Background agents change: `{ [agentId]: { enabled?, model? } }`. */
   onUpdateAgents: (agents: Record<string, Partial<AgentSettings>>) => void
+  /** Open opencode's own UI in its window. */
+  onOpenOpencode: () => void
   onReload: () => void
   onRestartServer: (name: string) => void
   onRemoveServer: (name: string) => void
@@ -33,7 +35,7 @@ function callTone(status: ToolCallLog['status']): 'good' | 'warn' | 'bad' {
  * install themselves, and until they do, `think` and background agents silently
  * do nothing useful. When it is missing this is a prompt, not an error report.
  */
-function Thinker() {
+function Thinker({ onOpen }: { onOpen: () => void }) {
   const status = useThinkerStore((s) => s.status)
 
   if (status.state === 'not-installed') {
@@ -84,6 +86,12 @@ function Thinker() {
         </div>
         <div className="row-sub mono">
           {status.binary ?? 'found on PATH when she next needs it'}
+        </div>
+        <div className="frow">
+          <button type="button" className="btn" onClick={onOpen}>
+            <Icon name="external" /> Open opencode
+          </button>
+          <span className="row-sub">Every session she and her background agents run, live — you can join any of them.</span>
         </div>
       </div>
     </div>
@@ -166,7 +174,7 @@ function BackgroundAgents({ onUpdate }: { onUpdate: ToolsViewProps['onUpdateAgen
  * Her reach: which MCP servers are connected and what they expose, plus every
  * tool call she has made this session with its arguments and outcome.
  */
-export default function ToolsView({ onUpdateAgents, onReload, onRestartServer, onRemoveServer }: ToolsViewProps) {
+export default function ToolsView({ onUpdateAgents, onOpenOpencode, onReload, onRestartServer, onRemoveServer }: ToolsViewProps) {
   const servers = useMCPServersStore((s) => s.servers)
   const logs = useToolsStore((s) => s.logs)
   const clearLogs = useToolsStore((s) => s.clearLogs)
@@ -182,7 +190,7 @@ export default function ToolsView({ onUpdateAgents, onReload, onRestartServer, o
         title="Thinker"
         note="Deep reasoning and background agents run in opencode, on your machine."
       >
-        <Thinker />
+        <Thinker onOpen={onOpenOpencode} />
       </Section>
 
       <Section
