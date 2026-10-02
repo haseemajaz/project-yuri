@@ -266,6 +266,7 @@ describe('working memory blocks', () => {
     expect(out).toContain('Outcome: Found three issues in the build');
     expect(out).toContain('Files: a.ts, b.ts');
     expect(out).toContain('opencode session: ses_9');
+    expect(out).toContain('continueJob');
     expect(buildRecentWorkBlock([], now)).toBe('');
   });
 

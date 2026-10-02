@@ -220,6 +220,14 @@ export class DaemonServer {
     // Let Yuri switch her own provider/model by voice (persists + broadcasts to UI).
     // Settings → Background agents decides which agents dispatch_subagent may use.
     this.toolAgent.setAgentSettings(() => this.config.agents);
+    // continueJob: this run's jobs first (so a still-running one is caught),
+    // then the work log, which survives restarts.
+    this.toolAgent.setPastJobLookup((id) => {
+      const live = jobManager.list().find((j) => j.id === id);
+      if (live) return { id: live.id, agent: live.agent, sessionId: live.sessionId, directory: live.cwd, status: live.status };
+      const past = this.workLog.get(id);
+      return past ? { id: past.id, agent: past.agent, sessionId: past.sessionId, directory: past.directory, status: past.status } : undefined;
+    });
     this.toolAgent.setSwitchModel((provider, model) => {
       const current = this.currentModelsConfig();
       const merged: ModelsConfig = {

@@ -47,20 +47,30 @@ export class WorkLogStore {
       );
   }
 
+  /** One job by id, e.g. to continue it. */
+  get(id: string): WorkLogEntry | undefined {
+    const r = this.db.prepare('SELECT * FROM work_log WHERE id = ?').get(id) as any;
+    return r ? toEntry(r) : undefined;
+  }
+
   /** Newest first. */
   recent(limit = 5): WorkLogEntry[] {
     const rows = this.db.prepare('SELECT * FROM work_log ORDER BY started_at DESC LIMIT ?').all(limit) as any[];
-    return rows.map((r) => ({
-      id: r.id,
-      agent: r.agent,
-      task: r.task,
-      status: r.status,
-      outcome: r.outcome ?? undefined,
-      files: r.files ? (JSON.parse(r.files) as string[]) : undefined,
-      sessionId: r.session_id ?? undefined,
-      directory: r.directory ?? undefined,
-      startedAt: r.started_at,
-      endedAt: r.ended_at ?? undefined,
-    }));
+    return rows.map(toEntry);
   }
+}
+
+function toEntry(r: any): WorkLogEntry {
+  return {
+    id: r.id,
+    agent: r.agent,
+    task: r.task,
+    status: r.status,
+    outcome: r.outcome ?? undefined,
+    files: r.files ? (JSON.parse(r.files) as string[]) : undefined,
+    sessionId: r.session_id ?? undefined,
+    directory: r.directory ?? undefined,
+    startedAt: r.started_at,
+    endedAt: r.ended_at ?? undefined,
+  };
 }

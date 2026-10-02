@@ -610,16 +610,34 @@ export class OpencodeBrain {
       onProgress?: (transcript: string) => void;
       /** The opencode session the job runs in — for "Open in opencode". */
       onSession?: (sessionId: string) => void;
+      /** Continue this existing session (a past job) instead of starting fresh. */
+      resumeSessionId?: string;
     } = {},
   ): Promise<string> {
     const timeoutMs = opts.timeoutMs ?? 15 * 60_000; // heavy builds get 15 min
     const client = await this.ensureServer();
     if (!client) throw new Error('embedded opencode server is not available');
 
-    const sessionId = await this.createSession(client, cwd);
-    if (!sessionId) throw new Error('could not create an opencode job session');
-    console.log(`[YURI:brain] job session created: ${sessionId} (cwd=${cwd})`);
+    let sessionId: string | null;
+    if (opts.resumeSessionId) {
+      // Continuing a past job: same session, so the agent keeps all its context.
+      const existing: any = await client.session.get({ path: { id: opts.resumeSessionId }, query: { directory: cwd } }).catch(() => null);
+      if (!existing?.data?.id) throw new Error(`the session ${opts.resumeSessionId} no longer exists in opencode — start a new job instead`);
+      sessionId = opts.resumeSessionId;
+      console.log(`[YURI:brain] job continuing session: ${sessionId} (cwd=${cwd})`);
+    } else {
+      sessionId = await this.createSession(client, cwd);
+      if (!sessionId) throw new Error('could not create an opencode job session');
+      console.log(`[YURI:brain] job session created: ${sessionId} (cwd=${cwd})`);
+    }
     opts.onSession?.(sessionId);
+    // A continued session already holds finished replies. Everything below looks
+    // only at messages AFTER this point — otherwise the old final reply reads as
+    // "completed" and the new job is declared done before it starts.
+    const before: any = opts.resumeSessionId
+      ? await client.session.messages({ path: { id: sessionId }, query: { directory: cwd } }).catch(() => null)
+      : null;
+    const baseline = Array.isArray(before?.data) ? before.data.length : 0;
 
     // promptAsync, NOT prompt: `session.prompt` holds one HTTP request open until
     // the whole job is done, and Node's fetch (undici) gives up on a response
@@ -635,8 +653,9 @@ export class OpencodeBrain {
       throw new Error(typeof started.error === 'string' ? started.error : JSON.stringify(started.error));
     }
 
+    const sid = sessionId;
     const abortSession = async () => {
-      try { await client.session.abort({ path: { id: sessionId }, query: { directory: cwd } }); } catch { /* already gone */ }
+      try { await client.session.abort({ path: { id: sid }, query: { directory: cwd } }); } catch { /* already gone */ }
     };
     const t0 = Date.now();
     let sawBusy = false;
@@ -657,7 +676,7 @@ export class OpencodeBrain {
         client.session.status({ query: { directory: cwd } }).catch(() => null),
         client.session.messages({ path: { id: sessionId }, query: { directory: cwd } }).catch(() => null),
       ]);
-      if (Array.isArray(ms?.data)) messages = ms.data;
+      if (Array.isArray(ms?.data)) messages = ms.data.slice(baseline);
       const status = st?.data?.[sessionId]?.type as 'idle' | 'busy' | 'retry' | undefined;
       if (status === 'busy' || status === 'retry') sawBusy = true;
       const transcript = formatOpencodeMessages(messages);

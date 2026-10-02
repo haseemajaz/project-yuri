@@ -89,7 +89,10 @@ export function buildRecentWorkBlock(
     lines.push(`- [${e.status}] ${e.agent} job ${e.id}, ${ago(e.startedAt, now)}: ${e.task.slice(0, 200)}`);
     if (e.outcome) lines.push(`  Outcome: ${e.outcome.replace(/\s+/g, ' ').slice(0, 500)}`);
     if (e.files?.length) lines.push(`  Files: ${e.files.slice(0, 12).join(', ')}${e.files.length > 12 ? ', …' : ''}`);
-    if (e.sessionId) lines.push(`  opencode session: ${e.sessionId}`);
+    if (e.sessionId) lines.push(`  ${e.agent} session: ${e.sessionId}`);
+  }
+  if (entries.some((e) => e.sessionId)) {
+    lines.push('To CONTINUE one of these in its own session (it keeps all its context), call dispatch_subagent with continueJob set to its job id. Prefer that over a new job when the user wants to pick up or finish earlier work.');
   }
   return lines.join('\n');
 }

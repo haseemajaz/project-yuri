@@ -1,6 +1,6 @@
 import { PermissionTier } from '@yuri/shared-types';
 import type { ToolResult, AgentsConfig } from '@yuri/shared-types';
-import { checkDispatch, dispatchToolText } from './agent-policy';
+import { checkDispatch, dispatchToolText, resolveContinuation, type PastJob } from './agent-policy';
 
 import { jobManager } from '../job-manager';
 import { persistentMemory } from '@yuri/memory-engine';
@@ -41,6 +41,8 @@ export interface ToolAgent {
   setAgentSettings(fn: () => AgentsConfig | undefined): void;
   /** Re-derive dispatch_subagent's description from the current agent settings. */
   refreshAgentTool(): void;
+  /** Wire how a past job is found by id (the work log), for continueJob. */
+  setPastJobLookup(fn: (id: string) => (PastJob & { status?: string }) | undefined): void;
   runTaskAction(action: { type: string; command?: string; toolName?: string; args?: Record<string, unknown>; text?: string }): Promise<{ text: string; exitZero?: boolean }>;
 }
 
@@ -109,6 +111,7 @@ export class ToolAgentImpl implements ToolAgent {
   private listThoughtsFn: (() => Array<{ topic: string; runningForSeconds: number }>) | null = null;
   private switchModelFn: ((provider: string | undefined, model: string | undefined) => string) | null = null;
   private agentSettingsFn: (() => AgentsConfig | undefined) | null = null;
+  private pastJobFn: ((id: string) => (PastJob & { status?: string }) | undefined) | null = null;
 
   constructor() {
     this.registry = new ToolRegistry();
@@ -147,6 +150,10 @@ export class ToolAgentImpl implements ToolAgent {
    * starts (getToolDeclarations), so a change mid-session is ALSO told to her
    * directly by the daemon — this keeps the next session right.
    */
+  setPastJobLookup(fn: (id: string) => (PastJob & { status?: string }) | undefined): void {
+    this.pastJobFn = fn;
+  }
+
   refreshAgentTool(): void {
     const tool = this.registry.get('dispatch_subagent');
     if (!tool) return;
@@ -217,30 +224,52 @@ export class ToolAgentImpl implements ToolAgent {
         agent: param('string', 'The agent to use: "opencode" or "claude"'),
         task: param('string', 'The detailed prompt/task for the agent to execute'),
         workingDir: param('string', 'Optional absolute path to the directory where the agent should run', false),
+        continueJob: param('string', 'Optional: the id of a PAST job (from RECENT AGENT WORK) to continue in that job\'s own session, so the agent keeps everything it already knew and did. Use when the user says "continue/pick up/finish that job". Its agent and folder are reused; workingDir is ignored.', false),
       },
       permissionTier: PermissionTier.Safe,
       handler: async (args) => {
         // The guard: a disabled agent is refused here even if she asks for it —
         // the description and her prompt tell her, this makes it true.
-        const check = checkDispatch(args.agent, this.agentSettingsFn?.());
-        if (!check.ok) {
-          return { id: crypto.randomUUID(), name: 'dispatch_subagent', success: false, error: check.error };
+        const cfg = this.agentSettingsFn?.();
+        let agent: string;
+        let model: string | undefined;
+        let cwd = args.workingDir as string | undefined;
+        let resume: { sessionId: string; fromJob: string } | undefined;
+        if (args.continueJob) {
+          const past = this.pastJobFn?.(String(args.continueJob).trim());
+          if (past?.status === 'running') {
+            return { id: crypto.randomUUID(), name: 'dispatch_subagent', success: false, error: `Job ${past.id} is still running — wait for it to finish (check_agent_status), then continue it.` };
+          }
+          const cont = resolveContinuation(args.continueJob, past, args.agent, cfg);
+          if (!cont.ok) return { id: crypto.randomUUID(), name: 'dispatch_subagent', success: false, error: cont.error };
+          const allowed = checkDispatch(cont.agent, cfg);
+          agent = cont.agent;
+          model = allowed.ok ? allowed.model : undefined;
+          cwd = cont.cwd;
+          resume = { sessionId: cont.sessionId, fromJob: String(args.continueJob).trim() };
+        } else {
+          const check = checkDispatch(args.agent, cfg);
+          if (!check.ok) {
+            return { id: crypto.randomUUID(), name: 'dispatch_subagent', success: false, error: check.error };
+          }
+          agent = check.agent;
+          model = check.model;
         }
         try {
-          const job = jobManager.dispatch(check.agent as any, args.task as string, args.workingDir as string, { model: check.model });
+          const job = jobManager.dispatch(agent as any, args.task as string, cwd, { model, resume });
           // Auto-save to persistent memory so UI sees it
           persistentMemory.addMemory(
-            `${(args.agent as string).toUpperCase()} JOB [${job.id}]`,
+            `${job.agent.toUpperCase()} JOB [${job.id}]`,
             `Task: ${args.task}`,
             'job',
             'active'
           );
           activityLog.record({
-            kind: 'job', title: `job · ${args.agent}`, status: 'running',
+            kind: 'job', title: `job · ${job.agent}${job.continuedFrom ? ' (continued)' : ''}`, status: 'running',
             refId: job.id, detail: String(args.task).slice(0, 120),
             // The log path from the start, so a job that hangs can be inspected
             // while it is still running.
-            debug: { logFile: job.logFile, facts: { job: job.id, agent: job.agent, model: job.model ?? '', cwd: job.cwd ?? '', task: String(args.task) } },
+            debug: { logFile: job.logFile, facts: { job: job.id, agent: job.agent, model: job.model ?? '', cwd: job.cwd ?? '', 'continues': job.continuedFrom ?? '', session: job.sessionId ?? '', task: String(args.task) } },
           });
           return {
             id: crypto.randomUUID(), name: 'dispatch_subagent', success: true,

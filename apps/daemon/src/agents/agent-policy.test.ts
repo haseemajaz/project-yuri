@@ -1,6 +1,6 @@
 import { describe, expect, it } from 'vitest';
 import { resolveAgents, enabledAgentIds } from '@yuri/shared-types';
-import { agentsPromptBlock, applyAgentsUpdate, checkDispatch, dispatchToolText } from './agent-policy';
+import { agentsPromptBlock, applyAgentsUpdate, checkDispatch, dispatchToolText, resolveContinuation } from './agent-policy';
 
 describe('resolveAgents', () => {
   it('fills every known agent from defaults when nothing is configured', () => {
@@ -79,5 +79,26 @@ describe('applyAgentsUpdate', () => {
     const { agents } = applyAgentsUpdate({ claude: { enabled: true, model: 'opus' } }, { claude: { model: '' }, gpt: { enabled: true } });
     expect(agents.claude?.model).toBe('sonnet');
     expect('gpt' in agents).toBe(false);
+  });
+});
+
+describe('resolveContinuation', () => {
+  const past = { id: 'job_1', agent: 'opencode', sessionId: 'ses_1', directory: '/repo' };
+  it('resumes in the same session and directory, defaulting to the job\'s agent', () => {
+    expect(resolveContinuation('job_1', past, undefined, undefined)).toEqual({ ok: true, agent: 'opencode', sessionId: 'ses_1', cwd: '/repo' });
+    expect(resolveContinuation(' job_1 ', past, 'OpenCode', undefined).ok).toBe(true);
+  });
+  it('refuses a missing job, a job without a session, or the wrong agent', () => {
+    expect(resolveContinuation('job_x', undefined, undefined, undefined).ok).toBe(false);
+    expect(resolveContinuation('job_1', { ...past, sessionId: undefined }, undefined, undefined).ok).toBe(false);
+    const wrong = resolveContinuation('job_1', past, 'claude', undefined);
+    expect(wrong.ok).toBe(false);
+    if (!wrong.ok) expect(wrong.error).toContain('only be continued by opencode');
+    expect(resolveContinuation('', past, undefined, undefined).ok).toBe(false);
+  });
+  it('respects a disabled agent', () => {
+    const r = resolveContinuation('job_1', past, undefined, { opencode: { enabled: false } });
+    expect(r.ok).toBe(false);
+    if (!r.ok) expect(r.error).toContain('turned off');
   });
 });

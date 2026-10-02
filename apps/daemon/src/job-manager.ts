@@ -14,8 +14,11 @@ export interface Job {
   status: 'running' | 'completed' | 'failed' | 'cancelled';
   logFile: string;
   startTime: number;
-  /** The opencode session an opencode job runs in — opened by "Open in opencode". */
+  /** The agent's own session: opencode's (for "Open in opencode"), or Claude
+   *  Code's (from its stream). What lets a later job continue this one. */
   sessionId?: string;
+  /** The past job this one continues, in that job's session. */
+  continuedFrom?: string;
   /** The model the agent was told to use, when it takes one (Settings → Background agents). */
   model?: string;
   /** Set when it ends — what the Activity view shows when a job fails. */
@@ -68,7 +71,12 @@ export class JobManager {
     }
   }
 
-  public dispatch(agent: 'opencode' | 'claude', task: string, cwd?: string, opts: { model?: string } = {}): Job {
+  public dispatch(
+    agent: 'opencode' | 'claude',
+    task: string,
+    cwd?: string,
+    opts: { model?: string; resume?: { sessionId: string; fromJob: string } } = {},
+  ): Job {
     const id = `job_${crypto.randomUUID().split('-')[0]}`;
     const logFile = path.join(this.jobsDir, `${id}.log`);
 
@@ -82,8 +90,9 @@ export class JobManager {
     // opencode jobs run through the EMBEDDED SDK server (no `opencode` CLI needed
     // on PATH — the CLI isn't installed on many machines, and shelling out was the
     // source of `spawn opencode ENOENT`). Each job gets its own session.
+    if (opts.resume) fs.appendFileSync(logFile, `Continuing ${opts.resume.fromJob} in session ${opts.resume.sessionId}\n`);
     if (agent === 'opencode') {
-      return this.dispatchViaSdk(id, task, cwd || defaultWorkspace, logFile);
+      return this.dispatchViaSdk(id, task, cwd || defaultWorkspace, logFile, opts.resume);
     }
 
     // Command construction (CLI-based agents, e.g. claude)
@@ -100,6 +109,9 @@ export class JobManager {
       // can be an alias that only resolves interactively (e.g. a gateway's
       // "coder"), and then every job dies with "unrecognized_model".
       if (opts.model) args.push('--model', opts.model);
+      // Same Claude Code session as the job it continues — run from the same
+      // directory, since Claude Code keeps sessions per project.
+      if (opts.resume) args.push('--resume', opts.resume.sessionId);
     } else {
       throw new Error(`Unknown agent: ${agent}`);
     }
@@ -114,7 +126,16 @@ export class JobManager {
     const lines = new LineSplitter();
     const onLine = (line: string) => {
       let text: string | null = line;
-      try { text = formatClaudeEvent(JSON.parse(line)); } catch { /* not JSON — keep the raw line */ }
+      try {
+        const evt = JSON.parse(line);
+        // Claude Code names its session in the first event; keep it so this
+        // job can be continued later.
+        if (evt?.type === 'system' && typeof evt.session_id === 'string') {
+          const j = this.jobs.get(id);
+          if (j && j.sessionId !== evt.session_id) { j.sessionId = evt.session_id; this.changed(j); }
+        }
+        text = formatClaudeEvent(evt);
+      } catch { /* not JSON — keep the raw line */ }
       if (!text) return;
       fs.appendFileSync(logFile, `${text}\n`);
       this.emit(id, text, 'append');
@@ -158,6 +179,8 @@ export class JobManager {
       startTime: Date.now(),
       cwd: cwd || defaultWorkspace,
       model: opts.model,
+      sessionId: opts.resume?.sessionId,
+      continuedFrom: opts.resume?.fromJob,
     };
 
     this.jobs.set(id, job);
@@ -187,7 +210,7 @@ export class JobManager {
   }
 
   /** Run an opencode job through the embedded SDK server (no child process, no PID). */
-  private dispatchViaSdk(id: string, task: string, cwd: string, logFile: string): Job {
+  private dispatchViaSdk(id: string, task: string, cwd: string, logFile: string, resume?: { sessionId: string; fromJob: string }): Job {
     const job: Job = {
       id,
       agent: 'opencode',
@@ -196,6 +219,8 @@ export class JobManager {
       logFile,
       startTime: Date.now(),
       cwd,
+      sessionId: resume?.sessionId,
+      continuedFrom: resume?.fromJob,
     };
     this.jobs.set(id, job);
     this.changed(job);
@@ -209,6 +234,7 @@ export class JobManager {
         signal: controller.signal,
         onProgress: (t) => this.emit(id, t, 'replace'),
         onSession: (sid) => { job.sessionId = sid; this.changed(job); },
+        resumeSessionId: resume?.sessionId,
       })
       .then((text) => {
         const j = this.jobs.get(id);

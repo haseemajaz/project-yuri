@@ -17,6 +17,8 @@ export interface JobInfo {
   sessionId?: string
   /** The model it was told to use, when the agent takes one. */
   model?: string
+  /** The past job this one continues, in that job's session. */
+  continuedFrom?: string
 }
 
 export interface JobView extends JobInfo {

@@ -97,3 +97,42 @@ export function applyAgentsUpdate(
   }
   return { agents: resolveAgents(next), rejected };
 }
+
+/** A past job as the work log remembers it — just what continuing one needs. */
+export interface PastJob {
+  id: string;
+  agent: string;
+  sessionId?: string;
+  directory?: string;
+}
+
+export type ContinuationCheck =
+  | { ok: true; agent: string; sessionId: string; cwd: string }
+  | { ok: false; error: string };
+
+/**
+ * Can `continueJob` be resumed, and as what? The new job runs in the SAME
+ * session (so it keeps the old one's full context) and the same directory (an
+ * agent's session is tied to where it ran). A session belongs to one agent, so
+ * asking another agent to continue it is refused rather than silently switched.
+ */
+export function resolveContinuation(
+  continueJob: unknown,
+  past: PastJob | undefined,
+  requestedAgent: unknown,
+  cfg: AgentsConfig | undefined,
+): ContinuationCheck {
+  const id = typeof continueJob === 'string' ? continueJob.trim() : '';
+  if (!id) return { ok: false, error: 'continueJob needs the id of a past job (from RECENT AGENT WORK).' };
+  if (!past) return { ok: false, error: `No past job ${id} — use an id from RECENT AGENT WORK, or start a new job.` };
+  if (!past.sessionId || !past.directory) {
+    return { ok: false, error: `Job ${id} has no saved session to continue (it may have failed to start). Start a new job instead.` };
+  }
+  const asked = typeof requestedAgent === 'string' && requestedAgent.trim() ? requestedAgent.trim().toLowerCase() : past.agent;
+  if (asked !== past.agent) {
+    return { ok: false, error: `Job ${id} ran on ${past.agent}; it can only be continued by ${past.agent}, not ${asked}.` };
+  }
+  const allowed = checkDispatch(past.agent, cfg);
+  if (!allowed.ok) return allowed;
+  return { ok: true, agent: past.agent, sessionId: past.sessionId, cwd: past.directory };
+}

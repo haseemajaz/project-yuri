@@ -60,6 +60,9 @@ export default function JobPanel({ job, onCancel, onOpenOpencode }: {
           )}
         </span>
       </div>
+      {job.continuedFrom && (
+        <p className="jobpanel-cwd mono">continues {job.continuedFrom} in the same session</p>
+      )}
       {job.task && <p className="jobpanel-task selectable">{job.task}</p>}
       {job.cwd && <p className="jobpanel-cwd mono selectable">{job.cwd}</p>}
       {job.status === 'failed' && why && <p className="jobpanel-why selectable">{why}</p>}
