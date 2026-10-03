@@ -258,6 +258,33 @@ function waitForDaemon(port: number, retries = 30, interval = 500): Promise<void
  * assumes visible until the first message, which keeps the main window drawing
  * immediately on launch; the correction arrives a frame or two later.
  */
+/**
+ * A right-click menu for Yuri's own windows. Electron ships none, so selected
+ * conversation text had no Copy on right-click, and text fields had no
+ * Cut/Paste. Built from roles, so the OS does the actual clipboard work.
+ */
+function attachContextMenu(win: BrowserWindow) {
+    win.webContents.on('context-menu', (_e, params) => {
+        const { editFlags, isEditable, selectionText } = params
+        const hasSelection = selectionText.trim().length > 0
+        if (!isEditable && !hasSelection) {
+            // Nothing to act on — offer Select All only where there is text to grab.
+            Menu.buildFromTemplate([{ role: 'selectAll' }]).popup({ window: win })
+            return
+        }
+        const template: Electron.MenuItemConstructorOptions[] = isEditable
+            ? [
+                { role: 'cut', enabled: editFlags.canCut },
+                { role: 'copy', enabled: editFlags.canCopy },
+                { role: 'paste', enabled: editFlags.canPaste },
+                { type: 'separator' },
+                { role: 'selectAll' },
+            ]
+            : [{ role: 'copy', enabled: editFlags.canCopy }, { type: 'separator' }, { role: 'selectAll' }]
+        Menu.buildFromTemplate(template).popup({ window: win })
+    })
+}
+
 function trackVisibility(win: BrowserWindow) {
     const push = () => {
         if (win.isDestroyed()) return
@@ -382,6 +409,7 @@ function createMiniWindow() {
     })
 
     trackVisibility(miniWindow)
+    attachContextMenu(miniWindow)
 
     miniWindow.on('blur', () => {
         miniWindow?.hide()
@@ -463,6 +491,7 @@ function createWindow(): void {
     })
 
     trackVisibility(mainWindow)
+    attachContextMenu(mainWindow)
 
     mainWindow.on('ready-to-show', () => {
         mainWindow?.show()

@@ -45,13 +45,25 @@ body {
    user-select: none;
 }
 
-/* Text the user might actually want to copy opts back in. */
+/* Text the user might actually want to copy opts back in — including
+   everything said in a conversation: the dock's thread (.turn-text), the
+   Conversations view (.tx-text) and the tray window's line (.mini-quote). */
 input,
 textarea,
 code,
 pre,
-.selectable {
+.selectable,
+.turn-text,
+.tx-text,
+.mini-quote {
    user-select: text;
+}
+
+/* Say so with the cursor; an I-beam is how people find out text copies. */
+.turn-text,
+.tx-text,
+.mini-quote {
+   cursor: text;
 }
 
 button {
