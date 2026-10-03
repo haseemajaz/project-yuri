@@ -13,3 +13,4 @@ apps/desktop-ui/resources/
 # macOS finder junk
 .DS_Store
 **/.DS_Store
+.devboard
