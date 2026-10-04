@@ -45,8 +45,7 @@ export class AgentOrchestrator {
     await getTaskScheduler().restore();
 
     // Warm the opencode "thinker" brain so the first `think` call isn't slow.
-    // The model follows the global provider switch (OmniRoute when selected), falling
-    // back to an explicit opencode pin (+ its fallbacks) or the opencode default.
+    // The model is an explicit opencode pin (+ its fallbacks) or the opencode default.
     const thinkerModels = resolveThinkerModels(this.config);
     opencodeBrain.configure(thinkerModels[0], thinkerModels.slice(1));
     void opencodeBrain.warm();

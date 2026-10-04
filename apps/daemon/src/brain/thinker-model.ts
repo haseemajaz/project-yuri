@@ -15,11 +15,8 @@ export function resolveThinkerModel(config: YuriConfig): BrainModel | undefined 
  *
  * Precedence:
  * 1. `ai.thinker` — an EXPLICIT pin always wins, including its `fallbacks`. It's the
- *    only place a chain can be expressed, so a user who sets it means it regardless
- *    of which provider is globally primary.
- * 2. `ai.primary === 'omniroute'` + `ai.omniroute.model` — derived default: reasoning
- *    follows the global provider switch when no explicit pin exists.
- * 3. Neither → [] (opencode picks its own default model).
+ *    only place a chain can be expressed.
+ * 2. No pin → [] (opencode picks its own default model).
  *
  * `fallbacks` is read loosely from config.json — an optional extension not yet in
  * the AiConfig type.
@@ -41,36 +38,16 @@ export function resolveThinkerModels(config: YuriConfig): BrainModel[] {
     return [{ providerID, modelID }, ...fallbacks];
   }
 
-  // 2. No pin → follow the global provider switch when it's OmniRoute.
-  if (ai?.primary === 'omniroute' && ai.omniroute?.url && ai.omniroute?.model) {
-    return [{ providerID: 'omniroute', modelID: ai.omniroute.model }];
-  }
-
-  // 3. Let opencode choose.
+  // 2. Let opencode choose.
   return [];
-}
-
-/**
- * Extract the model ids a given opencode provider actually has configured, from the
- * `config.providers()` response (handles the SDK's `{data}` envelope). Used to constrain
- * the model-switch dropdown to models the thinker can really use — opencode 500s on
- * models that aren't in its provider config.
- */
-export function extractProviderModels(providersResponse: any, providerID: string): string[] {
-  const root = providersResponse?.data ?? providersResponse;
-  const providers = root?.providers;
-  if (!Array.isArray(providers)) return [];
-  const p = providers.find((x: any) => x?.id === providerID);
-  if (!p || !p.models || typeof p.models !== 'object') return [];
-  return Object.keys(p.models);
 }
 
 /**
  * Split thinker candidates into those opencode can actually run and those it
  * cannot, from the `config.providers()` response.
  *
- * A pin to a provider opencode doesn't have (e.g. `omniroute` when it is not in
- * the user's opencode config) is rejected with a bare "Unexpected server error"
+ * A pin to a provider opencode doesn't have (one since removed from the user's
+ * opencode config, say) is rejected with a bare "Unexpected server error"
  * — not a model-level error a retry could fix — so every think burned one failed
  * attempt per such candidate before reaching a model that works. Dropping them up
  * front is what keeps a stale pin from making every think slow.

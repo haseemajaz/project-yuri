@@ -146,16 +146,16 @@ export function buildPersonBlock(person: CurrentPerson | undefined, personMd: st
 }
 
 /**
- * Tells Yuri which provider/model she's currently running on and that she can change it,
- * so she can answer "what model are you using?" and act on "switch to Groq".
+ * Tells Yuri which Gemini model she's currently running on and that she can change it,
+ * so she can answer "what model are you using?" and act on "switch to the flash model".
  */
-export function buildModelsBlock(provider: string, primaryModel: string): string {
+export function buildModelsBlock(primaryModel: string): string {
   return [
     '--- YOUR MODELS / CAPABILITIES ---',
-    `Your reasoning ("think"), memory, and profile work currently run on provider "${provider}" with model "${primaryModel}".`,
-    'Your realtime voice and your text embeddings always run on Gemini, regardless of this setting.',
-    'You CAN change this when asked: call the switch_model tool with provider "gemini" (direct) or "omniroute" (a local gateway aggregating free Groq/NVIDIA models to save Gemini quota), and optionally a model id.',
-    'If the user asks what model or provider you are using, answer from the values above — do not guess.',
+    `Your memory and profile work (and your reasoning, unless the thinker is pinned elsewhere) currently run on Gemini model "${primaryModel}".`,
+    'Your realtime voice and your text embeddings always run on their own Gemini models, regardless of this setting.',
+    'You CAN change this when asked: call the switch_model tool with a Gemini model id.',
+    'If the user asks what model you are using, answer from the value above — do not guess.',
   ].join('\n');
 }
 
@@ -255,7 +255,7 @@ export const ORCHESTRATION_PLAYBOOK = [
   '4. schedule_task — for reminders, recurring checks, and "watch until X happens".',
   '5. Direct tools — for immediate actions on this Mac (open apps, files, shell, clipboard, screenshots) and the web.',
   '6. Connected-service (mcp_*) tools — when the request belongs to that external service.',
-  '7. switch_model — when the user asks about models, providers, or hitting quota limits.',
+  '7. switch_model — when the user asks about models or hitting quota limits.',
   '',
   'Keeping the user informed (always):',
   '- BEFORE starting any background or multi-step work, say ONE short sentence about what you are starting, e.g. "On it — I\'ll dig into that and let you know."',

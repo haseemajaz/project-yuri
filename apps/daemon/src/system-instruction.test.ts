@@ -3,10 +3,9 @@ import type { MemoryEntry } from '@yuri/memory-engine';
 import { ago, buildActiveMemoryBlock, buildPersonBlock, buildModelsBlock, buildRecentWorkBlock, buildWorkingStateBlock } from './system-instruction';
 
 describe('buildModelsBlock', () => {
-  it('states the active provider+model and that voice/embeddings stay on Gemini', () => {
-    const out = buildModelsBlock('omniroute', 'groq/llama-3.3-70b-versatile');
-    expect(out).toContain('omniroute');
-    expect(out).toContain('groq/llama-3.3-70b-versatile');
+  it('states the active Gemini model and that voice/embeddings have their own models', () => {
+    const out = buildModelsBlock('gemini-3.1-flash-lite');
+    expect(out).toContain('gemini-3.1-flash-lite');
     expect(out.toLowerCase()).toContain('voice');
     expect(out).toContain('switch_model');
   });
@@ -154,10 +153,10 @@ describe('buildCapabilityBlock', () => {
 
   it('renders MCP categories as Connected service sections', () => {
     const out = buildCapabilityBlock([
-      tool('mcp_omniroute_search', { category: 'mcp:omniroute' }),
+      tool('mcp_notion_search', { category: 'mcp:notion' }),
     ]);
-    expect(out).toContain('Connected service "omniroute"');
-    expect(out).toContain('- mcp_omniroute_search');
+    expect(out).toContain('Connected service "notion"');
+    expect(out).toContain('- mcp_notion_search');
   });
 
   it('puts uncategorized tools under Other and truncates long descriptions to the first sentence', () => {

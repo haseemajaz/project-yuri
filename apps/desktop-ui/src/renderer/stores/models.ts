@@ -1,13 +1,12 @@
 import { create } from 'zustand'
 
 export interface ModelsConfig {
-  provider: 'gemini' | 'omniroute'
+  provider: 'gemini'
   primaryModel: string
 }
 
 export interface AvailableModels {
   gemini: string[]
-  omniroute: string[]
 }
 
 interface ModelsState {
@@ -19,7 +18,7 @@ interface ModelsState {
 
 export const useModelsStore = create<ModelsState>((set) => ({
   config: null,
-  available: { gemini: [], omniroute: [] },
+  available: { gemini: [] },
   setConfig: (config) => set({ config }),
   setAvailable: (available) => set({ available }),
 }))

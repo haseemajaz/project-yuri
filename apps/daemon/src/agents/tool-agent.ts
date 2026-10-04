@@ -36,7 +36,7 @@ export interface ToolAgent {
   /** Wire the daemon's in-flight `think` registry so Yuri can report what she's working on. */
   setListThoughts(fn: () => Array<{ topic: string; runningForSeconds: number }>): void;
   /** Wire the daemon's "switch provider/model" handler. Returns a human-readable status line. */
-  setSwitchModel(fn: (provider: string | undefined, model: string | undefined) => string): void;
+  setSwitchModel(fn: (model: string | undefined) => string): void;
   /** Wire the daemon's live background-agent settings (Settings → Background agents). */
   setAgentSettings(fn: () => AgentsConfig | undefined): void;
   /** Re-derive dispatch_subagent's description from the current agent settings. */
@@ -109,7 +109,7 @@ export class ToolAgentImpl implements ToolAgent {
   private rememberSpeakerFn: ((name: string) => string) | null = null;
   private availabilityFn: ((busy: boolean, minutes: number | undefined) => string) | null = null;
   private listThoughtsFn: (() => Array<{ topic: string; runningForSeconds: number }>) | null = null;
-  private switchModelFn: ((provider: string | undefined, model: string | undefined) => string) | null = null;
+  private switchModelFn: ((model: string | undefined) => string) | null = null;
   private agentSettingsFn: (() => AgentsConfig | undefined) | null = null;
   private pastJobFn: ((id: string) => (PastJob & { status?: string }) | undefined) | null = null;
 
@@ -135,7 +135,7 @@ export class ToolAgentImpl implements ToolAgent {
     this.listThoughtsFn = fn;
   }
 
-  setSwitchModel(fn: (provider: string | undefined, model: string | undefined) => string): void {
+  setSwitchModel(fn: (model: string | undefined) => string): void {
     this.switchModelFn = fn;
   }
 
@@ -350,17 +350,15 @@ export class ToolAgentImpl implements ToolAgent {
     this.registry.register({
       name: 'switch_model',
       description:
-        'Change which AI provider/model you use for reasoning ("think"), memory, and profiles. Providers: "gemini" (direct) or "omniroute" (a local gateway aggregating free Groq/NVIDIA models to save Gemini quota). Call this when the user asks you to switch your model or provider (e.g. "switch to Groq", "use Gemini for thinking", "save quota"). Your realtime voice and embeddings always stay on Gemini.',
+        'Change which Gemini model you use for memory and profiles (and for reasoning when the thinker is not pinned to its own model). Call this when the user asks you to switch your model (e.g. "use gemini-2.5-flash", "switch to the lite model"). Your realtime voice and embeddings always stay on their own Gemini models.',
       parameters: {
-        provider: param('string', 'Provider to switch to: "gemini" or "omniroute". Omit to keep the current provider.', false),
-        model: param('string', 'Model id for that provider (e.g. "groq/llama-3.3-70b-versatile" or "gemini-2.5-flash"). Omit to keep the current model.', false),
+        model: param('string', 'Gemini model id to switch to (e.g. "gemini-2.5-flash" or "gemini-3.1-flash-lite").', true),
       },
       permissionTier: PermissionTier.Safe,
       handler: async (args) => {
-        const provider = args.provider ? String(args.provider).trim() : undefined;
         const model = args.model ? String(args.model).trim() : undefined;
         const result = this.switchModelFn
-          ? this.switchModelFn(provider, model)
+          ? this.switchModelFn(model)
           : 'Model switching is unavailable right now.';
         return { id: crypto.randomUUID(), name: 'switch_model', success: true, result };
       },

@@ -5,7 +5,7 @@ import * as os from 'os';
 import { createOpencodeClient, createOpencodeServer, type OpencodeClient } from '@opencode-ai/sdk';
 import { randomBytes } from 'crypto';
 import { expandedPath, findExecutable } from '../system-path';
-import { extractProviderModels, runnableModels } from './thinker-model';
+import { runnableModels } from './thinker-model';
 import { formatOpencodeMessages, jobSettled, sessionDigest } from '../job-progress';
 import { activityLog, describeError } from '../activity-log';
 import { toPermissionReplied, toPermissionRequest, type PermissionReply, type PermissionRequest } from './permissions';
@@ -364,18 +364,6 @@ export class OpencodeBrain {
    * model-switch UI so the thinker is only offered models it can use (it 500s on others).
    * Returns [] if the server isn't up or the provider isn't configured.
    */
-  async listProviderModels(providerID: string): Promise<string[]> {
-    try {
-      const client = await this.ensureServer();
-      if (!client) return [];
-      const res: any = await client.config.providers();
-      return extractProviderModels(res, providerID);
-    } catch (err) {
-      console.error('[YURI:brain] listProviderModels failed:', err);
-      return [];
-    }
-  }
-
   /** Warm the server + session ahead of the first real request. Best-effort. */
   async warm(): Promise<void> {
     try {
