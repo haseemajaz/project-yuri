@@ -1,5 +1,5 @@
 import { useMemo } from 'react'
-import { useUsageStore, type ModelUsageEntry, type OmniRouteAccount } from '../../stores/usage'
+import { useUsageStore, type ModelUsageEntry } from '../../stores/usage'
 import { Section } from '../ui'
 
 const ROLE_LABEL: Record<string, string> = {
@@ -28,12 +28,6 @@ function tone(pct: number | null): 'good' | 'warn' | 'bad' | undefined {
   return 'good'
 }
 
-function accountTone(status: string): 'good' | 'bad' | '' {
-  const s = status.toLowerCase()
-  if (s === 'active') return 'good'
-  if (s === 'banned' || s === 'error') return 'bad'
-  return ''
-}
 
 function UsageRow({ e }: { e: ModelUsageEntry }) {
   const pct = e.limit ? Math.min(100, Math.round((e.requests / e.limit) * 100)) : null
@@ -60,17 +54,6 @@ function UsageRow({ e }: { e: ModelUsageEntry }) {
         <span>{rel(e.lastUsedAt)}</span>
       </div>
     </div>
-  )
-}
-
-function AccountChip({ a }: { a: OmniRouteAccount }) {
-  const t = accountTone(a.status)
-  return (
-    <span className={`pill ${t}`}>
-      <span className={`dotmark ${t}`} aria-hidden="true" />
-      {a.name || a.provider} · {a.status}
-      {a.backoffLevel > 0 ? ` · backoff ${a.backoffLevel}` : ''}
-    </span>
   )
 }
 
@@ -109,23 +92,6 @@ export default function UsageView() {
           </div>
         )}
       </Section>
-
-      {snapshot?.omniroute && (
-        <Section
-          title="OmniRoute gateway"
-          count={snapshot.omniroute.reachable ? 'reachable' : 'unreachable'}
-        >
-          {snapshot.omniroute.accounts.length === 0 ? (
-            <p>No upstream accounts reported.</p>
-          ) : (
-            <div className="frow" style={{ marginTop: 0 }}>
-              {snapshot.omniroute.accounts.map((a, i) => (
-                <AccountChip key={`${a.provider}-${a.name}-${i}`} a={a} />
-              ))}
-            </div>
-          )}
-        </Section>
-      )}
 
       <p className="dim-line">
         Counts are tallied locally by the daemon — Google exposes no remaining-quota API, so limits

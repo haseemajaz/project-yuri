@@ -82,16 +82,14 @@ export const DEFAULT_GEMINI_MODEL_GROUPS: GeminiModelGroups = {
 
 /** All AI/model/provider configuration. */
 export interface AiConfig {
-  /** Which provider serves text/reasoning roles: 'gemini' (key pool) or 'omniroute' (gateway). */
-  primary: 'gemini' | 'omniroute';
+  /** Which provider serves text/reasoning roles. Only the Gemini key pool exists today. */
+  primary: 'gemini';
   gemini: {
     /** Rotation pool — multiple Google account keys; free-tier quota ≈ keys × per-model RPD. */
     keys: string[];
     /** Per-role model pools (ordered best-RPD-first). */
     models: GeminiModelGroups;
   };
-  /** OmniRoute gateway — the final fallback when every Gemini key is exhausted. */
-  omniroute?: { url?: string; token?: string; model?: string };
   /** opencode "thinker" brain override (undefined → opencode default). */
   thinker?: { providerID?: string; modelID?: string };
 }
@@ -152,14 +150,6 @@ export interface ModelUsageEntry {
   lastErrorAt: number | null;
 }
 
-export interface OmniRouteAccount {
-  provider: string;
-  name: string;
-  active: boolean;
-  status: string;
-  backoffLevel: number;
-}
-
 export interface GeminiKeyHealth {
   index: number;
   /** Masked key — never the full key. */
@@ -174,13 +164,12 @@ export interface UsageSnapshot {
   timeZone: string;
   cooldownUntil: number;
   models: ModelUsageEntry[];
-  omniroute?: { reachable: boolean; accounts: OmniRouteAccount[] };
   geminiKeys?: GeminiKeyHealth[];
 }
 
 /** WS DTO for the Models panel — the active text/reasoning provider + model. */
 export interface ModelsConfig {
-  provider: 'gemini' | 'omniroute';
+  provider: 'gemini';
   primaryModel: string;
 }
 

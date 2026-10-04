@@ -3,7 +3,6 @@ import {
   DEFAULT_FREE_TIER_LIMIT,
   type ModelUsageEntry,
   type UsageSnapshot,
-  type OmniRouteAccount,
 } from '@yuri/shared-types';
 
 export interface UsageMeterOptions {
@@ -20,7 +19,6 @@ export interface UsageMeterOptions {
 
 export interface SnapshotExtras {
   cooldownUntil?: number;
-  omniroute?: { reachable: boolean; accounts: OmniRouteAccount[] };
 }
 
 /**
@@ -81,14 +79,13 @@ export class UsageMeter {
     return entry;
   }
 
-  /** Full usage snapshot for today, folding in cooldown + OmniRoute health. */
+  /** Full usage snapshot for today, folding in the gate-pool cooldown. */
   snapshot(extras: SnapshotExtras = {}): UsageSnapshot {
     return {
       day: this.today(),
       timeZone: this.timeZone,
       cooldownUntil: extras.cooldownUntil ?? 0,
       models: this.store.listByDay(this.today()).map((u) => this.toEntry(u)),
-      omniroute: extras.omniroute,
     };
   }
 }

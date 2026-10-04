@@ -46,14 +46,13 @@ describe('UsageMeter', () => {
     expect(m.record('gemini', 'gemini-2.5-flash').requests).toBe(2);
   });
 
-  it('snapshot reports the day, timezone, and folds in cooldown + omniroute', () => {
+  it('snapshot reports the day, timezone, and folds in the cooldown', () => {
     const m = makeMeter();
     m.record('gemini', 'gemini-2.5-flash', {}, 'classifier');
-    const s = m.snapshot({ cooldownUntil: 123, omniroute: { reachable: true, accounts: [] } });
+    const s = m.snapshot({ cooldownUntil: 123 });
     expect(s.day).toBe('2026-06-27');
     expect(s.timeZone).toBe('America/Los_Angeles');
     expect(s.cooldownUntil).toBe(123);
     expect(s.models.find((x) => x.model === 'gemini-2.5-flash')?.requests).toBe(1);
-    expect(s.omniroute?.reachable).toBe(true);
   });
 });

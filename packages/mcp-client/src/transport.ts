@@ -266,7 +266,7 @@ export class SSETransport implements Transport {
  * `initialize` (Mcp-Session-Id header) is echoed on subsequent requests.
  *
  * Custom HTTP headers (e.g. Authorization) come from `config.headers`, which is
- * what enables bearer-token-protected remote servers like omniroute.
+ * what enables bearer-token-protected remote servers.
  */
 export class StreamableHTTPTransport implements Transport {
   private config: MCPServerConfig;

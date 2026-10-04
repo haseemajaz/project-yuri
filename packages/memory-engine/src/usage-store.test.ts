@@ -42,7 +42,7 @@ describe('UsageStore', () => {
   it('keeps separate days and models in separate rows', () => {
     store.increment('gemini', 'gemini-2.5-flash', '2026-06-27');
     store.increment('gemini', 'gemini-2.5-flash', '2026-06-28');
-    store.increment('omniroute', 'groq/llama-3.3-70b-versatile', '2026-06-27');
+    store.increment('other', 'some/other-model', '2026-06-27');
     expect(store.listByDay('2026-06-27')).toHaveLength(2);
     expect(store.listByDay('2026-06-28')).toHaveLength(1);
   });

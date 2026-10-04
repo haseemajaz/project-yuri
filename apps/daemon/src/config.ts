@@ -64,12 +64,14 @@ export function loadConfig(): YuriConfig {
     engagement: { ...DEFAULT_ENGAGEMENT_CONFIG, ...raw.engagement,
       speakerId: { ...DEFAULT_ENGAGEMENT_CONFIG.speakerId, ...raw.engagement?.speakerId } },
     ai: {
-      primary: raw.ai?.primary ?? DEFAULT_CONFIG.ai.primary,
+      // Gemini is the only provider. Older config files may still say 'omniroute' (a
+      // removed gateway) or carry an `ai.omniroute` block; both are dropped here and
+      // disappear from disk on the next save.
+      primary: DEFAULT_CONFIG.ai.primary,
       gemini: {
         keys: raw.ai?.gemini?.keys ?? [],
         models: { ...DEFAULT_GEMINI_MODEL_GROUPS, ...raw.ai?.gemini?.models },
       },
-      omniroute: raw.ai?.omniroute,
       thinker: raw.ai?.thinker,
     },
     usage: { ...DEFAULT_CONFIG.usage, ...raw.usage },
@@ -95,13 +97,5 @@ export function loadConfig(): YuriConfig {
       modelID: process.env.YURI_THINK_MODEL || config.ai.thinker?.modelID,
     };
   }
-  if (process.env.YURI_OMNIROUTE_URL || process.env.YURI_OMNIROUTE_TOKEN) {
-    config.ai.omniroute = {
-      ...config.ai.omniroute,
-      url: process.env.YURI_OMNIROUTE_URL || config.ai.omniroute?.url,
-      token: process.env.YURI_OMNIROUTE_TOKEN || config.ai.omniroute?.token,
-    };
-  }
-
   return config;
 }

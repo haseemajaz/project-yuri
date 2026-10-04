@@ -3,7 +3,7 @@ import { GoogleGenAI, Modality } from '@google/genai';
 import * as fs from 'fs';
 import * as path from 'path';
 import * as os from 'os';
-import type { YuriConfig, MCPServerEntry, EngagementConfig, UsageSnapshot, OmniRouteAccount, ModelsConfig, GeminiModelGroups, GeminiKeyHealth } from '@yuri/shared-types';
+import type { YuriConfig, MCPServerEntry, EngagementConfig, UsageSnapshot, ModelsConfig, GeminiModelGroups, GeminiKeyHealth } from '@yuri/shared-types';
 import { DEFAULT_USAGE_CONFIG, DEFAULT_MODELS_CONFIG, DEFAULT_GEMINI_MODEL_GROUPS } from '@yuri/shared-types';
 import { GeminiKeyPool } from './providers/gemini-key-pool';
 import type { ToolAgent } from './agents/tool-agent';
@@ -12,7 +12,7 @@ import { persistentMemory, ConversationStore, PersonStore, UsageStore, WorkLogSt
 import { createSpeakerIdentifier, type SpeakerIdentifier } from '@yuri/voice-engine';
 import { activityLog, describeError } from './activity-log';
 import { UsageMeter } from './usage-meter';
-import { OmniRouteProvider, type TextProvider, type StructuredRequest, type StructuredResult } from './providers/text-provider';
+import type { TextProvider, StructuredRequest, StructuredResult } from './providers/text-provider';
 import { opencodeBrain, type ThinkerStatus } from './brain/opencode-brain';
 import { resolveThinkerModels } from './brain/thinker-model';
 import { jobManager, type Job } from './job-manager';
@@ -103,9 +103,6 @@ export class DaemonServer {
   private personStore = new PersonStore();
   private usageStore = new UsageStore();
   private usageMeter: UsageMeter;
-  /** Last OmniRoute gateway health poll (undefined until first poll / if not configured). */
-  private lastOmniRoute: { reachable: boolean; accounts: OmniRouteAccount[] } | undefined;
-  private omniRouteTimer: NodeJS.Timeout | null = null;
   private speakerId: SpeakerIdentifier;
   private currentConversationId: string | undefined;
   private userTurnBuffer = '';
@@ -228,10 +225,10 @@ export class DaemonServer {
       const past = this.workLog.get(id);
       return past ? { id: past.id, agent: past.agent, sessionId: past.sessionId, directory: past.directory, status: past.status } : undefined;
     });
-    this.toolAgent.setSwitchModel((provider, model) => {
+    this.toolAgent.setSwitchModel((model) => {
       const current = this.currentModelsConfig();
       const merged: ModelsConfig = {
-        provider: (provider as ModelsConfig['provider']) ?? current.provider,
+        provider: current.provider,
         primaryModel: model ?? current.primaryModel,
       };
       const invalid = this.validateModelsSelection(merged.provider, merged.primaryModel);
@@ -466,10 +463,6 @@ export class DaemonServer {
       this.broadcast({ type: 'usage_update', entry });
     };
 
-    // Poll OmniRoute account health (if configured) so the quota page can show
-    // real upstream-account state alongside locally-counted Gemini usage.
-    this.startOmniRoutePolling();
-
     this.wss.on('connection', (ws, req) => {
       // Lightweight wake-word path: no Gemini Live session, just one-shot phrase checks.
       if ((req?.url || '').includes('mode=wake')) {
@@ -551,20 +544,18 @@ export class DaemonServer {
 
   /** Current global model selection as the WS DTO (derived from config.ai). */
   private currentModelsConfig(): ModelsConfig {
-    const ai = this.config.ai;
-    const primary = ai.primary ?? 'gemini';
-    const primaryModel = primary === 'omniroute'
-      ? (ai.omniroute?.model ?? DEFAULT_MODELS_CONFIG.primaryModel)
-      : (ai.gemini.models?.text?.[0] ?? DEFAULT_MODELS_CONFIG.primaryModel);
-    return { provider: primary, primaryModel };
+    const primaryModel = this.config.ai.gemini.models?.text?.[0] ?? DEFAULT_MODELS_CONFIG.primaryModel;
+    return { provider: 'gemini', primaryModel };
   }
 
-  /** Apply a Models-panel selection to config.ai (and ensure omniroute object exists). */
+  /**
+   * Apply a Models-panel selection to config.ai. The primary model IS the head of the
+   * Gemini text pool, so the chosen model moves to the front and the rest stay behind
+   * it as quota fallbacks.
+   */
   private applyModelsDto(dto: ModelsConfig): void {
-    this.config.ai.primary = dto.provider;
-    if (dto.provider === 'omniroute') {
-      this.config.ai.omniroute = { ...this.config.ai.omniroute, model: dto.primaryModel };
-    }
+    const text = this.config.ai.gemini.models.text.filter((m) => m !== dto.primaryModel);
+    this.config.ai.gemini.models = { ...this.config.ai.gemini.models, text: [dto.primaryModel, ...text] };
   }
 
   /** Longest active per-(key, model) cooldown across the gate pool (for the usage banner). */
@@ -637,11 +628,8 @@ export class DaemonServer {
    * Shared by the UI path (update_models) and the voice tool (switch_model).
    */
   private validateModelsSelection(provider: string, primaryModel: unknown): string | null {
-    if (provider !== 'gemini' && provider !== 'omniroute') {
-      return `Unknown provider "${provider}". Use "gemini" or "omniroute".`;
-    }
-    if (provider === 'omniroute' && !this.config.ai.omniroute?.url) {
-      return 'OmniRoute is not configured (no gateway URL). Set ai.omniroute.url first.';
+    if (provider !== 'gemini') {
+      return `Unknown provider "${provider}". Only "gemini" is available.`;
     }
     if (typeof primaryModel !== 'string' || !primaryModel.trim()) {
       return 'A non-empty primaryModel is required.';
@@ -787,50 +775,10 @@ ${agentsPromptBlock(agents)}` }] }],
     }
   }
 
-  /**
-   * List selectable models per provider. For OmniRoute we return the models opencode actually
-   * has configured (`config.providers()`), because the primary model also drives the opencode
-   * thinker — which 500s on any model not in its provider config. Those are valid OmniRoute
-   * models too, so the direct text/audio paths can use them. Only if opencode can't be reached
-   * do we fall back to OmniRoute's live `/v1/models` list (text/audio still work; thinker may not).
-   */
-  private async fetchAvailableModels(): Promise<{ gemini: string[]; omniroute: string[] }> {
+  /** List selectable text models per provider (Gemini is the only one). */
+  private async fetchAvailableModels(): Promise<{ gemini: string[] }> {
     const gemini = ['gemini-flash-latest', 'gemini-2.5-flash', 'gemini-2.5-flash-lite', 'gemini-2.5-pro'];
-    let omniroute: string[] = [];
-    if (!this.config.ai.omniroute?.url) return { gemini, omniroute };
-
-    try {
-      omniroute = await opencodeBrain.listProviderModels('omniroute');
-    } catch (err) {
-      console.error('[YURI:daemon] listProviderModels failed:', err);
-    }
-    if (omniroute.length > 0) return { gemini, omniroute };
-
-    // Fallback: opencode not ready — show OmniRoute's live chat models.
-    try {
-      const base = this.config.ai.omniroute?.url;
-      const token = this.config.ai.omniroute?.token;
-      const res = await fetch(`${base.replace(/\/$/, '')}/v1/models`, {
-        headers: token ? { Authorization: `Bearer ${token}` } : undefined,
-      });
-      if (res.ok) {
-        const json: any = await res.json();
-        const data: any[] = Array.isArray(json?.data) ? json.data : [];
-        omniroute = data
-          .filter((m) => {
-            const type = m?.type;
-            const eps = m?.supported_endpoints;
-            if (type === 'embedding' || type === 'audio') return false;
-            if (Array.isArray(eps) && (eps.includes('embeddings') || eps.includes('audio'))) return false;
-            return true;
-          })
-          .map((m) => String(m.id))
-          .filter(Boolean);
-      }
-    } catch (err) {
-      console.error('[YURI:daemon] fetchAvailableModels (omniroute live) failed:', err);
-    }
-    return { gemini, omniroute };
+    return { gemini };
   }
 
   private async handleGetAvailableModels(ws: WebSocket): Promise<void> {
@@ -867,35 +815,16 @@ ${agentsPromptBlock(agents)}` }] }],
     return { provider: { id: 'text', generateStructured: (req) => this.textGenerate(req) }, model: '' };
   }
 
-  private omniRouteProvider(): OmniRouteProvider | null {
-    const url = this.config.ai.omniroute?.url;
-    return url ? new OmniRouteProvider(url, this.config.ai.omniroute?.token) : null;
-  }
-
   /**
-   * Generate structured text for memory/profiles. When provider=omniroute → OmniRoute. Otherwise
-   * the Gemini key×model text pool (rotating on 429), with OmniRoute as the final fallback once
-   * every Gemini key/model is spent. Self-records usage under the actual provider/model used.
+   * Generate structured text for memory/profiles over the Gemini key×model text pool
+   * (rotating on 429). Throws RESOURCE_EXHAUSTED once every key/model is spent — memory
+   * extraction fails soft on that. Self-records usage under the actual model used.
    */
   private async textGenerate(req: StructuredRequest): Promise<StructuredResult> {
-    const ai = this.config.ai;
-    const omniModel = ai.omniroute?.model || 'groq/llama-3.3-70b-versatile';
-    const viaOmni = async (model: string): Promise<StructuredResult> => {
-      const omni = this.omniRouteProvider()!;
-      const r = await omni.generateStructured({ ...req, model });
-      this.usageMeter.record('omniroute', model, r.usage, 'memory');
-      return r;
-    };
-    if (ai.primary === 'omniroute' && ai.omniroute?.url) return viaOmni(omniModel);
-
     const models = this.modelGroups().text;
     for (;;) {
       const choice = this.keyPool.pick(models);
-      if (!choice) {
-        // Every Gemini key/model exhausted → OmniRoute as the final fallback (last resort).
-        if (ai.omniroute?.url) return viaOmni(omniModel);
-        throw new Error('RESOURCE_EXHAUSTED: Gemini text pool exhausted');
-      }
+      if (!choice) throw new Error('RESOURCE_EXHAUSTED: Gemini text pool exhausted');
       try {
         const text = (req.systemPrompt ? `${req.systemPrompt}\n\n` : '') + req.userText;
         const response = await this.clientForKey(choice.keyIndex).models.generateContent({
@@ -916,12 +845,9 @@ ${agentsPromptBlock(agents)}` }] }],
     }
   }
 
-  /** Today's full usage picture: locally-counted models + cooldown + OmniRoute + key-pool health. */
+  /** Today's full usage picture: locally-counted models + cooldown + key-pool health. */
   private buildUsageSnapshot(): UsageSnapshot {
-    const snap = this.usageMeter.snapshot({
-      cooldownUntil: this.gateCooldownUntil(),
-      omniroute: this.lastOmniRoute,
-    });
+    const snap = this.usageMeter.snapshot({ cooldownUntil: this.gateCooldownUntil() });
     return { ...snap, geminiKeys: this.geminiKeysHealth() };
   }
 
@@ -987,44 +913,6 @@ ${agentsPromptBlock(agents)}` }] }],
     this.rebuildKeyPool();
     activityLog.record({ kind: 'system', title: 'gemini · account removed', status: 'ok', detail: `${this.keyPool.keyCount} accounts in rotation` });
     this.send(ws, { type: 'usage_snapshot', snapshot: this.buildUsageSnapshot() });
-  }
-
-  /** Begin periodic OmniRoute account-health polling if a gateway URL is configured. */
-  private startOmniRoutePolling(): void {
-    const url = this.config.ai.omniroute?.url;
-    if (!url || this.omniRouteTimer) return;
-    void this.pollOmniRoute();
-    // Every 60s — health/backoff changes slowly; this is just for display.
-    this.omniRouteTimer = setInterval(() => void this.pollOmniRoute(), 60_000);
-  }
-
-  /** Fetch OmniRoute `/api/providers` and map connections to account-health entries. */
-  private async pollOmniRoute(): Promise<void> {
-    const base = this.config.ai.omniroute?.url;
-    if (!base) return;
-    const token = this.config.ai.omniroute?.token;
-    try {
-      const res = await fetch(`${base.replace(/\/$/, '')}/api/providers`, {
-        headers: token ? { Authorization: `Bearer ${token}` } : undefined,
-      });
-      if (!res.ok) {
-        this.lastOmniRoute = { reachable: false, accounts: [] };
-        return;
-      }
-      const json: any = await res.json();
-      const connections: any[] = Array.isArray(json?.connections) ? json.connections : [];
-      const accounts: OmniRouteAccount[] = connections.map((c) => ({
-        provider: String(c.provider ?? 'unknown'),
-        name: String(c.name ?? c.email ?? c.id ?? ''),
-        active: c.isActive !== false,
-        status: String(c.testStatus ?? 'unknown'),
-        backoffLevel: Number(c.backoffLevel ?? 0),
-      }));
-      this.lastOmniRoute = { reachable: true, accounts };
-    } catch {
-      this.lastOmniRoute = { reachable: false, accounts: [] };
-    }
-    this.broadcast({ type: 'usage_snapshot', snapshot: this.buildUsageSnapshot() });
   }
 
   private readYuriFile(name: string): string | undefined {
@@ -1121,8 +1009,7 @@ ${agentsPromptBlock(agents)}` }] }],
     const capabilityMap = buildCapabilityBlock(this.toolAgent.getRegistry().list());
 
     const projectDirs = buildProjectDirsBlock(this.config.projectDirs || []);
-    const mc = this.currentModelsConfig();
-    const modelsContext = buildModelsBlock(mc.provider, mc.primaryModel);
+    const modelsContext = buildModelsBlock(this.currentModelsConfig().primaryModel);
 
     const systemInstruction = buildSystemInstruction({
       basePrompt,
@@ -2447,10 +2334,10 @@ ${agentsPromptBlock(agents)}` }] }],
     try {
       const transcript = this.conversationStore.getRecentMessages(convId, 200);
       let summary = '';
-      // Memory needs at least one Gemini key in the pool (or OmniRoute fallback handles it).
+      // Memory needs at least one Gemini key in the pool.
       if (this.keyPool.keyCount > 0 && transcript.length > 0) {
-        // Memory/profiles go through the pooled text provider (rotates Gemini keys×models,
-        // OmniRoute fallback). It self-records usage, so no usage callback is needed.
+        // Memory/profiles go through the pooled text provider (rotates Gemini keys×models).
+        // It self-records usage, so no usage callback is needed.
         const { provider, model } = this.resolveTextProvider();
         const result = await extractAndStoreMemories(provider, model, transcript, {
           previousState: this.readWorkingState().text,

@@ -1,44 +1,18 @@
 import { describe, it, expect } from 'vitest';
 import type { YuriConfig } from '@yuri/shared-types';
-import { resolveThinkerModel, resolveThinkerModels, extractProviderModels, runnableModels } from './thinker-model';
-
-describe('extractProviderModels', () => {
-  const resp = {
-    providers: [
-      { id: 'omniroute', models: { 'groq/llama-3.3-70b-versatile': {}, 'gemini/gemini-2.5-flash': {} } },
-      { id: 'google', models: { 'gemini-2.5-pro': {} } },
-    ],
-  };
-  it('returns the configured model ids for a provider', () => {
-    expect(extractProviderModels(resp, 'omniroute')).toEqual(['groq/llama-3.3-70b-versatile', 'gemini/gemini-2.5-flash']);
-  });
-  it('returns [] for an unknown provider', () => {
-    expect(extractProviderModels(resp, 'nope')).toEqual([]);
-  });
-  it('unwraps an SDK {data:{providers}} envelope', () => {
-    expect(extractProviderModels({ data: resp }, 'google')).toEqual(['gemini-2.5-pro']);
-  });
-  it('is safe on malformed input', () => {
-    expect(extractProviderModels(null, 'x')).toEqual([]);
-    expect(extractProviderModels({ providers: 'bad' }, 'x')).toEqual([]);
-  });
-});
+import { resolveThinkerModel, resolveThinkerModels, runnableModels } from './thinker-model';
 
 function cfg(ai: any): YuriConfig {
   return { server: { port: 0, host: '' }, voice: { systemPrompt: '' }, engagement: {} as any, ai } as YuriConfig;
 }
 
 describe('resolveThinkerModel', () => {
-  it('routes the thinker to OmniRoute when primary=omniroute with a gateway URL + model', () => {
-    expect(resolveThinkerModel(cfg({ primary: 'omniroute', gemini: { keys: [], models: {} }, omniroute: { url: 'http://localhost:20128', model: 'groq/llama-3.3-70b-versatile' } })))
-      .toEqual({ providerID: 'omniroute', modelID: 'groq/llama-3.3-70b-versatile' });
+  // Regression: a removed provider in an old config.json must not resurrect itself.
+  it('ignores a stale primary/omniroute block left over from a removed gateway', () => {
+    expect(resolveThinkerModel(cfg({ primary: 'omniroute', gemini: { keys: [], models: {} }, omniroute: { url: 'http://localhost:20128', model: 'groq/x' } }))).toBeUndefined();
   });
 
-  it('does NOT route to OmniRoute when no gateway URL is configured', () => {
-    expect(resolveThinkerModel(cfg({ primary: 'omniroute', gemini: { keys: [], models: {} }, omniroute: { model: 'groq/x' } }))).toBeUndefined();
-  });
-
-  it('honors an explicit opencode thinker pin under the gemini provider', () => {
+  it('honors an explicit opencode thinker pin', () => {
     expect(resolveThinkerModel(cfg({ primary: 'gemini', gemini: { keys: [], models: {} }, thinker: { providerID: 'google', modelID: 'gemini-2.5-pro' } })))
       .toEqual({ providerID: 'google', modelID: 'gemini-2.5-pro' });
   });
@@ -53,44 +27,22 @@ describe('resolveThinkerModels (candidate chain)', () => {
     expect(resolveThinkerModels(cfg({
       primary: 'gemini',
       gemini: { keys: [], models: {} },
-      thinker: { providerID: 'omniroute', modelID: 'a/one', fallbacks: ['b/two', 'c/three'] },
+      thinker: { providerID: 'groq', modelID: 'a/one', fallbacks: ['b/two', 'c/three'] },
     }))).toEqual([
-      { providerID: 'omniroute', modelID: 'a/one' },
-      { providerID: 'omniroute', modelID: 'b/two' },
-      { providerID: 'omniroute', modelID: 'c/three' },
+      { providerID: 'groq', modelID: 'a/one' },
+      { providerID: 'groq', modelID: 'b/two' },
+      { providerID: 'groq', modelID: 'c/three' },
     ]);
-  });
-
-  // Regression: an explicit pin used to be SHADOWED when primary=omniroute also had a
-  // model set, silently discarding the user's whole fallback chain.
-  it('prefers an explicit thinker pin over the primary=omniroute derived model', () => {
-    expect(resolveThinkerModels(cfg({
-      primary: 'omniroute',
-      gemini: { keys: [], models: {} },
-      omniroute: { url: 'http://localhost:20128', model: 'gemini-3.1-flash-lite' },
-      thinker: { providerID: 'omniroute', modelID: 'pinned/primary', fallbacks: ['pinned/backup'] },
-    }))).toEqual([
-      { providerID: 'omniroute', modelID: 'pinned/primary' },
-      { providerID: 'omniroute', modelID: 'pinned/backup' },
-    ]);
-  });
-
-  it('uses the primary=omniroute model when there is no explicit pin', () => {
-    expect(resolveThinkerModels(cfg({
-      primary: 'omniroute',
-      gemini: { keys: [], models: {} },
-      omniroute: { url: 'http://localhost:20128', model: 'derived/model' },
-    }))).toEqual([{ providerID: 'omniroute', modelID: 'derived/model' }]);
   });
 
   it('ignores malformed fallback entries', () => {
     expect(resolveThinkerModels(cfg({
       primary: 'gemini',
       gemini: { keys: [], models: {} },
-      thinker: { providerID: 'omniroute', modelID: 'a/one', fallbacks: ['', '  ', 42, null, 'b/two'] },
+      thinker: { providerID: 'groq', modelID: 'a/one', fallbacks: ['', '  ', 42, null, 'b/two'] },
     }))).toEqual([
-      { providerID: 'omniroute', modelID: 'a/one' },
-      { providerID: 'omniroute', modelID: 'b/two' },
+      { providerID: 'groq', modelID: 'a/one' },
+      { providerID: 'groq', modelID: 'b/two' },
     ]);
   });
 
@@ -111,11 +63,11 @@ describe('runnableModels', () => {
 
   it('drops a pin to a provider opencode does not have', () => {
     const r = runnableModels(
-      [{ providerID: 'omniroute', modelID: 'opencode/nemotron-3-ultra-free' }, { providerID: 'opencode', modelID: 'big-pickle' }],
+      [{ providerID: 'gone', modelID: 'opencode/nemotron-3-ultra-free' }, { providerID: 'opencode', modelID: 'big-pickle' }],
       providers,
     );
     expect(r.keep).toEqual([{ providerID: 'opencode', modelID: 'big-pickle' }]);
-    expect(r.dropped).toEqual([{ providerID: 'omniroute', modelID: 'opencode/nemotron-3-ultra-free' }]);
+    expect(r.dropped).toEqual([{ providerID: 'gone', modelID: 'opencode/nemotron-3-ultra-free' }]);
   });
 
   it('drops a model the provider does not list', () => {
@@ -130,7 +82,7 @@ describe('runnableModels', () => {
   });
 
   it('keeps everything when the response is unreadable', () => {
-    const models = [{ providerID: 'omniroute', modelID: 'x' }];
+    const models = [{ providerID: 'gone', modelID: 'x' }];
     expect(runnableModels(models, null).keep).toEqual(models);
     expect(runnableModels(models, { data: {} }).keep).toEqual(models);
   });

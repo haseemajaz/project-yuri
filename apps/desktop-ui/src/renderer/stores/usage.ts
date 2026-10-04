@@ -14,14 +14,6 @@ export interface ModelUsageEntry {
   lastErrorAt: number | null
 }
 
-export interface OmniRouteAccount {
-  provider: string
-  name: string
-  active: boolean
-  status: string
-  backoffLevel: number
-}
-
 export interface GeminiKeyHealth {
   index: number
   masked: string
@@ -35,7 +27,6 @@ export interface UsageSnapshot {
   /** Epoch ms until which cheap Gemini models are in quota cooldown (0 = not cooling). */
   cooldownUntil: number
   models: ModelUsageEntry[]
-  omniroute?: { reachable: boolean; accounts: OmniRouteAccount[] }
   geminiKeys?: GeminiKeyHealth[]
 }
 
