@@ -1,9 +1,8 @@
 import { contextBridge, ipcRenderer } from 'electron'
 
 contextBridge.exposeInMainWorld('yuri', {
-  getDaemonPort: (): number => {
-    return parseInt(process.env.YURI_PORT || '9600', 10)
-  },
+  /** From ~/.yuri/config.json via main (Settings → Advanced), not an env var. */
+  getDaemonPort: (): number => ipcRenderer.sendSync('daemon-port'),
   openFullDashboard: () => {
     ipcRenderer.send('open-full-dashboard')
   },

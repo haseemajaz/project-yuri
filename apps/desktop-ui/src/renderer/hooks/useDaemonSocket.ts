@@ -1,12 +1,12 @@
 import { useUIStore } from '../stores/ui'
 import { useMemoryStore } from '../stores/memory'
 import { useEffect, useRef, useCallback } from 'react'
-import { PlaybackQueue, AudioStreamer, UtteranceSegmenter } from '../lib/audio'
+import { PlaybackQueue, AudioStreamer, UtteranceSegmenter, detectHeadphones } from '../lib/audio'
 import { setMicMutedShared } from '../lib/mute'
 import { isWindowVisible } from '../lib/visibility'
 import { useConnectionStore } from '../stores/connection'
 import { useConversationStore } from '../stores/conversation'
-import { useEngagementStore } from '../stores/engagement'
+import { useEngagementStore, isContinuousGate } from '../stores/engagement'
 import { useToolsStore } from '../stores/tools'
 import { useAudioStore } from '../stores/audio'
 import { useMCPServersStore } from '../stores/mcp-servers'
@@ -19,6 +19,7 @@ import { useUsageStore } from '../stores/usage'
 import { useModelsStore } from '../stores/models'
 import { useThinkerStore } from '../stores/thinker'
 import { useSetupStore } from '../stores/setup'
+import { useSettingsStore } from '../stores/settings'
 
 type ProjectDirsCallback = (dirs: string[]) => void;
 
@@ -60,6 +61,19 @@ export function useDaemonSocket(port = 9600, onProjectDirs?: ProjectDirsCallback
   const audioEnabledRef = useRef(true)
   /** Messages queued while the socket was still connecting. */
   const outboxRef = useRef<string[]>([])
+  /** Whether her voice is going to headphones — see bargeInAllowed. */
+  const headphonesRef = useRef(false)
+  /** Removes the devicechange listener that keeps headphonesRef current. */
+  const stopRouteWatchRef = useRef<(() => void) | null>(null)
+  /** The user talked over her: drop the rest of the cut turn's audio still in
+   *  flight, until the daemon says the turn is over. */
+  const bargeInHoldRef = useRef(false)
+
+  /** Whether talking over her may cut her off (Settings → barge-in). */
+  const bargeInAllowed = () => {
+    const mode = useEngagementStore.getState().config.bargeIn ?? 'auto'
+    return mode === 'on' || (mode === 'auto' && headphonesRef.current)
+  }
 
   const setStatus = useConnectionStore((s) => s.setStatus)
   const setDaemonState = useConnectionStore((s) => s.setDaemonState)
@@ -125,6 +139,18 @@ export function useDaemonSocket(port = 9600, onProjectDirs?: ProjectDirsCallback
             wsRef.current.send(JSON.stringify({ type: 'utterance', data: base64Utterance }))
           }
         })
+        // Barge-in: sustained speech while she is talking cuts her off at once,
+        // here, rather than after the utterance ends and a round trip completes.
+        segmenter.onSpeechStart = () => {
+          const pb = pbQueueRef.current
+          if (!pb?.isPlaying || !bargeInAllowed()) return
+          pb.stopAll()
+          bargeInHoldRef.current = true
+          setDaemonState('listening')
+          if (wsRef.current?.readyState === WebSocket.OPEN) {
+            wsRef.current.send(JSON.stringify({ type: 'user_interrupted' }))
+          }
+        }
         segmenterRef.current = segmenter
 
         const streamer = new AudioStreamer()
@@ -149,10 +175,17 @@ export function useDaemonSocket(port = 9600, onProjectDirs?: ProjectDirsCallback
           // Half-duplex: ignore the mic while Yuri is speaking (and for a short tail after) so
           // her own voice — which slips past browser echo-cancellation — is never segmented into
           // an utterance that barges in on her current turn (she'd interrupt herself + repeat).
+          // Barge-in lifts this when her voice cannot reach the mic (headphones, or 'on').
           const pb = pbQueueRef.current
-          if (pb?.isPlaying || Date.now() - lastModelAudioAtRef.current < 600) {
+          const herTurn = pb?.isPlaying || Date.now() - lastModelAudioAtRef.current < 600
+          if (herTurn && !bargeInAllowed()) {
             segmenterRef.current?.reset()
             return
+          }
+          // Continuous mode: Gemini hears the raw stream and takes turns itself. The
+          // segmenter still runs alongside for speaker ID and the do-not-disturb wake.
+          if (isContinuousGate(useEngagementStore.getState().config) && wsRef.current?.readyState === WebSocket.OPEN) {
+            wsRef.current.send(JSON.stringify({ type: 'audio', data: base64PCM }))
           }
           segmenterRef.current?.push(base64PCM)
         }, {
@@ -161,6 +194,18 @@ export function useDaemonSocket(port = 9600, onProjectDirs?: ProjectDirsCallback
           autoGainControl: true,
         })
         streamerRef.current = streamer
+
+        // Where her voice goes decides whether barge-in is safe. Re-checked when a
+        // device comes or goes (AirPods connecting mid-session).
+        const reportRoute = async () => {
+          headphonesRef.current = await detectHeadphones()
+          if (wsRef.current?.readyState === WebSocket.OPEN) {
+            wsRef.current.send(JSON.stringify({ type: 'audio_route', headphones: headphonesRef.current }))
+          }
+        }
+        void reportRoute()
+        navigator.mediaDevices.addEventListener('devicechange', reportRoute)
+        stopRouteWatchRef.current = () => navigator.mediaDevices.removeEventListener('devicechange', reportRoute)
 
         // One scratch buffer for the whole session rather than two fresh
         // typed arrays every frame: this runs at the display's rate for as
@@ -216,6 +261,8 @@ export function useDaemonSocket(port = 9600, onProjectDirs?: ProjectDirsCallback
         const payload = JSON.parse(event.data)
         switch (payload.type) {
           case 'status':
+            // 'done' ends the turn that was cut, if any.
+            if (payload.state === 'done') bargeInHoldRef.current = false
             setDaemonState(payload.state)
             break
           case 'session_role':
@@ -224,11 +271,14 @@ export function useDaemonSocket(port = 9600, onProjectDirs?: ProjectDirsCallback
             useConnectionStore.getState().setPrimary(!!payload.primary)
             break
           case 'audio':
+            // Still in flight from the turn the user just talked over.
+            if (bargeInHoldRef.current) break
             setDaemonState('speaking')
             lastModelAudioAtRef.current = Date.now()
             pbQueueRef.current?.playChunk(payload.data)
             break
           case 'interrupted':
+            bargeInHoldRef.current = false
             pbQueueRef.current?.stopAll()
             setDaemonState('listening')
             break
@@ -261,6 +311,15 @@ export function useDaemonSocket(port = 9600, onProjectDirs?: ProjectDirsCallback
             break
           case 'engagement_config':
             if (payload.config) useEngagementStore.getState().setConfig(payload.config)
+            break
+          case 'settings_config':
+            if (payload.settings) {
+              useSettingsStore.getState().set(
+                payload.settings,
+                Array.isArray(payload.errors) ? payload.errors : [],
+                Array.isArray(payload.restart) ? payload.restart : [],
+              )
+            }
             break
                     case 'backend_tool_start':
             addLog({
@@ -441,6 +500,9 @@ export function useDaemonSocket(port = 9600, onProjectDirs?: ProjectDirsCallback
 
   const disconnect = useCallback(() => {
     outboxRef.current = []
+    stopRouteWatchRef.current?.()
+    stopRouteWatchRef.current = null
+    bargeInHoldRef.current = false
     cancelAnimationFrame(analyserRafRef.current)
     analyserRafRef.current = 0
     if (streamerRef.current) {

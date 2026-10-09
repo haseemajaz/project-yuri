@@ -66,6 +66,65 @@ export function formatClaudeEvent(evt: any): string | null {
 }
 
 /**
+ * `gemini --output-format stream-json` events as readable lines.
+ *
+ * Stateful where formatClaudeEvent is not: Gemini CLI streams the assistant's
+ * text as DELTAS (`message` with `delta: true`), a few words each, so printing
+ * every event would shred sentences across lines. Text is held until something
+ * else happens (a tool call, an error, the end) and then emitted as one block.
+ * Event shapes are from gemini-cli 0.63's StreamJsonFormatter: init, message,
+ * tool_use, tool_result, error, result.
+ */
+export class GeminiEventFormatter {
+  private text = '';
+  /** The session id from `init` — what `gemini --resume <id>` continues. */
+  sessionId: string | undefined;
+
+  push(evt: any): string[] {
+    if (!evt || typeof evt !== 'object') return [];
+    if (evt.type === 'message') {
+      // The user's own prompt is the task, already shown above the transcript.
+      if (evt.role === 'assistant' && typeof evt.content === 'string') this.text += evt.content;
+      return [];
+    }
+    const out = this.flush();
+    switch (evt.type) {
+      case 'init':
+        if (typeof evt.session_id === 'string') this.sessionId = evt.session_id;
+        out.push(`▸ started${evt.model ? ` · ${evt.model}` : ''}`);
+        break;
+      case 'tool_use':
+        out.push(`→ ${evt.tool_name ?? 'tool'}${brief(evt.parameters) ? `  ${brief(evt.parameters)}` : ''}`);
+        break;
+      case 'tool_result': {
+        const failed = evt.status === 'error';
+        const text = clip(failed ? String(evt.error?.message ?? evt.output ?? '') : String(evt.output ?? ''), 200);
+        out.push(`${failed ? '✗' : '←'} ${text || (failed ? 'error' : 'done')}`);
+        break;
+      }
+      case 'error':
+        // Warnings (a loop detector, a quota nudge) are worth seeing, not alarming.
+        out.push(`${evt.severity === 'warning' ? '!' : '✗'} ${clip(String(evt.message ?? 'error'), 200)}`);
+        break;
+      case 'result': {
+        const ms = evt.stats?.duration_ms;
+        const secs = typeof ms === 'number' ? ` in ${(ms / 1000).toFixed(1)}s` : '';
+        out.push(evt.status === 'success' ? `■ finished${secs}` : `■ failed${secs}`);
+        break;
+      }
+    }
+    return out;
+  }
+
+  /** Whatever text is still held — call once the stream ends. */
+  flush(): string[] {
+    const t = this.text.trim();
+    this.text = '';
+    return t ? [t] : [];
+  }
+}
+
+/**
  * Splits a stream of stdout chunks into whole lines. stream-json is one event
  * per line, but a chunk can end mid-line, so the remainder is carried over.
  */
@@ -163,4 +222,42 @@ export function sessionDigest(messages: any[], diffs: any[] = []): { outcome: st
     return { outcome: partsText(latestCompaction.parts) + tail, files, compacted: true };
   }
   return { outcome: lastWithText ? partsText(lastWithText.parts) : '', files, compacted: false };
+}
+
+/**
+ * What Yuri is told when a background job ends, so her spoken update says what a
+ * tech lead would want: what changed, whether the tests passed, and what next.
+ * `changed` is from git (null when the folder is not a repository).
+ */
+export function jobAnnouncement(
+  job: { agent: string; task: string; cwd?: string },
+  verb: string,
+  outputTail: string,
+  changed: string[] | null,
+): string {
+  const files = changed === null
+    ? ''
+    : changed.length === 0
+      ? '\nFiles changed: none (git shows no new changes).'
+      : `\nFiles changed (${changed.length}): ${changed.slice(0, 12).join(', ')}${changed.length > 12 ? ', …' : ''}`;
+  return [
+    `[background job ${job.agent} ${verb}] Task: ${job.task}${job.cwd ? `\nFolder: ${job.cwd}` : ''}${files}`,
+    `Latest output:\n${outputTail}`,
+    '',
+    'Give the user a brief spoken update in your own voice: whether it worked, which files changed (name the main ones, do not list them all), ' +
+      'and whether tests passed — only if the output shows a test run; never claim they passed otherwise. ' +
+      (changed && changed.length
+        ? 'Then offer to go through the changes (git_diff) or run the tests (run_project_tests).'
+        : 'If it failed, say why in plain words and offer to retry or continue the job.'),
+  ].join('\n');
+}
+
+/**
+ * A plain-language error when an agent's stderr shows its OWN quota ran out (its
+ * account's, not Yuri's keys) — retrying will not help, so say so. Null otherwise.
+ */
+export function quotaError(agent: string, stderr: string): string | null {
+  if (!/TerminalQuotaError|exhausted your daily quota|exceeded your current quota|RESOURCE_EXHAUSTED|\b429\b/i.test(stderr)) return null;
+  const retry = stderr.match(/retry in ([0-9hms.]+?)(?:\d{3,})?s?\b/i)?.[1];
+  return `The ${agent} CLI is out of quota on its own account${retry ? ` (it says to retry in ${retry.replace(/\.\d+$/, '')})` : ''} — retrying now will not help.`;
 }

@@ -52,7 +52,7 @@ Quick local typecheck of one app without turbo overhead:
 | Concern | File(s) |
 |---|---|
 | WS server, Gemini Live session, engagement gate, speaker ID, screen frames | `apps/daemon/src/server.ts` |
-| Config resolution (DEFAULT ← config.json ← env) | `apps/daemon/src/config.ts` |
+| Config resolution (DEFAULT ← config.json; `.env` imported ONCE, then ignored) | `apps/daemon/src/config.ts`, `apps/daemon/src/settings.ts` |
 | Shared config/types (single source of truth) | `packages/shared-types/src/config.ts` |
 | Live system prompt assembly | `apps/daemon/src/system-instruction.ts` |
 | Voice-callable tools | `apps/daemon/src/agents/tool-agent.ts` |
@@ -90,6 +90,13 @@ Existing inbound-to-UI types include: `audio`, `user_transcription`, `model_tran
 `status`, `interrupted`, `engagement`, `person`, `engagement_config`, `activity`,
 `activity_snapshot`, `memory_sync`, `mcp_servers_update`, `project_dirs`, `error`,
 `backend_tool_start`/`backend_tool_end`.
+Renderer → daemon voice messages: `utterance` (gated modes), `audio` (raw stream, continuous mode
+only), `user_interrupted` (barge-in), `audio_route` (`{headphones}`).
+
+**Approvals share one channel.** `permission_request` / `permission_reply` / `permission_resolved`
+carry both opencode's approvals and Yuri's own (`approvals.ts`, ids prefixed `yuri-`, `who: 'Yuri'`,
+empty `sessionId`). `handlePermissionReply` routes by prefix — keep it that way, or a click on one
+of hers is sent to opencode and the tool call waits out its 2-minute timeout.
 
 **Browser tools** (`BROWSER_TOOLS` in `server.ts`) are the other half of the contract: the daemon
 forwards them as `tool_call` and the renderer executes them and replies with `tool_response`. Add a
@@ -234,6 +241,14 @@ a real failure in `console.error` alone.
 
 - Gemini Live `automaticActivityDetection` stays **disabled**; turns are gated manually with
   `activityStart`/`activityEnd`. Loose audio/video sent outside an activity window may be dropped.
+  The ONE exception is the opt-in `gateMode: 'continuous'` (`isContinuousGate`): the session is
+  opened with detection ON, the renderer streams raw `audio`, and the daemon must never send
+  `activityStart`/`activityEnd` (Gemini rejects them). The mode is fixed per session, so changing it
+  reconnects. Utterances still flow in that mode, for speaker ID and the do-not-disturb wake only.
+- **Barge-in is gated on the output route.** The renderer lifts its half-duplex mic hold only when
+  `bargeIn` allows it (default `'auto'` = headphones detected): through speakers her own voice
+  reaches the mic and she would cut herself off. `user_interrupted` → daemon `bargeInHold` drops
+  the rest of the cut turn and lets the next utterance past the self-echo guard (`barge-in.ts`).
 - The **current screen frame** (`lastVideoFrame`) is re-attached inside the addressed-turn
   activity window so Yuri answers about what's on screen. Don't remove that without another way
   to bind screen context to the turn.

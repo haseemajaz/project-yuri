@@ -56,4 +56,20 @@ describe('TaskScheduler', () => {
     await vi.advanceTimersByTimeAsync(10_000);
     expect(runAction).not.toHaveBeenCalled();
   });
+
+  it('a URL/CI watch stops once its check succeeds, and raises a notification', async () => {
+    const { s, runAction } = makeScheduler();
+    const notify = vi.fn();
+    s.setNotifyBridge(notify);
+    runAction.mockResolvedValueOnce({ text: 'site answered HTTP 503 (waiting for 200)', exitZero: false });
+    runAction.mockResolvedValueOnce({ text: 'site answered HTTP 200', exitZero: true });
+    const t = s.create({ label: 'deploy', kind: 'until', everySeconds: 10, action: { type: 'http', url: 'https://x.test' }, speak: true });
+    expect(t.stopWhen).toEqual({ exitZero: true });
+    await vi.advanceTimersByTimeAsync(10_000); await Promise.resolve();
+    expect(s.list()).toHaveLength(1);
+    expect(notify).not.toHaveBeenCalled();
+    await vi.advanceTimersByTimeAsync(10_000); await Promise.resolve();
+    expect(s.list()).toHaveLength(0);
+    expect(notify).toHaveBeenCalledWith('Yuri — deploy', 'site answered HTTP 200');
+  });
 });

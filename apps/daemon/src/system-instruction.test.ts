@@ -177,6 +177,12 @@ describe('ORCHESTRATION_PLAYBOOK', () => {
     expect(ORCHESTRATION_PLAYBOOK).toContain('BEFORE starting any background');
     expect(ORCHESTRATION_PLAYBOOK).toContain('Activity Log');
   });
+
+  it('carries the spoken-pacing rules regardless of the saved base prompt', () => {
+    expect(ORCHESTRATION_PLAYBOOK).toContain('One to three spoken sentences');
+    expect(ORCHESTRATION_PLAYBOOK).toContain('Never speak formatting');
+    expect(ORCHESTRATION_PLAYBOOK).toContain('Never read code aloud');
+  });
 });
 
 import type { ConversationSummary } from '@yuri/memory-engine';

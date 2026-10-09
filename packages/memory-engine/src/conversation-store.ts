@@ -1,6 +1,7 @@
 import type { DB } from './db';
 import { getDb } from './db';
 import { cosineSim, vecToBlob, blobToVec } from './embeddings';
+import { fuseRankings, type FusionOptions } from './hybrid-search';
 
 export type MessageRole = 'user' | 'assistant' | 'tool';
 
@@ -178,6 +179,19 @@ export class ConversationStore {
       console.error('[conversation-store] FTS search failed:', err);
       return [];
     }
+  }
+
+  /**
+   * Keyword + semantic search fused by rank (see hybrid-search.ts). Each method
+   * contributes a wider pool than `k` so an item ranked modestly by both can
+   * still beat one ranked well by only one. No vector (embedder down / no key)
+   * → keyword ranking alone, still recency-weighted.
+   */
+  searchHybrid(query: string, queryVec: Float32Array | null, k = 8, opts: FusionOptions = {}): StoredMessage[] {
+    const pool = k * 4;
+    const keyword = this.searchKeyword(query, pool);
+    const semantic = queryVec ? this.searchSemantic(queryVec, pool).map((h) => h.message) : [];
+    return fuseRankings(keyword, semantic, k, opts).map((h) => h.item);
   }
 
   /** Semantic (cosine) search over message embeddings. Brute force — fine at personal scale. */

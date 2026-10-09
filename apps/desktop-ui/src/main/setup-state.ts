@@ -38,3 +38,18 @@ export function readSetupState(home = homedir()): SetupState {
     return { hasKey: false, keyCount: 0 }
   }
 }
+
+/**
+ * The daemon's port, from the same file the daemon reads it from (Settings →
+ * Advanced). Both main (to wait for the daemon) and the windows (to connect to it)
+ * need it before any socket exists, so it cannot be asked over the socket.
+ */
+export function readDaemonPort(home = homedir()): number {
+  try {
+    const port = JSON.parse(readFileSync(join(home, '.yuri', 'config.json'), 'utf-8'))?.server?.port
+    if (Number.isInteger(port) && port >= 1024 && port <= 65535) return port
+  } catch {
+    // No file yet, or a broken one: the default is what the daemon falls back to too.
+  }
+  return 9600
+}

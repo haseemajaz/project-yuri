@@ -14,6 +14,8 @@ export {
 } from './embeddings';
 export type { Embedder } from './embeddings';
 export { ConversationStore } from './conversation-store';
+export { fuseRankings, recencyMultiplier, RRF_K } from './hybrid-search';
+export type { FusionOptions } from './hybrid-search';
 export type {
   MessageRole,
   StoredMessage,
@@ -29,6 +31,8 @@ export type { Person, IdentifyResult } from './person-store';
 
 export { TaskStore } from './task-store';
 export { WorkLogStore, OUTCOME_CAP } from './work-log-store';
+export { ProjectStore, projectSlug } from './project-store';
+export type { ProjectRecord } from './project-store';
 export type { WorkLogEntry } from './work-log-store';
 export type { TaskKind, TaskStatus, TaskAction, StopWhen, BackgroundTask } from './task-store';
 

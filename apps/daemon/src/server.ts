@@ -4,11 +4,12 @@ import * as fs from 'fs';
 import * as path from 'path';
 import * as os from 'os';
 import type { YuriConfig, MCPServerEntry, EngagementConfig, UsageSnapshot, ModelsConfig, GeminiModelGroups, GeminiKeyHealth } from '@yuri/shared-types';
-import { DEFAULT_USAGE_CONFIG, DEFAULT_MODELS_CONFIG, DEFAULT_GEMINI_MODEL_GROUPS } from '@yuri/shared-types';
+import { DEFAULT_USAGE_CONFIG, DEFAULT_MODELS_CONFIG, DEFAULT_GEMINI_MODEL_GROUPS, isContinuousGate } from '@yuri/shared-types';
 import { GeminiKeyPool } from './providers/gemini-key-pool';
 import type { ToolAgent } from './agents/tool-agent';
 import type { MCPServerManager } from './mcp/server-manager';
-import { persistentMemory, ConversationStore, PersonStore, UsageStore, WorkLogStore, createGeminiEmbedder, type Embedder, type StoredMessage } from '@yuri/memory-engine';
+import { persistentMemory, ConversationStore, PersonStore, ProjectStore, UsageStore, WorkLogStore, createGeminiEmbedder, type Embedder, type ProjectRecord, type StoredMessage } from '@yuri/memory-engine';
+import { buildProjectBlock, detectProjectFacts, editSection, findProjectRoot, renderProjectFile, type NoteSection } from './projects/project-context';
 import { createSpeakerIdentifier, type SpeakerIdentifier } from '@yuri/voice-engine';
 import { activityLog, describeError } from './activity-log';
 import { UsageMeter } from './usage-meter';
@@ -17,7 +18,12 @@ import { opencodeBrain, type ThinkerStatus } from './brain/opencode-brain';
 import { resolveThinkerModels } from './brain/thinker-model';
 import { jobManager, type Job } from './job-manager';
 import { agentsPromptBlock, applyAgentsUpdate } from './agents/agent-policy';
-import { opencodeWebPath } from './job-progress';
+import { jobAnnouncement, opencodeWebPath } from './job-progress';
+import { echoTailMs, isSelfEcho } from './barge-in';
+import { ApprovalBroker, approvalNeeded } from './approvals';
+import { buildVoiceModeBlock, MODE_NAMES, parseModeChange } from './conversation-mode';
+import { applySettings, settingsDto, type SettingsUpdate } from './settings';
+import { formatRecall, selectRecall, worthRecalling } from './brain/proactive-recall';
 import { isPermissionReply, type PermissionRequest } from './brain/permissions';
 import { KNOWN_AGENTS } from '@yuri/shared-types';
 import { SpeechGate } from './speech-gate';
@@ -129,12 +135,30 @@ export class DaemonServer {
   /** Grace tail after Yuri stops speaking, during which mic input is still treated
    *  as her own echo (speaker→mic bleed arrives slightly late). */
   private selfEchoUntilMs = 0;
+  /** Reported by the primary window. On headphones there is no speaker→mic bleed,
+   *  so the echo tail after her turn can be short. */
+  private headphones = false;
+  /** The user talked over her (barge-in). Until the cut turn ends, her remaining
+   *  audio is dropped instead of forwarded, and the self-echo guard steps aside so
+   *  what they are saying reaches her. */
+  private bargeInHold = false;
+  /** Whether the CURRENT Live session was opened with Gemini's own activity
+   *  detection (continuous mode). Fixed at connect — see isContinuousGate. */
+  private liveContinuous = false;
   /** The gap between the user's turn ending and her voice starting, surfaced as
    *  `status: thinking` so the UI shows her working out an answer instead of
    *  still listening. */
   private readonly thinking = new ThinkingState((state) => this.broadcast({ type: 'status', state }));
   /** What background agents did, across restarts (RECENT AGENT WORK in her prompt). */
   private readonly workLog = new WorkLogStore();
+  /** Code projects (per-project context in ~/.yuri/projects/<slug>.md). */
+  private readonly projectStore = new ProjectStore();
+  /** On-screen approvals for her own risky tool calls (approvals.ts). */
+  private readonly approvals = new ApprovalBroker();
+  /** Past messages already volunteered this session (proactive recall never repeats one). */
+  private sharedRecallIds = new Set<string>();
+  /** The project in her context right now — so a switch is announced once, not per call. */
+  private activeProjectSlug: string | undefined;
   /** Summaries run one at a time: each merges into ~/.yuri/state.md, and two
    *  merging at once would each overwrite the other's update. */
   private memoryQueue: Promise<void> = Promise.resolve();
@@ -219,6 +243,12 @@ export class DaemonServer {
     this.toolAgent.setAgentSettings(() => this.config.agents);
     // continueJob: this run's jobs first (so a still-running one is caught),
     // then the work log, which survives restarts.
+    this.toolAgent.setApprovalGate((name, args) => this.approveToolCall(name, args));
+    this.toolAgent.setConversationMode((mode, bargeIn) => this.switchConversationMode(mode, bargeIn));
+    this.toolAgent.setProjectHooks({
+      touch: (dir) => this.noteProject(dir),
+      editNotes: (dir, section, text, action) => this.editProjectNotes(dir, section, text, action),
+    });
     this.toolAgent.setPastJobLookup((id) => {
       const live = jobManager.list().find((j) => j.id === id);
       if (live) return { id: live.id, agent: live.agent, sessionId: live.sessionId, directory: live.cwd, status: live.status };
@@ -270,9 +300,10 @@ export class DaemonServer {
   /** Deliver a finished background job's result: queue a spoken update + a desktop notification. */
   /** Remember what a background job did, for her next session. opencode jobs use
    *  the session's own digest (its compacted summary when it made one). */
-  private async recordWork(job: Job, tail: string): Promise<void> {
+  private async recordWork(job: Job, tail: string, changed: string[] | null): Promise<void> {
     let outcome = (tail || '').trim();
-    let files: string[] | undefined;
+    // The git view first (any agent); opencode's own digest refines it below.
+    let files: string[] | undefined = changed?.length ? changed : undefined;
     if (job.agent === 'opencode' && job.sessionId && job.cwd) {
       const d = await opencodeBrain.digestSession(job.sessionId, job.cwd).catch(() => null);
       if (d) {
@@ -288,7 +319,12 @@ export class DaemonServer {
   }
 
   private handleJobComplete(job: Job, tail: string): void {
-    void this.recordWork(job, tail).catch((e) => console.error('[YURI:daemon] Failed to record work:', e));
+    void this.finishJob(job, tail).catch((e) => console.error('[YURI:daemon] Failed to report job:', e));
+  }
+
+  private async finishJob(job: Job, tail: string): Promise<void> {
+    const changed = await jobManager.changedFiles(job).catch(() => null);
+    void this.recordWork(job, tail, changed).catch((e) => console.error('[YURI:daemon] Failed to record work:', e));
     const verb = job.status === 'completed' ? 'finished' : job.status;
     const summary = (tail || '').trim().slice(-500) || '(no output captured)';
     // The whole log tail, not the 800-char excerpt Yuri is told about: when a job
@@ -322,13 +358,63 @@ export class DaemonServer {
     // Queue-or-speak: delivered immediately if streaming, else when the user re-streams.
     import('./tasks/task-scheduler').then((m) => {
       try {
-        m.getTaskScheduler().announce(
-          `[background job ${job.agent} ${verb}] Task: ${job.task}\nLatest output:\n${summary}\n\nGive the user a brief spoken update on this in your own voice.`,
-        );
+        m.getTaskScheduler().announce(jobAnnouncement(job, verb, summary, changed));
       } catch (e) { console.error('[YURI:daemon] job announce failed:', e); }
     }).catch(() => {});
     // Desktop notification to the focused window only (avoids a duplicate from each window).
     this.sendToPrimary({ type: 'notify', title: `Yuri — ${job.agent} job ${verb}`, body: String(job.task).slice(0, 140) });
+  }
+
+  /** How recently a project must have been worked in to be "the" project at session start. */
+  private static readonly ACTIVE_PROJECT_WINDOW_MS = 3 * 86_400_000;
+
+  private projectFile(p: ProjectRecord): string {
+    return `projects/${p.slug}.md`;
+  }
+
+  /**
+   * Work just happened in `dir` (a job, a diff, a test run): make its project the
+   * active one and refresh the facts in its file. When that changes which project
+   * is active mid-session, tell her — her system prompt is fixed at connect.
+   */
+  private noteProject(dir: string): void {
+    const root = findProjectRoot(dir);
+    if (!root) return;
+    const record = this.projectStore.touch(root);
+    const file = this.projectFile(record);
+    const md = renderProjectFile(this.readYuriFile(file), record, detectProjectFacts(root));
+    this.writeYuriFile(file, md);
+    if (record.slug === this.activeProjectSlug) return;
+    this.activeProjectSlug = record.slug;
+    activityLog.record({ kind: 'system', title: 'project · active', status: 'ok', detail: `${record.name} — ${record.rootPath}` });
+    try {
+      this.activeSession?.sendClientContent({
+        turns: [{ role: 'user', parts: [{ text: `[system] ${buildProjectBlock(record, md)}` }] }],
+        turnComplete: false,
+      });
+    } catch (err) {
+      console.error('[YURI:daemon] Failed to inject project context:', err);
+    }
+  }
+
+  /** update_project_notes: edit a project's rules / tasks / notes. */
+  private editProjectNotes(dir: string | undefined, section: NoteSection, text: string, action: 'add' | 'remove'): string {
+    let record: ProjectRecord | undefined;
+    if (dir) {
+      const root = findProjectRoot(dir);
+      if (!root) return `Error: ${dir} is not a project folder.`;
+      this.noteProject(root);
+      record = this.projectStore.findByPath(root);
+    } else {
+      record = this.activeProjectSlug ? this.projectStore.get(this.activeProjectSlug) : undefined;
+    }
+    if (!record) return 'Error: no active project — say which project folder this is for.';
+    const file = this.projectFile(record);
+    const current = this.readYuriFile(file) ?? renderProjectFile(undefined, record, detectProjectFacts(record.rootPath));
+    const { md, changed } = editSection(current, section, text, action);
+    if (!changed) return action === 'remove' ? `Nothing in ${section} matched "${text}".` : `Already noted in ${record.name}.`;
+    this.writeYuriFile(file, md);
+    return `${action === 'remove' ? 'Removed from' : 'Saved to'} ${record.name} ${section}.`;
   }
 
   /** The engagement config (with defaults applied) as sent to the UI. */
@@ -338,6 +424,7 @@ export class DaemonServer {
       gateEnabled: c.gateEnabled,
       gateMode: c.gateMode,
       windowMs: c.windowMs,
+      bargeIn: c.bargeIn,
       capturePassive: c.capturePassive,
       speakerId: {
         enabled: c.speakerEnabled,
@@ -348,13 +435,24 @@ export class DaemonServer {
   }
 
   /** Applies a UI-driven engagement config change, persists it, and re-arms speaker ID. */
-  private handleUpdateEngagement(ws: WebSocket, incoming: Partial<EngagementConfig> | undefined): void {
+  private handleUpdateEngagement(_ws: WebSocket, incoming: Partial<EngagementConfig> | undefined): void {
     if (!incoming) return;
+    this.applyEngagement(incoming);
+  }
+
+  /**
+   * Merge, persist and broadcast an engagement change, from Settings or her voice.
+   * `deferReconnect`: the change came from her own tool call, which is still
+   * waiting for its answer — reconnecting now would cut her off mid-confirmation
+   * and drop the tool response, so the reconnect waits for her turn to end.
+   */
+  private applyEngagement(incoming: Partial<EngagementConfig>, opts: { deferReconnect?: boolean } = {}): EngagementConfig {
     const current = this.publicEngagementConfig();
     const merged: EngagementConfig = {
       gateEnabled: incoming.gateEnabled ?? current.gateEnabled,
       gateMode: incoming.gateMode ?? current.gateMode,
       windowMs: incoming.windowMs ?? current.windowMs,
+      bargeIn: incoming.bargeIn ?? current.bargeIn,
       capturePassive: incoming.capturePassive ?? current.capturePassive,
       speakerId: {
         enabled: incoming.speakerId?.enabled ?? current.speakerId.enabled,
@@ -374,7 +472,83 @@ export class DaemonServer {
     } catch (err) {
       console.error('[YURI:daemon] Failed to persist engagement config:', err);
     }
-    this.send(ws, { type: 'engagement_config', config: this.publicEngagementConfig() });
+    this.broadcast({ type: 'engagement_config', config: this.publicEngagementConfig() });
+
+    // Activity detection is part of the session's connect config, so moving into or
+    // out of continuous mode only takes effect on a new session — whose prompt then
+    // carries the new VOICE MODE line.
+    if (this.activeSession && isContinuousGate(merged) !== this.liveContinuous) {
+      if (opts.deferReconnect) this.scheduleModeReconnect();
+      else void this.reconnectLiveSession('conversation mode changed');
+    } else if (this.activeSession && !opts.deferReconnect &&
+      (merged.gateMode !== current.gateMode || merged.gateEnabled !== current.gateEnabled || merged.bargeIn !== current.bargeIn)) {
+      // No reconnect, so her prompt still names the old mode — correct it. (A change
+      // she made herself is already in her tool result.)
+      try {
+        this.activeSession.sendClientContent({
+          turns: [{ role: 'user', parts: [{ text: `[system] The user changed the voice mode in Settings. ${buildVoiceModeBlock(merged)}` }] }],
+          turnComplete: false,
+        });
+      } catch (err) {
+        console.error('[YURI:daemon] Failed to inject voice mode:', err);
+      }
+    }
+    return merged;
+  }
+
+  /**
+   * Apply a Settings-page change. Valid fields are saved even when another is
+   * rejected; the page is told the result either way, so a rejected field snaps
+   * back to the saved value instead of looking saved.
+   */
+  private handleUpdateSettings(incoming: unknown): void {
+    if (!incoming || typeof incoming !== 'object') return;
+    const res = applySettings(this.config, incoming as SettingsUpdate);
+    const changed = res.reconnectVoice || res.thinker || res.restart.length > 0;
+    if (changed) this.saveConfig();
+    this.broadcast({ type: 'settings_config', settings: settingsDto(this.config), errors: res.errors, restart: res.restart });
+    if (res.errors.length) {
+      activityLog.record({ kind: 'error', status: 'failed', title: 'settings · not saved', detail: res.errors.join(' ') });
+    }
+    if (res.thinker) this.applyModelSwitch();
+    if (res.restart.length) {
+      activityLog.record({ kind: 'system', status: 'info', title: 'settings · restart needed', detail: `Restart Yuri to apply the new ${res.restart.join(' and ')}.` });
+    }
+    // Language, voice and personality are fixed when the voice session connects.
+    if (res.reconnectVoice && this.activeSession) void this.reconnectLiveSession('voice settings changed');
+    if (changed) activityLog.record({ kind: 'system', status: 'ok', title: 'settings · saved', detail: [res.reconnectVoice && 'voice', res.thinker && 'thinker', ...res.restart].filter(Boolean).join(', ') });
+  }
+
+  /** A mode switch she made by voice: reconnect once her confirming turn ends. */
+  private modeReconnectPending = false;
+  private modeReconnectTimer: ReturnType<typeof setTimeout> | null = null;
+
+  private scheduleModeReconnect(): void {
+    this.modeReconnectPending = true;
+    if (this.modeReconnectTimer) clearTimeout(this.modeReconnectTimer);
+    // If her turn never completes (she stays silent), do not leave the old mode on.
+    this.modeReconnectTimer = setTimeout(() => this.runModeReconnect(), 15_000);
+  }
+
+  private runModeReconnect(): void {
+    if (!this.modeReconnectPending) return;
+    this.modeReconnectPending = false;
+    if (this.modeReconnectTimer) { clearTimeout(this.modeReconnectTimer); this.modeReconnectTimer = null; }
+    void this.reconnectLiveSession('conversation mode changed');
+  }
+
+  /** set_conversation_mode: the voice side of the activation-mode setting. */
+  private switchConversationMode(mode: string, bargeIn: string | undefined): string {
+    const parsed = parseModeChange(mode, bargeIn);
+    if (!parsed.ok) return parsed.error;
+    const before = this.liveContinuous;
+    const next = this.applyEngagement(parsed.change, { deferReconnect: true });
+    activityLog.record({ kind: 'system', title: 'voice · mode', status: 'ok', detail: buildVoiceModeBlock(next).split('\n')[1] });
+    const reconnect = isContinuousGate(next) !== before;
+    return `Done — mode is now ${next.gateEnabled === false ? 'open mic' : MODE_NAMES[next.gateMode]}.` +
+      (reconnect
+        ? ' Your voice will reconnect for a moment right after you speak: tell the user in ONE short sentence, e.g. "Switching now — give me a second."'
+        : ' Confirm it to the user in one short sentence.');
   }
 
   /** All Gemini account keys for the rotation pool. */
@@ -432,6 +606,7 @@ export class DaemonServer {
       // How soon after an exchange an utterance still counts as an immediate
       // follow-up (skips the classifier). Short on purpose — see the fast path.
       continuityMs: (e as { continuityMs?: number } | undefined)?.continuityMs ?? 8000,
+      bargeIn: e?.bargeIn ?? 'auto',
       capturePassive: e?.capturePassive ?? true,
       speakerEnabled: e?.speakerId?.enabled !== false,
       sameSpeakerThreshold: e?.speakerId?.sameSpeakerThreshold ?? 0.6,
@@ -479,10 +654,11 @@ export class DaemonServer {
         { type: 'memory_sync', memories: persistentMemory.getMemories() },
         { type: 'activity_snapshot', events: activityLog.list() },
         { type: 'jobs_snapshot', jobs: jobManager.list() },
-        { type: 'permission_snapshot', requests: opencodeBrain.listPermissions().map((r) => this.withJob(r)) },
+        { type: 'permission_snapshot', requests: [...opencodeBrain.listPermissions().map((r) => this.withJob(r)), ...this.approvals.list()] },
         { type: 'mcp_servers_update', servers: this.mcpManager.getStatus() },
         { type: 'project_dirs', dirs: this.config.projectDirs || [] },
         { type: 'engagement_config', config: this.publicEngagementConfig() },
+        { type: 'settings_config', settings: settingsDto(this.config) },
         { type: 'usage_snapshot', snapshot: this.buildUsageSnapshot() },
         { type: 'models_config', config: this.currentModelsConfig() },
         this.agentsConfigMessage(),
@@ -618,6 +794,7 @@ export class DaemonServer {
 
   /** Apply a provider/model switch everywhere: reconfigure the thinker. */
   private applyModelSwitch(): void {
+    opencodeBrain.setServerPort(this.config.opencode?.port);
     const thinkerModels = resolveThinkerModels(this.config);
     opencodeBrain.configure(thinkerModels[0], thinkerModels.slice(1));
     opencodeBrain.setOnStatusChange((status) => this.announceThinkerStatus(status));
@@ -666,8 +843,42 @@ export class DaemonServer {
     );
   }
 
+  /**
+   * Ask on screen before a tool call that needs it. Null = go ahead; otherwise the
+   * reason, which becomes the tool's error so she knows not to retry.
+   */
+  private async approveToolCall(name: string, args: Record<string, unknown>): Promise<string | null> {
+    const need = approvalNeeded(name, args, { projectDirs: this.config.projectDirs ?? [] });
+    if (!need || this.approvals.isAllowed(need)) return null;
+    if (this.clients.size === 0) return `Not done: this ${need.action.replace(/^wants to /, 'would ')}, which needs the user's approval on screen, and no Yuri window is open.`;
+    let requestId = '';
+    const reply = await this.approvals.request(need, (req) => {
+      requestId = req.id;
+      this.broadcast({ type: 'permission_request', request: req });
+      this.sendToPrimary({ type: 'notify', title: 'Yuri — approval needed', body: `Yuri ${need.action}` });
+      activityLog.record({
+        kind: 'system', status: 'running', title: 'approval needed', refId: `perm-${req.id}`,
+        detail: `Yuri ${need.action}: ${need.target.slice(0, 120)}`,
+        debug: { facts: { tool: name, kind: need.kind, target: need.target } },
+      });
+    });
+    // Clear the toast in every window, whichever answered (or the timeout did).
+    this.broadcast({ type: 'permission_resolved', id: requestId, reply });
+    const approved = reply !== 'reject';
+    activityLog.update(`perm-${requestId}`, { status: approved ? 'ok' : 'failed', detail: `${approved ? 'Approved' : 'Not approved'}: ${need.target.slice(0, 120)}` });
+    if (!approved) {
+      return `The user did not approve this on screen (${need.action}: ${need.target}) — they denied it or did not answer within 2 minutes. Do not retry; ask what they would like instead.`;
+    }
+    return null;
+  }
+
   private async handlePermissionReply(id: unknown, reply: unknown): Promise<void> {
     if (typeof id !== 'string' || !isPermissionReply(reply)) return;
+    // One of Yuri's own approvals, not opencode's.
+    if (ApprovalBroker.owns(id)) {
+      this.approvals.reply(id, reply);
+      return;
+    }
     const res = await opencodeBrain.replyPermission(id, reply);
     if (!res.ok) {
       // Already answered elsewhere (the opencode window) or gone — clear it here too.
@@ -971,6 +1182,7 @@ ${agentsPromptBlock(agents)}` }] }],
       this.sessionSpeakerIds = new Set();
       this.lastVideoFrame = null;
       this.inflightThinks.clear();
+      this.sharedRecallIds = new Set();
       this.selfEchoUntilMs = 0;
       this.lastExchangeAt = 0;
       this.dndUntilMs = 0;
@@ -1009,6 +1221,10 @@ ${agentsPromptBlock(agents)}` }] }],
     const capabilityMap = buildCapabilityBlock(this.toolAgent.getRegistry().list());
 
     const projectDirs = buildProjectDirsBlock(this.config.projectDirs || []);
+    // The project worked in most recently (if lately) rides along in her prompt.
+    const recentProject = this.projectStore.mostRecent(DaemonServer.ACTIVE_PROJECT_WINDOW_MS);
+    this.activeProjectSlug = recentProject?.slug;
+    const activeProject = recentProject ? buildProjectBlock(recentProject, this.readYuriFile(this.projectFile(recentProject))) : '';
     const modelsContext = buildModelsBlock(this.currentModelsConfig().primaryModel);
 
     const systemInstruction = buildSystemInstruction({
@@ -1024,10 +1240,14 @@ ${agentsPromptBlock(agents)}` }] }],
       projectDirs,
       modelsContext,
       agentsContext: agentsPromptBlock(this.config.agents),
+      voiceMode: buildVoiceModeBlock(this.publicEngagementConfig()),
       workingState,
+      activeProject,
       recentWork,
     });
     console.log(`[YURI:daemon] System instruction assembled (${systemInstruction.length} chars, ${this.toolAgent.getRegistry().list().length} tools mapped)`);
+
+    const continuous = isContinuousGate(this.config.engagement);
 
     try {
       this.send(ws, { type: 'status', state: 'connecting' });
@@ -1041,7 +1261,7 @@ ${agentsPromptBlock(agents)}` }] }],
           responseModalities: [Modality.AUDIO],
           speechConfig: {
             voiceConfig: {
-              prebuiltVoiceConfig: { voiceName: 'Kore' },
+              prebuiltVoiceConfig: { voiceName: this.config.voice?.voiceName || 'Kore' },
             },
             // Lock the output language so the model can't switch languages mid-response.
             languageCode: this.config.voice?.language || 'gu-IN',
@@ -1049,9 +1269,12 @@ ${agentsPromptBlock(agents)}` }] }],
           systemInstruction,
           inputAudioTranscription: {},
           outputAudioTranscription: {},
-          // Disable Gemini's automatic VAD: the daemon decides which utterances
-          // become answered turns (engagement gate) via manual activityStart/End.
-          realtimeInputConfig: { automaticActivityDetection: { disabled: true } },
+          // Gated modes: Gemini's automatic VAD is OFF — the daemon decides which
+          // utterances become answered turns via manual activityStart/End.
+          // Continuous mode (the user's explicit choice): VAD ON, the mic streams
+          // straight in and Gemini takes turns itself. The renderer still holds the
+          // mic while she plays through speakers, so she does not hear herself.
+          realtimeInputConfig: { automaticActivityDetection: { disabled: !continuous } },
           tools: toolDeclarations.length > 0 ? [{ functionDeclarations: toolDeclarations }] : undefined,
           // Keep long sessions alive: compress context so we don't hit the window cap,
           // and request resumption handles so we can transparently reconnect on goAway/drop.
@@ -1062,7 +1285,9 @@ ${agentsPromptBlock(agents)}` }] }],
           onmessage: (msg: any) => {
             try {
               const audioChunk = msg.serverContent?.modelTurn?.parts?.[0]?.inlineData?.data;
-              if (audioChunk) {
+              // Barged in on: the rest of the cut turn is not played. (Gemini keeps
+              // generating it until the user's own turn reaches it.)
+              if (audioChunk && !this.bargeInHold) {
                 // She's speaking now → hold any background injections until this turn ends.
                 this.speechGate?.noteTurnStart();
                 this.thinking.answered();
@@ -1072,6 +1297,7 @@ ${agentsPromptBlock(agents)}` }] }],
               }
 
               if (msg.serverContent?.interrupted) {
+                this.bargeInHold = false;
                 this.speechGate?.noteInterrupted();
                 this.thinking.cancel();
                 this.send(ws, { type: 'interrupted' });
@@ -1095,7 +1321,11 @@ ${agentsPromptBlock(agents)}` }] }],
                 this.thinking.cancel();
                 // Keep ignoring mic input briefly: the tail of her speech is still
                 // travelling speaker→mic and would otherwise look like a new utterance.
-                this.selfEchoUntilMs = Date.now() + 1200;
+                // Not after a barge-in — the mic then holds the user, mid-sentence.
+                this.selfEchoUntilMs = this.bargeInHold ? 0 : Date.now() + echoTailMs(this.headphones);
+                this.bargeInHold = false;
+                // She has confirmed a voice mode switch out loud — now apply it.
+                if (this.modeReconnectPending) setTimeout(() => this.runModeReconnect(), 300);
                 void this.flushTurn();
                 this.send(ws, { type: 'status', state: 'done' });
               }
@@ -1155,6 +1385,8 @@ ${agentsPromptBlock(agents)}` }] }],
       liveSession = session;
 
       this.activeSession = session;
+      this.liveContinuous = continuous;
+      this.bargeInHold = false;
       // Speech serializer for this session: anything injected (job/task updates, think
       // results) goes through the gate so Yuri finishes her current turn first.
       this.speechGate = new SpeechGate((text: string) => {
@@ -1167,6 +1399,7 @@ ${agentsPromptBlock(agents)}` }] }],
       const { getTaskScheduler } = await import('./tasks/task-scheduler');
       try {
         getTaskScheduler().setSpeakBridge((text: string) => this.speechGate?.submit(text));
+        getTaskScheduler().setNotifyBridge((title, body) => this.sendToPrimary({ type: 'notify', title, body }));
       } catch { /* scheduler not ready yet */ }
       console.log('[YURI:daemon] Gemini Live session established');
       this.send(ws, { type: 'status', state: 'listening' });
@@ -1560,8 +1793,13 @@ ${agentsPromptBlock(agents)}` }] }],
         this.broadcastRoles();
         break;
 
+      // Raw mic stream — continuous mode only. In the gated modes loose audio
+      // outside an activity window is meaningless (and may be dropped by Gemini),
+      // so it is not forwarded. Do-not-disturb holds it too: only the wake phrase,
+      // which arrives as an utterance, may end that.
       case 'audio':
         if (!session || ws !== this.primaryClient) return; // only the focused window feeds mic
+        if (!this.liveContinuous || this.dndUntilMs > Date.now()) return;
         if (payload.data) {
           session.sendRealtimeInput({
             audio: { data: payload.data, mimeType: 'audio/pcm;rate=16000' },
@@ -1576,6 +1814,24 @@ ${agentsPromptBlock(agents)}` }] }],
         if (payload.data) {
           void this.handleUtterance(ws, session, payload.data);
         }
+        break;
+
+      // The user started talking over her and the window has already silenced her
+      // playback. Stop forwarding the rest of the cut turn; their utterance (gated
+      // modes) or Gemini's own detection (continuous) ends it.
+      case 'user_interrupted':
+        if (!session || ws !== this.primaryClient) return;
+        if (!this.speechGate?.isResponding) return; // nothing to cut
+        this.bargeInHold = true;
+        this.selfEchoUntilMs = 0;
+        this.thinking.cancel();
+        activityLog.record({ kind: 'system', title: 'voice · interrupted', status: 'ok', detail: 'You spoke over her — she stopped.' });
+        break;
+
+      // Whether output is going to headphones (decides the echo tail). Not gated on
+      // primary: both windows share the Mac's one output device, so they agree.
+      case 'audio_route':
+        this.headphones = payload.headphones === true;
         break;
 
       // A message TYPED in the app's composer (task / requirement / info / link).
@@ -1642,6 +1898,15 @@ ${agentsPromptBlock(agents)}` }] }],
 
       case 'update_project_dirs':
         this.handleUpdateProjectDirs(ws, payload.dirs, session);
+        break;
+
+      // Settings → Voice / Thinker / Advanced: the values that used to be env vars.
+      case 'get_settings':
+        this.send(ws, { type: 'settings_config', settings: settingsDto(this.config) });
+        break;
+
+      case 'update_settings':
+        this.handleUpdateSettings(payload.settings);
         break;
 
       case 'get_engagement_config':
@@ -1907,6 +2172,8 @@ ${agentsPromptBlock(agents)}` }] }],
 
   private closeSession(): void {
     this.thinking.cancel();
+    // Nobody left to answer; "Always" lasts one session.
+    this.approvals.reset();
     // The user reconnecting by hand is their "try again".
     this.droppedTurns.reset();
     import('./tasks/task-scheduler').then(m => { try { m.getTaskScheduler().setSpeakBridge(null); } catch {} }).catch(() => {});
@@ -1959,8 +2226,29 @@ ${agentsPromptBlock(agents)}` }] }],
     // same speaker, the fast path below would answer it — she'd reply to herself and
     // appear to repeat things. Drop utterances captured while she's speaking (and for
     // a short tail afterwards, to catch the last words still in flight).
-    if (this.speechGate?.isResponding || Date.now() < this.selfEchoUntilMs) {
+    if (isSelfEcho({
+      responding: !!this.speechGate?.isResponding,
+      now: Date.now(),
+      selfEchoUntilMs: this.selfEchoUntilMs,
+      bargeInHold: this.bargeInHold,
+    })) {
       console.log('[YURI:daemon] Ignored utterance captured while Yuri was speaking (self-echo guard)');
+      return;
+    }
+
+    // CONTINUOUS: the mic already streams into Live and Gemini takes the turn on its
+    // own. Utterances still arrive for what only they can do — speaker ID (above) and
+    // ending do-not-disturb with the wake phrase. Never open a manual activity here:
+    // with automatic detection on, Gemini rejects activityStart/End.
+    if (this.liveContinuous) {
+      if (this.dndUntilMs > Date.now() && (await this.checkWakeWord(base64Pcm))) {
+        console.log('[YURI:daemon] Wake phrase during do-not-disturb → resuming (continuous).');
+        this.dndUntilMs = 0;
+        this.speechGate?.resume();
+        this.broadcast({ type: 'availability', busy: false });
+        // The streamed copy of this clip was held during DND; replay it so she answers.
+        session.sendRealtimeInput({ audio: { data: base64Pcm, mimeType: 'audio/pcm;rate=16000' } });
+      }
       return;
     }
 
@@ -1997,7 +2285,8 @@ ${agentsPromptBlock(agents)}` }] }],
     // `continuityMs` of the last exchange. Beyond that the conversation may have moved
     // on (you took a call, someone walked in) — those utterances get classified below
     // instead of being answered blindly, which is how she used to butt into calls.
-    const inContinuity = now - this.lastExchangeAt < cfg.continuityMs;
+    // Talking over her is the most live a conversation gets — that is a follow-up.
+    const inContinuity = this.bargeInHold || now - this.lastExchangeAt < cfg.continuityMs;
     if (engaged && sameSpeaker && inContinuity) {
       this.respondToUtterance(ws, session, base64Pcm, personId);
       return;
@@ -2299,6 +2588,7 @@ ${agentsPromptBlock(agents)}` }] }],
       if (userText) {
         const emb = await embedText(userText);
         this.conversationStore.addMessage(convId, 'user', userText, { embedding: emb, personId });
+        this.proactiveRecall(convId, userText, emb);
       }
       if (modelText) {
         const emb = await embedText(modelText);
@@ -2306,6 +2596,30 @@ ${agentsPromptBlock(agents)}` }] }],
       }
     } catch (err) {
       console.error('[YURI:daemon] Failed to persist turn:', err);
+    }
+  }
+
+  /**
+   * Bring up what earlier conversations said about what the user just said, ready
+   * for her next turn. Reuses the vector the turn was just stored with — no extra
+   * API call — and never starts a reply (turnComplete: false).
+   */
+  private proactiveRecall(convId: string, userText: string, emb: Float32Array | null): void {
+    const session = this.activeSession;
+    if (!session || !worthRecalling(userText)) return;
+    try {
+      const picked = selectRecall({
+        keyword: this.conversationStore.searchKeyword(userText, 12),
+        semantic: emb ? this.conversationStore.searchSemantic(emb, 12) : [],
+        currentConversationId: convId,
+        alreadyShared: this.sharedRecallIds,
+      });
+      if (picked.length === 0) return;
+      for (const m of picked) this.sharedRecallIds.add(m.id);
+      session.sendClientContent({ turns: [{ role: 'user', parts: [{ text: formatRecall(picked) }] }], turnComplete: false });
+      console.log(`[YURI:daemon] Proactive recall: ${picked.length} past snippet(s) added to context.`);
+    } catch (err) {
+      console.error('[YURI:daemon] Proactive recall failed:', err);
     }
   }
 

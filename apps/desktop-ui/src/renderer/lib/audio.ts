@@ -1,3 +1,30 @@
+import captureWorkletUrl from './audio-worklet-processor?worker&url'
+
+const HEADPHONE_LABEL = /head(phone|set)|airpods|earpods|\bbuds|earbuds|earphone/i
+
+/** Whether an output-device label names something worn on the head, not a speaker. */
+export function isHeadphoneLabel(label: string): boolean {
+  return HEADPHONE_LABEL.test(label) && !/speaker/i.test(label)
+}
+
+/**
+ * Best guess at whether her voice is going to headphones. Barge-in depends on it:
+ * through speakers her own voice reaches the mic and would "interrupt" her.
+ * macOS gives no API for the active route, so this reads the label of the default
+ * output device — labels are only populated once mic permission is granted, which
+ * it is by the time anything calls this. Unknown → false (the safe answer).
+ */
+export async function detectHeadphones(): Promise<boolean> {
+  try {
+    const devices = await navigator.mediaDevices.enumerateDevices()
+    const outputs = devices.filter((d) => d.kind === 'audiooutput')
+    const current = outputs.find((d) => d.deviceId === 'default') ?? outputs[0]
+    return !!current && isHeadphoneLabel(current.label)
+  } catch {
+    return false
+  }
+}
+
 export class PlaybackQueue {
   private ctx: AudioContext | null = null
   analyser: AnalyserNode | null = null
@@ -79,15 +106,18 @@ export class PlaybackQueue {
   }
 }
 
+/** Samples per chunk the capture worklet posts (see audio-worklet-processor.ts). */
+export const CAPTURE_CHUNK_SAMPLES = 512
+
 export class AudioStreamer {
   private audioContext: AudioContext | null = null
   private stream: MediaStream | null = null
   private source: MediaStreamAudioSourceNode | null = null
-  private processor: ScriptProcessorNode | null = null
+  private processor: AudioWorkletNode | null = null
   analyser: AnalyserNode | null = null
   private amplitudeValue = 0
   private active = false
-  private silenceChunks = 0
+  private silenceMs = 0
   private onSilence: (() => void) | null = null
 
   async start(
@@ -100,7 +130,7 @@ export class AudioStreamer {
     }
   ) {
     this.onSilence = options?.onSilence ?? null
-    this.silenceChunks = 0
+    this.silenceMs = 0
 
     const stream = await navigator.mediaDevices.getUserMedia({
       audio: {
@@ -119,34 +149,32 @@ export class AudioStreamer {
     this.analyser = this.audioContext.createAnalyser()
     this.analyser.fftSize = 256
 
-    this.processor = this.audioContext.createScriptProcessor(4096, 1, 1)
+    // Capture runs on the audio thread; we only receive finished PCM16 chunks.
+    await this.audioContext.audioWorklet.addModule(captureWorkletUrl)
+    this.processor = new AudioWorkletNode(this.audioContext, 'pcm-capture', {
+      numberOfInputs: 1,
+      numberOfOutputs: 0,
+      channelCount: 1,
+    })
 
-    this.processor.onaudioprocess = (event) => {
+    const chunkMs = (CAPTURE_CHUNK_SAMPLES / 16000) * 1000
+    this.processor.port.onmessage = (event: MessageEvent<{ pcm: ArrayBuffer; rms: number }>) => {
       if (!this.active) return
-      const input = event.inputBuffer.getChannelData(0)
-      const rms = Math.sqrt(input.reduce((sum, v) => sum + v * v, 0) / input.length)
+      const { pcm, rms } = event.data
 
       if (rms < 0.003) {
-        this.silenceChunks++
-        if (this.silenceChunks >= 4) {
-          this.onSilence?.()
-        }
+        this.silenceMs += chunkMs
+        // ~1 s of silence, as the old 4 × 4096-sample check measured it.
+        if (this.silenceMs >= 1000) this.onSilence?.()
       } else {
-        this.silenceChunks = 0
+        this.silenceMs = 0
       }
 
-      const resampled = resampleBuffer(input, 16000, 16000)
-      const pcm16 = floatToPCM16(resampled)
-      // `.buffer` is typed ArrayBufferLike (it could be a SharedArrayBuffer in
-      // principle); floatToPCM16 always allocates a plain ArrayBuffer, so this
-      // narrowing is safe and keeps the file typecheck-clean.
-      const base64 = arrayBufferToBase64(pcm16.buffer as ArrayBuffer)
-      onAudioChunk(base64)
+      onAudioChunk(arrayBufferToBase64(pcm))
     }
 
     this.source.connect(this.processor)
     this.source.connect(this.analyser)
-    this.processor.connect(this.audioContext.destination)
 
     this.active = true
 
@@ -167,6 +195,7 @@ export class AudioStreamer {
   stop() {
     this.active = false
     if (this.processor) {
+      this.processor.port.onmessage = null
       this.processor.disconnect()
       this.processor = null
     }
@@ -204,7 +233,9 @@ export class UtteranceSegmenter {
   private readonly frameMs: number
   // VAD tunables (mirror useWakeWord).
   private readonly speechRms = 0.018
-  private readonly prerollFrames = 2
+  /** Kept in ms, not frames: frames shrank 8× with the worklet, and two of the
+   *  old 256 ms frames is the onset padding the classifier was tuned against. */
+  private readonly prerollFrames: number
   private readonly silenceHangoverMs = 600
   private readonly minUtteranceMs = 350
   private readonly maxUtteranceMs = 15000
@@ -215,12 +246,23 @@ export class UtteranceSegmenter {
   private silenceMs = 0
   private utteranceMs = 0
 
+  /**
+   * Called once per utterance, as soon as it has ~200 ms of voiced audio — well
+   * before it ends. The barge-in signal: a single loud frame (a key click, a cough)
+   * must not cut her off, so it waits for something that sounds like speech.
+   */
+  onSpeechStart: (() => void) | null = null
+  private readonly bargeInVoicedMs = 200
+  private voicedMs = 0
+  private speechAnnounced = false
+
   constructor(
     private onUtterance: (base64Pcm16: string) => void,
-    frameSize = 4096,
+    frameSize = CAPTURE_CHUNK_SAMPLES,
     sampleRate = 16000,
   ) {
     this.frameMs = (frameSize / sampleRate) * 1000
+    this.prerollFrames = Math.max(1, Math.round(512 / this.frameMs))
   }
 
   /** Feed one base64-encoded PCM16 frame (as emitted by AudioStreamer). */
@@ -245,6 +287,8 @@ export class UtteranceSegmenter {
         this.utteranceMs = this.preroll.length * this.frameMs
         this.preroll.length = 0
         this.silenceMs = 0
+        this.voicedMs = this.frameMs
+        this.speechAnnounced = false
       }
       return
     }
@@ -252,6 +296,11 @@ export class UtteranceSegmenter {
     this.utterance.push(pcm)
     this.utteranceMs += this.frameMs
     this.silenceMs = isSpeech ? 0 : this.silenceMs + this.frameMs
+    if (isSpeech) this.voicedMs += this.frameMs
+    if (!this.speechAnnounced && this.voicedMs >= this.bargeInVoicedMs) {
+      this.speechAnnounced = true
+      this.onSpeechStart?.()
+    }
 
     const ended = this.silenceMs >= this.silenceHangoverMs
     const tooLong = this.utteranceMs >= this.maxUtteranceMs
@@ -284,6 +333,8 @@ export class UtteranceSegmenter {
     this.speaking = false
     this.silenceMs = 0
     this.utteranceMs = 0
+    this.voicedMs = 0
+    this.speechAnnounced = false
   }
 }
 

@@ -5,7 +5,7 @@ import { join, resolve, sep } from 'path'
 import { homedir } from 'os'
 import { fork, ChildProcess } from 'child_process'
 import { Socket } from 'net'
-import { readSetupState } from './setup-state'
+import { readDaemonPort, readSetupState } from './setup-state'
 import { shouldCycle } from './unfreeze'
 import { existsSync } from 'fs'
 
@@ -565,7 +565,8 @@ app.whenReady().then(async () => {
         const screenAccess = systemPreferences.getMediaAccessStatus('screen')
         console.log(`[YURI:main] macOS Screen Recording permission: ${screenAccess}`)
     }
-    const port = parseInt(process.env.YURI_PORT || '9600', 10)
+    // config.json, not YURI_PORT: Settings → Advanced is where it is changed now.
+    const port = readDaemonPort()
     const alreadyRunning = await checkPort(port)
 
     if (!alreadyRunning) {
@@ -655,6 +656,8 @@ app.whenReady().then(async () => {
      * launch. The file is the same source the daemon loads from.
      */
     ipcMain.handle('setup-state', () => readSetupState())
+    // Sync: the windows ask while rendering, before they open their socket.
+    ipcMain.on('daemon-port', (e) => { e.returnValue = readDaemonPort() })
 
     ipcMain.handle('media-permission', (_e, kind: 'microphone' | 'screen') => {
         if (process.platform !== 'darwin') return 'granted'  // only macOS gates these

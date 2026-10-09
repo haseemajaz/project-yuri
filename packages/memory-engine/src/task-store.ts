@@ -5,11 +5,20 @@ export type TaskKind = 'interval' | 'timer' | 'until';
 export type TaskStatus = 'running' | 'done' | 'stopped' | 'failed';
 
 export interface TaskAction {
-  type: 'shell' | 'tool' | 'announce';
+  /** http: probe a URL's status. ci: the latest GitHub Actions run of a repo's branch. */
+  type: 'shell' | 'tool' | 'announce' | 'http' | 'ci';
   command?: string;
   toolName?: string;
   args?: Record<string, unknown>;
   text?: string;
+  /** http: the URL to probe. */
+  url?: string;
+  /** http: the status that counts as success (default 200). */
+  expectStatus?: number;
+  /** ci: the repository folder. */
+  repoPath?: string;
+  /** ci: the branch (default: the one checked out). */
+  branch?: string;
 }
 
 export interface StopWhen {

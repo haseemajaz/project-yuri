@@ -6,6 +6,7 @@ import PushedModal from './PushedModal'
 import SetupGate, { useSetupNeeded } from './setup/SetupGate'
 import { useConnectionStore, type DisplayState } from '../stores/connection'
 import { useEngagementStore, type EngagementConfig } from '../stores/engagement'
+import type { SettingsUpdate } from '../stores/settings'
 import type { ModelsConfig } from '../stores/models'
 import { useDaemonSocket } from '../hooks/useDaemonSocket'
 import { useScreenShare } from '../hooks/useScreenShare'
@@ -186,6 +187,12 @@ export default function Dashboard() {
     useEngagementStore.getState().setConfig(config)
   }, [daemon])
 
+  // The daemon validates and answers with settings_config, which the store takes;
+  // nothing is applied optimistically, so a rejected field is never shown as saved.
+  const handleUpdateSettings = useCallback((settings: SettingsUpdate) => {
+    daemon.sendRawJSON({ type: 'update_settings', settings })
+  }, [daemon])
+
   const handleToggleConnection = useCallback(() => {
     if (status === 'disconnected') {
       sharedConnect()
@@ -229,6 +236,7 @@ export default function Dashboard() {
         onOpenOpencode={(sessionId?: string, directory?: string) => daemon.sendRawJSON({ type: 'open_opencode', sessionId, directory })}
         onUpdateProjectDirs={handleUpdateProjectDirs}
         onUpdateEngagement={handleUpdateEngagement}
+        onUpdateSettings={handleUpdateSettings}
         onMcpAddServer={daemon.mcpAddServer}
         onMcpRestartServer={daemon.mcpRestartServer}
         onMcpRemoveServer={daemon.mcpRemoveServer}

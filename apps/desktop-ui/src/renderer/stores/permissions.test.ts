@@ -28,5 +28,6 @@ describe('permissions store', () => {
   it('names who is asking', () => {
     expect(approvalWho(req('x', 1, { id: 'job_b6569989', agent: 'opencode', task: 't' }))).toBe('opencode job b656')
     expect(approvalWho(req('x', 1))).toBe('Her thinking')
+    expect(approvalWho({ ...req('x', 1), sessionId: '', who: 'Yuri' })).toBe('Yuri')
   })
 })

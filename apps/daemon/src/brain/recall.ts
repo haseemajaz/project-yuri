@@ -3,7 +3,6 @@ import {
   persistentMemory,
   createGeminiEmbedder,
   type Embedder,
-  type StoredMessage,
 } from '@yuri/memory-engine';
 
 /**
@@ -43,17 +42,6 @@ export async function embedText(text: string): Promise<Float32Array | null> {
   return vec;
 }
 
-function dedupeById(messages: StoredMessage[]): StoredMessage[] {
-  const seen = new Set<string>();
-  const out: StoredMessage[] = [];
-  for (const m of messages) {
-    if (seen.has(m.id)) continue;
-    seen.add(m.id);
-    out.push(m);
-  }
-  return out;
-}
-
 /**
  * Assemble a context block for a reasoning request. Combines:
  * - standing preferences + semantically-relevant facts,
@@ -84,13 +72,12 @@ export async function gatherContext(query: string): Promise<string> {
     }
   }
 
-  // Past messages: semantic + keyword recall across all history.
+  // Past messages: keyword + semantic recall across all history, fused by rank
+  // (exact names and error strings from FTS5, paraphrases from the vectors).
   if (conversationStore) {
-    const semantic = qVec ? conversationStore.searchSemantic(qVec, 5).map((h) => h.message) : [];
-    const keyword = conversationStore.searchKeyword(query, 5);
-    const relevant = dedupeById([...semantic, ...keyword])
-      .sort((a, b) => a.ts - b.ts)
-      .slice(0, 8);
+    const relevant = conversationStore.searchHybrid(query, qVec, 8)
+      // Fused order picks WHICH; reading them oldest-first keeps the story straight.
+      .sort((a, b) => a.ts - b.ts);
     if (relevant.length > 0) {
       sections.push(
         'Relevant snippets from past conversations:\n' +

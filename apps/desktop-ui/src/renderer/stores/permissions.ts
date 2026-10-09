@@ -14,6 +14,8 @@ export interface ApprovalRequest {
   askedAt: number
   /** Set when a background job asked (rather than her own thinking). */
   job?: { id: string; agent: string; task: string }
+  /** Set for Yuri's OWN tool calls (daemon approvals.ts) — no opencode session behind it. */
+  who?: string
 }
 
 export type ApprovalReply = 'once' | 'always' | 'reject'
@@ -48,5 +50,6 @@ export function pendingApprovals(s: Pick<PermissionsState, 'requests'>): Approva
 
 /** Who is asking, in a few words: "opencode job b656" or "Her thinking". */
 export function approvalWho(r: ApprovalRequest): string {
+  if (r.who) return r.who
   return r.job ? `${r.job.agent} job ${r.job.id.replace(/^job_/, '').slice(0, 4)}` : 'Her thinking'
 }

@@ -20,11 +20,16 @@ describe('resolveAgents', () => {
   });
 
   it('lists enabled agents in registry order', () => {
-    expect(enabledAgentIds({ opencode: { enabled: false } })).toEqual(['claude']);
+    expect(enabledAgentIds({ opencode: { enabled: false } })).toEqual(['claude', 'gemini']);
   });
 });
 
 describe('checkDispatch', () => {
+  it('knows the Gemini CLI agent, with no model pinned by default', () => {
+    expect(checkDispatch('gemini', undefined)).toEqual({ ok: true, agent: 'gemini' });
+    expect(checkDispatch('gemini', { gemini: { enabled: true, model: 'gemini-2.5-flash' } })).toEqual({ ok: true, agent: 'gemini', model: 'gemini-2.5-flash' });
+  });
+
   it('allows an enabled agent and hands claude its model', () => {
     expect(checkDispatch('claude', { claude: { enabled: true, model: 'opus' } })).toEqual({ ok: true, agent: 'claude', model: 'opus' });
     expect(checkDispatch(' OpenCode ', undefined)).toEqual({ ok: true, agent: 'opencode' });
@@ -54,7 +59,7 @@ describe('dispatchToolText / agentsPromptBlock', () => {
   });
 
   it('tells her not to call the tool when every agent is off', () => {
-    const off = { claude: { enabled: false }, opencode: { enabled: false } };
+    const off = { claude: { enabled: false }, opencode: { enabled: false }, gemini: { enabled: false } };
     expect(dispatchToolText(off).description).toContain('Do not call this tool');
     expect(agentsPromptBlock(off)).toContain('No background agent is available');
   });

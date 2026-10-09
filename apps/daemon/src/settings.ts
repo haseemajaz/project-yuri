@@ -1,0 +1,163 @@
+// apps/daemon/src/settings.ts
+//
+// The values that used to live in .env, now owned by ~/.yuri/config.json and the
+// Settings page. Pure, so the import rules and validation are tested directly.
+//
+// .env is read ONCE: the first start without `envImportedAt` copies over any value
+// config.json does not have yet, stamps the file, and from then on .env is ignored.
+// It used to OVERRIDE config.json on every start, which would have silently undone
+// any change made in the UI to a value .env also set.
+
+import { DEFAULT_SYSTEM_PROMPT, GEMINI_LIVE_VOICES, type SettingsDto, type YuriConfig } from '@yuri/shared-types';
+
+type Env = Record<string, string | undefined>;
+
+const PORT_MIN = 1024;
+const PORT_MAX = 65535;
+
+function toPort(v: unknown): number | null {
+  const n = typeof v === 'number' ? v : typeof v === 'string' && v.trim() ? Number(v) : NaN;
+  return Number.isInteger(n) && n >= PORT_MIN && n <= PORT_MAX ? n : null;
+}
+
+/**
+ * Copy .env values into the raw config file contents, once. Returns the new raw
+ * object and the names imported; `changed` is true whenever the file needs
+ * writing (the stamp alone counts, so the import never runs twice).
+ */
+export function importEnvOnce(raw: Record<string, any>, env: Env, now = Date.now()): { raw: Record<string, any>; imported: string[]; changed: boolean } {
+  if (raw.envImportedAt) return { raw, imported: [], changed: false };
+  const out = structuredClone(raw);
+  const imported: string[] = [];
+  const set = (name: string, has: boolean, apply: () => boolean | void) => {
+    const v = env[name];
+    if (v === undefined || v.trim() === '' || has) return;
+    if (apply() !== false) imported.push(name);
+  };
+  out.server ??= {};
+  out.voice ??= {};
+  set('YURI_PORT', out.server.port !== undefined, () => {
+    const p = toPort(env.YURI_PORT);
+    if (!p) return false;
+    out.server.port = p;
+  });
+  set('YURI_HOST', out.server.host !== undefined, () => { out.server.host = env.YURI_HOST!.trim(); });
+  set('YURI_SYSTEM_PROMPT', out.voice.systemPrompt !== undefined, () => { out.voice.systemPrompt = env.YURI_SYSTEM_PROMPT; });
+  set('YURI_LANGUAGE', out.voice.language !== undefined, () => { out.voice.language = env.YURI_LANGUAGE!.trim(); });
+  set('YURI_PUSH_TO_TALK_KEY', out.voice.pushToTalkKey !== undefined, () => { out.voice.pushToTalkKey = env.YURI_PUSH_TO_TALK_KEY; });
+  set('YURI_PROJECT_DIRS', Array.isArray(out.projectDirs) && out.projectDirs.length > 0, () => {
+    out.projectDirs = env.YURI_PROJECT_DIRS!.split(',').map((s) => s.trim()).filter(Boolean);
+  });
+  // The thinker pin is one unit: import provider and model together, or neither.
+  const hasThinker = !!(out.ai?.thinker?.providerID || out.ai?.thinker?.modelID);
+  set('YURI_THINK_PROVIDER', hasThinker, () => { out.ai ??= {}; out.ai.thinker = { ...out.ai.thinker, providerID: env.YURI_THINK_PROVIDER!.trim() }; });
+  set('YURI_THINK_MODEL', hasThinker, () => { out.ai ??= {}; out.ai.thinker = { ...out.ai.thinker, modelID: env.YURI_THINK_MODEL!.trim() }; });
+  set('YURI_OPENCODE_PORT', out.opencode?.port !== undefined, () => {
+    const p = toPort(env.YURI_OPENCODE_PORT);
+    if (!p) return false;
+    out.opencode = { ...out.opencode, port: p };
+  });
+  if (Object.keys(out.server).length === 0) delete out.server;
+  if (Object.keys(out.voice).length === 0) delete out.voice;
+  out.envImportedAt = now;
+  return { raw: out, imported, changed: true };
+}
+
+/** What the Settings page shows. */
+export function settingsDto(c: YuriConfig): SettingsDto {
+  return {
+    server: { port: c.server.port, host: c.server.host },
+    voice: {
+      language: c.voice.language || 'en-IN',
+      voiceName: c.voice.voiceName || 'Kore',
+      systemPrompt: c.voice.systemPrompt || DEFAULT_SYSTEM_PROMPT,
+    },
+    thinker: { providerID: c.ai.thinker?.providerID, modelID: c.ai.thinker?.modelID },
+    opencode: { port: c.opencode?.port },
+  };
+}
+
+export interface SettingsUpdate {
+  server?: Partial<SettingsDto['server']>;
+  voice?: Partial<SettingsDto['voice']>;
+  thinker?: { providerID?: string; modelID?: string };
+  /** `port: null` (or '') clears it back to "pick a free port". */
+  opencode?: { port?: number | string | null };
+}
+
+export interface SettingsApplied {
+  errors: string[];
+  /** Her voice session must reconnect (language, voice and prompt are fixed at connect). */
+  reconnectVoice: boolean;
+  /** The thinker's model pin changed. */
+  thinker: boolean;
+  /** Takes effect only after Yuri restarts (ports, host). */
+  restart: string[];
+}
+
+const ID_RE = /^[A-Za-z0-9][A-Za-z0-9._:/@\-\[\]]{0,99}$/;
+const LANG_RE = /^[a-z]{2,3}(-[A-Za-z0-9]{2,8})*$/;
+const HOST_RE = /^[A-Za-z0-9.\-:\[\]]{1,253}$/;
+
+/**
+ * Apply a Settings-page change to `c` in place. Invalid fields are left as they
+ * were and reported; valid ones are applied, so one bad field does not lose the rest.
+ */
+export function applySettings(c: YuriConfig, u: SettingsUpdate): SettingsApplied {
+  const res: SettingsApplied = { errors: [], reconnectVoice: false, thinker: false, restart: [] };
+
+  if (u.server?.port !== undefined && u.server.port !== c.server.port) {
+    const p = toPort(u.server.port);
+    if (p === null) res.errors.push(`Daemon port must be a whole number from ${PORT_MIN} to ${PORT_MAX}.`);
+    else { c.server.port = p; res.restart.push('daemon port'); }
+  }
+  if (u.server?.host !== undefined && u.server.host.trim() !== c.server.host) {
+    const h = u.server.host.trim();
+    if (!HOST_RE.test(h)) res.errors.push(`"${h}" is not a valid host.`);
+    else { c.server.host = h; res.restart.push('daemon host'); }
+  }
+
+  if (u.voice?.language !== undefined && u.voice.language.trim() !== c.voice.language) {
+    const l = u.voice.language.trim();
+    if (!LANG_RE.test(l)) res.errors.push(`"${l}" is not a language code like en-IN or gu-IN.`);
+    else { c.voice.language = l; res.reconnectVoice = true; }
+  }
+  if (u.voice?.voiceName !== undefined && u.voice.voiceName !== c.voice.voiceName) {
+    if (!(GEMINI_LIVE_VOICES as readonly string[]).includes(u.voice.voiceName)) res.errors.push(`Unknown voice "${u.voice.voiceName}".`);
+    else { c.voice.voiceName = u.voice.voiceName; res.reconnectVoice = true; }
+  }
+  if (u.voice?.systemPrompt !== undefined) {
+    // Empty means "back to the default", not "no personality at all".
+    const p = u.voice.systemPrompt.trim() ? u.voice.systemPrompt : DEFAULT_SYSTEM_PROMPT;
+    if (p.length > 20_000) res.errors.push('The personality prompt is too long (20,000 characters at most).');
+    else if (p !== c.voice.systemPrompt) { c.voice.systemPrompt = p; res.reconnectVoice = true; }
+  }
+
+  if (u.thinker) {
+    const next: { providerID?: string; modelID?: string } = { ...c.ai.thinker };
+    let ok = true;
+    for (const k of ['providerID', 'modelID'] as const) {
+      const v = u.thinker[k];
+      if (v === undefined) continue;
+      const t = v.trim();
+      if (t && !ID_RE.test(t)) { res.errors.push(`"${t}" is not a valid ${k === 'providerID' ? 'provider' : 'model'} id.`); ok = false; continue; }
+      if (t) next[k] = t; else delete next[k];
+    }
+    if (ok && (next.providerID !== c.ai.thinker?.providerID || next.modelID !== c.ai.thinker?.modelID)) {
+      c.ai.thinker = next.providerID || next.modelID ? next : undefined;
+      res.thinker = true;
+    }
+  }
+
+  if (u.opencode && 'port' in u.opencode) {
+    const raw = u.opencode.port;
+    const cleared = raw === null || raw === undefined || (typeof raw === 'string' && raw.trim() === '');
+    const p = cleared ? undefined : toPort(raw);
+    if (!cleared && p === null) res.errors.push(`opencode port must be a whole number from ${PORT_MIN} to ${PORT_MAX}, or empty to pick one automatically.`);
+    else if ((p ?? undefined) !== c.opencode?.port) {
+      c.opencode = p == null ? {} : { port: p };
+      res.restart.push('opencode port');
+    }
+  }
+  return res;
+}

@@ -38,6 +38,7 @@ export interface StageProps {
   onUpdateAgents: (agents: Record<string, { enabled?: boolean; model?: string }>) => void
   onUpdateProjectDirs: (dirs: string[]) => void
   onUpdateEngagement: Parameters<typeof SettingsView>[0]['onUpdateEngagement']
+  onUpdateSettings: Parameters<typeof SettingsView>[0]['onUpdateSettings']
   onMcpAddServer: (config: Record<string, unknown>) => void
   onMcpRestartServer: (name: string) => void
   onMcpRemoveServer: (name: string) => void
@@ -119,10 +120,10 @@ export default function Stage(props: StageProps) {
         )}
         {view === 'settings' && (
           <SettingsView
-            displayState={props.displayState}
             projectDirs={props.projectDirs}
             onUpdateProjectDirs={props.onUpdateProjectDirs}
             onUpdateEngagement={props.onUpdateEngagement}
+            onUpdateSettings={props.onUpdateSettings}
             onMcpAddServer={props.onMcpAddServer}
           />
         )}

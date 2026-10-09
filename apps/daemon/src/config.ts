@@ -3,6 +3,7 @@ import * as path from 'path';
 import * as os from 'os';
 import type { YuriConfig } from '@yuri/shared-types';
 import { DEFAULT_CONFIG, DEFAULT_ENGAGEMENT_CONFIG, DEFAULT_GEMINI_MODEL_GROUPS, resolveAgents } from '@yuri/shared-types';
+import { importEnvOnce } from './settings';
 
 function findProjectRoot(start: string): string | null {
   let current = path.resolve(start)
@@ -57,6 +58,22 @@ export function loadConfig(): YuriConfig {
     console.warn(`[YURI:daemon] Could not load config from ${configPath}:`, error);
   }
 
+  // .env is read once, ever: carry its values into the file, then config.json and
+  // the Settings page own them (see settings.ts for why it no longer overrides).
+  const imported = importEnvOnce(raw as Record<string, any>, process.env);
+  if (imported.changed) {
+    raw = imported.raw as Partial<YuriConfig>;
+    try {
+      fs.mkdirSync(path.dirname(configPath), { recursive: true });
+      fs.writeFileSync(configPath, JSON.stringify(raw, null, 2), 'utf-8');
+      if (imported.imported.length) {
+        console.log(`[YURI:config] Moved ${imported.imported.join(', ')} from .env into ${configPath}; .env is no longer read for these.`);
+      }
+    } catch (err) {
+      console.error('[YURI:config] Could not save imported .env values:', err);
+    }
+  }
+
   // Deep-merge the file over defaults so partial configs always resolve fully.
   const config: YuriConfig = {
     server: { ...DEFAULT_CONFIG.server, ...raw.server },
@@ -80,22 +97,9 @@ export function loadConfig(): YuriConfig {
     // Resolved against the registry so every known agent has explicit settings,
     // and one added in a later version appears with its defaults.
     agents: resolveAgents(raw.agents),
+    opencode: raw.opencode ?? {},
+    envImportedAt: raw.envImportedAt,
   };
 
-  // Optional env overrides (non-secret operational settings; keys/models are dashboard-managed).
-  if (process.env.YURI_PORT) config.server.port = parseInt(process.env.YURI_PORT, 10);
-  if (process.env.YURI_HOST) config.server.host = process.env.YURI_HOST;
-  if (process.env.YURI_SYSTEM_PROMPT) config.voice.systemPrompt = process.env.YURI_SYSTEM_PROMPT;
-  if (process.env.YURI_PUSH_TO_TALK_KEY) config.voice.pushToTalkKey = process.env.YURI_PUSH_TO_TALK_KEY;
-  if (process.env.YURI_LANGUAGE) config.voice.language = process.env.YURI_LANGUAGE;
-  if (process.env.YURI_PROJECT_DIRS) {
-    config.projectDirs = process.env.YURI_PROJECT_DIRS.split(',').map((s) => s.trim()).filter(Boolean);
-  }
-  if (process.env.YURI_THINK_PROVIDER || process.env.YURI_THINK_MODEL) {
-    config.ai.thinker = {
-      providerID: process.env.YURI_THINK_PROVIDER || config.ai.thinker?.providerID,
-      modelID: process.env.YURI_THINK_MODEL || config.ai.thinker?.modelID,
-    };
-  }
   return config;
 }

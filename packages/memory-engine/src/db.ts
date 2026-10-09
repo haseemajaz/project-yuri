@@ -153,6 +153,17 @@ function migrate(db: DB): void {
       ended_at    INTEGER
     );
     CREATE INDEX IF NOT EXISTS idx_work_log_started ON work_log(started_at);
+
+    -- Code projects the user works on with her. The prose (stack, rules, open
+    -- tasks) lives in ~/.yuri/projects/<slug>.md; this is what finds it — by
+    -- folder — and what says which one is current.
+    CREATE TABLE IF NOT EXISTS projects (
+      slug            TEXT PRIMARY KEY,
+      root_path       TEXT NOT NULL UNIQUE,
+      name            TEXT NOT NULL,
+      last_active_at  INTEGER NOT NULL
+    );
+    CREATE INDEX IF NOT EXISTS idx_projects_active ON projects(last_active_at);
   `);
 
   // Idempotently add columns introduced after the original schema shipped.

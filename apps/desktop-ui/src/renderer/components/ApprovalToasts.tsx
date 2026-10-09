@@ -45,9 +45,12 @@ export default function ApprovalToasts({ onReply, onOpen }: Props) {
                   Always
                 </button>
                 <button type="button" className="btn danger" disabled={busy} onClick={() => answer(r, 'reject')}>Deny</button>
-                <button type="button" className="btn" onClick={() => onOpen(r.sessionId, r.directory)} title="See the session in opencode" aria-label="Open the session in opencode">
-                  <Icon name="external" size={12} />
-                </button>
+                {/* Yuri's own requests have no opencode session to open. */}
+                {r.sessionId && (
+                  <button type="button" className="btn" onClick={() => onOpen(r.sessionId, r.directory)} title="See the session in opencode" aria-label="Open the session in opencode">
+                    <Icon name="external" size={12} />
+                  </button>
+                )}
               </div>
             </div>
           </div>
