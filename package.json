@@ -5,7 +5,7 @@
   "scripts": {
     "dev": "turbo dev",
     "build": "turbo build",
-    "package": "turbo build && pnpm --filter @yuri/desktop-ui exec electron-builder",
+    "package": "turbo build && pnpm --filter @yuri/desktop-ui run package",
     "lint": "turbo lint",
     "typecheck": "turbo typecheck",
     "clean": "turbo clean"
