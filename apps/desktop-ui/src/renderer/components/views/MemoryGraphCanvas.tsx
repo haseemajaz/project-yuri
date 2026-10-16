@@ -60,6 +60,11 @@ export default function MemoryGraphCanvas({ graph, focusId, onSelect }: {
       const g = (new ForceGraph3D(el, { controlType: 'orbit' }) as unknown as Graph)
         .backgroundColor('rgba(0,0,0,0)')
         .showNavInfo(false)
+        // No node dragging: on drag end 3d-force-graph fires a synthetic pointerup with
+        // no pointerId, and three r186's OrbitControls — still tracking the real mouse
+        // pointer, whose position it never recorded — crashes reading `.x` of undefined.
+        // Dragging would also pin nodes and distort the layout; click + orbit is enough.
+        .enableNodeDrag(false)
         .nodeId('id')
         .nodeLabel((n) => n.label)
         .nodeVal((n) => TYPE_SIZE[n.type] ?? 1 + Math.min(4, n.weight / 4))
