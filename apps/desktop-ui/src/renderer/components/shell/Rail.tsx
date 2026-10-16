@@ -3,7 +3,7 @@ import { useToolsStore } from '../../stores/tools'
 import { useActivityStore } from '../../stores/activity'
 
 /**
- * The 56px icon rail: which nine places there are. Labels live in each view's
+ * The 56px icon rail: which places there are — Settings among them, styled like the rest. Labels live in each view's
  * own heading, which is where the user is looking once a view is open.
  *
  * Every icon keeps an aria-label — an icon-only nav with no accessible name is
@@ -47,12 +47,14 @@ const ROUTES: Route[] = [
     id: 'models', label: 'Models & keys',
     icon: <><rect x="8" y="8" width="8" height="8" rx="2" /><path d="M10 4.5v3.5M14 4.5v3.5M10 16v3.5M14 16v3.5M4.5 10H8M4.5 14H8M16 10h3.5M16 14h3.5" /></>,
   },
+  {
+    id: 'settings', label: 'Settings',
+    icon: <>
+      <path d="M12.22 2h-.44a2 2 0 0 0-2 2v.18a2 2 0 0 1-1 1.73l-.43.25a2 2 0 0 1-2 0l-.15-.08a2 2 0 0 0-2.73.73l-.22.38a2 2 0 0 0 .73 2.73l.15.1a2 2 0 0 1 1 1.72v.51a2 2 0 0 1-1 1.74l-.15.09a2 2 0 0 0-.73 2.73l.22.38a2 2 0 0 0 2.73.73l.15-.08a2 2 0 0 1 2 0l.43.25a2 2 0 0 1 1 1.73V20a2 2 0 0 0 2 2h.44a2 2 0 0 0 2-2v-.18a2 2 0 0 1 1-1.73l.43-.25a2 2 0 0 1 2 0l.15.08a2 2 0 0 0 2.73-.73l.22-.39a2 2 0 0 0-.73-2.73l-.15-.08a2 2 0 0 1-1-1.74v-.5a2 2 0 0 1 1-1.74l.15-.09a2 2 0 0 0 .73-2.73l-.22-.38a2 2 0 0 0-2.73-.73l-.15.08a2 2 0 0 1-2 0l-.43-.25a2 2 0 0 1-1-1.73V4a2 2 0 0 0-2-2z" />
+      <circle cx="12" cy="12" r="3" />
+    </>,
+  },
 ]
-
-const SETUP: Route = {
-  id: 'settings', label: 'Settings',
-  icon: <><circle cx="12" cy="12" r="3" /><path d="M12 2v3M12 19v3M2 12h3M19 12h3M5 5l2 2M17 17l2 2M19 5l-2 2M7 17l-2 2" /></>,
-}
 
 function RailLink({ route, active, count, onPick }: {
   route: Route; active: boolean; count: number; onPick: (id: ViewId) => void
@@ -93,8 +95,6 @@ export default function Rail() {
       {ROUTES.map((r) => (
         <RailLink key={r.id} route={r} active={view === r.id} count={countFor(r.badge)} onPick={pick} />
       ))}
-      <span className="rail-spacer" aria-hidden="true" />
-      <RailLink route={SETUP} active={view === SETUP.id} count={0} onPick={pick} />
     </nav>
   )
 }
