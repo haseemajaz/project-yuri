@@ -297,3 +297,14 @@ input[type="range"] {
       grid-template-columns: 1fr;
    }
 }
+
+/* An inline text action inside hint copy (e.g. "Refresh list"). */
+.linkbtn {
+   background: none;
+   border: 0;
+   padding: 0;
+   color: var(--acc);
+   font: inherit;
+   cursor: pointer;
+   text-decoration: underline dotted;
+}

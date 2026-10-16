@@ -27,11 +27,20 @@ interface SettingsState {
   errors: string[]
   restart: string[]
   set: (settings: SettingsConfig, errors?: string[], restart?: string[]) => void
+  /** What the user's opencode can run (Settings → Her thinker). null until asked;
+   *  `available: false` when opencode can't be reached — the page falls back to text fields. */
+  thinkerModels: { available: boolean; providers: ThinkerProvider[] } | null
+  setThinkerModels: (m: { available: boolean; providers: ThinkerProvider[] }) => void
 }
+
+/** Mirrors the daemon's ThinkerProviderModels (brain/thinker-model.ts). */
+export interface ThinkerProvider { id: string; name: string; models: Array<{ id: string; name: string }> }
 
 export const useSettingsStore = create<SettingsState>((set) => ({
   settings: null,
   errors: [],
   restart: [],
   set: (settings, errors = [], restart = []) => set({ settings, errors, restart }),
+  thinkerModels: null,
+  setThinkerModels: (thinkerModels) => set({ thinkerModels }),
 }))

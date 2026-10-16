@@ -2145,6 +2145,13 @@ ${agentsPromptBlock(agents)}` }] }],
         this.send(ws, { type: 'models_config', config: this.currentModelsConfig() });
         break;
 
+      // Settings → Her thinker: the providers/models the user's opencode can run.
+      case 'get_thinker_models':
+        void opencodeBrain.listModels().then((providers) => {
+          this.send(ws, { type: 'thinker_models', providers: providers ?? [], available: providers !== null });
+        });
+        break;
+
       case 'get_available_models':
         void this.handleGetAvailableModels(ws);
         break;

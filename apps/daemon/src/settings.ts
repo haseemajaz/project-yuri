@@ -95,7 +95,9 @@ export interface SettingsApplied {
   restart: string[];
 }
 
-const ID_RE = /^[A-Za-z0-9][A-Za-z0-9._:/@\-\[\]]{0,99}$/;
+// '~' leads opencode's OpenRouter "latest" aliases (~anthropic/claude-sonnet-latest);
+// a leading '-' stays out — passed to a CLI it would read as a flag.
+const ID_RE = /^[A-Za-z0-9~][A-Za-z0-9._:/@~\-\[\]]{0,99}$/;
 const LANG_RE = /^[a-z]{2,3}(-[A-Za-z0-9]{2,8})*$/;
 const HOST_RE = /^[A-Za-z0-9.\-:\[\]]{1,253}$/;
 

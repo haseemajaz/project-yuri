@@ -257,7 +257,7 @@ export default function SettingsView({
         </div>
       </Section>
 
-      {settings && <ThinkerSettings settings={settings} onSave={onUpdateSettings} />}
+      {settings && <ThinkerSettings settings={settings} onSave={onUpdateSettings} onSend={onSend} />}
 
       <Section
         title="Project directories"

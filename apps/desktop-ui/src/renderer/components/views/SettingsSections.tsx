@@ -1,6 +1,7 @@
 import { useEffect, useState } from 'react'
 import { useSettingsStore, type SettingsConfig, type SettingsUpdate } from '../../stores/settings'
 import { useVaultStore } from '../../stores/vault'
+import { useConnectionStore } from '../../stores/connection'
 import { Section } from '../ui'
 
 /**
@@ -97,22 +98,71 @@ export function VoiceSettings({ onSave, settings }: Props) {
   )
 }
 
-export function ThinkerSettings({ onSave, settings }: Props) {
+/** Value of a provider/model pair in the dropdown. Provider ids have no '::'; model ids may contain '/'. */
+const pinValue = (providerID?: string, modelID?: string) => (providerID && modelID ? `${providerID}::${modelID}` : '')
+
+export function ThinkerSettings({ onSave, settings, onSend }: Props & { onSend: (msg: Record<string, unknown>) => void }) {
+  const list = useSettingsStore((s) => s.thinkerModels)
+  const current = pinValue(settings.thinker.providerID, settings.thinker.modelID)
   const [pin, setPin, dirty] = useDraft({ providerID: settings.thinker.providerID ?? '', modelID: settings.thinker.modelID ?? '' })
+
+  // Ask the daemon what the user's opencode can run (starts its server if needed).
+  // Only once the socket is open — a message sent while closed is dropped.
+  const connected = useConnectionStore((s) => s.status === 'connected')
+  useEffect(() => { if (connected) onSend({ type: 'get_thinker_models' }) }, [onSend, connected])
+
+  const providers = list?.available ? list.providers : []
+  const listed = providers.some((p) => p.models.some((m) => pinValue(p.id, m.id) === current))
+  const pick = (value: string) => {
+    if (value === current) return
+    const at = value.indexOf('::')
+    onSave({ thinker: at === -1 ? { providerID: '', modelID: '' } : { providerID: value.slice(0, at), modelID: value.slice(at + 2) } })
+  }
+
   return (
-    <Section title="Her thinker" note="The opencode provider and model she uses for deep thinking. Leave both empty for your opencode default.">
-      <div className="field">
-        <label htmlFor="th-provider">Provider</label>
-        <input id="th-provider" type="text" value={pin.providerID} onChange={(e) => setPin({ ...pin, providerID: e.target.value })} placeholder="e.g. anthropic" />
-      </div>
-      <div className="field">
-        <label htmlFor="th-model">Model</label>
-        <input id="th-model" type="text" value={pin.modelID} onChange={(e) => setPin({ ...pin, modelID: e.target.value })} placeholder="e.g. claude-sonnet-5-5" />
-        <span className="fhint">As opencode names them — see `opencode models`.</span>
-      </div>
-      <div className="frow" style={{ marginTop: 0 }}>
-        <button type="button" className="btn" disabled={!dirty} onClick={() => onSave({ thinker: pin })}>Save thinker</button>
-      </div>
+    <Section title="Her thinker" note="The opencode model she uses for deep thinking. Saved to config.json and applied at once.">
+      {list === null ? (
+        <div className="field">
+          <label htmlFor="th-model">Model</label>
+          <select id="th-model" disabled><option>{connected ? 'Asking opencode for its models…' : 'Connect to Yuri to list models'}</option></select>
+        </div>
+      ) : providers.length > 0 ? (
+        <div className="field">
+          <label htmlFor="th-model">Model</label>
+          <select id="th-model" value={current} onChange={(e) => pick(e.target.value)}>
+            <option value="">opencode default</option>
+            {current && !listed && (
+              <option value={current}>{settings.thinker.providerID}/{settings.thinker.modelID} (current — not offered by opencode)</option>
+            )}
+            {providers.map((p) => (
+              <optgroup key={p.id} label={p.name}>
+                {p.models.map((m) => <option key={m.id} value={pinValue(p.id, m.id)}>{m.name === m.id ? m.id : `${m.name} (${m.id})`}</option>)}
+              </optgroup>
+            ))}
+          </select>
+          <span className="fhint">
+            From your opencode&apos;s providers.{' '}
+            <button type="button" className="linkbtn" onClick={() => onSend({ type: 'get_thinker_models' })}>Refresh list</button>
+          </span>
+        </div>
+      ) : (
+        <>
+          <p className="fhint">Couldn&apos;t read models from opencode{list.available ? ' (it listed none)' : ' — is it installed and running?'} Enter them by hand:</p>
+          <div className="field">
+            <label htmlFor="th-provider">Provider</label>
+            <input id="th-provider" type="text" value={pin.providerID} onChange={(e) => setPin({ ...pin, providerID: e.target.value })} placeholder="e.g. anthropic" />
+          </div>
+          <div className="field">
+            <label htmlFor="th-model">Model</label>
+            <input id="th-model" type="text" value={pin.modelID} onChange={(e) => setPin({ ...pin, modelID: e.target.value })} placeholder="e.g. claude-sonnet-5-5" />
+            <span className="fhint">As opencode names them — see `opencode models`.</span>
+          </div>
+          <div className="frow" style={{ marginTop: 0 }}>
+            <button type="button" className="btn" disabled={!dirty} onClick={() => onSave({ thinker: pin })}>Save thinker</button>
+            <button type="button" className="btn" onClick={() => onSend({ type: 'get_thinker_models' })}>Try again</button>
+          </div>
+        </>
+      )}
       <SaveResult match={/provider|model id/i} />
     </Section>
   )

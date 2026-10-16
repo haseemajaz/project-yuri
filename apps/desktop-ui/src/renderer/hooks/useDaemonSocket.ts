@@ -311,6 +311,12 @@ export function useDaemonSocket(port = 9600, onProjectDirs?: ProjectDirsCallback
               writeAvailable: payload.writeAvailable, detectedVaults: payload.detectedVaults ?? [],
             })
             break
+          case 'thinker_models':
+            useSettingsStore.getState().setThinkerModels({
+              available: payload.available === true,
+              providers: Array.isArray(payload.providers) ? payload.providers : [],
+            })
+            break
           case 'settings_config':
             if (payload.settings) {
               useSettingsStore.getState().set(

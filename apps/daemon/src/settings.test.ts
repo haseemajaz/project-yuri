@@ -77,4 +77,13 @@ describe('applySettings', () => {
     expect(c.ai.thinker).toBeUndefined();
     expect(applySettings(c, { thinker: { modelID: '--evil' } }).errors).toHaveLength(1);
   });
+
+  // opencode lists OpenRouter's "latest" aliases as ~vendor/model — picked from the
+  // Settings dropdown, they must save (a leading '-' still must not: it reads as a flag).
+  it('accepts opencode model ids that start with ~', () => {
+    const c = fresh();
+    const r = applySettings(c, { thinker: { providerID: 'openrouter', modelID: '~anthropic/claude-sonnet-latest' } });
+    expect(r.errors).toEqual([]);
+    expect(c.ai.thinker).toEqual({ providerID: 'openrouter', modelID: '~anthropic/claude-sonnet-latest' });
+  });
 });

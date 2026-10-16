@@ -1,6 +1,6 @@
 import { describe, it, expect } from 'vitest';
 import type { YuriConfig } from '@yuri/shared-types';
-import { resolveThinkerModel, resolveThinkerModels, runnableModels } from './thinker-model';
+import { listProviderModels, resolveThinkerModel, resolveThinkerModels, runnableModels } from './thinker-model';
 
 function cfg(ai: any): YuriConfig {
   return { server: { port: 0, host: '' }, voice: { systemPrompt: '' }, engagement: {} as any, ai } as YuriConfig;
@@ -85,5 +85,24 @@ describe('runnableModels', () => {
     const models = [{ providerID: 'gone', modelID: 'x' }];
     expect(runnableModels(models, null).keep).toEqual(models);
     expect(runnableModels(models, { data: {} }).keep).toEqual(models);
+  });
+});
+
+describe('listProviderModels', () => {
+  it('lists providers and their models from opencode config.providers(), sorted, with names', () => {
+    const res = { data: { providers: [
+      { id: 'opencode', name: 'OpenCode Zen', models: { 'nemotron-3.5-lightning-free': { name: 'Nemotron Lightning' }, 'a-model': {} } },
+      { id: 'anthropic', name: 'Anthropic', models: { 'claude-sonnet-5-5': { name: 'Claude Sonnet 5.5' } } },
+    ] } };
+    expect(listProviderModels(res)).toEqual([
+      { id: 'anthropic', name: 'Anthropic', models: [{ id: 'claude-sonnet-5-5', name: 'Claude Sonnet 5.5' }] },
+      { id: 'opencode', name: 'OpenCode Zen', models: [{ id: 'a-model', name: 'a-model' }, { id: 'nemotron-3.5-lightning-free', name: 'Nemotron Lightning' }] },
+    ]);
+  });
+
+  it('accepts the unwrapped shape and drops providers with no models or no id', () => {
+    expect(listProviderModels({ providers: [{ id: 'x', models: {} }, { name: 'no id', models: { m: {} } }, { id: 'y', models: { m: {} } }] }))
+      .toEqual([{ id: 'y', name: 'y', models: [{ id: 'm', name: 'm' }] }]);
+    expect(listProviderModels(null)).toEqual([]);
   });
 });

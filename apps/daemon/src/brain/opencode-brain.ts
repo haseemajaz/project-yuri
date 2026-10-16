@@ -6,7 +6,7 @@ import { createOpencodeClient, createOpencodeServer, type OpencodeClient } from 
 import { randomBytes } from 'crypto';
 import * as net from 'net';
 import { expandedPath, findExecutable } from '../system-path';
-import { runnableModels } from './thinker-model';
+import { listProviderModels, runnableModels, type ThinkerProviderModels } from './thinker-model';
 import { formatOpencodeMessages, jobSettled, sessionDigest } from '../job-progress';
 import { activityLog, describeError } from '../activity-log';
 import { toPermissionReplied, toPermissionRequest, type PermissionReply, type PermissionRequest } from './permissions';
@@ -182,6 +182,19 @@ export class OpencodeBrain {
    */
   private locateCli(): string | null {
     return findExecutable('opencode');
+  }
+
+  /** Every provider/model the user's opencode can run, for the Settings dropdown.
+   *  Null when opencode can't be reached (not installed, or its server won't start). */
+  async listModels(): Promise<ThinkerProviderModels[] | null> {
+    const client = await this.ensureServer();
+    if (!client) return null;
+    try {
+      return listProviderModels(await client.config.providers());
+    } catch (err) {
+      console.warn('[YURI:brain] could not list opencode models:', err);
+      return null;
+    }
   }
 
   /** Why the thinker is unavailable, if it is. Surfaced in the UI. */
