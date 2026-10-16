@@ -23,21 +23,24 @@ export function worthRecalling(userText: string): boolean {
 
 /**
  * Which past messages to volunteer. A candidate qualifies when both searches
- * found it, or the vector match alone is strong. Messages from the current
- * conversation are excluded (already in her context), as is anything already
- * shared this session.
+ * found it, or the vector match alone is strong. Only messages OLDER than what
+ * her prompt carries qualify (archived history), and never one already placed in
+ * the prompt (raw fallback days sit below the floor yet are in context) nor
+ * anything already shared this session.
  */
 export function selectRecall(opts: {
   keyword: StoredMessage[];
   semantic: SemanticHit[];
-  currentConversationId: string | undefined;
+  inContextSince: number;
+  inContext: Set<string>;
   alreadyShared: Set<string>;
   now?: number;
 }): StoredMessage[] {
   const strong = new Map(opts.semantic.map((h) => [h.message.id, h.score]));
   const inKeyword = new Set(opts.keyword.map((m) => m.id));
   const eligible = (m: StoredMessage) =>
-    m.conversationId !== opts.currentConversationId &&
+    m.ts < opts.inContextSince &&
+    !opts.inContext.has(m.id) &&
     !opts.alreadyShared.has(m.id) &&
     m.content.trim().length >= 20 &&
     ((inKeyword.has(m.id) && strong.has(m.id)) || (strong.get(m.id) ?? 0) >= MIN_COSINE);

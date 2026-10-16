@@ -13,14 +13,15 @@ export {
   blobToVec,
 } from './embeddings';
 export type { Embedder } from './embeddings';
-export { ConversationStore } from './conversation-store';
+export { ConversationStore, MAIN_CONVERSATION_ID } from './conversation-store';
+export { ThreadStore } from './thread-store';
+export { migrateToMainThread } from './thread-migration';
+export type { DaySummary, SessionSummary, DayStat, ThreadDay, ThreadPage } from './thread-store';
 export { fuseRankings, recencyMultiplier, RRF_K } from './hybrid-search';
 export type { FusionOptions } from './hybrid-search';
 export type {
   MessageRole,
   StoredMessage,
-  ConversationSummary,
-  ConversationMeta,
   SemanticHit,
 } from './conversation-store';
 
@@ -42,3 +43,5 @@ export type { ModelUsage, UsageDelta } from './usage-store';
 export { VaultIndex } from './vault-index';
 export type { VaultNoteRecord, IndexedNoteInput, VaultSearchHit } from './vault-index';
 export { toFtsQuery } from './conversation-store';
+
+export { localDayKey, addDays, localDayBounds, msUntilNextLocalMidnight } from './day-key';

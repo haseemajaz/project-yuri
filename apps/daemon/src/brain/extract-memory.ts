@@ -1,9 +1,12 @@
 import { persistentMemory, type StoredMessage } from '@yuri/memory-engine';
 import type { TextProvider } from '../providers/text-provider';
 import { embedText } from './recall';
-import { isOverloaded } from './transient';
+import { isDailyQuota, isOverloaded } from './transient';
 
 export interface ExtractionResult {
+  /** False when the pass did not run to a usable result (error, quota, busy, or an
+   *  unparseable reply). True for a parsed reply and for a dialogue too short to bother with. */
+  ok: boolean;
   summary: string;
   factsAdded: number;
   preferencesAdded: number;
@@ -12,6 +15,10 @@ export interface ExtractionResult {
   /** Nothing was extracted because every text model was overloaded (503) — worth
    *  trying again in a few minutes, unlike a quota or parse failure. */
   busy?: boolean;
+  /** The daily / per-project free-tier quota was hit — will not clear for hours. */
+  quota?: boolean;
+  /** The model replied, but the reply was not the JSON shape we asked for. */
+  parseFailed?: boolean;
   /** New durable notes about the projects that were touched. */
   projectNotes: ProjectNoteUpdate[];
 }
@@ -19,11 +26,11 @@ export interface ExtractionResult {
 export interface ProjectNoteUpdate { project: string; note: string; bullets: string[] }
 
 /**
- * Retries a provider call on transient errors (503 overload / 429 rate-limit) with
+ * Retries a provider call on a transient 503 overload (never a daily-quota 429) with
  * exponential backoff. Honors the server-suggested retryDelay when present.
  * Rethrows on the final attempt so callers can fall back gracefully.
  */
-async function withRetry<T>(fn: () => Promise<T>, attempts = 3): Promise<T> {
+export async function withRetry<T>(fn: () => Promise<T>, attempts = 3): Promise<T> {
   for (let i = 1; i <= attempts; i++) {
     try {
       return await fn();
@@ -31,9 +38,8 @@ async function withRetry<T>(fn: () => Promise<T>, attempts = 3): Promise<T> {
       const message = err?.message || String(err);
       // A per-day/per-project free-tier quota won't recover in seconds — don't
       // burn retries on it. Only retry short-lived overloads (503).
-      const dailyQuota = /RESOURCE_EXHAUSTED|429|PerDay|PerProject/i.test(message);
       const transient = /UNAVAILABLE|503|high demand|overloaded/i.test(message);
-      if (dailyQuota || !transient || i === attempts) throw err;
+      if (isDailyQuota(err) || !transient || i === attempts) throw err;
       const suggested = Number(/retryDelay"?:\s*"?(\d+)/i.exec(message)?.[1]);
       const delayMs = Number.isFinite(suggested) && suggested > 0 ? Math.min(suggested * 1000, 5000) : 500 * i;
       await new Promise((r) => setTimeout(r, delayMs));
@@ -84,7 +90,7 @@ export async function extractAndStoreMemories(
   transcript: StoredMessage[],
   ctx: ExtractionContext = {},
 ): Promise<ExtractionResult> {
-  const empty: ExtractionResult = { summary: '', factsAdded: 0, preferencesAdded: 0, state: '', projectNotes: [] };
+  const empty: ExtractionResult = { ok: true, summary: '', factsAdded: 0, preferencesAdded: 0, state: '', projectNotes: [] };
   const dialogue = transcript
     .filter((m) => m.role === 'user' || m.role === 'assistant')
     .map((m) => `${m.role === 'user' ? 'User' : 'Yuri'}: ${m.content}`)
@@ -115,7 +121,7 @@ export async function extractAndStoreMemories(
     }));
 
     const parsed = result.data as { summary?: string; facts?: string[]; preferences?: string[]; state?: string; projectNotes?: ProjectNoteUpdate[] } | null;
-    if (!parsed) return empty;
+    if (!parsed) return { ...empty, ok: false, parseFailed: true, busy: false, quota: false };
 
     let factsAdded = 0;
     for (const fact of parsed.facts ?? []) {
@@ -140,11 +146,12 @@ export async function extractAndStoreMemories(
       // log.md is written by the daemon when jobs finish; bullets merged into it would corrupt its entries.
       .filter((u) => u.note && u.note.toLowerCase() !== 'log' && u.bullets.length);
 
-    return { summary: (parsed.summary ?? '').trim(), factsAdded, preferencesAdded, state: (parsed.state ?? '').trim(), projectNotes };
+    return { ok: true, summary: (parsed.summary ?? '').trim(), factsAdded, preferencesAdded, state: (parsed.state ?? '').trim(), projectNotes };
   } catch (err) {
     const busy = isOverloaded(err);
-    console.error(`[memory:extract] failed${busy ? ' (models overloaded — will retry later)' : ''}:`, err);
-    return { ...empty, busy };
+    const quota = isDailyQuota(err);
+    console.error(`[memory:extract] failed${busy ? ' (models overloaded — will retry later)' : ''}${quota ? ' (daily quota hit)' : ''}:`, err);
+    return { ...empty, ok: false, busy, quota };
   }
 }
 

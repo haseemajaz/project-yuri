@@ -11,6 +11,33 @@ const { extractAndStoreMemories } = await import('./extract-memory');
 
 const msg = (role: 'user' | 'assistant', content: string): StoredMessage => ({ id: content, conversationId: 'c', role, content, ts: 1 });
 
+const twoMsgs = [msg('user', 'the vite cache bit us again today, remember that'), msg('assistant', 'noted')];
+const okProvider = { generateStructured: async () => ({ data: { summary: 's', facts: [], preferences: [], state: '', projectNotes: [] } }) } as any;
+const throwing = (message: string) => ({ generateStructured: async () => { throw new Error(message); } }) as any;
+
+
+describe('extractAndStoreMemories outcome', () => {
+  it('reports ok on a parsed reply and on too-short input', async () => {
+    expect((await extractAndStoreMemories(okProvider, 'm', twoMsgs)).ok).toBe(true);
+    expect((await extractAndStoreMemories(okProvider, 'm', [msg('user', 'hi')])).ok).toBe(true);
+  });
+  it('reports quota (not busy) on a daily 429, busy on a 503', async () => {
+    const q = await extractAndStoreMemories(throwing('429 RESOURCE_EXHAUSTED'), 'm', twoMsgs);
+    expect(q).toMatchObject({ ok: false, quota: true, busy: false });
+    const b = await extractAndStoreMemories(throwing('503 UNAVAILABLE'), 'm', twoMsgs);
+    expect(b).toMatchObject({ ok: false, busy: true });
+  });
+  it('reports parseFailed when the model replies with text that is not the JSON shape', async () => {
+    const provider = { generateStructured: async () => ({ data: null, raw: 'Sorry, I cannot do that.' }) } as any;
+    const r = await extractAndStoreMemories(provider, 'm', twoMsgs);
+    expect(r).toMatchObject({ ok: false, parseFailed: true, busy: false, quota: false });
+  });
+  it('does not set parseFailed when the call throws', async () => {
+    const r = await extractAndStoreMemories(throwing('503 UNAVAILABLE'), 'm', twoMsgs);
+    expect(r.parseFailed).toBeFalsy();
+  });
+});
+
 describe('extractAndStoreMemories projectNotes', () => {
   it('asks for project notes only for listed projects and returns them', async () => {
     let prompt = '';

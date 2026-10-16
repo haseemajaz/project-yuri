@@ -8,13 +8,14 @@ import { DEFAULT_USAGE_CONFIG, DEFAULT_MODELS_CONFIG, DEFAULT_GEMINI_MODEL_GROUP
 import { GeminiKeyPool } from './providers/gemini-key-pool';
 import type { ToolAgent } from './agents/tool-agent';
 import type { MCPServerManager } from './mcp/server-manager';
-import { persistentMemory, ConversationStore, PersonStore, ProjectStore, VaultIndex, UsageStore, WorkLogStore, createGeminiEmbedder, type Embedder, type ProjectRecord, type StoredMessage } from '@yuri/memory-engine';
+import { persistentMemory, addDays, ConversationStore, MAIN_CONVERSATION_ID, migrateToMainThread, getDb, localDayKey, localDayBounds, PersonStore, ProjectStore, ThreadStore, VaultIndex, UsageStore, WorkLogStore, createGeminiEmbedder, type Embedder, type ProjectRecord, type StoredMessage } from '@yuri/memory-engine';
 import { findProjectRoot } from './projects/project-context';
 import { VaultService, VaultWriteError } from './vault/vault-service';
 import { obsidianUri, resolveVaultRoots, toWriteRel } from './vault/vault-roots';
 import { makeLinkResolver, parseNote } from './vault/note-format';
 import { buildMemoryGraph, noteNodeId } from './memory-graph/graph';
-import { conversationMarkdown, memoryMarkdown, parseNodeId } from './memory-graph/node-markdown';
+import { dayLabel } from './thread/day-label';
+import { dayMarkdown, memoryMarkdown, parseNodeId } from './memory-graph/node-markdown';
 import { hubRel } from './projects/project-notes';
 import { runEmbedBackfill, shouldNotifyPaused } from './vault/embed-backfill';
 import { detectObsidianVaults, moveYuriNotes, obsidianConfigPath } from './vault/obsidian';
@@ -40,10 +41,16 @@ import { KNOWN_AGENTS } from '@yuri/shared-types';
 import { SpeechGate } from './speech-gate';
 import { shouldStartSession, endSessionAction, primaryAfterVoiceChange, primaryAfterClaim, shouldRunHeldReconnect } from './session-owners';
 import { DroppedTurnBreaker, ThinkingState } from './thinking-state';
-import { buildActiveMemoryBlock, buildRecentConversationsBlock, buildRecentWorkBlock, buildWorkingStateBlock, buildProjectDirsBlock, buildSystemInstruction, buildPersonBlock, buildModelsBlock, buildCapabilityBlock, ORCHESTRATION_PLAYBOOK, type CurrentPerson } from './system-instruction';
+import { buildActiveMemoryBlock, buildRecentWorkBlock, buildProjectDirsBlock, buildSystemInstruction, buildPersonBlock, buildModelsBlock, buildCapabilityBlock, ORCHESTRATION_PLAYBOOK, type CurrentPerson } from './system-instruction';
 import { configureRecall, embedText } from './brain/recall';
 import { extractAndStoreMemories, extractPersonProfile } from './brain/extract-memory';
 import { isOverloaded, memoryRetryDelayMs } from './brain/transient';
+import { classifyDays } from './thread/classify-days';
+import { buildConversationSoFar, loadOlderDays, promptDialogue } from './thread/conversation-so-far';
+import { parseThreadRequest } from './thread/thread-request';
+import { compactDay } from './thread/compact-day';
+import { COMPACTION_QUOTA_TITLE, DayCompactor } from './thread/day-compactor';
+import { MAX_HOLDS as MEMORY_HOLD_LIMIT, formatHoldCount, holdDecision, nextWatermark, parseHoldCount, sessionSummaryRow, trimTimestampTies } from './thread/extraction-window';
 
 
 /**
@@ -90,8 +97,13 @@ export function pcm16ToWavBase64(base64Pcm: string, sampleRate: number): string 
 
 /** The "where we left off" note, in ~/.yuri — plain markdown the user can read and edit. */
 const WORKING_STATE_FILE = 'state.md';
-/** Missed conversations summarized on startup (each is one memory-model call). */
-const MEMORY_CATCHUP_MAX = 3;
+/** Messages one memory extraction reads after the watermark (one memory-model call). */
+const MEMORY_WINDOW_MAX = 200;
+/** Full windows one extraction run walks before leaving the rest of a gap for the next trigger. */
+const MEMORY_WINDOWS_PER_RUN = 3;
+
+const isDialogue = (m: StoredMessage): boolean => m.role === 'user' || m.role === 'assistant';
+const threadMessageDto = (m: StoredMessage) => ({ id: m.id, role: m.role, content: m.content, ts: m.ts, day: m.day });
 
 export class DaemonServer {
   private wss: WebSocketServer | null = null;
@@ -128,6 +140,12 @@ export class DaemonServer {
   /** Cached embedders per `${keyIndex}:${model}` for pooled, key-rotating embeddings. */
   private embedders = new Map<string, Embedder>();
   private conversationStore = new ConversationStore();
+  /** Day bookkeeping for the one thread: the extraction watermark and session summaries. */
+  private threadStore = new ThreadStore();
+  /** Messages older than this were not in her prompt at connect, so recall may surface them. */
+  private recallFloorTs = 0;
+  /** Ids of the raw messages already in her prompt; recall must not repeat them. */
+  private recallInContextIds: Set<string> = new Set();
   private vaultIndex = new VaultIndex();
   private vault!: VaultService;
   private backfillTimer: NodeJS.Timeout | null = null;
@@ -160,7 +178,10 @@ export class DaemonServer {
   private usageStore = new UsageStore();
   private usageMeter: UsageMeter;
   private speakerId: SpeakerIdentifier;
-  private currentConversationId: string | undefined;
+  // Every message lands in the one continuous thread; sessions no longer own a conversation.
+  private currentConversationId: string | undefined = MAIN_CONVERSATION_ID;
+  /** A Live session is up and has turns that still need finalizing. */
+  private sessionOpen = false;
   private userTurnBuffer = '';
   private modelTurnBuffer = '';
 
@@ -212,6 +233,8 @@ export class DaemonServer {
   /** Summaries run one at a time: each merges into ~/.yuri/state.md, and two
    *  merging at once would each overwrite the other's update. */
   private memoryQueue: Promise<void> = Promise.resolve();
+  /** Folds past days into summaries (startup, session start, midnight) on that same queue. */
+  private compactor: DayCompactor;
   /** Stops the reconnect loop when Gemini keeps killing sessions mid-turn. */
   private readonly droppedTurns = new DroppedTurnBreaker();
   /** When the last real exchange with Yuri happened — gates the tight fast path so a
@@ -239,6 +262,27 @@ export class DaemonServer {
     const sid = config.engagement?.speakerId;
     this.speakerId = createSpeakerIdentifier({ enabled: sid?.enabled !== false, cacheDir: MODEL_CACHE_DIR });
     this.keyPool = new GeminiKeyPool(this.geminiKeys());
+    this.compactor = new DayCompactor({
+      thread: this.threadStore,
+      memories: {
+        list: () => persistentMemory.getMemories(),
+        updateStatus: (id, s) => persistentMemory.updateStatus(id, s),
+        deleteMemory: (id) => persistentMemory.deleteMemory(id),
+        updateContent: (id, c, e) => persistentMemory.updateContent(id, c, e),
+      },
+      compact: (i) => { const { provider, model } = this.resolveTextProvider(); return compactDay(provider, model, i); },
+      embed: (t) => this.pooledEmbed(t),
+      readState: () => this.readWorkingState(),
+      writeState: (md) => this.writeYuriFile(WORKING_STATE_FILE, `${md.trim()}\n`),
+      enqueue: (job) => this.enqueueMemory(job),
+      canCall: () => this.keyPool.keyCount > 0,
+      coolingDown: () => this.keyPool.isExhausted(this.modelGroups().text),
+      scheduleRetry: (key, rerun) => this.scheduleMemoryRetry(key, rerun),
+      clearRetry: (key) => this.clearMemoryRetry(key),
+      // Quota notes share the extraction's once-a-day guard, so a spent day says so once.
+      record: (e) => (e.title === COMPACTION_QUOTA_TITLE ? this.noteQuotaOnce(e.detail ?? '') : activityLog.record(e)),
+      onChanged: () => this.memoryGraphChanged(),
+    });
 
     // Model-usage meter for the quota page. Limits are operator estimates (no
     // quota API exists); usage is counted locally and persisted across restarts.
@@ -479,21 +523,35 @@ export class DaemonServer {
 
   private buildGraphPayload(includeWholeVault: boolean) {
     try { this.vault.rescan(); } catch (err) { this.reportVaultError(err); }
-    const conversations = this.conversationStore.listConversations(50).filter((c) => c.summary);
+    const today = localDayKey(Date.now());
+    const summarized = this.threadStore.listDaySummaries().filter((d) => d.summary.trim());
+    const recentDays = this.recentGraphDays(today, new Set(summarized.map((d) => d.day)));
+    const recentMessages = this.recentGraphMessages(recentDays);
     return buildMemoryGraph({
       projects: this.projectStore.list(200),
       notes: this.vaultIndex.list(),
       links: this.vaultIndex.links(),
       memories: persistentMemory.getMemories(),
       persons: this.personStore.list(200),
-      conversations,
-      conversationProjects: this.vaultIndex.conversationProjects(),
-      conversationPersons: this.conversationStore.conversationPersons(conversations.map((c) => c.id)),
+      days: summarized.map((d) => ({ day: d.day, summary: d.summary })),
+      recent: recentMessages.length ? { updatedAt: recentMessages[recentMessages.length - 1].ts } : null,
+      recentDays,
+      dayProjects: this.vaultIndex.dayProjects(),
+      dayPersons: this.threadStore.dayPersons(),
       memoryVectors: persistentMemory.embeddings(),
       noteVectors: this.vaultIndex.embeddings({ owner: 'yuri' }),
       includeWholeVault,
       now: Date.now(),
     });
+  }
+
+  /** Same split as the prompt, minus days that already have their own summary node (shown once, not twice). */
+  private recentGraphDays(today: string, summarizedDays: Set<string>): string[] {
+    return classifyDays(this.threadStore.dayStats(), today).recentDays.filter((d) => !summarizedDays.has(d));
+  }
+
+  private recentGraphMessages(recentDays: string[]): StoredMessage[] {
+    return recentDays.flatMap((d) => this.threadStore.dayMessages(d)).filter((m) => !m.archived);
   }
 
   private memoryNodeMessage(id: string): { type: 'memory_node'; id: string; title: string; markdown: string; meta: Record<string, any> } {
@@ -529,9 +587,16 @@ export class DaemonServer {
       }
       return { ...base, title: rec?.name ?? p.ref, markdown: rec ? `Root: ${rec.rootPath}` : '', meta: { type: 'project', editable: false, links: {} } };
     }
-    if (p.kind === 'conv') {
-      const meta = this.conversationStore.listConversations(200).find((c) => c.id === p.ref);
-      return { ...base, title: 'Conversation', markdown: conversationMarkdown(meta?.summary ?? null, this.conversationStore.getRecentMessages(p.ref, 20)), meta: { type: 'conversation', updated: meta?.startedAt, editable: false, links: {} } };
+    if (p.kind === 'day') {
+      if (p.ref === 'recent') {
+        const today = localDayKey(Date.now());
+        const summarized = new Set(this.threadStore.listDaySummaries().filter((d) => d.summary.trim()).map((d) => d.day));
+        const messages = this.recentGraphMessages(this.recentGraphDays(today, summarized)).slice(-20);
+        return { ...base, title: 'Recent', markdown: dayMarkdown('Recent', null, messages), meta: { type: 'conversation', updated: messages.at(-1)?.ts, editable: false, links: {} } };
+      }
+      if (!/^\d{4}-\d{2}-\d{2}$/.test(p.ref)) return { ...base, title: 'Unknown', markdown: '', meta: { type: 'unknown', editable: false, links: {} } };
+      const summary = this.threadStore.getDaySummary(p.ref);
+      return { ...base, title: dayLabel(p.ref), markdown: dayMarkdown(dayLabel(p.ref), summary?.summary ?? null, []), meta: { type: 'conversation', updated: localDayBounds(p.ref).startMs, editable: false, links: {} } };
     }
     if (p.kind === 'person') {
       // Only a real person id reaches the file path — `person:../../x` must not read anything.
@@ -632,7 +697,7 @@ export class DaemonServer {
           activityLog.record({ kind: 'error', status: 'failed', title: 'project · study failed', detail: `${record.name}: ${(err as Error).message} — will retry tomorrow` });
         });
     }
-    if (this.currentConversationId) this.vaultIndex.linkConversationProject(this.currentConversationId, record.slug);
+    this.vaultIndex.linkDayProject(localDayKey(Date.now()), record.slug);
     if (record.slug === this.activeProjectSlug) return;
     this.activeProjectSlug = record.slug;
     activityLog.record({ kind: 'system', title: 'project · active', status: 'ok', detail: `${record.name} — ${record.rootPath}` });
@@ -874,6 +939,21 @@ export class DaemonServer {
       if (!this.vault.writeAvailable()) this.reportVaultError(new VaultWriteError(`Memory vault not found at ${this.vault.roots().readRoot}`));
     } catch (err) { this.reportVaultError(err); }
 
+    // One-time fold of the old per-session conversations into the single thread — before any client connects.
+    try {
+      const m = migrateToMainThread(getDb());
+      if (m.ran && m.days > 0) {
+        activityLog.record({ kind: 'system', status: 'ok', title: 'memory · history merged', detail: `${m.stitched} past day(s) became summaries; ${m.queued} wait for compaction` });
+      }
+    } catch (err) {
+      activityLog.record({ kind: 'error', status: 'failed', title: 'memory · history merge failed', detail: (err as Error).message });
+    }
+    try {
+      this.conversationStore.ensureMain();
+    } catch (err) {
+      activityLog.record({ kind: 'error', status: 'failed', title: 'memory · main thread unavailable', detail: (err as Error).message });
+    }
+
     this.wss = new WebSocketServer({ host, port: p });
 
     this.wss.on('listening', () => {
@@ -882,8 +962,13 @@ export class DaemonServer {
       setTimeout(() => {
         try { this.scheduleEmbedBackfill(); } catch (err) { this.reportVaultError(err); }
       }, 2_000);
-      // ...and summarize what the last run never got to.
-      setTimeout(() => this.catchUpMemory(), 15_000);
+      // ...and extract what the last run never got to (a crash or quit mid-session).
+      setTimeout(() => {
+        void this.enqueueMemory(() => this.extractSessionMemory());
+        // Queued behind the extraction: what the last run left unextracted is read before its day is archived.
+        this.compactor.run('startup');
+      }, 15_000);
+      this.compactor.startMidnightTimer();
     });
 
     persistentMemory.onChange = () => this.memoryGraphChanged();
@@ -1417,7 +1502,7 @@ ${agentsPromptBlock(agents)}` }] }],
    * instead of joining the dead one, and tell every window to stop its voice.
    */
   private abandonSession(): void {
-    void this.finalizeConversation();
+    void this.finalizeSession();
     this.closeSession();
     this.broadcast({ type: 'session', active: false });
   }
@@ -1429,11 +1514,11 @@ ${agentsPromptBlock(agents)}` }] }],
     if (endSessionAction({
       voiceClients: this.voiceClients.size,
       active: !!this.activeSession,
-      hasConversation: !!this.currentConversationId,
+      hasConversation: this.sessionOpen,
       starting: this.sessionStarting,
       reconnecting: this.reconnecting,
     }) !== 'end') return;
-    void this.finalizeConversation();
+    void this.finalizeSession();
     this.closeSession();
   }
 
@@ -1508,11 +1593,8 @@ ${agentsPromptBlock(agents)}` }] }],
     this.userTurnBuffer = '';
     this.modelTurnBuffer = '';
     if (!opts.resumeHandle) {
-      // A fresh session used to just start a new conversation, orphaning the
-      // old one unsummarized — the main reason she forgot. Summarize it first.
-      const replaced = this.currentConversationId;
-      if (replaced) this.enqueueSummary(replaced);
-      this.currentConversationId = this.conversationStore.startConversation();
+      // No new conversation per session: everything continues in `main`.
+      this.sessionOpen = true;
       this.engagedUntilMs = 0;
       this.engagedPersonId = undefined;
       this.currentPerson = undefined;
@@ -1533,14 +1615,21 @@ ${agentsPromptBlock(agents)}` }] }],
 
     // Federated memory: preferences + open tasks/jobs injected directly into context.
     const activeMemory = buildActiveMemoryBlock(persistentMemory.getMemories());
-    // Cross-session continuity: digest of recent past conversations.
-    const recentConversations = buildRecentConversationsBlock(
-      this.conversationStore.getRecentSummaries(5),
-    );
-    // Where we left off + what her background agents did — so the user does
-    // not have to re-explain after a restart.
-    const state = this.readWorkingState();
-    const workingState = buildWorkingStateBlock(state.text, state.updatedAt);
+    // The one thread so far, plus the "where we left off" note, so the user never re-explains.
+    let soFar: { text: string; inContextSince: number | null; inContextIds: Set<string> };
+    try {
+      soFar = this.conversationSoFar();
+    } catch (err) {
+      // A broken thread read must not stop the session; she starts without the block and recall
+      // treats nothing as already in context.
+      console.error('[YURI:daemon] Building the conversation so far failed:', err);
+      activityLog.record({ kind: 'error', status: 'failed', title: 'memory · context unavailable', detail: (err as Error).message });
+      soFar = { text: '', inContextSince: null, inContextIds: new Set() };
+    }
+    if (!opts.resumeHandle) {
+      this.recallFloorTs = soFar.inContextSince ?? Date.now();
+      this.recallInContextIds = soFar.inContextIds;
+    }
     const recentWork = buildRecentWorkBlock(this.workLog.recent(5));
 
     // MCP status (for logging/activity; MCP tools appear in the capability map below).
@@ -1563,7 +1652,7 @@ ${agentsPromptBlock(agents)}` }] }],
     const recentProject = this.projectStore.mostRecent(DaemonServer.ACTIVE_PROJECT_WINDOW_MS);
     this.activeProjectSlug = recentProject?.slug;
     // Set here, not at conversation start: the slug is only resolved at connect.
-    if (this.activeProjectSlug && this.currentConversationId) this.vaultIndex.linkConversationProject(this.currentConversationId, this.activeProjectSlug);
+    if (this.activeProjectSlug) this.vaultIndex.linkDayProject(localDayKey(Date.now()), this.activeProjectSlug);
     try { this.vault.rescan(); } catch (err) { this.reportVaultError(err); }
     let activeProject = '';
     // A broken vault must not stop the session from starting; she just goes without the block.
@@ -1579,16 +1668,18 @@ ${agentsPromptBlock(agents)}` }] }],
       playbook,
       userProfile,
       activeMemory,
-      recentConversations,
       projectDirs,
       modelsContext,
       agentsContext: agentsPromptBlock(this.config.agents),
       voiceMode: buildVoiceModeBlock(this.publicEngagementConfig()),
-      workingState,
+      conversationSoFar: soFar.text,
       activeProject,
       recentWork,
     });
     console.log(`[YURI:daemon] System instruction assembled (${systemInstruction.length} chars, ${this.toolAgent.getRegistry().list().length} tools mapped)`);
+    // Built from the thread as it was; a day compacted now shows in the next session. Planned on a
+    // later tick and never awaited — connecting must not wait on it.
+    if (!opts.resumeHandle) setImmediate(() => this.compactor.run('session'));
 
     const continuous = isContinuousGate(this.config.engagement);
 
@@ -2338,19 +2429,30 @@ ${agentsPromptBlock(agents)}` }] }],
         this.handleMcpReload(ws);
         break;
 
-      case 'get_conversations': {
-        // Lazy-fetch recent conversations + their turns for the chat history panel.
-        const conversations = this.conversationStore.listConversations(20).map((c) => ({
-          id: c.id,
-          startedAt: c.startedAt,
-          endedAt: c.endedAt,
-          summary: c.summary,
-          messages: this.conversationStore
-            .getRecentMessages(c.id, 200)
-            .filter((m) => m.role === 'user' || m.role === 'assistant')
-            .map((m) => ({ role: m.role, content: m.content, ts: m.ts })),
-        }));
-        this.send(ws, { type: 'conversations', conversations });
+      case 'get_thread': {
+        const { limit, before } = parseThreadRequest(payload);
+        const today = localDayKey(Date.now());
+        const yesterday = addDays(today, -1);
+        const page = this.threadStore.threadPage({ before, limit, recentDays: [yesterday, today] });
+        this.send(ws, {
+          type: 'thread',
+          days: page.days,
+          messages: page.messages.filter(isDialogue).map(threadMessageDto),
+          hasMore: page.hasMore,
+          today,
+          yesterday,
+          before,
+        });
+        break;
+      }
+
+      case 'get_day_archive': {
+        const day = payload.day;
+        if (typeof day !== 'string' || !/^\d{4}-\d{2}-\d{2}$/.test(day)) {
+          this.send(ws, { type: 'error', message: 'Bad day' });
+          break;
+        }
+        this.send(ws, { type: 'day_archive', day, messages: this.threadStore.dayMessages(day).filter(isDialogue).map(threadMessageDto) });
         break;
       }
 
@@ -2996,7 +3098,7 @@ ${agentsPromptBlock(agents)}` }] }],
       if (userText) {
         const emb = await embedText(userText);
         this.conversationStore.addMessage(convId, 'user', userText, { embedding: emb, personId });
-        this.proactiveRecall(convId, userText, emb);
+        this.proactiveRecall(userText, emb);
       }
       if (modelText) {
         const emb = await embedText(modelText);
@@ -3012,14 +3114,15 @@ ${agentsPromptBlock(agents)}` }] }],
    * for her next turn. Reuses the vector the turn was just stored with — no extra
    * API call — and never starts a reply (turnComplete: false).
    */
-  private proactiveRecall(convId: string, userText: string, emb: Float32Array | null): void {
+  private proactiveRecall(userText: string, emb: Float32Array | null): void {
     const session = this.activeSession;
     if (!session || !worthRecalling(userText)) return;
     try {
       const picked = selectRecall({
         keyword: this.conversationStore.searchKeyword(userText, 12),
         semantic: emb ? this.conversationStore.searchSemantic(emb, 12) : [],
-        currentConversationId: convId,
+        inContextSince: this.recallFloorTs,
+        inContext: this.recallInContextIds,
         alreadyShared: this.sharedRecallIds,
       });
       if (picked.length === 0) return;
@@ -3031,94 +3134,172 @@ ${agentsPromptBlock(agents)}` }] }],
     }
   }
 
-  /** On disconnect: flush any pending turn, summarize, and auto-extract memory. */
-  private async finalizeConversation(): Promise<void> {
-    const convId = this.currentConversationId;
-    if (!convId) return;
-    this.currentConversationId = undefined;
+  /** On disconnect: flush any pending turn, then extract memory from what the watermark has not covered. */
+  private async finalizeSession(): Promise<void> {
+    if (!this.sessionOpen) return;
+    // Cleared before the flush's await, so a second caller meanwhile is a no-op.
+    this.sessionOpen = false;
     try { await this.flushTurn(); } catch (err) { console.error('[YURI:daemon] Failed to flush turn:', err); }
-    await this.enqueueSummary(convId);
+    await this.enqueueMemory(() => this.extractSessionMemory());
   }
 
-  /** Queue a conversation for summarizing; resolves when it is done. */
-  private enqueueSummary(convId: string): Promise<void> {
-    const run = this.memoryQueue.then(() => this.summarizeConversation(convId));
+  /** Queue a memory job; resolves when it is done. */
+  private enqueueMemory(job: () => Promise<void>): Promise<void> {
+    const run = this.memoryQueue.then(job);
     this.memoryQueue = run.catch(() => {});
     return run;
   }
 
   /**
-   * Summarize one conversation: durable facts and preferences, a summary, and the
-   * updated "where we left off" note. ONE text-model call, as before — the note
-   * rides along in the same structured reply, so it costs no extra quota.
+   * Extract durable facts, project notes, a session summary and the updated
+   * "where we left off" note from the messages after the persisted watermark —
+   * ONE text-model call per window. The watermark only moves once a window is
+   * done, so a crash, quit or overload leaves the gap for the next trigger
+   * (session end, retry, or startup) instead of losing it. A gap larger than one
+   * window is walked oldest-first, a few windows per run to bound quota.
    */
-  private async summarizeConversation(convId: string): Promise<void> {
+  private async extractSessionMemory(): Promise<void> {
+    // Memory needs at least one Gemini key in the pool.
+    if (this.keyPool.keyCount === 0) return;
+    let wroteSummary = false;
+    // Messages of the windows that advanced — profiles run once on all of them, after the loop.
+    const extracted: StoredMessage[] = [];
+    let profileProvider: { provider: TextProvider; model: string } | undefined;
     try {
-      const transcript = this.conversationStore.getRecentMessages(convId, 200);
-      let summary = '';
-      // Memory needs at least one Gemini key in the pool.
-      if (this.keyPool.keyCount > 0 && transcript.length > 0) {
+      for (let pass = 0; pass < MEMORY_WINDOWS_PER_RUN; pass++) {
+        const watermark = this.threadStore.getWatermark();
+        const read = this.conversationStore.messagesAfter(watermark, MEMORY_WINDOW_MAX);
+        const window = trimTimestampTies(read, MEMORY_WINDOW_MAX);
+        if (window.length === 0) break;
         // Memory/profiles go through the pooled text provider (rotates Gemini keys×models).
         // It self-records usage, so no usage callback is needed.
         const { provider, model } = this.resolveTextProvider();
-        const touched = this.vaultIndex.projectsForConversation(convId)
+        const days = [...new Set(window.map((m) => m.day ?? localDayKey(m.ts)))];
+        const touched = this.vaultIndex.projectsForDays(days)
           .map((slug) => this.projectStore.get(slug))
           .filter((p): p is ProjectRecord => !!p);
-        const result = await extractAndStoreMemories(provider, model, transcript, {
+        const result = await extractAndStoreMemories(provider, model, window, {
           previousState: this.readWorkingState().text,
           recentWork: buildRecentWorkBlock(this.workLog.recent(5)),
           projects: touched.map((p) => ({ slug: p.slug, name: p.name, known: this.projectMemory.digestForExtract(p.slug) })),
         });
         if (result.projectNotes.length) {
           try {
-            const n = await this.projectMemory.applyNoteUpdates(result.projectNotes, `conv:${convId}`, (t) => this.pooledEmbed(t));
+            const n = await this.projectMemory.applyNoteUpdates(result.projectNotes, `day:${days[0]}`, (t) => this.pooledEmbed(t));
             if (n) activityLog.record({ kind: 'system', status: 'ok', title: 'memory · project notes', detail: `${n} new note(s) for ${touched.map((p) => p.name).join(', ')}` });
           } catch (err) { this.reportVaultError(err); }
         }
-        if (result.busy) this.scheduleMemoryRetry(convId);
-        else this.memoryRetries.delete(convId);
-        summary = result.summary;
         if (result.state) this.writeYuriFile(WORKING_STATE_FILE, `${result.state.trim()}\n`);
+        const row = sessionSummaryRow(window, result.summary);
+        if (row) { this.threadStore.addSessionSummary(row); wroteSummary = true; }
+
+        let next = nextWatermark(window, result);
+        if (next === null && !result.ok && !result.busy && !result.quota) {
+          // A generic failure: hold, but not forever — a window that always errors is skipped on the third try.
+          const hold = holdDecision(parseHoldCount(this.threadStore.getKv('memory_hold_count')), watermark);
+          if (hold.advance) {
+            next = window[window.length - 1].ts;
+            activityLog.record({ kind: 'error', status: 'failed', title: 'memory · extraction skipped', detail: `Extraction failed ${MEMORY_HOLD_LIMIT} times on the same ${window.length} messages, so they were skipped — their memory was not saved.` });
+          } else {
+            this.threadStore.setKv('memory_hold_count', formatHoldCount({ watermark, count: hold.count }));
+            // De-duped per watermark: the first failure there is reported, the retries are not.
+            if (hold.count === 1) activityLog.record({ kind: 'error', status: 'failed', title: 'memory · extraction failed', detail: 'Memory extraction failed; it will be retried at the next session end or start.' });
+          }
+        }
+        if (next === null) {
+          // Held: this window is read again by the retry or the next trigger.
+          if (result.busy) this.scheduleMemoryRetry('extract', () => { void this.enqueueMemory(() => this.extractSessionMemory()); });
+          else if (result.quota) this.noteQuotaOnce('The daily Gemini quota is spent, so memory from this session was not saved yet — it will catch up at the next session end or start.');
+          break;
+        }
+        // Advance right after the writes, with no await in between: a crash after
+        // this point must not re-extract (and re-file) the same window.
+        this.threadStore.setWatermark(next);
+        this.threadStore.setKv('memory_hold_count', '');
+        this.clearMemoryRetry('extract');
+        extracted.push(...window);
+        profileProvider = { provider, model };
         console.log(
-          `[YURI:daemon] Conversation summarized; +${result.factsAdded} facts, +${result.preferencesAdded} preferences${result.state ? ', state updated' : ''}`,
+          `[YURI:daemon] Memory extracted (${window.length} messages); +${result.factsAdded} facts, +${result.preferencesAdded} preferences${result.state ? ', state updated' : ''}`,
         );
-        await this.updatePersonProfiles(provider, model, transcript);
+        if (read.length < MEMORY_WINDOW_MAX) break;
       }
-      this.conversationStore.endConversation(convId, summary || undefined);
-      // A summarized conversation becomes a graph node (the graph lists summarized ones).
-      if (summary) this.memoryGraphChanged();
+      if (profileProvider && extracted.length) await this.updatePersonProfiles(profileProvider.provider, profileProvider.model, extracted);
     } catch (err) {
-      console.error('[YURI:daemon] Failed to finalize conversation:', err);
-      try { this.conversationStore.endConversation(convId); } catch {}
+      console.error('[YURI:daemon] Memory extraction failed:', err);
+    } finally {
+      // A session summary changes the graph's day nodes.
+      if (wroteSummary) this.memoryGraphChanged();
     }
   }
 
-  /** Overload retries already made per conversation (cleared once one succeeds or we give up). */
-  private memoryRetries = new Map<string, number>();
+  /** Overload retries per memory job (`'extract'`, `'compact:<day>'`): attempts made and the pending timer. */
+  private memoryRetries = new Map<string, { attempt: number; timer: NodeJS.Timeout | null }>();
 
   /**
-   * Every text model was overloaded (503) when this conversation was summarized, so
-   * its memory was not extracted. Try again later — 1, 5, then 15 min — rather than
-   * waiting for the next app start (catchUpMemory covers that if these run out).
-   * Never used for quota errors: a spent daily quota does not come back in minutes.
+   * Every text model was overloaded (503) when this memory job ran, so nothing was
+   * saved. Try again later — 1, 5, then 15 min — rather than waiting for the next
+   * trigger (which still covers it if these run out). `rerun` re-queues the job and
+   * owns any skip-if-done check. Never used for quota errors: a spent daily quota
+   * does not come back in minutes.
    */
-  private scheduleMemoryRetry(convId: string): void {
-    const attempt = this.memoryRetries.get(convId) ?? 0;
+  private scheduleMemoryRetry(key: string, rerun: () => void): void {
+    const prev = this.memoryRetries.get(key);
+    if (prev?.timer) clearTimeout(prev.timer);
+    const attempt = prev?.attempt ?? 0;
     const delay = memoryRetryDelayMs(attempt);
     if (delay === null) {
-      this.memoryRetries.delete(convId);
-      activityLog.record({ kind: 'system', status: 'info', title: 'memory · still busy', detail: 'Gemini stayed overloaded — this conversation will be summarized the next time Yuri starts.' });
+      this.memoryRetries.delete(key);
+      activityLog.record({ kind: 'system', status: 'info', title: 'memory · still busy', detail: 'Gemini stayed overloaded — memory will retry at the next session end or start.' });
       return;
     }
-    this.memoryRetries.set(convId, attempt + 1);
     if (attempt === 0) {
-      activityLog.record({ kind: 'system', status: 'info', title: 'memory · model busy', detail: `Gemini is overloaded, so this conversation's memory wasn't saved yet — retrying in ${Math.round(delay / 60_000)} min.` });
+      activityLog.record({ kind: 'system', status: 'info', title: 'memory · busy', detail: `Gemini is overloaded — retrying in ${Math.round(delay / 60_000)} min.` });
     }
-    setTimeout(() => {
-      // Skip if it was summarized meanwhile (e.g. by startup catch-up).
-      if (!this.conversationStore.listUnsummarized(100).some((c) => c.id === convId)) { this.memoryRetries.delete(convId); return; }
-      void this.enqueueSummary(convId);
+    const timer = setTimeout(() => {
+      const entry = this.memoryRetries.get(key);
+      if (entry) entry.timer = null;
+      rerun();
     }, delay);
+    this.memoryRetries.set(key, { attempt: attempt + 1, timer });
+  }
+
+  /** The job succeeded: cancel any pending retry and reset its attempts. */
+  private clearMemoryRetry(key: string): void {
+    const entry = this.memoryRetries.get(key);
+    if (entry?.timer) clearTimeout(entry.timer);
+    this.memoryRetries.delete(key);
+  }
+
+  /** The local day a memory quota note was last recorded — one per day is enough, it will not clear sooner. */
+  private quotaNotedDay = '';
+
+  private noteQuotaOnce(detail: string): void {
+    const today = localDayKey(Date.now());
+    if (this.quotaNotedDay === today) return;
+    this.quotaNotedDay = today;
+    activityLog.record({ kind: 'system', status: 'info', title: 'memory · quota', detail });
+  }
+
+  /** The CONVERSATION SO FAR block: summaries of older days, yesterday and today verbatim, the working note. */
+  private conversationSoFar(): { text: string; inContextSince: number | null; inContextIds: Set<string> } {
+    const now = Date.now();
+    const today = localDayKey(now);
+    const { recentDays, olderDays } = classifyDays(this.threadStore.dayStats(), today);
+    const recent = promptDialogue(recentDays.flatMap((d) => this.threadStore.dayMessages(d))).filter((m) => !m.archived);
+    const older = loadOlderDays(olderDays, {
+      daySummary: (day) => this.threadStore.getDaySummary(day)?.summary,
+      sessionSummaries: (day) => this.threadStore.sessionSummariesFor([day]).map((s) => s.summary),
+      messages: (day) => this.threadStore.dayMessages(day),
+    });
+    return buildConversationSoFar({
+      today,
+      yesterday: addDays(today, -1),
+      olderDays: older,
+      recent,
+      workingNote: this.readWorkingState(),
+      now,
+    });
   }
 
   /** The "where we left off" note and when it was last written. */
@@ -3127,30 +3308,6 @@ ${agentsPromptBlock(agents)}` }] }],
     let updatedAt: number | undefined;
     try { updatedAt = fs.statSync(path.join(os.homedir(), '.yuri', WORKING_STATE_FILE)).mtimeMs; } catch { /* none yet */ }
     return { text, updatedAt };
-  }
-
-  /**
-   * Catch up on conversations the last run never summarized (it was quit, the
-   * daemon restarted, or a reconnect replaced it). Only the most recent few:
-   * each costs one call against the memory model's ~20/day free quota, and the
-   * newest matter most. Older orphans are closed without one.
-   */
-  private catchUpMemory(): void {
-    if (this.keyPool.keyCount === 0) return;
-    const pending = this.conversationStore.listUnsummarized(MEMORY_CATCHUP_MAX, this.currentConversationId);
-    if (pending.length) {
-      console.log(`[YURI:daemon] Memory catch-up: summarizing ${pending.length} conversation(s) the last run missed`);
-      activityLog.record({
-        kind: 'system', status: 'info', title: 'memory · catching up',
-        detail: `Summarizing ${pending.length} conversation(s) that were never summarized, so she remembers them.`,
-      });
-    }
-    // Oldest first, so the working-state note is merged in the order it happened.
-    const chain = [...pending].reverse().reduce<Promise<void>>((p, c) => p.then(() => this.enqueueSummary(c.id)), Promise.resolve());
-    void chain.then(() => {
-      const closed = this.conversationStore.closeOrphans(this.currentConversationId);
-      if (closed) console.log(`[YURI:daemon] Memory catch-up: closed ${closed} older unsummarized conversation(s)`);
-    });
   }
 
   /**
@@ -3240,6 +3397,7 @@ ${agentsPromptBlock(agents)}` }] }],
 
   stop(): void {
     if (this.backfillTimer) { clearInterval(this.backfillTimer); this.backfillTimer = null; }
+    this.compactor.stop();
     this.closeSession();
     if (this.wss) {
       this.wss.close();

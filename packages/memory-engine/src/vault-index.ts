@@ -165,16 +165,18 @@ export class VaultIndex {
       .map((r) => ({ path: r.path, vec: blobToVec(r.embedding) }));
   }
 
-  linkConversationProject(conversationId: string, slug: string): void {
-    this.db.prepare('INSERT OR IGNORE INTO conversation_projects (conversation_id, project_slug) VALUES (?, ?)').run(conversationId, slug);
+  linkDayProject(day: string, slug: string): void {
+    this.db.prepare('INSERT OR IGNORE INTO conversation_projects (conversation_id, project_slug, day) VALUES (?, ?, ?)').run(`day:${day}`, slug, day);
   }
 
-  projectsForConversation(conversationId: string): string[] {
-    return (this.db.prepare('SELECT project_slug FROM conversation_projects WHERE conversation_id = ?').all(conversationId) as any[]).map((r) => r.project_slug);
+  projectsForDays(days: string[]): string[] {
+    if (days.length === 0) return [];
+    const marks = days.map(() => '?').join(',');
+    return (this.db.prepare(`SELECT DISTINCT project_slug FROM conversation_projects WHERE day IN (${marks})`).all(...days) as any[]).map((r) => r.project_slug);
   }
 
-  conversationProjects(): Array<{ conversationId: string; projectSlug: string }> {
-    return (this.db.prepare('SELECT * FROM conversation_projects').all() as any[]).map((r) => ({ conversationId: r.conversation_id, projectSlug: r.project_slug }));
+  dayProjects(): Array<{ day: string; projectSlug: string }> {
+    return (this.db.prepare('SELECT day, project_slug FROM conversation_projects WHERE day IS NOT NULL').all() as any[]).map((r) => ({ day: r.day, projectSlug: r.project_slug }));
   }
 
   embedBudgetUsed(day: string): number {

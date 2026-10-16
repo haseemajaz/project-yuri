@@ -185,33 +185,6 @@ describe('ORCHESTRATION_PLAYBOOK', () => {
   });
 });
 
-import type { ConversationSummary } from '@yuri/memory-engine';
-import { buildRecentConversationsBlock } from './system-instruction';
-
-function summary(partial: Partial<ConversationSummary>): ConversationSummary {
-  return { id: 'c1', summary: 'We talked about Yuri.', endedAt: 1, ...partial };
-}
-
-describe('buildRecentConversationsBlock', () => {
-  it('returns empty string when there are no summaries', () => {
-    expect(buildRecentConversationsBlock([])).toBe('');
-  });
-
-  it('skips entries with empty summaries', () => {
-    expect(buildRecentConversationsBlock([summary({ summary: '' })])).toBe('');
-  });
-
-  it('renders a header and each summary', () => {
-    const out = buildRecentConversationsBlock([
-      summary({ summary: 'Discussed freelance leads.' }),
-      summary({ id: 'c2', summary: 'Planned the week.' }),
-    ]);
-    expect(out).toContain('--- RECENT CONVERSATIONS ---');
-    expect(out).toContain('Discussed freelance leads.');
-    expect(out).toContain('Planned the week.');
-  });
-});
-
 describe('buildPersonBlock', () => {
   it('returns empty string when there is no current person', () => {
     expect(buildPersonBlock(undefined, undefined)).toBe('');
@@ -235,19 +208,17 @@ describe('buildPersonBlock', () => {
   });
 });
 
-describe('buildSystemInstruction with recentConversations', () => {
-  it('places RECENT CONVERSATIONS after ACTIVE MEMORY and before project dirs', () => {
+describe('buildSystemInstruction with conversationSoFar', () => {
+  it('places CONVERSATION SO FAR after the user profile and before the active project', () => {
     const out = buildSystemInstruction({
-      basePrompt: 'BASE',
-      activeMemory: '--- ACTIVE MEMORY ---\nMEM',
-      recentConversations: '--- RECENT CONVERSATIONS ---\nRECENT',
-      projectDirs: '--- PROJECT DIRECTORIES ---\nDIRS',
+      basePrompt: 'B',
+      userProfile: 'U',
+      conversationSoFar: '--- CONVERSATION SO FAR ---\nx',
+      activeProject: 'ACTIVE-PROJECT-MARK',
+      activeMemory: 'M',
     });
-    const mem = out.indexOf('MEM');
-    const recent = out.indexOf('RECENT');
-    const dirs = out.indexOf('DIRS');
-    expect(mem).toBeLessThan(recent);
-    expect(recent).toBeLessThan(dirs);
+    expect(out.indexOf('USER PROFILE')).toBeLessThan(out.indexOf('CONVERSATION SO FAR'));
+    expect(out.indexOf('CONVERSATION SO FAR')).toBeLessThan(out.indexOf('ACTIVE-PROJECT-MARK'));
   });
 });
 

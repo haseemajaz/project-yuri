@@ -1,7 +1,7 @@
 import { describe, it, expect } from 'vitest';
 import { fuseRankings, recencyMultiplier, RRF_K } from './hybrid-search';
 import { openDb } from './db';
-import { ConversationStore } from './conversation-store';
+import { ConversationStore, MAIN_CONVERSATION_ID } from './conversation-store';
 
 const DAY = 86_400_000;
 const now = 1_000 * DAY;
@@ -46,7 +46,8 @@ describe('fuseRankings', () => {
 describe('ConversationStore.searchHybrid', () => {
   it('finds an exact token by keyword and a paraphrase by vector, in one list', () => {
     const store = new ConversationStore(openDb(':memory:'));
-    const c = store.startConversation();
+    store.ensureMain();
+    const c = MAIN_CONVERSATION_ID;
     store.addMessage(c, 'user', 'the build fails with ERR_PNPM_IGNORED_BUILDS', { embedding: new Float32Array([0, 1, 0]) });
     store.addMessage(c, 'user', 'we chose SQLite for storage', { embedding: new Float32Array([1, 0, 0]) });
     store.addMessage(c, 'user', 'unrelated chatter', { embedding: new Float32Array([0, 0, 1]) });
@@ -56,7 +57,8 @@ describe('ConversationStore.searchHybrid', () => {
 
   it('falls back to keyword alone without a vector', () => {
     const store = new ConversationStore(openDb(':memory:'));
-    const c = store.startConversation();
+    store.ensureMain();
+    const c = MAIN_CONVERSATION_ID;
     store.addMessage(c, 'user', 'deploy the canary');
     expect(store.searchHybrid('canary', null, 5).map((h) => h.content)).toEqual(['deploy the canary']);
   });

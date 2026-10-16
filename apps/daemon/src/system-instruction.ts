@@ -1,5 +1,4 @@
 import type { MemoryEntry } from '@yuri/memory-engine';
-import type { ConversationSummary } from '@yuri/memory-engine';
 
 const OPEN_STATUSES = new Set(['pending', 'active']);
 
@@ -35,21 +34,6 @@ export function buildActiveMemoryBlock(memories: MemoryEntry[]): string {
   }
 
   return sections.join('\n');
-}
-
-/**
- * Renders a digest of recent past conversations so Yuri has continuity across
- * sessions ("we talked about X yesterday"). Returns '' when there are none.
- */
-export function buildRecentConversationsBlock(summaries: ConversationSummary[]): string {
-  const withText = summaries.filter((s) => s.summary && s.summary.trim().length > 0);
-  if (withText.length === 0) return '';
-  const lines = ['--- RECENT CONVERSATIONS ---', 'Summaries of our recent sessions (most recent first):'];
-  for (const s of withText) {
-    lines.push(`- ${s.summary}`);
-  }
-  lines.push('If the user refers to something from before, search your memory with the think tool rather than guessing.');
-  return lines.join('\n');
 }
 
 /** "3h ago", "2 days ago" — how stale a memory is matters as much as what it says. */
@@ -302,14 +286,12 @@ export interface SystemInstructionParts {
   currentPerson?: string;
   /** Pre-formatted block from buildActiveMemoryBlock (already includes its header), or '' */
   activeMemory?: string;
-  /** Pre-formatted recent-conversations block (already includes its header), or '' */
-  recentConversations?: string;
   /** Pre-formatted project directories block, or '' */
   projectDirs?: string;
   /** Pre-formatted models/capabilities block from buildModelsBlock, or '' */
   modelsContext?: string;
-  /** buildWorkingStateBlock — where we left off. */
-  workingState?: string;
+  /** conversation-so-far buildConversationSoFar — older days summarized, yesterday/today verbatim, the working note. */
+  conversationSoFar?: string;
   /** projects/project-context buildProjectBlock — the code project in play. */
   activeProject?: string;
   /** buildRecentWorkBlock — what background agents did. */
@@ -330,11 +312,10 @@ export function buildSystemInstruction(parts: SystemInstructionParts): string {
   if (parts.orchestrationPlaybook) sections.push(parts.orchestrationPlaybook);
   if (parts.playbook) sections.push(parts.playbook);
   if (parts.userProfile) sections.push(`--- USER PROFILE (user.md) ---\n${parts.userProfile}`);
-  if (parts.workingState) sections.push(parts.workingState);
+  if (parts.conversationSoFar) sections.push(parts.conversationSoFar);
   if (parts.activeProject) sections.push(parts.activeProject);
   if (parts.currentPerson) sections.push(parts.currentPerson);
   if (parts.activeMemory) sections.push(parts.activeMemory);
-  if (parts.recentConversations) sections.push(parts.recentConversations);
   if (parts.recentWork) sections.push(parts.recentWork);
   if (parts.projectDirs) sections.push(parts.projectDirs);
   if (parts.modelsContext) sections.push(parts.modelsContext);

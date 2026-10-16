@@ -1,5 +1,5 @@
 import { describe, it, expect } from 'vitest';
-import { isOverloaded, memoryRetryDelayMs } from './transient';
+import { isDailyQuota, isOverloaded, memoryRetryDelayMs } from './transient';
 
 describe('isOverloaded', () => {
   it('recognises a model overload (503 / UNAVAILABLE / high demand)', () => {
@@ -22,5 +22,19 @@ describe('memoryRetryDelayMs', () => {
     expect(memoryRetryDelayMs(1)).toBe(300_000);
     expect(memoryRetryDelayMs(2)).toBe(900_000);
     expect(memoryRetryDelayMs(3)).toBeNull();
+  });
+});
+
+describe('isDailyQuota', () => {
+  it('recognises a daily / per-project free-tier quota (429 / RESOURCE_EXHAUSTED)', () => {
+    expect(isDailyQuota(new Error('429 RESOURCE_EXHAUSTED'))).toBe(true);
+    expect(isDailyQuota('quota exceeded: GenerateRequestsPerDayPerProjectPerModel')).toBe(true);
+    expect(isDailyQuota('PerDay limit reached')).toBe(true);
+  });
+
+  it('does not treat overloads or other failures as a daily quota', () => {
+    expect(isDailyQuota(new Error('503 UNAVAILABLE'))).toBe(false);
+    expect(isDailyQuota('This model is currently experiencing high demand')).toBe(false);
+    expect(isDailyQuota(undefined)).toBe(false);
   });
 });

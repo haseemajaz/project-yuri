@@ -234,7 +234,6 @@ export default function Dashboard() {
         onMcpRestartServer={daemon.mcpRestartServer}
         onMcpRemoveServer={daemon.mcpRemoveServer}
         onMcpReload={daemon.mcpReload}
-        onRequestConversations={() => daemon.sendRawJSON({ type: 'get_conversations' })}
         onUpdateModels={handleUpdateModels}
         onRequestAvailableModels={() => daemon.sendRawJSON({ type: 'get_available_models' })}
         onAddGeminiKey={(key: string) => daemon.sendRawJSON({ type: 'add_gemini_key', key })}

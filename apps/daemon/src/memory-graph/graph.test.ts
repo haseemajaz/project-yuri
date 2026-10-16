@@ -21,9 +21,11 @@ const base = (): GraphSources => ({
     { id: 'm2', key: 'k', content: 'drinks tea daily', timestamp: new Date(now).toISOString(), type: 'fact' },
   ],
   persons: [{ id: 'p1', displayName: 'Ankur', lastSeen: now }],
-  conversations: [{ id: 'c1', summary: 'Worked on app login', startedAt: now }],
-  conversationProjects: [{ conversationId: 'c1', projectSlug: 'app' }],
-  conversationPersons: [{ conversationId: 'c1', personId: 'p1' }],
+  days: [{ day: '2026-10-14', summary: 'Worked on app login' }],
+  recent: { updatedAt: now },
+  recentDays: ['2026-10-15', '2026-10-16'],
+  dayProjects: [{ day: '2026-10-14', projectSlug: 'app' }, { day: '2026-10-16', projectSlug: 'app' }],
+  dayPersons: [{ day: '2026-10-16', personId: 'p1' }],
   memoryVectors: [{ id: 'm1', vec: new Float32Array([1, 0]) }, { id: 'm2', vec: new Float32Array([0.95, 0.1]) }],
   noteVectors: [],
   includeWholeVault: false,
@@ -34,7 +36,7 @@ describe('buildMemoryGraph', () => {
   it('builds every node type with the right ids', () => {
     const g = buildMemoryGraph(base());
     const ids = g.nodes.map((n) => n.id);
-    expect(ids).toEqual(expect.arrayContaining(['yuri', 'project:app', 'note:Yuri/projects/app/app.md', 'vault:Daily/today.md', 'person:p1', 'conv:c1', 'mem:m1', 'mem:m2']));
+    expect(ids).toEqual(expect.arrayContaining(['yuri', 'project:app', 'note:Yuri/projects/app/app.md', 'vault:Daily/today.md', 'person:p1', 'day:2026-10-14', 'day:recent', 'mem:m1', 'mem:m2']));
     expect(g.nodes.find((n) => n.id === 'mem:m1')?.type).toBe('preference');
     expect(g.nodes.find((n) => n.id === 'note:Yuri/projects/app/conventions.md')?.project).toBe('app');
   });
@@ -46,9 +48,24 @@ describe('buildMemoryGraph', () => {
     expect(has('project:app', 'note:Yuri/projects/app/conventions.md', 'owns')).toBe(true);
     expect(has('note:Yuri/projects/app/app.md', 'note:Yuri/projects/app/conventions.md', 'wikilink')).toBe(true);
     expect(has('note:Yuri/projects/app/conventions.md', 'vault:Old/linked.md', 'wikilink')).toBe(true);
-    expect(has('conv:c1', 'project:app', 'about')).toBe(true);
-    expect(has('conv:c1', 'person:p1', 'about')).toBe(true);
+    expect(has('day:2026-10-14', 'project:app', 'about')).toBe(true);
+    expect(has('day:recent', 'project:app', 'about')).toBe(true);
+    expect(has('day:recent', 'person:p1', 'about')).toBe(true);
     expect(g.links.some((l) => l.kind === 'similar' && [l.source, l.target].sort().join() === 'mem:m1,mem:m2')).toBe(true);
+  });
+
+  it('labels day nodes by date, with one Recent node', () => {
+    const g = buildMemoryGraph(base());
+    expect(g.nodes.find((n) => n.id === 'day:2026-10-14')).toMatchObject({ label: 'Oct 14', type: 'conversation' });
+    expect(g.nodes.find((n) => n.id === 'day:recent')?.label).toBe('Recent');
+    expect(buildMemoryGraph({ ...base(), recent: null }).nodes.some((n) => n.id === 'day:recent')).toBe(false);
+  });
+
+  it('keeps a summarized day that is also a recent candidate on its own node', () => {
+    const g = buildMemoryGraph({ ...base(), days: [{ day: '2026-10-15', summary: 'Compacted early' }], recentDays: ['2026-10-15', '2026-10-16'],
+      dayProjects: [{ day: '2026-10-15', projectSlug: 'app' }], dayPersons: [] });
+    expect(g.links).toContainEqual({ source: 'day:2026-10-15', target: 'project:app', kind: 'about' });
+    expect(g.links).not.toContainEqual({ source: 'day:recent', target: 'project:app', kind: 'about' });
   });
 
   it('hides old unlinked user notes unless the whole vault is asked for, and caps the size', () => {

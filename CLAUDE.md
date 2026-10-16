@@ -59,6 +59,9 @@ Quick local typecheck of one app without turbo overhead:
 | The "thinker" brain | `apps/daemon/src/brain/opencode-brain.ts` |
 | Memory extraction (post-conversation) | `apps/daemon/src/brain/extract-memory.ts` |
 | SQLite stores + schema | `packages/memory-engine/src/{db,conversation-store,person-store,…}.ts` |
+| The one continuous thread (day rows, summaries, kv watermark, one-time migration) | `packages/memory-engine/src/{thread-store,thread-migration,day-key}.ts` |
+| Day compaction (past days → summaries) | `apps/daemon/src/thread/{day-compactor,compaction-plan}.ts` |
+| CONVERSATION SO FAR prompt block + its char budgets | `apps/daemon/src/thread/conversation-so-far.ts`, `apps/daemon/src/brain/conversation-budget.ts` |
 | Speaker voiceprints (WASM) | `packages/voice-engine/src/speaker-id.ts` |
 | MCP client + transports | `packages/mcp-client/src/{client,transport,types}.ts` |
 | MCP lifecycle in daemon | `apps/daemon/src/mcp/server-manager.ts` |
@@ -92,9 +95,11 @@ message type, handle it on **both** sides:
 Existing inbound-to-UI types include: `audio`, `user_transcription`, `model_transcription`,
 `status`, `interrupted`, `engagement`, `person`, `engagement_config`, `activity`,
 `activity_snapshot`, `memory_sync`, `mcp_servers_update`, `project_dirs`, `error`, `session`,
-`backend_tool_start`/`backend_tool_end`.
+`backend_tool_start`/`backend_tool_end`, `thread` (a page of the one conversation), `day_archive`
+(one archived day's messages).
 Renderer → daemon voice messages: `utterance` (gated modes), `audio` (raw stream, continuous mode
-only), `user_interrupted` (barge-in), `audio_route` (`{headphones}`).
+only), `user_interrupted` (barge-in), `audio_route` (`{headphones}`). History requests:
+`get_thread` (paged, answered by `thread`) and `get_day_archive` (answered by `day_archive`).
 
 **The socket is a data link; voice is a separate session.** Every window opens its socket at launch
 (no mic) and keeps it, reopening with backoff if it drops (`lib/link.ts`), so every page loads with
@@ -243,6 +248,10 @@ and you must not regress these:
 - **Fail-open**: when the classifier errors, treat the utterance as addressed (respond) rather
   than dropping it — never let an API failure make Yuri mute.
 - **No retrying daily quota**: `withRetry` (extract-memory) retries 503 only, not 429/per-day.
+- **Day compaction is metered** (`thread/day-compactor.ts`): ≤ 1 text-model call per day, capped at 5/day
+  across all reasons (`COMPACTION_DAILY_CAP`), skipped while the text pool cools down. A daily-quota 429
+  latches it off until the next local day (kv `compaction_quota_day`); a 503 is retried at 1/5/15 min.
+  Session-end extraction goes first. Days with no dialogue are archived with no call.
 
 The Live voice model (`gemini-3.1-flash-live-preview`) and embeddings (`gemini-embedding-001`)
 are separate buckets from the cheap flash models.
@@ -308,6 +317,20 @@ a real failure in `console.error` alone.
   tables — follow that pattern; never assume a fresh DB.
 - Stores are **synchronous** (better-sqlite3) and take embeddings/data from callers — keep them
   free of network/model deps (the embedder/voiceprint is computed by the caller).
+- **One continuous conversation.** All messages live in the single `main` conversation. `messages` has `day`
+  (local day key) and `archived`: archived = no longer fed to the live prompt, still searchable, never
+  deleted. kv `memory_extracted_until` is the extraction watermark: advanced per 200-message window
+  (oldest first, ≤ 3 windows per run), held on 503/quota, and skipped after 3 generic failures at the same
+  watermark. `session_summaries` hold per-window summaries; `day_summaries` (source `compaction` |
+  `migrated`) hold one summary per past day. The old per-conversation history is merged once, guarded by
+  kv `thread_migrated`. Compaction never touches memories created after the day ended. Memory updates
+  (complete/update/drop) come ONLY from the newest compactable day, and not even then if a later day
+  already has a compaction summary — a backlog day sees a stale memory and would undo newer changes;
+  it gets its summary and archive only. `state.md` is likewise rewritten only for the newest compactable
+  day and only if the note predates that day's end. The CONVERSATION SO FAR block is bounded by 8,000
+  chars of summaries + 40,000 raw (`brain/conversation-budget.ts`). Overheard speech (`capturePassive`,
+  `meta.passive`) is kept and searchable by recall, but never replayed in that block and not counted in
+  `dayStats().dialogueChars` (so it cannot force yesterday's early compaction).
 - Personality/profile markdown lives under `~/.yuri/` and `~/.yuri/people/`; read via
   `readYuriFile`, write via `writeYuriFile` (creates parent dirs).
 

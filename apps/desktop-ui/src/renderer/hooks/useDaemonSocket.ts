@@ -307,6 +307,7 @@ export function useDaemonSocket(port = 9600, onProjectDirs?: ProjectDirsCallback
       linkAttemptRef.current = 0
       firstFailureAtRef.current = 0
       useConnectionStore.getState().setLink('up')
+      useChatHistoryStore.getState().resumeOlder()
       for (const queued of outboxRef.current.splice(0)) ws.send(queued)
       ws.send(JSON.stringify({ type: 'mcp_get_servers' }))
       // Claim audio ownership for this window (one shared session; focused window owns mic+voice).
@@ -349,6 +350,7 @@ export function useDaemonSocket(port = 9600, onProjectDirs?: ProjectDirsCallback
             // setters do not accept, which stored the function itself as the
             // transcript — which is why nothing ever appeared on screen.
             pushYuriText(payload.text)
+            useChatHistoryStore.getState().bumpRefresh()
             break
           case 'user_transcription':
             // The transcript of a turn keeps arriving after the turn has ended,
@@ -358,6 +360,7 @@ export function useDaemonSocket(port = 9600, onProjectDirs?: ProjectDirsCallback
             // Typed composer message (broadcast to all windows): replace, don't
             // append — the sending window already echoed it optimistically.
             pushUserText(payload.text, !!payload.typed)
+            useChatHistoryStore.getState().bumpRefresh()
             break
           case 'engagement':
             useConversationStore.getState().setEngagement(payload.state === 'engaged' ? 'engaged' : 'passive')
@@ -498,8 +501,11 @@ export function useDaemonSocket(port = 9600, onProjectDirs?: ProjectDirsCallback
               useJobsStore.getState().output(payload.id, payload.text, payload.mode === 'replace' ? 'replace' : 'append');
             }
             break;
-          case 'conversations':
-            if (payload.conversations) useChatHistoryStore.getState().setSessions(payload.conversations);
+          case 'thread':
+            if (Array.isArray(payload.days) && Array.isArray(payload.messages)) useChatHistoryStore.getState().applyThread(payload);
+            break;
+          case 'day_archive':
+            if (typeof payload.day === 'string') useChatHistoryStore.getState().applyArchive(payload.day, payload.messages ?? []);
             break;
           case 'usage_snapshot':
             if (payload.snapshot) useUsageStore.getState().setSnapshot(payload.snapshot);
@@ -556,6 +562,7 @@ export function useDaemonSocket(port = 9600, onProjectDirs?: ProjectDirsCallback
             // now would blank every page. A failed voice session is ended by
             // the `session` message below instead.
             setError(payload.message)
+            useChatHistoryStore.getState().cancelOlder()
             break
           case 'session':
             // The daemon's Live session failed or gave up. Stop this window's
@@ -580,6 +587,7 @@ export function useDaemonSocket(port = 9600, onProjectDirs?: ProjectDirsCallback
       if (!firstFailureAtRef.current) firstFailureAtRef.current = Date.now()
       const link = linkStateAfterFailure(failures, Date.now() - firstFailureAtRef.current)
       useConnectionStore.getState().setLink(link)
+      useChatHistoryStore.getState().cancelOlder()
       // Voice that was up cannot outlive its link (a daemon restart ends the
       // session anyway). A Connect pressed while the daemon is still starting is
       // kept through the backoff — onopen starts it — until the link is down.

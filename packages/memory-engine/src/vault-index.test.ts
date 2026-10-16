@@ -39,20 +39,27 @@ describe('VaultIndex', () => {
     expect(idx.pendingEmbeddings(10)).toEqual([{ path: 'projects/a/conventions.md', hash: 'h9', text: 'Conventions\n- Never mock the database' }]);
   });
 
-  it('removes, clears, and tracks conversation projects and the daily budget', () => {
+  it('removes, clears, and tracks the daily budget', () => {
     idx.upsert(note());
     idx.remove('projects/a/conventions.md');
     expect(idx.list()).toHaveLength(0);
     expect(idx.links()).toHaveLength(0);
-    idx.linkConversationProject('c1', 'a');
-    idx.linkConversationProject('c1', 'a');
-    expect(idx.projectsForConversation('c1')).toEqual(['a']);
     idx.addEmbedBudget('2026-10-15', 3);
     idx.addEmbedBudget('2026-10-15', 2);
     expect(idx.embedBudgetUsed('2026-10-15')).toBe(5);
     idx.upsert(note());
     idx.clear();
     expect(idx.list()).toHaveLength(0);
+  });
+
+  it('links projects to days idempotently', () => {
+    idx.linkDayProject('2026-10-14', 'a');
+    idx.linkDayProject('2026-10-14', 'a');
+    idx.linkDayProject('2026-10-15', 'b');
+    expect(idx.projectsForDays(['2026-10-14'])).toEqual(['a']);
+    expect(idx.projectsForDays([]).length).toBe(0);
+    expect(idx.dayProjects()).toContainEqual({ day: '2026-10-14', projectSlug: 'a' });
+    expect(idx.dayProjects().filter((r) => r.day === '2026-10-14')).toHaveLength(1);
   });
 
   it('upserts 5000 notes in under 2 s and keeps search, body and remove working', () => {

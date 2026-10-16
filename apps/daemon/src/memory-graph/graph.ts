@@ -4,8 +4,9 @@
 // notes (hers and the user's), people, conversations and memories, joined by
 // ownership, [[wikilinks]], what a conversation was about, and similarity.
 
-import { cosineSim, type MemoryEntry, type ProjectRecord, type VaultNoteRecord } from '@yuri/memory-engine';
+import { cosineSim, localDayBounds, type MemoryEntry, type ProjectRecord, type VaultNoteRecord } from '@yuri/memory-engine';
 import { makeLinkResolver } from '../vault/note-format';
+import { dayLabel } from '../thread/day-label';
 
 export type GraphNodeType = 'yuri' | 'project' | 'note' | 'user-note' | 'person' | 'conversation' | 'fact' | 'preference' | 'task';
 
@@ -18,9 +19,13 @@ export interface GraphSources {
   links: Array<{ from: string; target: string }>;
   memories: MemoryEntry[];
   persons: Array<{ id: string; displayName: string | null; lastSeen: number }>;
-  conversations: Array<{ id: string; summary: string | null; startedAt: number }>;
-  conversationProjects: Array<{ conversationId: string; projectSlug: string }>;
-  conversationPersons: Array<{ conversationId: string; personId: string }>;
+  /** Compacted or migrated days with a non-empty summary (dialogue-less days have none and get no node). */
+  days: Array<{ day: string; summary: string }>;
+  /** Present when yesterday or today still has unarchived messages. */
+  recent: { updatedAt: number } | null;
+  recentDays: string[];
+  dayProjects: Array<{ day: string; projectSlug: string }>;
+  dayPersons: Array<{ day: string; personId: string }>;
   memoryVectors: Array<{ id: string; vec: Float32Array }>;
   noteVectors: Array<{ path: string; vec: Float32Array }>;
   includeWholeVault: boolean;
@@ -81,13 +86,28 @@ export function buildMemoryGraph(s: GraphSources): { nodes: GraphNode[]; links: 
     add({ id: `person:${p.id}`, type: 'person', label: p.displayName || 'Someone', weight: 0, updatedAt: p.lastSeen });
     link('yuri', `person:${p.id}`, 'owns');
   }
-  const convIds = new Set<string>();
-  for (const c of s.conversations) {
-    convIds.add(c.id);
-    add({ id: `conv:${c.id}`, type: 'conversation', label: clip(c.summary || 'Conversation'), weight: 0, updatedAt: c.startedAt });
+  // The summary lives in the side panel; the node itself is just the date. Days still in the
+  // recent window fold into one "Recent" node so the graph does not grow a node per live day.
+  const dayNodeId = new Map<string, string>();
+  for (const d of s.days) {
+    const id = `day:${d.day}`;
+    dayNodeId.set(d.day, id);
+    add({ id, type: 'conversation', label: dayLabel(d.day), weight: 0, updatedAt: localDayBounds(d.day).startMs });
   }
-  for (const cp of s.conversationProjects) if (convIds.has(cp.conversationId) && nodes.has(`project:${cp.projectSlug}`)) link(`conv:${cp.conversationId}`, `project:${cp.projectSlug}`, 'about');
-  for (const cp of s.conversationPersons) if (convIds.has(cp.conversationId) && nodes.has(`person:${cp.personId}`)) link(`conv:${cp.conversationId}`, `person:${cp.personId}`, 'about');
+  if (s.recent) {
+    add({ id: 'day:recent', type: 'conversation', label: 'Recent', weight: 0, updatedAt: s.recent.updatedAt });
+    for (const d of s.recentDays) if (!dayNodeId.has(d)) dayNodeId.set(d, 'day:recent');
+  }
+  for (const dp of s.dayProjects) {
+    const id = dayNodeId.get(dp.day);
+    if (id && nodes.has(`project:${dp.projectSlug}`)) link(id, `project:${dp.projectSlug}`, 'about');
+  }
+  const seenPersonLinks = new Set<string>();
+  for (const dp of s.dayPersons) {
+    const id = dayNodeId.get(dp.day);
+    const key = `${id}|${dp.personId}`;
+    if (id && nodes.has(`person:${dp.personId}`) && !seenPersonLinks.has(key)) { seenPersonLinks.add(key); link(id, `person:${dp.personId}`, 'about'); }
+  }
 
   for (const m of s.memories) {
     const type: GraphNodeType = m.type === 'preference' ? 'preference' : m.type === 'fact' ? 'fact' : 'task';

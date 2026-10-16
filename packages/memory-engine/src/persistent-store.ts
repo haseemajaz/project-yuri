@@ -133,6 +133,18 @@ export class PersistentMemory {
     return false;
   }
 
+  /** Rewrites a memory's text. A stale embedding would describe the old text, so it is replaced (or cleared). */
+  updateContent(id: string, content: string, embedding?: Float32Array | null): boolean {
+    const res = this.db
+      .prepare('UPDATE memories SET content = ?, embedding = ? WHERE id = ?')
+      .run(content, embedding && embedding.length > 0 ? vecToBlob(embedding) : null, id);
+    if (res.changes > 0) {
+      this.notify();
+      return true;
+    }
+    return false;
+  }
+
   deleteMemory(id: string): boolean {
     const res = this.db.prepare('DELETE FROM memories WHERE id = ?').run(id);
     if (res.changes > 0) {

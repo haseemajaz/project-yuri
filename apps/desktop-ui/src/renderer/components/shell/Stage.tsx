@@ -45,7 +45,6 @@ export interface StageProps {
   onMcpRestartServer: (name: string) => void
   onMcpRemoveServer: (name: string) => void
   onMcpReload: () => void
-  onRequestConversations: () => void
   onUpdateModels: Parameters<typeof ModelsView>[0]['onUpdate']
   onRequestAvailableModels: () => void
   onAddGeminiKey: (key: string) => void
@@ -89,7 +88,7 @@ export default function Stage(props: StageProps) {
           ✕
         </button>
 
-        {view === 'chat' && <ChatView onRequest={props.onRequestConversations} />}
+        {view === 'chat' && <ChatView send={props.onSend} />}
         {view === 'screen' && (
           <ScreenView
             screenSharingActive={props.screenSharingActive}

@@ -197,6 +197,26 @@ function migrate(db: DB): void {
       project_slug    TEXT NOT NULL,
       PRIMARY KEY (conversation_id, project_slug)
     );
+    -- One compacted summary per past day, plus intra-day session summaries and a
+    -- small kv for watermarks/counters (the continuous-conversation thread).
+    CREATE TABLE IF NOT EXISTS day_summaries (
+      day           TEXT PRIMARY KEY,
+      summary       TEXT NOT NULL,
+      message_count INTEGER,
+      compacted_at  INTEGER,
+      source        TEXT
+    );
+    CREATE TABLE IF NOT EXISTS session_summaries (
+      id      TEXT PRIMARY KEY,
+      day     TEXT NOT NULL,
+      from_ts INTEGER NOT NULL,
+      to_ts   INTEGER NOT NULL,
+      summary TEXT NOT NULL
+    );
+    CREATE TABLE IF NOT EXISTS kv (
+      key   TEXT PRIMARY KEY,
+      value TEXT NOT NULL
+    );
     -- Daily cap on user-note embeddings (gemini-embedding-001 quota).
     CREATE TABLE IF NOT EXISTS vault_embed_budget (
       day  TEXT PRIMARY KEY,
@@ -210,6 +230,20 @@ function migrate(db: DB): void {
   addColumnIfMissing(db, 'projects', 'bootstrap_attempted_at', 'INTEGER');
   addColumnIfMissing(db, 'vault_notes', 'file_mtime', 'REAL');
   addColumnIfMissing(db, 'vault_notes', 'file_size', 'INTEGER');
+  // The day backfill needs the user's time zone, so it is a daemon-side migration, not here.
+  addColumnIfMissing(db, 'messages', 'day', 'TEXT');
+  addColumnIfMissing(db, 'messages', 'archived', 'INTEGER NOT NULL DEFAULT 0');
+  addColumnIfMissing(db, 'messages', 'origin_conversation_id', 'TEXT');
+  addColumnIfMissing(db, 'conversation_projects', 'day', 'TEXT');
+  addColumnIfMissing(db, 'day_summaries', 'recompact', 'INTEGER NOT NULL DEFAULT 0');
+  // Indexes on the new columns can only be created once the columns exist.
+  db.exec(`
+    CREATE INDEX IF NOT EXISTS idx_messages_day ON messages(day);
+    CREATE INDEX IF NOT EXISTS idx_session_summaries_day ON session_summaries(day);
+    CREATE INDEX IF NOT EXISTS idx_conv_projects_day ON conversation_projects(day);
+    -- Every message is in 'main' now, so "newest N of a conversation" must not sort the whole table.
+    CREATE INDEX IF NOT EXISTS idx_messages_conv_ts ON messages(conversation_id, ts);
+  `);
 }
 
 const columns = (db: DB, table: string) => (db.prepare(`PRAGMA table_info(${table})`).all() as Array<{ name: string }>).map((c) => c.name);
