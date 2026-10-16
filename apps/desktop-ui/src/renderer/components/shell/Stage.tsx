@@ -100,7 +100,7 @@ export default function Stage(props: StageProps) {
             onTogglePause={props.onToggleScreenPause}
           />
         )}
-        {view === 'memory' && <MemoryView onSend={props.onSend} />}
+        {view === 'memory' && <MemoryView onSend={props.onSend} onConnect={props.onToggleConnection} />}
         {view === 'tools' && (
           <ToolsView
             onUpdateAgents={props.onUpdateAgents}

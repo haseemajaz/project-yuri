@@ -437,6 +437,28 @@
    an overlay, so the canvas (which tracks its host with a ResizeObserver)
    shrinks beside it and stays centred in what is actually visible. */
 .membody { flex: 1; min-height: 0; display: flex; }
+/* Loading / asleep / empty: centred in the graph area, a small constellation
+   echoing the graph itself — pulsing while she gathers, still when idle. */
+.memstate {
+   flex: 1; display: flex; flex-direction: column; align-items: center; justify-content: center;
+   gap: 6px; padding: 24px; text-align: center; animation: fade-in .3s ease;
+}
+.memstate-dots { position: relative; width: 64px; height: 64px; margin-bottom: 14px; }
+.memstate-dots i {
+   position: absolute; width: 8px; height: 8px; border-radius: 50%; background: var(--acc);
+   opacity: .25; animation: memstate-pulse 1.4s ease-in-out infinite;
+}
+.memstate-dots i:nth-child(1) { left: 28px; top: 28px; width: 10px; height: 10px; }
+.memstate-dots i:nth-child(2) { left: 6px;  top: 10px; background: var(--plan); animation-delay: .15s; }
+.memstate-dots i:nth-child(3) { left: 50px; top: 6px;  background: var(--good); animation-delay: .3s; }
+.memstate-dots i:nth-child(4) { left: 52px; top: 48px; background: var(--warn); animation-delay: .45s; }
+.memstate-dots i:nth-child(5) { left: 8px;  top: 50px; background: var(--ink);  animation-delay: .6s; }
+.memstate-dots.is-idle i { animation: none; opacity: .35; }
+@keyframes memstate-pulse { 0%, 100% { opacity: .2; transform: scale(.85); } 50% { opacity: 1; transform: scale(1.15); } }
+@media (prefers-reduced-motion: reduce) { .memstate-dots i { animation: none; opacity: .5; } }
+.memstate-title { margin: 0; color: var(--ink); font-size: 15px; }
+.memstate-sub { margin: 0; color: var(--mut); font-size: 12.5px; max-width: 320px; line-height: 1.5; }
+button.chip.memstate-cta { margin-top: 12px; color: var(--ink); border-color: var(--acc); padding: 5px 16px; }
 .memstage { flex: 1; min-width: 0; display: flex; flex-direction: column; }
 .membody .sidepanel {
    position: static; transform: none; flex-shrink: 0;

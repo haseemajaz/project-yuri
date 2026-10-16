@@ -1,6 +1,7 @@
 import { useCallback, useEffect, useMemo, useState } from 'react'
 import { searchNodes, useMemoryGraphStore, visibleGraph, type GraphNodeType } from '../../stores/memoryGraph'
 import { useVaultStore } from '../../stores/vault'
+import { useConnectionStore } from '../../stores/connection'
 import Markdown from '../ui/Markdown'
 import SidePanel from '../ui/SidePanel'
 import MemoryGraphCanvas, { webglAvailable } from './MemoryGraphCanvas'
@@ -12,8 +13,15 @@ const TYPE_LABEL: Record<GraphNodeType, string> = {
 
 /** Everything Yuri remembers, as a graph you can fly through (or a list). Click
  *  anything to read it; her own notes and memories can be forgotten from here. */
-export default function MemoryView({ onSend }: { onSend: (msg: Record<string, unknown>) => void }) {
+export default function MemoryView({ onSend, onConnect }: {
+  onSend: (msg: Record<string, unknown>) => void
+  /** Same action as the top bar's Connect — offered when there is no daemon to ask. */
+  onConnect: () => void
+}) {
   const { graph, stale, selectedId, details, filters, mode } = useMemoryGraphStore()
+  // A request sent while the socket is closed is dropped, so fetch only once it is
+  // open — and again whenever it (re)opens, or the view would wait forever.
+  const connected = useConnectionStore((s) => s.status === 'connected')
   const { select, setFilters, setMode } = useMemoryGraphStore.getState()
   const obsidian = useVaultStore((s) => s.settings?.roots.mode === 'obsidian')
   const [focusId, setFocusId] = useState<string | null>(null)
@@ -21,8 +29,8 @@ export default function MemoryView({ onSend }: { onSend: (msg: Record<string, un
   const canWebgl = useMemo(webglAvailable, [])
 
   useEffect(() => {
-    if (stale) onSend({ type: 'get_memory_graph', includeWholeVault: filters.wholeVault })
-  }, [stale, filters.wholeVault, onSend])
+    if (stale && connected) onSend({ type: 'get_memory_graph', includeWholeVault: filters.wholeVault })
+  }, [stale, connected, filters.wholeVault, onSend])
   useEffect(() => { useMemoryGraphStore.getState().markStale() }, [filters.wholeVault])
   useEffect(() => {
     if (selectedId && !details[selectedId]) onSend({ type: 'get_memory_node', id: selectedId })
@@ -69,7 +77,28 @@ export default function MemoryView({ onSend }: { onSend: (msg: Record<string, un
           canvas resizes beside it instead of being covered by it. */}
       <div className="membody">
       <div className="memstage">
-      {!shown ? <p className="viewsub">Loading her memory…</p>
+      {!shown ? (
+        connected ? (
+          <div className="memstate" role="status" aria-live="polite">
+            <span className="memstate-dots" aria-hidden="true"><i /><i /><i /><i /><i /></span>
+            <p className="memstate-title">Gathering her memory…</p>
+            <p className="memstate-sub">Projects, notes, people and conversations</p>
+          </div>
+        ) : (
+          <div className="memstate">
+            <span className="memstate-dots is-idle" aria-hidden="true"><i /><i /><i /><i /><i /></span>
+            <p className="memstate-title">Her memory is asleep</p>
+            <p className="memstate-sub">Connect to Yuri to see everything she remembers.</p>
+            <button type="button" className="chip memstate-cta" onClick={onConnect}>Connect</button>
+          </div>
+        )
+      ) : shown.nodes.length <= 1 && !filters.project && filters.hidden.length === 0 ? (
+          <div className="memstate">
+            <span className="memstate-dots is-idle" aria-hidden="true"><i /><i /><i /><i /><i /></span>
+            <p className="memstate-title">Nothing remembered yet</p>
+            <p className="memstate-sub">Talk to her, or work on a project together — memories appear here as she keeps them.</p>
+          </div>
+        )
         : effectiveMode === 'graph' ? <MemoryGraphCanvas graph={shown} focusId={focusId} onSelect={open} />
           : (
             <ul className="memlist scrollarea">
