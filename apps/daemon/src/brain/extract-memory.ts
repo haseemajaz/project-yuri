@@ -1,6 +1,7 @@
 import { persistentMemory, type StoredMessage } from '@yuri/memory-engine';
 import type { TextProvider } from '../providers/text-provider';
 import { embedText } from './recall';
+import { isOverloaded } from './transient';
 
 export interface ExtractionResult {
   summary: string;
@@ -8,6 +9,9 @@ export interface ExtractionResult {
   preferencesAdded: number;
   /** The updated "where we left off" note (markdown), or '' if none came back. */
   state: string;
+  /** Nothing was extracted because every text model was overloaded (503) — worth
+   *  trying again in a few minutes, unlike a quota or parse failure. */
+  busy?: boolean;
   /** New durable notes about the projects that were touched. */
   projectNotes: ProjectNoteUpdate[];
 }
@@ -138,8 +142,9 @@ export async function extractAndStoreMemories(
 
     return { summary: (parsed.summary ?? '').trim(), factsAdded, preferencesAdded, state: (parsed.state ?? '').trim(), projectNotes };
   } catch (err) {
-    console.error('[memory:extract] failed:', err);
-    return empty;
+    const busy = isOverloaded(err);
+    console.error(`[memory:extract] failed${busy ? ' (models overloaded — will retry later)' : ''}:`, err);
+    return { ...empty, busy };
   }
 }
 

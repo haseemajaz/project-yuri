@@ -43,6 +43,7 @@ import { DroppedTurnBreaker, ThinkingState } from './thinking-state';
 import { buildActiveMemoryBlock, buildRecentConversationsBlock, buildRecentWorkBlock, buildWorkingStateBlock, buildProjectDirsBlock, buildSystemInstruction, buildPersonBlock, buildModelsBlock, buildCapabilityBlock, ORCHESTRATION_PLAYBOOK, type CurrentPerson } from './system-instruction';
 import { configureRecall, embedText } from './brain/recall';
 import { extractAndStoreMemories, extractPersonProfile } from './brain/extract-memory';
+import { isOverloaded, memoryRetryDelayMs } from './brain/transient';
 
 
 /**
@@ -1285,9 +1286,15 @@ ${agentsPromptBlock(agents)}` }] }],
    */
   private async textGenerate(req: StructuredRequest): Promise<StructuredResult> {
     const models = this.modelGroups().text;
+    // Models overloaded for THIS request: a 503 is about the model, not the key or
+    // its quota, so move to the next text model now instead of failing the call.
+    const busy = new Set<string>();
     for (;;) {
-      const choice = this.keyPool.pick(models);
-      if (!choice) throw new Error('RESOURCE_EXHAUSTED: Gemini text pool exhausted');
+      const choice = this.keyPool.pick(models.filter((m) => !busy.has(m)));
+      if (!choice) {
+        if (busy.size) throw new Error(`UNAVAILABLE: every Gemini text model is overloaded right now (${[...busy].join(', ')})`);
+        throw new Error('RESOURCE_EXHAUSTED: Gemini text pool exhausted');
+      }
       try {
         const text = (req.systemPrompt ? `${req.systemPrompt}\n\n` : '') + req.userText;
         const response = await this.clientForKey(choice.keyIndex).models.generateContent({
@@ -1303,6 +1310,11 @@ ${agentsPromptBlock(agents)}` }] }],
       } catch (err: any) {
         const m = err?.message || String(err);
         if (/RESOURCE_EXHAUSTED|429/i.test(m)) { this.noteKeyQuota(choice.keyIndex, choice.model, m); continue; }
+        if (isOverloaded(err)) {
+          console.warn(`[YURI:daemon] ${choice.model} is overloaded (503) — trying the next text model`);
+          busy.add(choice.model);
+          continue;
+        }
         throw err;
       }
     }
@@ -3063,6 +3075,8 @@ ${agentsPromptBlock(agents)}` }] }],
             if (n) activityLog.record({ kind: 'system', status: 'ok', title: 'memory · project notes', detail: `${n} new note(s) for ${touched.map((p) => p.name).join(', ')}` });
           } catch (err) { this.reportVaultError(err); }
         }
+        if (result.busy) this.scheduleMemoryRetry(convId);
+        else this.memoryRetries.delete(convId);
         summary = result.summary;
         if (result.state) this.writeYuriFile(WORKING_STATE_FILE, `${result.state.trim()}\n`);
         console.log(
@@ -3077,6 +3091,34 @@ ${agentsPromptBlock(agents)}` }] }],
       console.error('[YURI:daemon] Failed to finalize conversation:', err);
       try { this.conversationStore.endConversation(convId); } catch {}
     }
+  }
+
+  /** Overload retries already made per conversation (cleared once one succeeds or we give up). */
+  private memoryRetries = new Map<string, number>();
+
+  /**
+   * Every text model was overloaded (503) when this conversation was summarized, so
+   * its memory was not extracted. Try again later — 1, 5, then 15 min — rather than
+   * waiting for the next app start (catchUpMemory covers that if these run out).
+   * Never used for quota errors: a spent daily quota does not come back in minutes.
+   */
+  private scheduleMemoryRetry(convId: string): void {
+    const attempt = this.memoryRetries.get(convId) ?? 0;
+    const delay = memoryRetryDelayMs(attempt);
+    if (delay === null) {
+      this.memoryRetries.delete(convId);
+      activityLog.record({ kind: 'system', status: 'info', title: 'memory · still busy', detail: 'Gemini stayed overloaded — this conversation will be summarized the next time Yuri starts.' });
+      return;
+    }
+    this.memoryRetries.set(convId, attempt + 1);
+    if (attempt === 0) {
+      activityLog.record({ kind: 'system', status: 'info', title: 'memory · model busy', detail: `Gemini is overloaded, so this conversation's memory wasn't saved yet — retrying in ${Math.round(delay / 60_000)} min.` });
+    }
+    setTimeout(() => {
+      // Skip if it was summarized meanwhile (e.g. by startup catch-up).
+      if (!this.conversationStore.listUnsummarized(100).some((c) => c.id === convId)) { this.memoryRetries.delete(convId); return; }
+      void this.enqueueSummary(convId);
+    }, delay);
   }
 
   /** The "where we left off" note and when it was last written. */
