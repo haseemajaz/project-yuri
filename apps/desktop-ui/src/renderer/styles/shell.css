@@ -61,6 +61,16 @@
    min-height: 8px;
 }
 
+.rail-version {
+   padding: 6px 0 2px;
+   font-family: var(--mono);
+   font-size: 10px;
+   letter-spacing: .04em;
+   color: var(--dim);
+   text-align: center;
+   user-select: text;
+}
+
 .ric {
    position: relative;
    width: 38px;
