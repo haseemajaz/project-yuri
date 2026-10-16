@@ -1,7 +1,7 @@
 import { useEffect, useState } from 'react'
 import { useSettingsStore, type SettingsConfig, type SettingsUpdate } from '../../stores/settings'
 import { useVaultStore } from '../../stores/vault'
-import { Icon, Section } from '../ui'
+import { Section } from '../ui'
 
 /**
  * The Settings sections for what used to be environment variables (.env). They
@@ -59,24 +59,16 @@ export function VoiceSettings({ onSave, settings }: Props) {
 
   return (
     <Section title="Her voice" note="Saved to config.json. A change reconnects her voice for a moment.">
-      <div className="rows">
-        {VOICES.map((v) => (
-          <button
-            key={v.name}
-            type="button"
-            className="row"
-            data-tone={voiceName === v.name ? 'acc' : undefined}
-            aria-pressed={voiceName === v.name}
-            onClick={() => voiceName !== v.name && onSave({ voice: { voiceName: v.name } })}
-            style={{ textAlign: 'left', font: 'inherit', color: 'inherit', width: '100%' }}
-          >
-            <span className="row-main">
-              <span className="row-title" style={{ color: voiceName === v.name ? 'var(--acc)' : undefined }}>{v.name}</span>
-              <span className="row-sub">{v.desc}</span>
-            </span>
-            {voiceName === v.name && <Icon name="check" style={{ color: 'var(--acc)', flex: '0 0 auto' }} />}
-          </button>
-        ))}
+      <div className="field">
+        <label htmlFor="voice">Voice</label>
+        <select
+          id="voice"
+          value={voiceName}
+          onChange={(e) => e.target.value !== voiceName && onSave({ voice: { voiceName: e.target.value } })}
+        >
+          {VOICES.map((v) => <option key={v.name} value={v.name}>{v.name} — {v.desc}</option>)}
+        </select>
+        <span className="fhint">{VOICES.find((v) => v.name === voiceName)?.desc ?? 'A voice set outside this list.'}</span>
       </div>
 
       <div className="field" style={{ marginTop: 14 }}>
