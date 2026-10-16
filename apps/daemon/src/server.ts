@@ -38,6 +38,7 @@ import { formatRecall, selectRecall, worthRecalling } from './brain/proactive-re
 import { isPermissionReply, type PermissionRequest } from './brain/permissions';
 import { KNOWN_AGENTS } from '@yuri/shared-types';
 import { SpeechGate } from './speech-gate';
+import { shouldStartSession, endSessionAction, primaryAfterVoiceChange, primaryAfterClaim, shouldRunHeldReconnect } from './session-owners';
 import { DroppedTurnBreaker, ThinkingState } from './thinking-state';
 import { buildActiveMemoryBlock, buildRecentConversationsBlock, buildRecentWorkBlock, buildWorkingStateBlock, buildProjectDirsBlock, buildSystemInstruction, buildPersonBlock, buildModelsBlock, buildCapabilityBlock, ORCHESTRATION_PLAYBOOK, type CurrentPerson } from './system-instruction';
 import { configureRecall, embedText } from './brain/recall';
@@ -111,6 +112,15 @@ export class DaemonServer {
   private primaryClient: WebSocket | null = null;
   /** Guards against two windows racing to start the single shared Live session. */
   private sessionStarting = false;
+  /**
+   * Windows that asked for voice (`start_session`) and have not stopped. A socket
+   * alone is only a data link — every page reads through it, voice on or off — so
+   * connecting costs no Gemini quota. The Live session lives exactly as long as
+   * this set is non-empty (see session-owners.ts).
+   */
+  private voiceClients = new Set<WebSocket>();
+  /** A reconnect asked for while a start was in flight; beginSession runs it after. */
+  private heldReconnectReason: string | null = null;
   /** Multi-account Gemini key rotation engine + one cached client per key index. */
   private keyPool: GeminiKeyPool;
   private geminiClients = new Map<number, GoogleGenAI>();
@@ -912,23 +922,17 @@ export class DaemonServer {
         this.agentsConfigMessage(),
         { type: 'thinker_status', status: opencodeBrain.status },
         { type: 'setup_status', status: this.setupStatus() },
+        // Deliberately no `session` state here: a window that pressed Connect
+        // while its link was opening sends start_session from onopen, and a
+        // snapshot `active: false` landing after that would switch it off again.
       ]) {
         if (ws.readyState === WebSocket.OPEN) ws.send(JSON.stringify(m));
       }
       this.broadcastRoles();
 
-      // ONE shared Live session across all windows — start it only for the first
-      // client, and only once there is a key to start it WITH. A brand-new
-      // install has none: starting anyway sent a fatal `error`, which made the
-      // renderer drop the socket — and the setup flow needs that socket open to
-      // verify the key the user is about to paste. Note this must not `return`,
-      // or the message and cleanup handlers below never get registered and the
-      // connection goes deaf.
-      const readyToTalk = this.keyPool.keyCount > 0;
-      if (readyToTalk && !this.activeSession && !this.sessionStarting && !this.reconnecting) {
-        this.sessionStarting = true;
-        void this.connectLiveSession(ws).finally(() => { this.sessionStarting = false; });
-      }
+      // Connecting deliberately does NOT start the Live session. Every window holds
+      // this link from launch so its pages can load with voice off; the session
+      // starts only on `start_session` (the user pressing Connect).
 
       ws.on('message', (data) => {
         try {
@@ -940,17 +944,17 @@ export class DaemonServer {
 
       const cleanup = () => {
         this.clients.delete(ws);
+        this.voiceClients.delete(ws);
         if (this.primaryClient === ws) {
           this.primaryClient = this.clients.values().next().value ?? null;
           // The survivor is now the executor and has to hear about it, or a
           // tool call after the tray closes is executed by nobody.
           this.broadcastRoles();
         }
-        // Tear down the shared session only when the LAST window disconnects.
-        if (this.clients.size === 0) {
-          void this.finalizeConversation();
-          this.closeSession();
-        }
+        this.rebindPrimaryToVoice();
+        // Tear down the shared session only when the LAST voice window goes — a
+        // data-only window closing must not end a session another one is using.
+        this.endSessionIfUnowned();
       };
       ws.on('close', () => { console.log('[YURI:daemon] Client disconnected'); cleanup(); });
       ws.on('error', (err) => { console.error('[YURI:daemon] WebSocket error:', err); cleanup(); });
@@ -1335,19 +1339,90 @@ ${agentsPromptBlock(agents)}` }] }],
     this.broadcast({ type: 'setup_status', status: this.setupStatus() });
   }
 
-  /**
-   * Open the Live session now that a key exists.
-   *
-   * A fresh install connects with no key, so the session is deliberately not
-   * started at connect time — without this the user would finish setup and still
-   * have to disconnect and reconnect before Yuri could hear them.
-   */
-  private startSessionIfReady(ws: WebSocket): void {
-    if (this.keyPool.keyCount === 0) return;
-    if (this.activeSession || this.sessionStarting || this.reconnecting) return;
-    if (this.clients.size === 0) return;
+  private sessionInputs() {
+    return {
+      voiceClients: this.voiceClients.size,
+      hasKey: this.keyPool.keyCount > 0,
+      active: !!this.activeSession,
+      starting: this.sessionStarting,
+      reconnecting: this.reconnecting,
+    };
+  }
+
+  private beginSession(ws: WebSocket): void {
     this.sessionStarting = true;
-    void this.connectLiveSession(ws).finally(() => { this.sessionStarting = false; });
+    void this.connectLiveSession(ws).finally(() => {
+      this.sessionStarting = false;
+      // Everyone who wanted voice left (or pressed Disconnect) while it was
+      // starting: closing then saw no session, so close the one that just opened.
+      this.endSessionIfUnowned();
+      // A goAway/close that landed during the tail of the start was held back
+      // (reconnecting then would have opened a second session) — run it now.
+      const held = this.heldReconnectReason;
+      this.heldReconnectReason = null;
+      if (shouldRunHeldReconnect({ held, active: !!this.activeSession, voiceClients: this.voiceClients.size })) void this.reconnectLiveSession(held!);
+    });
+  }
+
+  /** `start_session`: this window wants voice. Joins the shared session, starting it if needed. */
+  private handleStartSession(ws: WebSocket): void {
+    if (this.keyPool.keyCount === 0) {
+      // The setup gate normally prevents this; if it happens anyway, say so
+      // rather than leaving the window showing "connected" to nothing. Refused
+      // before it joins, so primary is not moved onto a window with no voice.
+      this.send(ws, { type: 'error', message: 'No Gemini API key configured' });
+      this.broadcast({ type: 'session', active: false });
+      return;
+    }
+    this.voiceClients.add(ws);
+    this.rebindPrimaryToVoice();
+    if (shouldStartSession(this.sessionInputs())) this.beginSession(ws);
+  }
+
+  /** `stop_session`: this window no longer wants voice. Its data link stays open. */
+  private handleStopSession(ws: WebSocket): void {
+    this.voiceClients.delete(ws);
+    this.rebindPrimaryToVoice();
+    this.endSessionIfUnowned();
+  }
+
+  /**
+   * Keep audio ownership on a window that has voice on. Utterances are taken only
+   * from the primary and her voice is sent only to it, so a voice-off primary
+   * (e.g. the hidden tray, which can win focus when both links open at launch)
+   * would leave her deaf and mute.
+   */
+  private rebindPrimaryToVoice(): void {
+    const next = primaryAfterVoiceChange(this.primaryClient, [...this.voiceClients]);
+    if (next === this.primaryClient) return;
+    this.primaryClient = next;
+    this.broadcastRoles();
+  }
+
+  /**
+   * A reconnect gave up (quota, repeated mid-turn drops, too many failures):
+   * finalize and fully close, so a later start_session starts a fresh session
+   * instead of joining the dead one, and tell every window to stop its voice.
+   */
+  private abandonSession(): void {
+    void this.finalizeConversation();
+    this.closeSession();
+    this.broadcast({ type: 'session', active: false });
+  }
+
+  /** Finalize the conversation and close the Live session once no window wants voice. */
+  private endSessionIfUnowned(): void {
+    // 'defer' mid-start or mid-reconnect: closing now would be overwritten when
+    // the attempt lands. beginSession / reconnectLiveSession re-check when it does.
+    if (endSessionAction({
+      voiceClients: this.voiceClients.size,
+      active: !!this.activeSession,
+      hasConversation: !!this.currentConversationId,
+      starting: this.sessionStarting,
+      reconnecting: this.reconnecting,
+    }) !== 'end') return;
+    void this.finalizeConversation();
+    this.closeSession();
   }
 
   /** Add a Gemini account key to the pool (persisted to config.json), then rebroadcast health. */
@@ -1359,7 +1434,9 @@ ${agentsPromptBlock(agents)}` }] }],
     this.rebuildKeyPool();
     activityLog.record({ kind: 'system', title: 'gemini · account added', status: 'ok', detail: `${this.keyPool.keyCount} accounts in rotation` });
     this.send(ws, { type: 'usage_snapshot', snapshot: this.buildUsageSnapshot() });
-    this.startSessionIfReady(ws);
+    // No session is started here: one starts only on start_session, and a
+    // start_session without a key is refused (the window is not kept as a voice
+    // client), so there is never a voice window waiting for this key.
   }
 
   /** Remove a Gemini key from the pool by index. */
@@ -1389,6 +1466,7 @@ ${agentsPromptBlock(agents)}` }] }],
   private async connectLiveSession(ws: WebSocket, opts: { resumeHandle?: string } = {}): Promise<void> {
     if (this.keyPool.keyCount === 0) {
       this.send(ws, { type: 'error', message: 'No Gemini API key configured' });
+      this.broadcast({ type: 'session', active: false });
       return;
     }
 
@@ -1656,6 +1734,7 @@ ${agentsPromptBlock(agents)}` }] }],
       } catch { /* scheduler not ready yet */ }
       console.log('[YURI:daemon] Gemini Live session established');
       this.send(ws, { type: 'status', state: 'listening' });
+      this.broadcast({ type: 'session', active: true });
 
       // Session lifecycle events so the Activity Log reflects what's happening
       // even before any tool fires.
@@ -1673,6 +1752,9 @@ ${agentsPromptBlock(agents)}` }] }],
         this.noteKeyQuota(voicePick.keyIndex, voiceModel, message);
       }
       this.send(ws, { type: 'error', message: `Gemini connection failed: ${message}` });
+      // Every voice window stops its mic on this (and sends stop_session); the
+      // data link stays up, so the pages keep working.
+      this.broadcast({ type: 'session', active: false });
     }
   }
 
@@ -1682,8 +1764,11 @@ ${agentsPromptBlock(agents)}` }] }],
    * The user shouldn't notice beyond a brief pause. No-op if nobody is connected.
    */
   private async reconnectLiveSession(reason: string): Promise<void> {
+    // A start in flight will set its own session; reconnecting alongside it
+    // would open a second one and orphan whichever lands first.
     if (this.reconnecting) return;
-    if (this.clients.size === 0) return; // nobody listening — a fresh session starts on next connect
+    if (this.sessionStarting) { this.heldReconnectReason = reason; return; }
+    if (this.voiceClients.size === 0) return; // nobody wants voice — a fresh session starts on next start_session
 
     // A stale resumption handle makes Gemini reject the reconnect ("Precondition check
     // failed") — retrying with the SAME handle just loops. Drop it and go fresh.
@@ -1698,6 +1783,7 @@ ${agentsPromptBlock(agents)}` }] }],
         detail: 'The live voice model hit its quota. Reconnecting will not help — wait for the daily reset or enable billing.',
       });
       this.reconnectFailures = 0;
+      this.abandonSession();
       return;
     }
     // Gemini keeps killing fresh sessions mid-turn. Every reconnect "succeeds",
@@ -1711,6 +1797,7 @@ ${agentsPromptBlock(agents)}` }] }],
       });
       this.thinking.cancel();
       this.broadcast({ type: 'status', state: 'idle' });
+      this.abandonSession();
       return;
     }
     // Bound the storm: back off, and give up after a few consecutive failures so we
@@ -1723,6 +1810,7 @@ ${agentsPromptBlock(agents)}` }] }],
         detail: 'Could not re-establish the live session after several tries. Toggle the orb to reconnect.',
       });
       this.reconnectFailures = 0;
+      this.abandonSession();
       return;
     }
 
@@ -1731,6 +1819,13 @@ ${agentsPromptBlock(agents)}` }] }],
       const backoffMs = Math.min(1000 * 2 ** this.reconnectFailures, 15_000);
       console.log(`[YURI:daemon] Reconnect backoff ${backoffMs}ms (attempt ${this.reconnectFailures + 1})`);
       await new Promise((r) => setTimeout(r, backoffMs));
+    }
+    // Everyone turned voice off during the backoff: don't open a session for
+    // nobody — close the old one (and finalize) instead.
+    if (this.voiceClients.size === 0) {
+      this.reconnecting = false;
+      this.endSessionIfUnowned();
+      return;
     }
     const handle = this.sessionResumptionHandle ?? undefined;
     activityLog.record({
@@ -1758,6 +1853,8 @@ ${agentsPromptBlock(agents)}` }] }],
       });
     } finally {
       this.reconnecting = false;
+      // The last voice window left mid-reconnect: don't keep the new session alive for nobody.
+      this.endSessionIfUnowned();
     }
   }
 
@@ -2040,9 +2137,21 @@ ${agentsPromptBlock(agents)}` }] }],
         }
         break;
 
+      // Voice on/off. The socket itself is only a data link; these start and end
+      // this window's share of the one Live session.
+      case 'start_session':
+        this.handleStartSession(ws);
+        break;
+
+      case 'stop_session':
+        this.handleStopSession(ws);
+        break;
+
       // The focused window claims audio ownership (mic + voice). Sent on window focus/show.
+      // A voice-off window gaining focus does not take audio from one with voice
+      // on (primaryAfterClaim); roles are re-sent either way so it knows.
       case 'claim_session':
-        this.primaryClient = ws;
+        this.primaryClient = primaryAfterClaim(ws, this.primaryClient, [...this.voiceClients]);
         this.broadcastRoles();
         break;
 
@@ -2452,6 +2561,11 @@ ${agentsPromptBlock(agents)}` }] }],
 
   private closeSession(): void {
     this.thinking.cancel();
+    // A voice-made mode switch still waiting to reconnect would otherwise fire
+    // after this and open a session for nobody.
+    this.modeReconnectPending = false;
+    if (this.modeReconnectTimer) { clearTimeout(this.modeReconnectTimer); this.modeReconnectTimer = null; }
+    this.heldReconnectReason = null;
     // Nobody left to answer; "Always" lasts one session.
     this.approvals.reset();
     // The user reconnecting by hand is their "try again".

@@ -91,10 +91,29 @@ message type, handle it on **both** sides:
 
 Existing inbound-to-UI types include: `audio`, `user_transcription`, `model_transcription`,
 `status`, `interrupted`, `engagement`, `person`, `engagement_config`, `activity`,
-`activity_snapshot`, `memory_sync`, `mcp_servers_update`, `project_dirs`, `error`,
+`activity_snapshot`, `memory_sync`, `mcp_servers_update`, `project_dirs`, `error`, `session`,
 `backend_tool_start`/`backend_tool_end`.
 Renderer → daemon voice messages: `utterance` (gated modes), `audio` (raw stream, continuous mode
 only), `user_interrupted` (barge-in), `audio_route` (`{headphones}`).
+
+**The socket is a data link; voice is a separate session.** Every window opens its socket at launch
+(no mic) and keeps it, reopening with backoff if it drops (`lib/link.ts`), so every page loads with
+voice off. Connecting NEVER starts Gemini — opening the app costs no quota. `start_session` makes
+that window a voice client and starts the one shared Live session if none is up; `stop_session`
+(Disconnect) leaves it, and the daemon finalizes + closes the session once no voice client remains
+(also when the last voice window's socket closes). A stop during a start or reconnect is deferred
+and re-checked when it lands. The rules are `shouldStartSession` / `endSessionAction` /
+`primaryAfterVoiceChange` / `primaryAfterClaim` in `session-owners.ts`; primary is moved onto a
+voice window, and a voice-off window's `claim_session` is ignored while another has voice, so a
+voice-off one (the hidden tray) never holds it. The daemon broadcasts `session` `{active}`: `true`
+when established, `false` when it failed or gave up (and then it is fully closed) — the renderer
+stops its mic on `false`. It is NOT sent for a deliberate stop nor in the join snapshot (either
+would race a Connect pressed right after and switch it off). `error` no longer closes the socket.
+Messages sent while the link is not open are queued (capped at 100, oldest dropped), kept across a
+drop and flushed on open. In the renderer, `connection.status` is the VOICE state (pill, orb, mic,
+composer); `connection.link` (`down|connecting|up`) is the socket — pages that only read data wait
+on `link`, never on `status`. `link` reads `down` only after 3 failed attempts in a row or 5s of
+them, so a daemon still starting does not flicker.
 
 **Approvals share one channel.** `permission_request` / `permission_reply` / `permission_resolved`
 carry both opencode's approvals and Yuri's own (`approvals.ts`, ids prefixed `yuri-`, `who: 'Yuri'`,
@@ -170,19 +189,19 @@ Gemini key and microphone permission; everything else is offered and never gates
 - **Readiness has two halves that nothing else joins.** The key lives in `~/.yuri/config.json`;
   microphone and screen permission belong to the OS. `stores/setup.ts` holds both and `isReady()`
   derives the answer.
-- **Never ask the daemon whether a key exists.** The daemon starts a Gemini Live session for ANY
-  client once a key is configured, so opening a socket merely to check readiness spends voice
-  quota and takes the microphone on every launch. Main reads `config.json` directly
-  (`setup-state` IPC). A key-less socket is opened only when `hasKey === false` — precisely when
-  the daemon will not start a session.
+- **The key half is read from the file.** Main reads `config.json` directly (`setup-state` IPC),
+  so it is known before the daemon is up. Opening the daemon link is free now (only
+  `start_session` starts Gemini), and its snapshot's `setup_status` also feeds the store; setup
+  verifies/saves keys over that same always-on link — it opens no socket of its own.
 - **`hasKey === null` means "not yet known" and counts as ready**, so the gate never flashes over
   a working install. Anything that acts on readiness must wait for it to stop being null, or it
   will fire against a state that has not been determined.
-- **The mic prompt belongs to the mic step.** macOS asks once, ever. `connect({ audio: false })`
-  exists so nothing opens the microphone before the step that explains why — get that order wrong
-  and the user answers a prompt with no context and cannot be asked again.
-- `sendRawJSON` buffers while the socket is CONNECTING, so a message sent the instant setup opens
-  one is not silently dropped.
+- **The mic prompt belongs to the mic step.** macOS asks once, ever. The link opened at launch
+  never touches the microphone; only `connect()` (voice on) starts it — so nothing opens the
+  microphone before the step that explains why. Get that order wrong and the user answers a
+  prompt with no context and cannot be asked again.
+- `sendRawJSON` buffers while the link is CONNECTING, so a message sent the instant the window
+  opens is not silently dropped (one sent while it is DOWN is — pages re-request on `link: 'up'`).
 
 ### The thinker (opencode)
 
@@ -260,11 +279,13 @@ a real failure in `console.error` alone.
   primary user) when it can't.
 - Voice embeddings/centroids reuse `cosineSim`/`blobToVec`/`vecToBlob` from memory-engine — use
   these, don't hand-roll vector math.
-- **Both windows hold their own socket.** The daemon is built for it: `clients` is a set, state is
-  broadcast to all of them, a joining window gets a full snapshot, and the single Live session is
-  started for the first client and closed when the last leaves. Don't reintroduce an "owner"
-  window that alone connects — the other one then sees almost nothing *and* has its outgoing
-  messages silently dropped. `useSharedSession` syncs **intent** (connect/disconnect), never state.
+- **Both windows hold their own socket, always.** The daemon is built for it: `clients` is a set,
+  state is broadcast to all of them, and a joining window gets a full snapshot. The single Live
+  session is started by `start_session` (the first window to turn voice on) and ended by
+  `stop_session` or the last voice window's socket closing — a data-only window closing never ends
+  it (`voiceClients`, `session-owners.ts`). Don't reintroduce an "owner" window that alone
+  connects — the other one then sees almost nothing *and* has its outgoing messages silently
+  dropped. `useSharedSession` syncs voice **intent** (connect/disconnect), never state or links.
 - **Exactly one window is `primary`.** The daemon follows window focus (`claim_session`) and tells
   each window its role (`session_role`). Primary alone plays her voice, feeds the mic, and
   **executes** browser tools — `tool_call` is broadcast so both activity feeds agree, so anything

@@ -50,6 +50,8 @@ export interface StageProps {
   onRequestAvailableModels: () => void
   onAddGeminiKey: (key: string) => void
   onRemoveGeminiKey: (index: number) => void
+  /** Reopen the daemon link now (it also retries on its own, with backoff). */
+  onRetryLink: () => void
 }
 
 export default function Stage(props: StageProps) {
@@ -100,7 +102,7 @@ export default function Stage(props: StageProps) {
             onTogglePause={props.onToggleScreenPause}
           />
         )}
-        {view === 'memory' && <MemoryView onSend={props.onSend} onConnect={props.onToggleConnection} />}
+        {view === 'memory' && <MemoryView onSend={props.onSend} onRetry={props.onRetryLink} />}
         {view === 'tools' && (
           <ToolsView
             onUpdateAgents={props.onUpdateAgents}

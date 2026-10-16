@@ -3,6 +3,7 @@ import { useSettingsStore, type SettingsConfig, type SettingsUpdate } from '../.
 import { useVaultStore } from '../../stores/vault'
 import { useConnectionStore } from '../../stores/connection'
 import { Section } from '../ui'
+import SearchSelect from '../ui/SearchSelect'
 
 /**
  * The Settings sections for what used to be environment variables (.env). They
@@ -107,8 +108,9 @@ export function ThinkerSettings({ onSave, settings, onSend }: Props & { onSend: 
   const [pin, setPin, dirty] = useDraft({ providerID: settings.thinker.providerID ?? '', modelID: settings.thinker.modelID ?? '' })
 
   // Ask the daemon what the user's opencode can run (starts its server if needed).
-  // Only once the socket is open — a message sent while closed is dropped.
-  const connected = useConnectionStore((s) => s.status === 'connected')
+  // Only once the daemon link is up (voice need not be) — a message sent while
+  // it is down is dropped — and again whenever it reopens.
+  const connected = useConnectionStore((s) => s.link === 'up')
   useEffect(() => { if (connected) onSend({ type: 'get_thinker_models' }) }, [onSend, connected])
 
   const providers = list?.available ? list.providers : []
@@ -124,22 +126,32 @@ export function ThinkerSettings({ onSave, settings, onSend }: Props & { onSend: 
       {list === null ? (
         <div className="field">
           <label htmlFor="th-model">Model</label>
-          <select id="th-model" disabled><option>{connected ? 'Asking opencode for its models…' : 'Connect to Yuri to list models'}</option></select>
+          <select id="th-model" disabled><option>{connected ? 'Asking opencode for its models…' : "Waiting for Yuri's daemon…"}</option></select>
         </div>
       ) : providers.length > 0 ? (
         <div className="field">
           <label htmlFor="th-model">Model</label>
-          <select id="th-model" value={current} onChange={(e) => pick(e.target.value)}>
-            <option value="">opencode default</option>
-            {current && !listed && (
-              <option value={current}>{settings.thinker.providerID}/{settings.thinker.modelID} (current — not offered by opencode)</option>
-            )}
-            {providers.map((p) => (
-              <optgroup key={p.id} label={p.name}>
-                {p.models.map((m) => <option key={m.id} value={pinValue(p.id, m.id)}>{m.name === m.id ? m.id : `${m.name} (${m.id})`}</option>)}
-              </optgroup>
-            ))}
-          </select>
+          <SearchSelect
+            id="th-model"
+            value={current}
+            onChange={pick}
+            searchPlaceholder="Search models or providers…"
+            groups={[
+              {
+                label: '',
+                options: [
+                  { value: '', label: 'opencode default', hint: 'no pin' },
+                  ...(current && !listed
+                    ? [{ value: current, label: `${settings.thinker.providerID}/${settings.thinker.modelID}`, hint: 'current — not offered by opencode' }]
+                    : []),
+                ],
+              },
+              ...providers.map((p) => ({
+                label: p.name,
+                options: p.models.map((m) => ({ value: pinValue(p.id, m.id), label: m.name, hint: m.name === m.id ? undefined : m.id })),
+              })),
+            ]}
+          />
           <span className="fhint">
             From your opencode&apos;s providers.{' '}
             <button type="button" className="linkbtn" onClick={() => onSend({ type: 'get_thinker_models' })}>Refresh list</button>
@@ -210,7 +222,9 @@ export function MemoryVaultSettings({ onSend }: { onSend: (msg: Record<string, u
   const [subfolder, setSubfolder] = useState('Yuri')
   const [confirm, setConfirm] = useState<null | { memoryVault: Record<string, unknown> }>(null)
 
-  useEffect(() => { onSend({ type: 'get_vault_settings' }) }, [onSend])
+  // Re-asked whenever the daemon link (re)opens: one sent while it is down is dropped.
+  const linkUp = useConnectionStore((st) => st.link === 'up')
+  useEffect(() => { if (linkUp) onSend({ type: 'get_vault_settings' }) }, [onSend, linkUp])
   useEffect(() => {
     if (s?.current.kind === 'obsidian') { setVaultPath(s.current.vaultPath); setSubfolder(s.current.subfolder) }
   }, [s])

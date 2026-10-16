@@ -104,6 +104,20 @@ export class PlaybackQueue {
   get isPlaying() {
     return this._isPlaying
   }
+
+  /** Stop and release the AudioContext. Voice creates a fresh queue (and
+   *  context) on every Connect, so without this each Connect/Disconnect leaked
+   *  one — and Chromium caps how many may be open at once. */
+  close() {
+    this.stopAll()
+    const ctx = this.ctx
+    this.ctx = null
+    try { this.gainNode?.disconnect() } catch {}
+    try { this.analyser?.disconnect() } catch {}
+    this.gainNode = null
+    this.analyser = null
+    if (ctx && ctx.state !== 'closed') void ctx.close().catch(() => {})
+  }
 }
 
 /** Samples per chunk the capture worklet posts (see audio-worklet-processor.ts). */

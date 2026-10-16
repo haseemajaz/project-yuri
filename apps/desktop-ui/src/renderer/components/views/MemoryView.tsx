@@ -13,15 +13,17 @@ const TYPE_LABEL: Record<GraphNodeType, string> = {
 
 /** Everything Yuri remembers, as a graph you can fly through (or a list). Click
  *  anything to read it; her own notes and memories can be forgotten from here. */
-export default function MemoryView({ onSend, onConnect }: {
+export default function MemoryView({ onSend, onRetry }: {
   onSend: (msg: Record<string, unknown>) => void
-  /** Same action as the top bar's Connect — offered when there is no daemon to ask. */
-  onConnect: () => void
+  /** Reopen the daemon link now — offered when it is down. Voice is not needed. */
+  onRetry: () => void
 }) {
   const { graph, stale, selectedId, details, filters, mode } = useMemoryGraphStore()
-  // A request sent while the socket is closed is dropped, so fetch only once it is
-  // open — and again whenever it (re)opens, or the view would wait forever.
-  const connected = useConnectionStore((s) => s.status === 'connected')
+  // Memory is read over the daemon link, which is up whether or not voice is on.
+  // A request sent while it is down is dropped, so fetch once it is up — and
+  // again whenever it reopens, or the view would wait forever.
+  const link = useConnectionStore((s) => s.link)
+  const connected = link === 'up'
   const { select, setFilters, setMode } = useMemoryGraphStore.getState()
   const obsidian = useVaultStore((s) => s.settings?.roots.mode === 'obsidian')
   const [focusId, setFocusId] = useState<string | null>(null)
@@ -78,7 +80,7 @@ export default function MemoryView({ onSend, onConnect }: {
       <div className="membody">
       <div className="memstage">
       {!shown ? (
-        connected ? (
+        link !== 'down' ? (
           <div className="memstate" role="status" aria-live="polite">
             <span className="memstate-dots" aria-hidden="true"><i /><i /><i /><i /><i /></span>
             <p className="memstate-title">Gathering her memory…</p>
@@ -87,9 +89,9 @@ export default function MemoryView({ onSend, onConnect }: {
         ) : (
           <div className="memstate">
             <span className="memstate-dots is-idle" aria-hidden="true"><i /><i /><i /><i /><i /></span>
-            <p className="memstate-title">Her memory is asleep</p>
-            <p className="memstate-sub">Connect to Yuri to see everything she remembers.</p>
-            <button type="button" className="chip memstate-cta" onClick={onConnect}>Connect</button>
+            <p className="memstate-title">Can&apos;t reach Yuri&apos;s daemon</p>
+            <p className="memstate-sub">Her memory loads as soon as it is back — it keeps trying on its own.</p>
+            <button type="button" className="chip memstate-cta" onClick={onRetry}>Retry</button>
           </div>
         )
       ) : shown.nodes.length <= 1 && !filters.project && filters.hidden.length === 0 ? (

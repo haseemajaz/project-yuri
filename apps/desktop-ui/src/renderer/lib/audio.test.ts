@@ -1,5 +1,5 @@
 import { describe, it, expect } from 'vitest'
-import { UtteranceSegmenter, isHeadphoneLabel, arrayBufferToBase64, CAPTURE_CHUNK_SAMPLES } from './audio'
+import { PlaybackQueue, UtteranceSegmenter, isHeadphoneLabel, arrayBufferToBase64, CAPTURE_CHUNK_SAMPLES } from './audio'
 
 /** One capture chunk at a constant amplitude, base64 PCM16 as the worklet path emits it. */
 function frame(amplitude: number): string {
@@ -73,5 +73,41 @@ describe('UtteranceSegmenter', () => {
     for (let i = 0; i < 12; i++) seg.push(frame(LOUD)) // ~380 ms — "No." / "Yes."
     for (let i = 0; i < 25; i++) seg.push(frame(QUIET))
     expect(out).toHaveLength(1)
+  })
+})
+
+describe('PlaybackQueue.close', () => {
+  /** Just enough of an AudioContext to init a queue and see what close() does. */
+  function fakeCtx() {
+    const node = () => ({ connect: () => {}, disconnect: () => {}, fftSize: 0, gain: { value: 0 } })
+    return {
+      currentTime: 0,
+      state: 'running' as string,
+      closed: 0,
+      createAnalyser: node,
+      createGain: node,
+      destination: {},
+      close() { this.closed++; this.state = 'closed'; return Promise.resolve() },
+    }
+  }
+
+  it('closes its AudioContext, so each Connect/Disconnect does not leak one', () => {
+    const ctx = fakeCtx()
+    const q = new PlaybackQueue()
+    q.init(ctx as unknown as AudioContext)
+    q.close()
+    expect(ctx.closed).toBe(1)
+    expect(q.isPlaying).toBe(false)
+    expect(q.analyser).toBeNull()
+  })
+
+  it('is safe to call twice, or before init', () => {
+    const ctx = fakeCtx()
+    const q = new PlaybackQueue()
+    q.close()
+    q.init(ctx as unknown as AudioContext)
+    q.close()
+    q.close()
+    expect(ctx.closed).toBe(1)
   })
 })

@@ -1,5 +1,6 @@
 import { useEffect, useState } from 'react'
 import { useChatHistoryStore, type ChatSession } from '../../stores/chat-history'
+import { useConnectionStore } from '../../stores/connection'
 import { Icon } from '../ui'
 
 /** Today shows a time; anything older shows the date too. */
@@ -25,11 +26,14 @@ export default function ChatView({ onRequest }: { onRequest: () => void }) {
   const loaded = useChatHistoryStore((s) => s.loaded)
   const [open, setOpen] = useState<Set<string>>(new Set())
 
-  // Fetch fresh history when the view mounts (i.e. each time it is opened).
-  // Keyed on nothing: `onRequest` is a new closure every render, and depending
-  // on it would re-fire on the daemon's own response and loop.
+  // Fetch fresh history when the view mounts (i.e. each time it is opened), and
+  // again if the daemon link (re)opens while it is — one sent while the link is
+  // down is dropped. Voice need not be on. Not keyed on `onRequest`: it is a new
+  // closure every render, and depending on it would re-fire on the daemon's own
+  // response and loop.
+  const linkUp = useConnectionStore((s) => s.link === 'up')
   // eslint-disable-next-line react-hooks/exhaustive-deps
-  useEffect(() => { onRequest() }, [])
+  useEffect(() => { if (linkUp) onRequest() }, [linkUp])
 
   // Expand the newest conversation, once — never on later refreshes, or a
   // section the user deliberately collapsed would spring open again.

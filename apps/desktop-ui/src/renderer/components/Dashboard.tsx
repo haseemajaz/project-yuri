@@ -18,7 +18,7 @@ import { useSetupStore, type Permission } from '../stores/setup'
 /**
  * The dashboard window: rail | stage.
  *
- * This owns the daemon socket, the screen-capture loop and the shared-session
+ * This owns the daemon link, the screen-capture loop and the shared-session
  * wiring, and hands the stage nothing but callbacks — so the whole visual shell
  * (Stage and everything under it) stays free of transport concerns.
  */
@@ -77,11 +77,10 @@ export default function Dashboard() {
   const setMicPermission = useSetupStore((s) => s.setMicPermission)
   const setScreenPermission = useSetupStore((s) => s.setScreenPermission)
 
-  // Readiness has two halves and neither is on the daemon socket. The key comes
-  // from config.json via the main process; the permissions come from the OS.
-  // Deliberately NOT asked over the socket: the daemon starts a Live session for
-  // any client once a key exists, so merely checking would spend voice quota and
-  // take the microphone on every launch.
+  // Readiness has two halves. The key comes from config.json via the main
+  // process, so it is known before the daemon is even up; the permissions come
+  // from the OS. (The link's `setup_status` snapshot also carries the key half —
+  // opening the link is free now, since only `start_session` starts a session.)
   useEffect(() => {
     const api = (window as any).yuri
     if (!api?.getSetupState) return
@@ -92,26 +91,19 @@ export default function Dashboard() {
     })()
   }, [setDaemonStatus, setMicPermission, setScreenPermission])
 
-  // Verifying and saving a key DO need the daemon, so open a key-less socket
-  // while the gate is up. Gated on hasKey === false specifically: that is exactly
-  // when the daemon will NOT start a Live session, so it costs no voice quota.
-  // (A mic-only problem needs no daemon at all, so it does not open one.)
-  useEffect(() => {
-    if (hasKey !== false) return
-    if (useConnectionStore.getState().status === 'disconnected') daemon.connect({ audio: false })
-  }, [hasKey, daemon])
+  // Verifying and saving a key go over the daemon link, which useDaemonSocket
+  // holds from launch — no mic, no session — so setup needs no socket of its own.
 
-  // Setup just finished: swap the key-less socket for a real session so Yuri can
-  // actually hear them. Only when the gate was genuinely up — an install that was
-  // already fine must not start listening unbidden on launch.
+  // Setup just finished: start voice so Yuri can actually hear them. Only when
+  // the gate was genuinely up — an install that was already fine must not start
+  // listening unbidden on launch.
   const gateWasShown = useRef(false)
   if (setupNeeded) gateWasShown.current = true
 
   useEffect(() => {
     if (hasKey === null || setupNeeded || !gateWasShown.current) return
-    daemon.disconnect()
     sharedConnect()
-  }, [hasKey, setupNeeded, daemon, sharedConnect])
+  }, [hasKey, setupNeeded, sharedConnect])
 
   // ---- the screen-capture loop -------------------------------------------
   useEffect(() => {
@@ -247,6 +239,7 @@ export default function Dashboard() {
         onRequestAvailableModels={() => daemon.sendRawJSON({ type: 'get_available_models' })}
         onAddGeminiKey={(key: string) => daemon.sendRawJSON({ type: 'add_gemini_key', key })}
         onRemoveGeminiKey={(index: number) => daemon.sendRawJSON({ type: 'remove_gemini_key', index })}
+        onRetryLink={daemon.retryLink}
       />
 
       {setupNeeded && (
@@ -254,8 +247,8 @@ export default function Dashboard() {
           onVerifyKey={(key) => daemon.sendRawJSON({ type: 'verify_gemini_key', key })}
           onSaveKey={(key) => {
             daemon.sendRawJSON({ type: 'add_gemini_key', key })
-            // The daemon persists it; reflect it locally so the gate closes
-            // without waiting for a round trip it may not send to a key-less socket.
+            // The daemon persists it (and rebroadcasts setup_status); reflect it
+            // locally too so the gate closes without waiting for the round trip.
             setDaemonStatus({ hasKey: true, keyCount: 1 })
           }}
           onDownloadModel={() => daemon.sendRawJSON({ type: 'download_speaker_model' })}

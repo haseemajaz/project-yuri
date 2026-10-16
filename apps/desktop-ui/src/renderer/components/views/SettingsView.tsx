@@ -104,7 +104,7 @@ export default function SettingsView({
         ? <VoiceSettings settings={settings} onSave={onUpdateSettings} />
         : (
           <Section title="Her voice">
-            <p className="fhint" style={{ marginTop: 0 }}>Connect to load her settings from the daemon.</p>
+            <p className="fhint" style={{ marginTop: 0 }}>Waiting for Yuri&apos;s daemon to send her settings…</p>
           </Section>
         )}
 
