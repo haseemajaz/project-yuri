@@ -248,6 +248,7 @@ export class DaemonServer {
       try {
         this.personStore.setName(p.id, name);
         this.currentPerson = { ...p, displayName: name };
+        this.memoryGraphChanged();
         return `Saved — I'll remember your voice, ${name}.`;
       } catch (err) {
         console.error('[YURI:daemon] remember_speaker failed:', err);
@@ -2672,6 +2673,8 @@ ${agentsPromptBlock(agents)}` }] }],
     // centroid is kept only for legacy/display purposes.
     this.personStore.addVoiceprint(person.id, embedding);
     this.personStore.updateCentroid(person.id, embedding);
+    // A new voice is a new person node in the memory graph.
+    if (isNew) this.memoryGraphChanged();
 
     // First time we've heard this voice this session → note it (diarization).
     const firstThisSession = !this.sessionSpeakerIds.has(person.id);
@@ -2947,6 +2950,8 @@ ${agentsPromptBlock(agents)}` }] }],
         await this.updatePersonProfiles(provider, model, transcript);
       }
       this.conversationStore.endConversation(convId, summary || undefined);
+      // A summarized conversation becomes a graph node (the graph lists summarized ones).
+      if (summary) this.memoryGraphChanged();
     } catch (err) {
       console.error('[YURI:daemon] Failed to finalize conversation:', err);
       try { this.conversationStore.endConversation(convId); } catch {}
@@ -3006,6 +3011,7 @@ ${agentsPromptBlock(agents)}` }] }],
         if (!profile) continue;
         this.writeYuriFile(path.join('people', `${personId}.md`), profile.profileMd);
         if (profile.summary) this.personStore.setSummary(personId, profile.summary);
+        this.memoryGraphChanged();
         console.log(`[YURI:daemon] Updated profile for person ${person.displayName || personId}`);
       } catch (err) {
         console.error(`[YURI:daemon] Failed to update profile for ${personId}:`, err);
