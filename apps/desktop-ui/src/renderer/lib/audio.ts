@@ -238,6 +238,11 @@ export class UtteranceSegmenter {
   private readonly prerollFrames: number
   private readonly silenceHangoverMs = 600
   private readonly minUtteranceMs = 350
+  /** Voiced audio an utterance must actually contain. minUtteranceMs alone counts
+   *  the pre-roll, so after any silence a single keystroke or tap passed it — and
+   *  the near-silent clip it produced came back from Gemini's ASR as a stock
+   *  hallucination ("I'm going to go to the store."), which she then answered. */
+  private readonly minVoicedMs = 150
   private readonly maxUtteranceMs = 15000
 
   private preroll: Int16Array[] = []
@@ -306,7 +311,8 @@ export class UtteranceSegmenter {
     const tooLong = this.utteranceMs >= this.maxUtteranceMs
     if (ended || tooLong) {
       const longEnough = this.utteranceMs - this.silenceMs >= this.minUtteranceMs
-      if (longEnough) this.flush()
+      const voicedEnough = this.voicedMs >= this.minVoicedMs
+      if (longEnough && voicedEnough) this.flush()
       this.utterance = []
       this.speaking = false
       this.silenceMs = 0

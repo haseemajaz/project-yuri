@@ -53,4 +53,25 @@ describe('UtteranceSegmenter', () => {
     for (let i = 0; i < 25; i++) seg.push(frame(QUIET))
     expect(out).toHaveLength(0)
   })
+
+  // A live mic has been quiet before a click, so the pre-roll is full. The clip is
+  // then ~0.5 s of pre-roll + one loud frame — mostly silence — and Gemini's ASR
+  // turns such clips into a stock hallucination ("I'm going to go to the store.").
+  it('ignores a click or keystroke after silence (full pre-roll)', () => {
+    const out: string[] = []
+    const seg = new UtteranceSegmenter((u) => out.push(u))
+    for (let i = 0; i < 40; i++) seg.push(frame(QUIET)) // room tone fills the pre-roll
+    seg.push(frame(LOUD)) // one keystroke
+    for (let i = 0; i < 25; i++) seg.push(frame(QUIET))
+    expect(out).toHaveLength(0)
+  })
+
+  it('still emits a short real utterance after silence', () => {
+    const out: string[] = []
+    const seg = new UtteranceSegmenter((u) => out.push(u))
+    for (let i = 0; i < 40; i++) seg.push(frame(QUIET))
+    for (let i = 0; i < 12; i++) seg.push(frame(LOUD)) // ~380 ms — "No." / "Yes."
+    for (let i = 0; i < 25; i++) seg.push(frame(QUIET))
+    expect(out).toHaveLength(1)
+  })
 })
