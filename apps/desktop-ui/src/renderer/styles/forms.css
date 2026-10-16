@@ -308,3 +308,41 @@ input[type="range"] {
    cursor: pointer;
    text-decoration: underline dotted;
 }
+
+/* ---- searchable select (components/ui/SearchSelect.tsx) ---- */
+.ssel { position: relative; width: 100%; }
+.ssel-trigger {
+   width: 100%; display: flex; align-items: center; gap: 10px; text-align: left;
+   background: var(--panel); border: 1px solid var(--line2); border-radius: 9px;
+   color: var(--ink); font-family: var(--body); font-size: 13px; padding: 9px 11px; cursor: pointer;
+}
+.ssel-trigger:focus-visible, .ssel-trigger[aria-expanded="true"] { outline: none; border-color: var(--acc); }
+.ssel-trigger:disabled { opacity: .6; cursor: default; }
+.ssel-value, .ssel-placeholder { flex: 1; min-width: 0; overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
+.ssel-placeholder { color: var(--dim); }
+.ssel-hint { color: var(--dim); font-family: var(--mono); font-size: 11px; white-space: nowrap; overflow: hidden; text-overflow: ellipsis; max-width: 45%; }
+.ssel-chevron { width: 14px; height: 14px; flex: 0 0 auto; fill: none; stroke: var(--mut); stroke-width: 2; stroke-linecap: round; stroke-linejoin: round; }
+.ssel-pop {
+   position: absolute; z-index: 20; left: 0; right: 0; top: calc(100% + 6px);
+   background: var(--panel); border: 1px solid var(--line2); border-radius: 10px;
+   box-shadow: 0 12px 32px rgba(0, 0, 0, .45); overflow: hidden; animation: fade-in .12s ease;
+}
+.ssel-search {
+   width: 100%; border: 0 !important; border-bottom: 1px solid var(--line) !important; border-radius: 0 !important;
+   background: var(--panel2) !important; padding: 10px 12px !important;
+}
+.ssel-list { list-style: none; margin: 0; padding: 4px; max-height: 320px; overflow-y: auto; }
+.ssel-list ul { list-style: none; margin: 0; padding: 0; }
+.ssel-group {
+   padding: 8px 8px 4px; font-family: var(--mono); font-size: 10.5px; letter-spacing: .08em;
+   text-transform: uppercase; color: var(--dim); position: sticky; top: -4px; background: var(--panel);
+}
+.ssel-option {
+   display: flex; align-items: center; gap: 10px; padding: 7px 8px; border-radius: 7px;
+   cursor: pointer; color: var(--ink); font-size: 13px;
+}
+.ssel-option[data-active="true"] { background: var(--panel2); }
+.ssel-option[aria-selected="true"] .ssel-option-label { color: var(--acc); }
+.ssel-option-label { flex: 1; min-width: 0; overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
+.ssel-check { width: 14px; height: 14px; flex: 0 0 auto; fill: none; stroke: var(--acc); stroke-width: 2.2; stroke-linecap: round; stroke-linejoin: round; }
+.ssel-empty { margin: 0; padding: 12px 12px; color: var(--mut); font-size: 12.5px; }
