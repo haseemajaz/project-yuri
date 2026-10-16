@@ -8,6 +8,7 @@ export interface ProjectRecord {
   rootPath: string;
   name: string;
   lastActiveAt: number;
+  bootstrapAttemptedAt?: number;
 }
 
 /** Stable short hash (FNV-1a) — the same root always gets the same slug. */
@@ -27,7 +28,10 @@ export function projectSlug(rootPath: string): string {
 }
 
 function rowToProject(r: any): ProjectRecord {
-  return { slug: r.slug, rootPath: r.root_path, name: r.name, lastActiveAt: r.last_active_at };
+  return {
+    slug: r.slug, rootPath: r.root_path, name: r.name, lastActiveAt: r.last_active_at,
+    ...(r.bootstrap_attempted_at != null ? { bootstrapAttemptedAt: r.bootstrap_attempted_at } : {}),
+  };
 }
 
 /**
@@ -40,6 +44,11 @@ export class ProjectStore {
 
   constructor(db: DB = getDb()) {
     this.db = db;
+  }
+
+  /** When Yuri last tried to study this project (bootstrap runs at most once a day). */
+  markBootstrapAttempt(slug: string, now = Date.now()): void {
+    this.db.prepare('UPDATE projects SET bootstrap_attempted_at = ? WHERE slug = ?').run(now, slug);
   }
 
   /** Record work in a project: creates it on first sight, and makes it the most recent. */

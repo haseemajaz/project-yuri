@@ -98,6 +98,8 @@ export function loadConfig(): YuriConfig {
     // and one added in a later version appears with its defaults.
     agents: resolveAgents(raw.agents),
     opencode: raw.opencode ?? {},
+    memoryVault: raw.memoryVault,
+    vaultEmbedDailyCap: raw.vaultEmbedDailyCap,
     envImportedAt: raw.envImportedAt,
   };
 

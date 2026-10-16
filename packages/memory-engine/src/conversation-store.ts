@@ -35,7 +35,7 @@ export interface ConversationMeta {
 }
 
 /** Turn arbitrary user text into a safe FTS5 MATCH expression (quoted tokens, implicit AND). */
-function toFtsQuery(query: string): string {
+export function toFtsQuery(query: string): string {
   const tokens = (query.match(/[\p{L}\p{N}]+/gu) ?? []).filter((t) => t.length > 1);
   return tokens.map((t) => `"${t}"`).join(' ');
 }
@@ -50,6 +50,15 @@ export class ConversationStore {
 
   constructor(db: DB = getDb()) {
     this.db = db;
+  }
+
+  /** Who spoke in each of these conversations (graph "about" links). */
+  conversationPersons(ids: string[]): Array<{ conversationId: string; personId: string }> {
+    if (ids.length === 0) return [];
+    const marks = ids.map(() => '?').join(',');
+    return (this.db
+      .prepare(`SELECT DISTINCT conversation_id, person_id FROM messages WHERE person_id IS NOT NULL AND conversation_id IN (${marks})`)
+      .all(...ids) as any[]).map((r) => ({ conversationId: r.conversation_id, personId: r.person_id }));
   }
 
   startConversation(id?: string): string {

@@ -1,5 +1,6 @@
 import { useEffect, useState } from 'react'
 import { useSettingsStore, type SettingsConfig, type SettingsUpdate } from '../../stores/settings'
+import { useVaultStore } from '../../stores/vault'
 import { Icon, Section } from '../ui'
 
 /**
@@ -157,5 +158,79 @@ export function AdvancedSettings({ onSave, settings }: Props) {
       </div>
       <SaveResult match={/port|host/i} />
     </Section>
+  )
+}
+
+/** Where her memory lives: the app's own folder, or the user's Obsidian vault. */
+export function MemoryVaultSettings({ onSend }: { onSend: (msg: Record<string, unknown>) => void }) {
+  const s = useVaultStore((st) => st.settings)
+  const [vaultPath, setVaultPath] = useState('')
+  const [subfolder, setSubfolder] = useState('Yuri')
+  const [confirm, setConfirm] = useState<null | { memoryVault: Record<string, unknown> }>(null)
+
+  useEffect(() => { onSend({ type: 'get_vault_settings' }) }, [onSend])
+  useEffect(() => {
+    if (s?.current.kind === 'obsidian') { setVaultPath(s.current.vaultPath); setSubfolder(s.current.subfolder) }
+  }, [s])
+
+  if (!s) return null
+  const connected = s.current.kind === 'obsidian'
+  const yuri = (window as any).yuri
+  const pick = async () => { const p = await yuri?.pickFolder?.(); if (p) setVaultPath(p) }
+  const apply = (memoryVault: Record<string, unknown>, moveExisting: boolean) => {
+    onSend({ type: 'update_vault_settings', memoryVault, moveExisting })
+    setConfirm(null)
+  }
+
+  return (
+    <div className="vaultset">
+      <p className="fhint" style={{ marginTop: 0 }}>
+        {connected ? <>Connected to Obsidian — her notes are in <code>{s.roots.writeRoot}</code>, and she can read the rest of the vault.</>
+          : <>Managed by Yuri in <code>{s.roots.writeRoot}</code>.</>}
+      </p>
+      {!s.writeAvailable && <p className="ferror">The vault folder is missing — reconnect it below.</p>}
+      {s.detectedVaults.length > 0 && (
+        <div className="field">
+          <label htmlFor="vault-detected">Obsidian vaults on this Mac</label>
+          <select id="vault-detected" value={vaultPath} onChange={(e) => setVaultPath(e.target.value)}>
+            <option value="">Choose…</option>
+            {s.detectedVaults.map((v) => <option key={v.path} value={v.path}>{v.name} — {v.path}</option>)}
+          </select>
+        </div>
+      )}
+      <div className="fgrid">
+        <div className="field">
+          <label htmlFor="vault-path">Vault folder</label>
+          <input id="vault-path" type="text" value={vaultPath} onChange={(e) => setVaultPath(e.target.value)} placeholder="/Users/you/Documents/MyVault" />
+        </div>
+        <div className="field">
+          <label htmlFor="vault-sub">Her folder inside it</label>
+          <input id="vault-sub" type="text" value={subfolder} onChange={(e) => setSubfolder(e.target.value)} />
+        </div>
+      </div>
+      <div className="frow">
+        <button type="button" className="btn" onClick={pick}>Choose folder…</button>
+        <button type="button" className="btn primary" disabled={!vaultPath.trim()}
+          onClick={() => setConfirm({ memoryVault: { kind: 'obsidian', vaultPath: vaultPath.trim(), subfolder: subfolder.trim() || 'Yuri' } })}>
+          {connected ? 'Update' : 'Connect Obsidian'}
+        </button>
+        {connected && (
+          <>
+            <button type="button" className="btn" onClick={() => yuri?.openExternalUri?.(`obsidian://open?path=${encodeURIComponent(s.roots.writeRoot)}`)}>Open in Obsidian</button>
+            <button type="button" className="btn" onClick={() => setConfirm({ memoryVault: { kind: 'app' } })}>Disconnect</button>
+          </>
+        )}
+      </div>
+      {confirm && (
+        <div>
+          <p className="fhint">Move her existing notes to the new location? Files already there are never overwritten.</p>
+          <div className="frow">
+            <button type="button" className="btn primary" onClick={() => apply(confirm.memoryVault, true)}>Move notes</button>
+            <button type="button" className="btn" onClick={() => apply(confirm.memoryVault, false)}>Start empty there</button>
+            <button type="button" className="btn" onClick={() => setConfirm(null)}>Cancel</button>
+          </div>
+        </div>
+      )}
+    </div>
   )
 }

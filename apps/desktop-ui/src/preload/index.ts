@@ -35,7 +35,13 @@ contextBridge.exposeInMainWorld('yuri', {
    *  Returns an unsubscribe. */
   /** Reveal a log under ~/.yuri in Finder (the Activity view's "Show log").
    *  Resolves false for anything outside ~/.yuri or a file that is gone. */
+  /** Native folder picker (Settings → Memory vault). Resolves null when cancelled. */
+  pickFolder: (): Promise<string | null> => ipcRenderer.invoke('pick-folder'),
+  /** Open an obsidian:// URI. Anything else is refused by main. */
+  openExternalUri: (uri: string): Promise<boolean> => ipcRenderer.invoke('open-external-uri', uri),
   revealLog: (path: string): Promise<boolean> => ipcRenderer.invoke('reveal-log', path),
+  /** Open a memory note in the default editor. Main refuses anything outside the vault folders. */
+  openMemoryPath: (path: string): Promise<boolean> => ipcRenderer.invoke('open-memory-path', path),
   /** Open opencode's web UI in its own window (see main's openOpencodeWindow). */
   openOpencode: (args: { url: string; username: string; password: string; path?: string }): Promise<boolean> =>
     ipcRenderer.invoke('open-opencode', args),

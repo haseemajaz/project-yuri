@@ -62,7 +62,16 @@ export interface ProjectHooks {
   /** Work just happened in this folder — make its project the active one. */
   touch(dir: string): void;
   /** Add/remove a note in a project's file (the active project when no path). Returns a status line. */
-  editNotes(dir: string | undefined, section: 'rules' | 'tasks' | 'notes', text: string, action: 'add' | 'remove'): string;
+  editNotes(dir: string | undefined, note: string, text: string, action: 'add' | 'remove'): string;
+  /** Yuri's compact memory of the project a folder belongs to (the active project when
+   *  dir is undefined), for a coding agent's prompt. Undefined when there is none. */
+  briefFor?(dir: string | undefined, task: string): Promise<string | undefined>;
+  /** Search the memory vault. scope: Yuri's own notes, the user's, or both. Returns a text listing. */
+  searchNotes?(query: string, scope: 'yuri' | 'mine' | 'all', project?: string): Promise<string>;
+  /** Read one indexed note by the path search_notes gave. "Error: ..." when unknown. */
+  readNote?(path: string): string;
+  /** Make the project the user named the active one. "Error: ..." when unknown. */
+  setActive?(query: string): string;
 }
 
 function param(type: ToolParameter['type'], description: string, required = false, items?: ToolParameter): ToolParameter {
@@ -118,6 +127,9 @@ const TOOL_CATEGORIES: Record<string, string> = {
   git_diff: 'developer',
   run_project_tests: 'developer',
   update_project_notes: 'developer',
+  search_notes: 'developer',
+  read_note: 'developer',
+  set_active_project: 'developer',
   open_in_editor: 'developer',
   // Web
   web_search: 'web',
@@ -274,7 +286,10 @@ export class ToolAgentImpl implements ToolAgent {
           const trivial = trivialThinkReason(String(task ?? ''), args.topic ? String(args.topic) : undefined);
           if (trivial) return { id: crypto.randomUUID(), name: 'think', success: false, error: trivial };
           const context = await gatherContext(task);
-          const answer = await opencodeBrain.consult(task, context);
+          // The active project's memory rides along; think still runs in its neutral
+          // workspace (a repo cwd makes opencode index the whole project and stall).
+          const brief = await this.projectHooks?.briefFor?.(undefined, task).catch(() => undefined);
+          const answer = await opencodeBrain.consult(task, brief ? `${brief}\n\n${context}` : context);
           return { id: crypto.randomUUID(), name: 'think', success: true, result: answer };
         } catch (e: any) {
           return { id: crypto.randomUUID(), name: 'think', success: false, error: e.message };
@@ -321,8 +336,13 @@ export class ToolAgentImpl implements ToolAgent {
           model = check.model;
         }
         try {
-          const job = jobManager.dispatch(agent as any, args.task as string, cwd, { model, resume });
+          // Touch first so a brand-new folder has a project record (and so a brief) for this very job.
           this.touchProject(cwd);
+          // Not for a continued job: its session already carries the brief it started with.
+          // Not without a cwd either: the job then runs in ~/.yuri/workspace, not the active
+          // project, and another repo's rules would mislead it (briefFor(undefined) means "active").
+          const brief = resume || !cwd ? undefined : await this.projectHooks?.briefFor?.(cwd, String(args.task)).catch(() => undefined);
+          const job = jobManager.dispatch(agent as any, args.task as string, cwd, { model, resume, brief });
           // Auto-save to persistent memory so UI sees it
           persistentMemory.addMemory(
             `${job.agent.toUpperCase()} JOB [${job.id}]`,
@@ -335,7 +355,7 @@ export class ToolAgentImpl implements ToolAgent {
             refId: job.id, detail: String(args.task).slice(0, 120),
             // The log path from the start, so a job that hangs can be inspected
             // while it is still running.
-            debug: { logFile: job.logFile, facts: { job: job.id, agent: job.agent, model: job.model ?? '', cwd: job.cwd ?? '', 'continues': job.continuedFrom ?? '', session: job.sessionId ?? '', task: String(args.task) } },
+            debug: { logFile: job.logFile, facts: { job: job.id, agent: job.agent, model: job.model ?? '', cwd: job.cwd ?? '', 'continues': job.continuedFrom ?? '', session: job.sessionId ?? '', task: String(args.task), brief: job.brief ? 'yes' : '' } },
           });
           return {
             id: crypto.randomUUID(), name: 'dispatch_subagent', success: true,
@@ -680,26 +700,67 @@ export class ToolAgentImpl implements ToolAgent {
 
     this.registry.register({
       name: 'update_project_notes',
-      description: 'Save a lasting rule, an open task, or a note to a code project\'s file (~/.yuri/projects), which you are given whenever that project is active. Use when the user states a rule for the project ("always use pnpm"), a to-do, or a decision worth keeping; remove a task once it is done.',
+      description: 'Save something lasting about a code project to Yuri\'s project memory, which you are given whenever that project is active and which is passed to coding agents. note: "rules" (rules the user states), "tasks" (to-dos; remove when done), "notes", "overview", or a knowledge note — "architecture", "conventions", "decisions", "gotchas" — or any short topic name (e.g. "auth flow"), which becomes its own note.',
       parameters: {
-        section: param('string', 'Where it goes: "rules", "tasks", or "notes"', true),
-        text: param('string', 'The rule, task or note, as one short line (or, to remove, words from it)', true),
+        note: param('string', 'Where it goes: rules, tasks, notes, overview, architecture, conventions, decisions, gotchas, or a topic name', true),
+        text: param('string', 'One short self-contained line (or, to remove, words from it)', true),
         action: param('string', '"add" (default) or "remove"'),
         projectPath: param('string', 'The project folder. Omit for the active project.'),
       },
       permissionTier: PermissionTier.Safe,
       handler: async (args) => {
-        const section = String(args.section);
-        if (section !== 'rules' && section !== 'tasks' && section !== 'notes') {
-          return { id: crypto.randomUUID(), name: 'update_project_notes', success: false, error: 'section must be "rules", "tasks" or "notes"' };
-        }
+        const note = String(args.note ?? args.section ?? '').trim();
+        if (!note) return { id: crypto.randomUUID(), name: 'update_project_notes', success: false, error: 'note is required' };
         if (!this.projectHooks) return { id: crypto.randomUUID(), name: 'update_project_notes', success: false, error: 'Project notes are not available.' };
         const result = this.projectHooks.editNotes(
           args.projectPath ? String(args.projectPath) : undefined,
-          section, String(args.text ?? ''), args.action === 'remove' ? 'remove' : 'add',
+          note, String(args.text ?? ''), args.action === 'remove' ? 'remove' : 'add',
         );
         const failed = result.startsWith('Error:');
         return { id: crypto.randomUUID(), name: 'update_project_notes', success: !failed, ...(failed ? { error: result } : { result }) };
+      },
+    });
+
+    this.registry.register({
+      name: 'search_notes',
+      description: 'Search your memory notes — your own project notes and, when the user has connected their Obsidian vault, their personal notes too. Use when the user asks what you or they wrote about something, or before answering a question their notes likely cover.',
+      parameters: {
+        query: param('string', 'What to look for, in plain words', true),
+        scope: param('string', '"yuri" (your notes), "mine" (the user\'s notes) or "all" (default)'),
+        project: param('string', 'Optional project name to limit your notes to'),
+      },
+      permissionTier: PermissionTier.Safe,
+      handler: async (args) => {
+        if (!this.projectHooks?.searchNotes) return { id: crypto.randomUUID(), name: 'search_notes', success: false, error: 'Notes are not available.' };
+        const scope = args.scope === 'yuri' || args.scope === 'mine' ? args.scope : 'all';
+        const result = await this.projectHooks.searchNotes(String(args.query ?? ''), scope, args.project ? String(args.project) : undefined);
+        return { id: crypto.randomUUID(), name: 'search_notes', success: true, result };
+      },
+    });
+
+    this.registry.register({
+      name: 'read_note',
+      description: 'Read one memory note in full, by the path search_notes or your ACTIVE PROJECT block gave you.',
+      parameters: { path: param('string', 'The note path, exactly as listed', true) },
+      permissionTier: PermissionTier.Safe,
+      handler: async (args) => {
+        if (!this.projectHooks?.readNote) return { id: crypto.randomUUID(), name: 'read_note', success: false, error: 'Notes are not available.' };
+        const result = this.projectHooks.readNote(String(args.path ?? ''));
+        const failed = result.startsWith('Error:');
+        return { id: crypto.randomUUID(), name: 'read_note', success: !failed, ...(failed ? { error: result } : { result }) };
+      },
+    });
+
+    this.registry.register({
+      name: 'set_active_project',
+      description: 'Make a code project the one you are working on, when the user says which project they mean ("let\'s work on yuri"). Loads your memory of it.',
+      parameters: { project: param('string', 'The project name as the user said it', true) },
+      permissionTier: PermissionTier.Safe,
+      handler: async (args) => {
+        if (!this.projectHooks?.setActive) return { id: crypto.randomUUID(), name: 'set_active_project', success: false, error: 'Projects are not available.' };
+        const result = this.projectHooks.setActive(String(args.project ?? ''));
+        const failed = result.startsWith('Error:');
+        return { id: crypto.randomUUID(), name: 'set_active_project', success: !failed, ...(failed ? { error: result } : { result }) };
       },
     });
 

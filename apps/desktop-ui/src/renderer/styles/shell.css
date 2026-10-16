@@ -426,6 +426,12 @@
    pointer-events: auto;
 }
 
+/* Memory needs the whole stage for its graph; she stays visible in the corner. */
+/* Memory needs room for its graph, but like every view it stops short of the
+   right-hand 500px where her orb and the conversation dock live — the dock sits
+   above the stage (z-index 7) and would otherwise cover the note reader. */
+.vpanel[data-view="memory"] { width: max(min(620px, calc(100% - 52px)), calc(100% - 500px)); padding: 0; overflow: hidden; }
+
 .vpanel-close {
    position: absolute;
    top: 14px;
@@ -441,7 +447,10 @@
    place-items: center;
    font-size: 14px;
    line-height: 1;
-   z-index: 2;
+   /* Above anything a view stacks inside the panel — the Memory view's toolbar is
+      a z-indexed flex item spanning the top edge, and at an equal z-index it
+      painted over this button and swallowed the click. */
+   z-index: 10;
 }
 
 .vpanel-close:hover {

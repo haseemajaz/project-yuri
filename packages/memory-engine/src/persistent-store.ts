@@ -142,6 +142,12 @@ export class PersistentMemory {
     return false;
   }
 
+  /** Every stored memory vector, for graph similarity links (no API calls). */
+  embeddings(): Array<{ id: string; vec: Float32Array }> {
+    return (this.db.prepare('SELECT id, embedding FROM memories WHERE embedding IS NOT NULL').all() as any[])
+      .map((r) => ({ id: r.id, vec: blobToVec(r.embedding) }));
+  }
+
   /** Semantic search across memories that have embeddings. Brute-force cosine. */
   searchSemantic(queryVec: Float32Array, k = 5, type?: MemoryEntry['type']): MemoryHit[] {
     if (!queryVec || queryVec.length === 0) return [];

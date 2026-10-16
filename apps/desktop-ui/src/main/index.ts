@@ -7,7 +7,8 @@ import { fork, ChildProcess } from 'child_process'
 import { Socket } from 'net'
 import { readDaemonPort, readSetupState } from './setup-state'
 import { shouldCycle } from './unfreeze'
-import { existsSync } from 'fs'
+import { existsSync, readFileSync } from 'fs'
+import { allowedMemoryRoots, canOpenMemoryPath, isSafeExternalUrl } from './memory-paths'
 
 
 
@@ -62,12 +63,12 @@ function openOpencodeWindow(args: { url: string; username: string; password: str
     // Links out of opencode (docs, GitHub) go to the user's browser; the window
     // itself stays on Yuri's opencode server.
     opencodeWindow.webContents.setWindowOpenHandler(({ url }) => {
-        if (!url.startsWith(origin)) void shell.openExternal(url)
+        if (!url.startsWith(origin)) { if (isSafeExternalUrl(url)) void shell.openExternal(url) }
         else void opencodeWindow?.loadURL(url)
         return { action: 'deny' }
     })
     opencodeWindow.webContents.on('will-navigate', (e, url) => {
-        if (!url.startsWith(origin)) { e.preventDefault(); void shell.openExternal(url) }
+        if (!url.startsWith(origin)) { e.preventDefault(); if (isSafeExternalUrl(url)) void shell.openExternal(url) }
     })
     // Hide, don't destroy: it is meant to be dipped into while a job runs.
     opencodeWindow.on('close', (e) => {
@@ -410,6 +411,11 @@ function createMiniWindow() {
 
     trackVisibility(miniWindow)
     attachContextMenu(miniWindow)
+    // Same rule as the main window: only web/mail links leave the app, and never as a new window.
+    miniWindow.webContents.setWindowOpenHandler((details) => {
+        if (isSafeExternalUrl(details.url)) void shell.openExternal(details.url)
+        return { action: 'deny' }
+    })
 
     miniWindow.on('blur', () => {
         miniWindow?.hide()
@@ -516,8 +522,10 @@ function createWindow(): void {
 
 
 
+    // Only web/mail links leave the app: a file:// or custom-scheme link in a rendered
+    // note would otherwise have the OS open (or run) whatever it points at.
     mainWindow.webContents.setWindowOpenHandler((details) => {
-        shell.openExternal(details.url)
+        if (isSafeExternalUrl(details.url)) void shell.openExternal(details.url)
         return { action: 'deny' }
     })
 
@@ -692,6 +700,22 @@ app.whenReady().then(async () => {
      * the path arrives from the renderer, and an unchecked one would let any
      * page script reveal (and so locate) arbitrary files.
      */
+    /** Settings → Memory vault: choose a folder. */
+    ipcMain.handle('pick-folder', async (e) => {
+        const win = BrowserWindow.fromWebContents(e.sender)
+        const r = win
+            ? await dialog.showOpenDialog(win, { properties: ['openDirectory', 'createDirectory'] })
+            : await dialog.showOpenDialog({ properties: ['openDirectory', 'createDirectory'] })
+        return r.canceled ? null : r.filePaths[0] ?? null
+    })
+
+    /** "Open in Obsidian": only obsidian:// URIs, never arbitrary schemes from a page. */
+    ipcMain.handle('open-external-uri', (_e, uri: unknown) => {
+        if (typeof uri !== 'string' || !uri.startsWith('obsidian://')) return false
+        void shell.openExternal(uri)
+        return true
+    })
+
     ipcMain.handle('reveal-log', (_e, p: unknown) => {
         if (typeof p !== 'string') return false
         const root = resolve(homedir(), '.yuri') + sep
@@ -699,6 +723,15 @@ app.whenReady().then(async () => {
         if (!target.startsWith(root) || !existsSync(target)) return false
         shell.showItemInFolder(target)
         return true
+    })
+
+    /** "Open in editor" for a memory note: only inside the vault folders. */
+    ipcMain.handle('open-memory-path', async (_e, p: unknown) => {
+        if (typeof p !== 'string') return false
+        let cfg: string | null = null
+        try { cfg = readFileSync(join(homedir(), '.yuri', 'config.json'), 'utf8') } catch { /* none yet */ }
+        if (!canOpenMemoryPath(p, allowedMemoryRoots(homedir(), cfg))) return false
+        return (await shell.openPath(resolve(p))) === ''
     })
 
     /** Open (or re-show) the opencode window. The renderer passes what the daemon

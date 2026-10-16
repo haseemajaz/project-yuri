@@ -65,6 +65,9 @@ Quick local typecheck of one app without turbo overhead:
 | Background tasks | `apps/daemon/src/tasks/task-scheduler.ts` |
 | Electron main (windows, tray, screen capture, daemon spawn) | `apps/desktop-ui/src/main/index.ts` |
 | Renderer UI shell (rail · stage · orb · dock) | `apps/desktop-ui/src/renderer/components/{shell,views,ui}` |
+| Memory vault (files, index, Obsidian) | `apps/daemon/src/vault/*` |
+| Per-project memory (hub, notes, log, brief, bootstrap) | `apps/daemon/src/projects/{project-memory,agent-brief,bootstrap}.ts` |
+| Memory graph | `apps/daemon/src/memory-graph/*`, renderer `components/views/{MemoryView,MemoryGraphCanvas}.tsx` |
 | Design system (tokens, all styling) | `apps/desktop-ui/src/renderer/styles/*.css` |
 | Orb geometry + state derivation (pure) | `apps/desktop-ui/src/renderer/lib/orb.ts` |
 | Renderer state / transport | `apps/desktop-ui/src/renderer/{hooks,stores,lib}` |

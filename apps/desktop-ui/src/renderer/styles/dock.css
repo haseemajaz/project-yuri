@@ -442,3 +442,6 @@
    white-space: pre-wrap;
    overflow-wrap: anywhere;
 }
+
+.jobbrief { margin-top: 8px; color: var(--mut); font-size: 12px; }
+.jobbrief pre { white-space: pre-wrap; max-height: 220px; overflow: auto; font-family: var(--mono); }

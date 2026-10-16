@@ -5,6 +5,8 @@ export interface JobInfo {
   id: string
   agent: string
   task: string
+  /** Yuri's project context that was prepended to the task. */
+  brief?: string
   status: 'running' | 'completed' | 'failed' | 'cancelled'
   startTime: number
   endTime?: number

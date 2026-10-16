@@ -8,7 +8,11 @@ export interface ExtractionResult {
   preferencesAdded: number;
   /** The updated "where we left off" note (markdown), or '' if none came back. */
   state: string;
+  /** New durable notes about the projects that were touched. */
+  projectNotes: ProjectNoteUpdate[];
 }
+
+export interface ProjectNoteUpdate { project: string; note: string; bullets: string[] }
 
 /**
  * Retries a provider call on transient errors (503 overload / 429 rate-limit) with
@@ -41,8 +45,16 @@ const MEMORY_SCHEMA = {
     facts: { type: 'array', items: { type: 'string' } },
     preferences: { type: 'array', items: { type: 'string' } },
     state: { type: 'string' },
+    projectNotes: {
+      type: 'array',
+      items: {
+        type: 'object',
+        properties: { project: { type: 'string' }, note: { type: 'string' }, bullets: { type: 'array', items: { type: 'string' } } },
+        required: ['project', 'note', 'bullets'],
+      },
+    },
   },
-  required: ['summary', 'facts', 'preferences', 'state'],
+  required: ['summary', 'facts', 'preferences', 'state', 'projectNotes'],
 };
 
 /** What the working-state note is merged FROM: the last note, and what the
@@ -50,6 +62,7 @@ const MEMORY_SCHEMA = {
 export interface ExtractionContext {
   previousState?: string;
   recentWork?: string;
+  projects?: Array<{ slug: string; name: string; known: string }>;
 }
 
 /**
@@ -67,7 +80,7 @@ export async function extractAndStoreMemories(
   transcript: StoredMessage[],
   ctx: ExtractionContext = {},
 ): Promise<ExtractionResult> {
-  const empty: ExtractionResult = { summary: '', factsAdded: 0, preferencesAdded: 0, state: '' };
+  const empty: ExtractionResult = { summary: '', factsAdded: 0, preferencesAdded: 0, state: '', projectNotes: [] };
   const dialogue = transcript
     .filter((m) => m.role === 'user' || m.role === 'assistant')
     .map((m) => `${m.role === 'user' ? 'User' : 'Yuri'}: ${m.content}`)
@@ -87,15 +100,17 @@ export async function extractAndStoreMemories(
         'Merge the PREVIOUS NOTE with this conversation and the recent agent work: keep what is still true, update what changed, drop what is finished or stale. ' +
         'Markdown with exactly these sections, each a few short bullets: "## Current focus", "## Open threads", "## Decisions", "## Next steps". ' +
         'Concrete (project names, file paths, feature names, who/what is blocked). Under 250 words. If there is nothing worth carrying over, return the previous note unchanged.\n' +
-        'Respond ONLY with a JSON object of shape {"summary": string, "facts": string[], "preferences": string[], "state": string}.\n\n' +
+        '- projectNotes: NEW durable knowledge about the code projects listed under PROJECTS TOUCHED — how the code is built (note "architecture"), rules and style (note "conventions"), choices made and why (note "decisions"), traps and their fixes (note "gotchas"), or a short topic name for anything else. Each bullet one self-contained line naming files or commands. Skip anything already listed under KNOWN for that project, anything transient, and any project not listed. Empty array if none.\n' +
+        'Respond ONLY with a JSON object of shape {"summary": string, "facts": string[], "preferences": string[], "state": string, "projectNotes": {"project": string, "note": string, "bullets": string[]}[]}.\n\n' +
         `PREVIOUS NOTE:\n${ctx.previousState?.trim() || '(none yet)'}\n\n` +
         `RECENT AGENT WORK:\n${ctx.recentWork?.trim() || '(none)'}\n\n` +
+        `PROJECTS TOUCHED:\n${ctx.projects?.length ? ctx.projects.map((p) => `- ${p.slug} (${p.name})\n  KNOWN:\n${p.known.split('\n').map((l) => `    ${l}`).join('\n')}`).join('\n') : '(none — return an empty projectNotes)'}\n\n` +
         `TRANSCRIPT:\n${dialogue}`,
       schema: MEMORY_SCHEMA,
       temperature: 0.2,
     }));
 
-    const parsed = result.data as { summary?: string; facts?: string[]; preferences?: string[]; state?: string } | null;
+    const parsed = result.data as { summary?: string; facts?: string[]; preferences?: string[]; state?: string; projectNotes?: ProjectNoteUpdate[] } | null;
     if (!parsed) return empty;
 
     let factsAdded = 0;
@@ -114,7 +129,14 @@ export async function extractAndStoreMemories(
       if (created) preferencesAdded++;
     }
 
-    return { summary: (parsed.summary ?? '').trim(), factsAdded, preferencesAdded, state: (parsed.state ?? '').trim() };
+    const allowed = new Set((ctx.projects ?? []).map((p) => p.slug));
+    const projectNotes = (parsed.projectNotes ?? [])
+      .filter((u) => allowed.has(u?.project) && typeof u.note === 'string' && Array.isArray(u.bullets))
+      .map((u) => ({ project: u.project, note: u.note.trim(), bullets: u.bullets.filter((b) => typeof b === 'string' && b.trim()) }))
+      // log.md is written by the daemon when jobs finish; bullets merged into it would corrupt its entries.
+      .filter((u) => u.note && u.note.toLowerCase() !== 'log' && u.bullets.length);
+
+    return { summary: (parsed.summary ?? '').trim(), factsAdded, preferencesAdded, state: (parsed.state ?? '').trim(), projectNotes };
   } catch (err) {
     console.error('[memory:extract] failed:', err);
     return empty;

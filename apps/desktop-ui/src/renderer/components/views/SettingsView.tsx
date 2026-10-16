@@ -5,7 +5,7 @@ import { useEngagementStore, type EngagementConfig } from '../../stores/engageme
 import { useMCPServersStore, type MCPServerConfigForm } from '../../stores/mcp-servers'
 import { useSettingsStore, type SettingsUpdate } from '../../stores/settings'
 import { Icon, Section, Switch } from '../ui'
-import { AdvancedSettings, ThinkerSettings, VoiceSettings } from './SettingsSections'
+import { AdvancedSettings, MemoryVaultSettings, ThinkerSettings, VoiceSettings } from './SettingsSections'
 
 interface SettingsViewProps {
   projectDirs: string[]
@@ -13,6 +13,7 @@ interface SettingsViewProps {
   onUpdateEngagement: (config: EngagementConfig) => void
   onUpdateSettings: (update: SettingsUpdate) => void
   onMcpAddServer: (config: Record<string, unknown>) => void
+  onSend: (msg: Record<string, unknown>) => void
 }
 
 const EMPTY_MCP: MCPServerConfigForm = {
@@ -34,7 +35,7 @@ function parseHeaders(raw: string): Record<string, string> {
 }
 
 export default function SettingsView({
-  projectDirs, onUpdateProjectDirs, onUpdateEngagement, onUpdateSettings, onMcpAddServer,
+  projectDirs, onUpdateProjectDirs, onUpdateEngagement, onUpdateSettings, onMcpAddServer, onSend,
 }: SettingsViewProps) {
   const settings = useSettingsStore((s) => s.settings)
   const micFilterEcho = useAudioStore((s) => s.micFilterEcho)
@@ -398,6 +399,10 @@ export default function SettingsView({
         </div>
         {mcpErr && <p className="ferror">{mcpErr}</p>}
         {mcpMsg && <p className="fok">{mcpMsg}</p>}
+      </Section>
+
+      <Section title="Memory vault">
+        <MemoryVaultSettings onSend={onSend} />
       </Section>
 
       {settings && <AdvancedSettings settings={settings} onSave={onUpdateSettings} />}

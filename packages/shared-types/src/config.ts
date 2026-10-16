@@ -299,6 +299,12 @@ export interface OpencodeConfig {
   port?: number;
 }
 
+/** Where Yuri's markdown memory lives. 'app' = ~/.yuri/vault; 'obsidian' = a folder
+ *  inside the user's Obsidian vault, which she may also read (never write) outside of. */
+export type MemoryVault =
+  | { kind: 'app' }
+  | { kind: 'obsidian'; vaultPath: string; subfolder: string };
+
 export interface YuriConfig {
   server: ServerConfig;
   voice: VoiceConfig;
@@ -311,6 +317,10 @@ export interface YuriConfig {
   /** Which background agents Yuri may use, and their models. */
   agents?: AgentsConfig;
   opencode?: OpencodeConfig;
+  /** Where her markdown memory lives (Settings → Memory vault). Unset = { kind: 'app' }. */
+  memoryVault?: MemoryVault;
+  /** Max user-note embeddings backfilled per day (gemini-embedding-001 quota). Default 300. */
+  vaultEmbedDailyCap?: number;
   /**
    * When values from a .env file were copied in. Settings live in this file and the
    * app's Settings page; .env is read ONCE (the first start without this stamp) so

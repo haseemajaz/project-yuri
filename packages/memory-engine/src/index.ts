@@ -38,3 +38,7 @@ export type { TaskKind, TaskStatus, TaskAction, StopWhen, BackgroundTask } from 
 
 export { UsageStore, usageDayKey } from './usage-store';
 export type { ModelUsage, UsageDelta } from './usage-store';
+
+export { VaultIndex } from './vault-index';
+export type { VaultNoteRecord, IndexedNoteInput, VaultSearchHit } from './vault-index';
+export { toFtsQuery } from './conversation-store';

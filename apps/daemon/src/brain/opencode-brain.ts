@@ -622,6 +622,8 @@ export class OpencodeBrain {
       onSession?: (sessionId: string) => void;
       /** Continue this existing session (a past job) instead of starting fresh. */
       resumeSessionId?: string;
+      /** opencode agent to run as (e.g. 'plan', its read-only one); default is the user's default agent. */
+      agent?: string;
     } = {},
   ): Promise<string> {
     const timeoutMs = opts.timeoutMs ?? 15 * 60_000; // heavy builds get 15 min
@@ -657,7 +659,7 @@ export class OpencodeBrain {
     const started: any = await client.session.promptAsync({
       path: { id: sessionId },
       query: { directory: cwd },
-      body: { ...(model ? { model } : {}), parts: [{ type: 'text', text: task }] },
+      body: { ...(model ? { model } : {}), ...(opts.agent ? { agent: opts.agent } : {}), parts: [{ type: 'text', text: task }] },
     });
     if (started?.error) {
       throw new Error(typeof started.error === 'string' ? started.error : JSON.stringify(started.error));

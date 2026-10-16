@@ -238,6 +238,7 @@ export default function Dashboard() {
         onUpdateEngagement={handleUpdateEngagement}
         onUpdateSettings={handleUpdateSettings}
         onMcpAddServer={daemon.mcpAddServer}
+        onSend={daemon.sendRawJSON}
         onMcpRestartServer={daemon.mcpRestartServer}
         onMcpRemoveServer={daemon.mcpRemoveServer}
         onMcpReload={daemon.mcpReload}

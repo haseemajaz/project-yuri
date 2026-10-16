@@ -1,6 +1,7 @@
 import { useEffect } from 'react'
 import { useUIStore } from '../stores/ui'
 import { Icon } from './ui'
+import Markdown from './ui/Markdown'
 
 /**
  * The one interrupting modal: something Yuri PUSHES at the user mid-conversation
@@ -40,13 +41,13 @@ export default function PushedModal() {
           </button>
         </div>
         <div className="modal-body scrollarea selectable">
-          {/* `code` and `markdown` both arrive as plain text from the tool; a
-              <pre> keeps the whitespace either way, which is the part that
-              matters. Rendering markdown to HTML would mean trusting model
-              output as markup, and it is not worth it for a read-only panel. */}
-          {modal.type === 'text'
-            ? <div style={{ whiteSpace: 'pre-wrap' }}>{modal.content}</div>
-            : <pre>{modal.content}</pre>}
+          {/* Markdown is rendered, but with raw HTML disabled (see Markdown), so
+              model output can't inject markup. `code` keeps its whitespace in a <pre>. */}
+          {modal.type === 'markdown'
+            ? <Markdown source={modal.content} />
+            : modal.type === 'text'
+              ? <div style={{ whiteSpace: 'pre-wrap' }}>{modal.content}</div>
+              : <pre>{modal.content}</pre>}
         </div>
       </div>
     </div>

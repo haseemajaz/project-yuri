@@ -399,3 +399,63 @@
    overflow-wrap: anywhere;
    min-width: 0;
 }
+
+/* ---- rendered markdown (notes, pushed modals) ---- */
+.md { color: var(--ink); line-height: 1.55; font-size: 14px; }
+.md h1, .md h2, .md h3 { font-family: var(--body); margin: 1.1em 0 .4em; }
+.md h1 { font-size: 20px; } .md h2 { font-size: 16px; } .md h3 { font-size: 14px; color: var(--mut); }
+.md ul, .md ol { padding-left: 1.2em; } .md li { margin: .2em 0; }
+.md code { font-family: var(--mono); font-size: 12.5px; background: var(--panel2); padding: 1px 4px; border-radius: 4px; }
+.md pre { background: var(--panel2); border: 1px solid var(--line); border-radius: 8px; padding: 10px 12px; overflow: auto; }
+.md pre code { background: none; padding: 0; }
+.md a { color: var(--acc); }
+.md table { border-collapse: collapse; } .md th, .md td { border: 1px solid var(--line2); padding: 4px 8px; }
+.md hr { border: 0; border-top: 1px solid var(--line); }
+.md-wikilink { background: none; border: 0; padding: 0; color: var(--acc); cursor: pointer; font: inherit; text-decoration: underline dotted; }
+
+/* ---- side panel ---- */
+.sidepanel {
+   position: absolute; top: 0; right: 0; bottom: 0; width: min(440px, 92%);
+   background: var(--panel); border-left: 1px solid var(--line2);
+   display: flex; flex-direction: column; z-index: 6;
+   transform: translateX(104%); transition: transform .22s ease; pointer-events: none;
+}
+.sidepanel[data-open="true"] { transform: none; pointer-events: auto; }
+.sidepanel-head { display: flex; justify-content: space-between; gap: 12px; padding: 16px 18px 8px; }
+.sidepanel-head h3 { margin: 4px 0 0; font-size: 17px; }
+.sidepanel-sub { margin: 2px 0 0; color: var(--mut); font-size: 12px; }
+.sidepanel-badge { font-family: var(--mono); font-size: 11px; color: var(--acc); text-transform: uppercase; letter-spacing: .06em; }
+.sidepanel-actions { display: flex; flex-wrap: wrap; gap: 8px; padding: 0 18px 10px; }
+.sidepanel-body { padding: 4px 18px 18px; overflow-y: auto; flex: 1; }
+@media (max-width: 720px) { .sidepanel { width: 100%; } }
+
+/* ---- memory graph ---- */
+.memview { position: relative; height: 100%; display: flex; flex-direction: column; }
+.memtools { padding: 18px 22px 8px; display: flex; flex-direction: column; gap: 8px; z-index: 2; }
+.memgraph { flex: 1; min-height: 0; }
+/* Graph | reader. Inside the memory view the side panel is a real column, not
+   an overlay, so the canvas (which tracks its host with a ResizeObserver)
+   shrinks beside it and stays centred in what is actually visible. */
+.membody { flex: 1; min-height: 0; display: flex; }
+.memstage { flex: 1; min-width: 0; display: flex; flex-direction: column; }
+.membody .sidepanel {
+   position: static; transform: none; flex-shrink: 0;
+   width: 0; border-left-width: 0; overflow: hidden; transition: width .22s ease;
+}
+.membody .sidepanel[data-open="true"] { width: min(420px, 45%); border-left-width: 1px; }
+/* The view's own ✕ sits in this corner. */
+.membody .sidepanel-head { padding-right: 54px; }
+.memsearch { position: relative; max-width: 360px; }
+.memsearch input { width: 100%; }
+.memsearch-results { position: absolute; top: 100%; left: 0; right: 0; margin: 4px 0 0; padding: 4px; list-style: none; background: var(--panel); border: 1px solid var(--line2); border-radius: 8px; z-index: 3; }
+.memsearch-results button { width: 100%; text-align: left; background: none; border: 0; color: var(--ink); padding: 6px 8px; border-radius: 6px; cursor: pointer; }
+.memsearch-results button:hover { background: var(--panel2); }
+.memsearch-results span { color: var(--dim); font-size: 11px; margin-left: 6px; }
+.chips { display: flex; flex-wrap: wrap; gap: 6px; }
+/* button.chip, not .chip: the composer's decorative `.comp .chip` square (dock.css) is a span. */
+button.chip { border: 1px solid var(--line2); background: none; color: var(--mut); border-radius: 999px; padding: 3px 10px; font-size: 12px; cursor: pointer; }
+button.chip[data-on="true"] { color: var(--ink); border-color: var(--acc); }
+button.chip.danger { color: var(--danger); border-color: var(--danger); }
+.memlist { list-style: none; margin: 0; padding: 0 22px 22px; overflow-y: auto; flex: 1; }
+.memlist button { width: 100%; text-align: left; background: none; border: 0; border-bottom: 1px solid var(--line); color: var(--ink); padding: 8px 0; cursor: pointer; }
+.memlist-type { display: inline-block; width: 110px; color: var(--dim); font-size: 11px; font-family: var(--mono); }

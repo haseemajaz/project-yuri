@@ -12,6 +12,7 @@ import * as fs from 'fs';
 import * as os from 'os';
 import * as path from 'path';
 import type { ProjectRecord } from '@yuri/memory-engine';
+import { parseNote, renderNote } from '../vault/note-format';
 
 export interface ProjectFacts {
   stack: string[];
@@ -19,9 +20,10 @@ export interface ProjectFacts {
   branch?: string;
 }
 
-export type NoteSection = 'rules' | 'tasks' | 'notes';
+export type NoteSection = 'overview' | 'rules' | 'tasks' | 'notes';
 
 const SECTION_HEADINGS: Record<NoteSection, string> = {
+  overview: '## Overview',
   rules: '## Key rules',
   tasks: '## Open tasks',
   notes: '## Notes',
@@ -132,6 +134,34 @@ export function renderProjectFile(existing: string | undefined, record: ProjectR
   return [...lines.slice(0, at), '', block, ...lines.slice(at)].join('\n');
 }
 
+const HUB_LINKS_HEADING = '## Memory';
+
+/**
+ * The project hub in the vault: Obsidian frontmatter, then the classic project
+ * file (facts block refreshed, user/her sections untouched), then a "Memory"
+ * section linking every note so Obsidian's graph and hers connect them.
+ */
+export function renderProjectHub(existing: string | undefined, record: ProjectRecord, facts: ProjectFacts): string {
+  const parsed = existing ? parseNote(existing, record.name) : undefined;
+  let body = renderProjectFile(parsed?.body, record, facts);
+  if (!body.includes(SECTION_HEADINGS.overview)) {
+    body = body.replace(SECTION_HEADINGS.rules, `${SECTION_HEADINGS.overview}\n\n${SECTION_HEADINGS.rules}`);
+  }
+  if (!body.includes(HUB_LINKS_HEADING)) {
+    body = `${body.trimEnd()}\n\n${HUB_LINKS_HEADING}\n\n- [[architecture]] · [[conventions]] · [[decisions]] · [[gotchas]] · [[log]]\n`;
+  }
+  const fm = {
+    ...(parsed?.frontmatter ?? {}),
+    title: record.name,
+    tags: ['yuri/project', 'yuri/hub'],
+    project: record.slug,
+    kind: 'hub',
+    root: record.rootPath,
+    updated: new Date().toISOString(),
+  };
+  return renderNote(fm, body);
+}
+
 /**
  * Add a bullet to a section (creating the section if the user deleted it), or
  * remove the bullets that contain `text`. Returns the file unchanged, and
@@ -170,16 +200,43 @@ export function editSection(
   return { md: lines.join('\n'), changed: true };
 }
 
-/** Prompt cap for one project file — her context is shared with everything else. */
+export interface ProjectBlockParts {
+  hub?: string;
+  conventions: string[];
+  gotchas: string[];
+  decisions: string[];
+  recentLog: string[];
+  topics: string[];
+}
+
+/** Prompt cap for one project — her context is shared with everything else. */
 const PROJECT_BLOCK_CAP = 4000;
 
-/** The ACTIVE PROJECT section of her prompt (or the mid-session injection). */
-export function buildProjectBlock(record: ProjectRecord, md: string | undefined): string {
-  const body = (md ?? '').replace(FACTS_START, '').replace(FACTS_END, '').trim();
-  const clipped = body.length > PROJECT_BLOCK_CAP ? `${body.slice(0, PROJECT_BLOCK_CAP)}\n… (file continues)` : body;
-  return [
+/** The ACTIVE PROJECT section of her prompt (or the mid-session injection), filled in
+ *  priority order until the cap: hub, conventions, gotchas, decisions, recent work, topics. */
+export function buildProjectBlock(record: ProjectRecord, parts: ProjectBlockParts, cap = PROJECT_BLOCK_CAP): string {
+  const head = [
     `--- ACTIVE PROJECT: ${record.name} ---`,
-    'The code project the user is working on with you right now. Use its rules when you dispatch or review work there; when they tell you a lasting rule or a to-do for it, save it with update_project_notes.',
-    clipped || `Root: ${record.rootPath}`,
+    'The code project the user is working on with you right now — your memory of it. Use it when you dispatch or review work there; save lasting rules, decisions and gotchas with update_project_notes; read a topic note with read_note.',
   ].join('\n');
+  const hubBody = parts.hub ? parseNote(parts.hub, record.name).body : '';
+  const hub = hubBody.replace(FACTS_START, '').replace(FACTS_END, '').replace(/\n## Memory[\s\S]*$/, '').trim() || `Root: ${record.rootPath}`;
+  const section = (title: string, items: string[]) => (items.length ? `${title}:\n${items.map((i) => `- ${i}`).join('\n')}` : '');
+  const chunks = [
+    hub,
+    section('Conventions', parts.conventions),
+    section('Gotchas', parts.gotchas),
+    section('Decisions', parts.decisions),
+    section('Recent work here', parts.recentLog),
+    parts.topics.length ? `Topic notes (read_note): ${parts.topics.join(', ')}` : '',
+  ].filter(Boolean);
+  let out = head;
+  for (const c of chunks) {
+    const next = `${out}\n\n${c}`;
+    if (next.length <= cap) { out = next; continue; }
+    const room = cap - out.length - 20;
+    if (room > 80) out = `${out}\n\n${c.slice(0, room)}\n… (more in notes)`;
+    break;
+  }
+  return out.slice(0, cap);
 }

@@ -5,12 +5,15 @@ import * as os from 'os';
 import { opencodeBrain } from './brain/opencode-brain';
 import { expandedPath, findExecutable } from './system-path';
 import { formatClaudeEvent, GeminiEventFormatter, LineSplitter, quotaError } from './job-progress';
+import { composeAgentPrompt } from './projects/agent-brief';
 import { changedSince, gitStatusEntries } from './tools/git-tools';
 
 export interface Job {
   id: string;
   agent: string;
   task: string;
+  /** Yuri's project context, prepended to the task the agent receives (shown in its tab). */
+  brief?: string;
   pid?: number;
   status: 'running' | 'completed' | 'failed' | 'cancelled';
   logFile: string;
@@ -102,12 +105,14 @@ export class JobManager {
     agent: 'opencode' | 'claude' | 'gemini',
     task: string,
     cwd?: string,
-    opts: { model?: string; resume?: { sessionId: string; fromJob: string } } = {},
+    opts: { model?: string; resume?: { sessionId: string; fromJob: string }; brief?: string } = {},
   ): Job {
     const id = `job_${crypto.randomUUID().split('-')[0]}`;
     const logFile = path.join(this.jobsDir, `${id}.log`);
 
     fs.writeFileSync(logFile, `[YURI ORCHESTRATOR] Dispatched ${agent} at ${new Date().toISOString()}\nTask: ${task}\n---\n`);
+    const prompt = composeAgentPrompt(task, opts.brief);
+    if (opts.brief) fs.appendFileSync(logFile, `${opts.brief}\n---\n`);
 
     const defaultWorkspace = path.join(os.homedir(), '.yuri', 'workspace');
     if (!fs.existsSync(defaultWorkspace)) {
@@ -120,7 +125,7 @@ export class JobManager {
     if (opts.resume) fs.appendFileSync(logFile, `Continuing ${opts.resume.fromJob} in session ${opts.resume.sessionId}\n`);
     this.snapshotGit(id, cwd || defaultWorkspace);
     if (agent === 'opencode') {
-      return this.dispatchViaSdk(id, task, cwd || defaultWorkspace, logFile, opts.resume);
+      return this.dispatchViaSdk(id, task, prompt, cwd || defaultWorkspace, logFile, opts.resume, opts.brief);
     }
 
     // Command construction (CLI-based agents: claude, gemini)
@@ -134,7 +139,7 @@ export class JobManager {
       // stream-json (which --print requires --verbose for) emits each step as it
       // happens — text, tool calls, results — so the job's tab shows what it is
       // doing instead of nothing until it ends. Turned into readable lines below.
-      args = ['--print', task, '--output-format', 'stream-json', '--verbose'];
+      args = ['--print', prompt, '--output-format', 'stream-json', '--verbose'];
       // Its own model, set in Yuri — NOT the user's Claude Code default, which
       // can be an alias that only resolves interactively (e.g. a gateway's
       // "coder"), and then every job dies with "unrecognized_model".
@@ -156,7 +161,7 @@ export class JobManager {
       // --skip-trust: headless runs refuse any folder not trusted interactively first,
       // which is every fresh project and ~/.yuri/workspace. The folder is the one the
       // user asked her to work in, which is the trust decision.
-      args = [`--prompt=${task}`, '--output-format', 'stream-json', '--approval-mode', 'auto_edit', '--skip-trust'];
+      args = [`--prompt=${prompt}`, '--output-format', 'stream-json', '--approval-mode', 'auto_edit', '--skip-trust'];
       if (opts.model) args.push('--model', opts.model);
       // Gemini CLI keeps sessions per project too, and resolves --resume by session id.
       if (opts.resume) args.push('--resume', opts.resume.sessionId);
@@ -235,6 +240,7 @@ export class JobManager {
       id,
       agent,
       task,
+      brief: opts.brief,
       pid: child.pid,
       status: 'running',
       logFile,
@@ -273,11 +279,12 @@ export class JobManager {
   }
 
   /** Run an opencode job through the embedded SDK server (no child process, no PID). */
-  private dispatchViaSdk(id: string, task: string, cwd: string, logFile: string, resume?: { sessionId: string; fromJob: string }): Job {
+  private dispatchViaSdk(id: string, task: string, prompt: string, cwd: string, logFile: string, resume?: { sessionId: string; fromJob: string }, brief?: string): Job {
     const job: Job = {
       id,
       agent: 'opencode',
       task,
+      brief,
       status: 'running',
       logFile,
       startTime: Date.now(),
@@ -293,7 +300,7 @@ export class JobManager {
     this.sdkAborts.set(id, controller);
 
     opencodeBrain
-      .runJob(task, cwd, {
+      .runJob(prompt, cwd, {
         signal: controller.signal,
         onProgress: (t) => this.emit(id, t, 'replace'),
         onSession: (sid) => { job.sessionId = sid; this.changed(job); },

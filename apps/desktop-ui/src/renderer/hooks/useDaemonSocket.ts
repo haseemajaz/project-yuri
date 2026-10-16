@@ -1,5 +1,5 @@
 import { useUIStore } from '../stores/ui'
-import { useMemoryStore } from '../stores/memory'
+import { useMemoryGraphStore } from '../stores/memoryGraph'
 import { useEffect, useRef, useCallback } from 'react'
 import { PlaybackQueue, AudioStreamer, UtteranceSegmenter, detectHeadphones } from '../lib/audio'
 import { setMicMutedShared } from '../lib/mute'
@@ -20,6 +20,7 @@ import { useModelsStore } from '../stores/models'
 import { useThinkerStore } from '../stores/thinker'
 import { useSetupStore } from '../stores/setup'
 import { useSettingsStore } from '../stores/settings'
+import { useVaultStore } from '../stores/vault'
 
 type ProjectDirsCallback = (dirs: string[]) => void;
 
@@ -83,17 +84,9 @@ export function useDaemonSocket(port = 9600, onProjectDirs?: ProjectDirsCallback
   const setAnalyserData = useAudioStore((s) => s.setAnalyserData)
   const addLog = useToolsStore((s) => s.addLog)
   const updateLog = useToolsStore((s) => s.updateLog)
-  const setMemories = useMemoryStore((s) => s.setMemories)
 
   const setMCPServers = useMCPServersStore((s) => s.setServers)
   const removeMCPServer = useMCPServersStore((s) => s.removeServer)
-
-  const addMemory = useCallback((key: string, value: string) => {
-    const stored = localStorage.getItem('yuri_memories') || '[]'
-    const list = JSON.parse(stored)
-    list.push({ key, value, timestamp: new Date().toISOString() })
-    localStorage.setItem('yuri_memories', JSON.stringify(list))
-  }, [])
 
   /**
    * Open the socket.
@@ -312,6 +305,12 @@ export function useDaemonSocket(port = 9600, onProjectDirs?: ProjectDirsCallback
           case 'engagement_config':
             if (payload.config) useEngagementStore.getState().setConfig(payload.config)
             break
+          case 'vault_settings':
+            useVaultStore.getState().set({
+              current: payload.current, roots: payload.roots,
+              writeAvailable: payload.writeAvailable, detectedVaults: payload.detectedVaults ?? [],
+            })
+            break
           case 'settings_config':
             if (payload.settings) {
               useSettingsStore.getState().set(
@@ -359,15 +358,18 @@ export function useDaemonSocket(port = 9600, onProjectDirs?: ProjectDirsCallback
             }
             break
           }
-                    case 'memory_sync':
-            if (setMemories && payload.memories) {
-              setMemories(payload.memories.map((m: any) => ({
-                key: m.key,
-                value: m.content || m.value,
-                timestamp: m.timestamp
-              })));
-            }
-            break;
+          case 'memory_graph':
+            useMemoryGraphStore.getState().setGraph({ nodes: payload.nodes ?? [], links: payload.links ?? [] })
+            break
+          case 'memory_graph_changed':
+            useMemoryGraphStore.getState().markStale()
+            break
+          case 'memory_node':
+            useMemoryGraphStore.getState().setDetail({ id: payload.id, title: payload.title, markdown: payload.markdown, meta: payload.meta })
+            break
+          case 'memory_stats':
+            useMemoryGraphStore.getState().setStats({ memories: payload.memories ?? 0, notes: payload.notes ?? 0 })
+            break
           case 'project_dirs':
             if (payload.dirs && onProjectDirs) {
               onProjectDirs(payload.dirs);
@@ -594,12 +596,6 @@ export function useDaemonSocket(port = 9600, onProjectDirs?: ProjectDirsCallback
           result = { success: true, message: 'Modal displayed to user' }
           break
         }
-        case 'saveMemoryItem': {
-          const { key, value } = call.args
-          addMemory(key, value)
-          result = { success: true, message: `Saved memory: ${key} = ${value}` }
-          break
-        }
         case 'set_mute': {
           // The mic lives here, in the renderer, so muting is a UI action even
           // though Yuri is the one deciding to take it. Both windows share one
@@ -629,7 +625,7 @@ export function useDaemonSocket(port = 9600, onProjectDirs?: ProjectDirsCallback
     if (ws.readyState === WebSocket.OPEN) {
       ws.send(JSON.stringify({ type: 'tool_response', response: { id: call.id, name: call.name, result } }))
     }
-  }, [addLog, updateLog, addMemory])
+  }, [addLog, updateLog])
 
   /** Send a typed task/question/link to the daemon; it's injected into the live
    *  session as an actionable user turn. Echoes locally for instant feedback. */

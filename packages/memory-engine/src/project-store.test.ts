@@ -36,4 +36,11 @@ describe('ProjectStore', () => {
     expect(store.mostRecent(10_000, 6_000)?.rootPath).toBe('/p/new');
     expect(store.mostRecent(500, 6_000)).toBeUndefined();
   });
+
+  it('records bootstrap attempts', () => {
+    const a = store.touch('/p/x', undefined, 1);
+    expect(store.get(a.slug)?.bootstrapAttemptedAt).toBeUndefined();
+    store.markBootstrapAttempt(a.slug, 500);
+    expect(store.get(a.slug)?.bootstrapAttemptedAt).toBe(500);
+  });
 });

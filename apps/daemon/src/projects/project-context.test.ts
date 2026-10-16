@@ -2,7 +2,7 @@ import { describe, it, expect, beforeEach, afterEach } from 'vitest';
 import * as fs from 'fs';
 import * as os from 'os';
 import * as path from 'path';
-import { buildProjectBlock, detectProjectFacts, editSection, findProjectRoot, renderProjectFile } from './project-context';
+import { buildProjectBlock, detectProjectFacts, editSection, findProjectRoot, renderProjectFile, renderProjectHub } from './project-context';
 
 let dir: string;
 beforeEach(() => { dir = fs.realpathSync(fs.mkdtempSync(path.join(os.tmpdir(), 'yuri-project-'))); });
@@ -91,10 +91,24 @@ describe('editSection', () => {
 });
 
 describe('buildProjectBlock', () => {
-  it('hides the facts markers and names the project', () => {
-    const out = buildProjectBlock(record, renderProjectFile(undefined, record, facts));
+  const parts = (p: Partial<Parameters<typeof buildProjectBlock>[1]> = {}) => ({
+    hub: renderProjectHub(undefined, record, facts), conventions: ['use pnpm'], gotchas: ['vite cache'], decisions: ['sqlite over postgres'],
+    recentLog: ['2026-10-15 · claude · completed — add login'], topics: ['Auth flow'], ...p,
+  });
+
+  it('names the project, hides markers and frontmatter, and includes every part', () => {
+    const out = buildProjectBlock(record, parts());
     expect(out).toContain('--- ACTIVE PROJECT: app ---');
     expect(out).toContain('Stack: TypeScript, React');
     expect(out).not.toContain('<!--');
+    expect(out).not.toContain('tags:');
+    for (const s of ['use pnpm', 'vite cache', 'sqlite over postgres', 'add login', 'Auth flow', 'read_note']) expect(out).toContain(s);
+  });
+
+  it('stays under the cap, keeping the hub and conventions first', () => {
+    const many = Array.from({ length: 400 }, (_, i) => `decision number ${i} with some words`);
+    const out = buildProjectBlock(record, parts({ decisions: many }), 1500);
+    expect(out.length).toBeLessThanOrEqual(1500);
+    expect(out).toContain('use pnpm');
   });
 });

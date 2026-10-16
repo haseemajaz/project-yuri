@@ -3,17 +3,28 @@ import { GoogleGenAI, Modality } from '@google/genai';
 import * as fs from 'fs';
 import * as path from 'path';
 import * as os from 'os';
-import type { YuriConfig, MCPServerEntry, EngagementConfig, UsageSnapshot, ModelsConfig, GeminiModelGroups, GeminiKeyHealth } from '@yuri/shared-types';
+import type { MemoryVault, YuriConfig, MCPServerEntry, EngagementConfig, UsageSnapshot, ModelsConfig, GeminiModelGroups, GeminiKeyHealth } from '@yuri/shared-types';
 import { DEFAULT_USAGE_CONFIG, DEFAULT_MODELS_CONFIG, DEFAULT_GEMINI_MODEL_GROUPS, isContinuousGate } from '@yuri/shared-types';
 import { GeminiKeyPool } from './providers/gemini-key-pool';
 import type { ToolAgent } from './agents/tool-agent';
 import type { MCPServerManager } from './mcp/server-manager';
-import { persistentMemory, ConversationStore, PersonStore, ProjectStore, UsageStore, WorkLogStore, createGeminiEmbedder, type Embedder, type ProjectRecord, type StoredMessage } from '@yuri/memory-engine';
-import { buildProjectBlock, detectProjectFacts, editSection, findProjectRoot, renderProjectFile, type NoteSection } from './projects/project-context';
+import { persistentMemory, ConversationStore, PersonStore, ProjectStore, VaultIndex, UsageStore, WorkLogStore, createGeminiEmbedder, type Embedder, type ProjectRecord, type StoredMessage } from '@yuri/memory-engine';
+import { findProjectRoot } from './projects/project-context';
+import { VaultService, VaultWriteError } from './vault/vault-service';
+import { obsidianUri, resolveVaultRoots, toWriteRel } from './vault/vault-roots';
+import { makeLinkResolver, parseNote } from './vault/note-format';
+import { buildMemoryGraph, noteNodeId } from './memory-graph/graph';
+import { conversationMarkdown, memoryMarkdown, parseNodeId } from './memory-graph/node-markdown';
+import { hubRel } from './projects/project-notes';
+import { runEmbedBackfill, shouldNotifyPaused } from './vault/embed-backfill';
+import { detectObsidianVaults, moveYuriNotes, obsidianConfigPath } from './vault/obsidian';
+import { ProjectMemory } from './projects/project-memory';
+import { matchProject } from './projects/match-project';
 import { createSpeakerIdentifier, type SpeakerIdentifier } from '@yuri/voice-engine';
 import { activityLog, describeError } from './activity-log';
 import { UsageMeter } from './usage-meter';
 import type { TextProvider, StructuredRequest, StructuredResult } from './providers/text-provider';
+import { findExecutable } from './system-path';
 import { opencodeBrain, type ThinkerStatus } from './brain/opencode-brain';
 import { resolveThinkerModels } from './brain/thinker-model';
 import { jobManager, type Job } from './job-manager';
@@ -44,7 +55,7 @@ import { extractAndStoreMemories, extractPersonProfile } from './brain/extract-m
  */
 const MODEL_CACHE_DIR = path.join(os.homedir(), '.yuri', 'models');
 
-const BROWSER_TOOLS = new Set(['openWebsite', 'setReminder', 'getTime', 'searchWeb', 'saveMemoryItem', 'show_dashboard_modal', 'set_mute']);
+const BROWSER_TOOLS = new Set(['openWebsite', 'setReminder', 'getTime', 'searchWeb', 'show_dashboard_modal', 'set_mute']);
 
 /**
  * How many `think` calls may reason in parallel. Each runs in its own opencode
@@ -106,6 +117,34 @@ export class DaemonServer {
   /** Cached embedders per `${keyIndex}:${model}` for pooled, key-rotating embeddings. */
   private embedders = new Map<string, Embedder>();
   private conversationStore = new ConversationStore();
+  private vaultIndex = new VaultIndex();
+  private vault!: VaultService;
+  private backfillTimer: NodeJS.Timeout | null = null;
+  private backfillPausedDay = '';
+
+  /** Embed the user's notes a batch at a time (every 2 min), within the daily cap.
+   *  Her own notes are embedded right after each write instead. */
+  private scheduleEmbedBackfill(): void {
+    if (this.backfillTimer) return;
+    const tick = async () => {
+      const day = new Date().toISOString().slice(0, 10);
+      if (this.backfillPausedDay === day || this.keyPool.keyCount === 0 || this.vault.roots().mode !== 'obsidian') return;
+      try {
+        const r = await runEmbedBackfill({ vault: this.vault, index: this.vaultIndex, cap: this.config.vaultEmbedDailyCap ?? 300, day, batch: 25 });
+        if (r.exhausted) {
+          this.backfillPausedDay = day;
+          if (shouldNotifyPaused(r, this.vaultIndex.pendingEmbeddings(1, 'user').length > 0)) {
+            activityLog.record({ kind: 'system', status: 'info', title: 'memory vault · embedding paused', detail: 'Reached today\'s embedding budget for your notes — keyword search still finds them; more tomorrow.' });
+          }
+        }
+      } catch (err) { console.error('[YURI:vault] backfill failed:', err); }
+    };
+    this.backfillTimer = setInterval(() => { void tick(); }, 120_000);
+    void tick();
+  }
+  private projectMemory!: ProjectMemory;
+  /** Errors already shown this session — vault problems are reported once, not per write. */
+  private reportedVaultErrors = new Set<string>();
   private personStore = new PersonStore();
   private usageStore = new UsageStore();
   private usageMeter: UsageMeter;
@@ -177,6 +216,13 @@ export class DaemonServer {
 
   constructor(config: YuriConfig, toolAgent: ToolAgent, mcpManager: MCPServerManager) {
     this.config = config;
+    this.vault = new VaultService({
+      index: this.vaultIndex,
+      roots: () => resolveVaultRoots(this.config.memoryVault),
+      embed: (t) => this.pooledEmbed(t),
+      onChange: () => { this.memoryGraphChanged(); void this.vault?.embedPending(10, 'yuri').catch(() => 0); },
+    });
+    this.projectMemory = new ProjectMemory({ vault: this.vault, projects: this.projectStore, index: this.vaultIndex });
     this.toolAgent = toolAgent;
     this.mcpManager = mcpManager;
     const sid = config.engagement?.speakerId;
@@ -247,7 +293,33 @@ export class DaemonServer {
     this.toolAgent.setConversationMode((mode, bargeIn) => this.switchConversationMode(mode, bargeIn));
     this.toolAgent.setProjectHooks({
       touch: (dir) => this.noteProject(dir),
-      editNotes: (dir, section, text, action) => this.editProjectNotes(dir, section, text, action),
+      editNotes: (dir, note, text, action) => this.editProjectNotes(dir, note, text, action),
+      briefFor: async (dir, task) => {
+        const root = dir ? findProjectRoot(dir) : undefined;
+        const record = dir ? (root ? this.projectStore.findByPath(root) : undefined)
+          : this.activeProjectSlug ? this.projectStore.get(this.activeProjectSlug) : undefined;
+        if (!record) return undefined;
+        try { return await this.projectMemory.briefFor(record, task); } catch (err) { this.reportVaultError(err); return undefined; }
+      },
+      searchNotes: async (query, scope, project) => {
+        try { this.vault.rescan(); } catch (err) { this.reportVaultError(err); }
+        const slug = project ? matchProject(project, this.projectStore.list(100))?.slug : undefined;
+        const owner = scope === 'yuri' ? 'yuri' : scope === 'mine' ? 'user' : undefined;
+        const hits = this.vault.search(query, { owner, projectSlug: slug, k: 8 });
+        if (!hits.length) return `No notes match "${query}".`;
+        return hits.map((h) => `- ${h.title} [${h.owner === 'yuri' ? 'yours' : 'user\'s'}] path: ${h.path}\n  ${h.snippet || h.summary}`).join('\n');
+      },
+      readNote: (p) => {
+        const md = this.vault.readIndexed(p);
+        if (md === undefined) return `Error: no note at ${p} (use a path from search_notes).`;
+        return md.length > 8000 ? `${md.slice(0, 8000)}\n… (truncated)` : md;
+      },
+      setActive: (q) => {
+        const record = matchProject(q, this.projectStore.list(100));
+        if (!record) return `Error: I don't know a project called "${q}" yet — work in its folder once (or name the path) and I'll remember it.`;
+        this.noteProject(record.rootPath);
+        return `Active project: ${record.name}. Its memory is loaded.`;
+      },
     });
     this.toolAgent.setPastJobLookup((id) => {
       const live = jobManager.list().find((j) => j.id === id);
@@ -316,6 +388,15 @@ export class DaemonServer {
       id: job.id, agent: job.agent, task: job.task, status: job.status, outcome: outcome || undefined, files,
       sessionId: job.sessionId, directory: job.cwd, startedAt: job.startTime, endedAt: job.endTime,
     });
+    const project = job.cwd ? this.projectStore.findByPath(job.cwd) : undefined;
+    if (project) {
+      try {
+        this.projectMemory.appendLog(project.slug, {
+          at: new Date(job.endTime ?? Date.now()), agent: job.agent, status: job.status,
+          task: job.task, outcome: outcome || undefined, files,
+        });
+      } catch (err) { this.reportVaultError(err); }
+    }
   }
 
   private handleJobComplete(job: Job, tail: string): void {
@@ -368,8 +449,153 @@ export class DaemonServer {
   /** How recently a project must have been worked in to be "the" project at session start. */
   private static readonly ACTIVE_PROJECT_WINDOW_MS = 3 * 86_400_000;
 
-  private projectFile(p: ProjectRecord): string {
-    return `projects/${p.slug}.md`;
+  private graphChangedTimer: NodeJS.Timeout | null = null;
+
+  /** Tell every window the memory graph changed — debounced, since one extract writes many notes. */
+  private memoryGraphChanged(): void {
+    if (this.graphChangedTimer) clearTimeout(this.graphChangedTimer);
+    this.graphChangedTimer = setTimeout(() => {
+      this.graphChangedTimer = null;
+      this.broadcast({ type: 'memory_graph_changed' });
+      this.broadcast(this.memoryStatsMessage());
+    }, 2_000);
+  }
+
+  private memoryStatsMessage() {
+    return { type: 'memory_stats', memories: persistentMemory.getMemories().length, notes: this.vaultIndex.list({ owner: 'yuri' }).length };
+  }
+
+  private buildGraphPayload(includeWholeVault: boolean) {
+    try { this.vault.rescan(); } catch (err) { this.reportVaultError(err); }
+    const conversations = this.conversationStore.listConversations(50).filter((c) => c.summary);
+    return buildMemoryGraph({
+      projects: this.projectStore.list(200),
+      notes: this.vaultIndex.list(),
+      links: this.vaultIndex.links(),
+      memories: persistentMemory.getMemories(),
+      persons: this.personStore.list(200),
+      conversations,
+      conversationProjects: this.vaultIndex.conversationProjects(),
+      conversationPersons: this.conversationStore.conversationPersons(conversations.map((c) => c.id)),
+      memoryVectors: persistentMemory.embeddings(),
+      noteVectors: this.vaultIndex.embeddings({ owner: 'yuri' }),
+      includeWholeVault,
+      now: Date.now(),
+    });
+  }
+
+  private memoryNodeMessage(id: string): { type: 'memory_node'; id: string; title: string; markdown: string; meta: Record<string, any> } {
+    const p = parseNodeId(id);
+    const roots = this.vault.roots();
+    const base = { type: 'memory_node' as const, id };
+    if (!p) return { ...base, title: 'Unknown', markdown: '', meta: { type: 'unknown', editable: false, links: {} } };
+    if (p.kind === 'note' || p.kind === 'vault') {
+      const md = this.vault.readIndexed(p.ref) ?? '';
+      const parsed = parseNote(md, p.ref.split('/').pop()!.replace(/\.md$/, ''));
+      const rec = this.vaultIndex.get(p.ref);
+      const links: Record<string, string> = {};
+      const resolve = parsed.links.length ? makeLinkResolver(this.vaultIndex.list().map((n) => n.path)) : undefined;
+      for (const t of parsed.links) {
+        const to = resolve!(t, p.ref);
+        const target = to ? this.vaultIndex.get(to) : undefined;
+        if (target) links[t] = noteNodeId(target);
+      }
+      return {
+        ...base, title: parsed.title, markdown: parsed.body,
+        meta: {
+          type: p.kind === 'note' ? 'note' : 'user-note', project: rec?.projectSlug ?? undefined, path: path.join(roots.readRoot, p.ref),
+          updated: rec?.updatedAt, sources: parsed.frontmatter.sources, obsidianUri: obsidianUri(roots, p.ref),
+          editable: p.kind === 'note' && toWriteRel(roots, p.ref) !== undefined, links,
+        },
+      };
+    }
+    if (p.kind === 'project') {
+      const rec = this.projectStore.get(p.ref);
+      if (rec && this.projectMemory.hub(rec)) {
+        const inner = this.memoryNodeMessage(`note:${roots.yuriPrefix}${hubRel(rec.slug)}`);
+        return { ...inner, id, meta: { ...inner.meta, type: 'project', editable: false } };
+      }
+      return { ...base, title: rec?.name ?? p.ref, markdown: rec ? `Root: ${rec.rootPath}` : '', meta: { type: 'project', editable: false, links: {} } };
+    }
+    if (p.kind === 'conv') {
+      const meta = this.conversationStore.listConversations(200).find((c) => c.id === p.ref);
+      return { ...base, title: 'Conversation', markdown: conversationMarkdown(meta?.summary ?? null, this.conversationStore.getRecentMessages(p.ref, 20)), meta: { type: 'conversation', updated: meta?.startedAt, editable: false, links: {} } };
+    }
+    if (p.kind === 'person') {
+      // Only a real person id reaches the file path — `person:../../x` must not read anything.
+      const person = this.personStore.get(p.ref);
+      return { ...base, title: person?.displayName || 'Someone', markdown: (person ? this.readPersonFile(person.id) : undefined) ?? person?.summary ?? '', meta: { type: 'person', updated: person?.lastSeen, editable: false, links: {} } };
+    }
+    if (p.kind === 'mem') {
+      const m = persistentMemory.getMemories().find((x) => x.id === p.ref);
+      return { ...base, title: m ? m.content.slice(0, 60) : 'Memory', markdown: m ? memoryMarkdown(m) : '', meta: { type: m?.type ?? 'fact', updated: m ? Date.parse(m.timestamp) : undefined, editable: !!m, links: {} } };
+    }
+    return { ...base, title: 'Yuri', markdown: this.readYuriFile('identity.md') ?? 'This is me.', meta: { type: 'yuri', editable: false, links: {} } };
+  }
+
+  private forgetMemoryNode(ws: WebSocket, id: string): void {
+    const p = parseNodeId(id);
+    let ok = false;
+    if (p?.kind === 'mem') ok = persistentMemory.deleteMemory(p.ref);
+    else if (p?.kind === 'note') {
+      const rel = toWriteRel(this.vault.roots(), p.ref);
+      ok = rel !== undefined && this.vault.remove(rel);
+    }
+    if (!ok) { this.send(ws, { type: 'error', message: "That memory can't be forgotten from here." }); return; }
+    activityLog.record({ kind: 'system', status: 'ok', title: 'memory · forgotten', detail: id });
+    this.memoryGraphChanged();
+  }
+
+  private vaultSettingsMessage() {
+    const roots = this.vault.roots();
+    return {
+      type: 'vault_settings',
+      current: this.config.memoryVault ?? { kind: 'app' },
+      roots: { readRoot: roots.readRoot, writeRoot: roots.writeRoot, mode: roots.mode },
+      writeAvailable: this.vault.writeAvailable(),
+      detectedVaults: detectObsidianVaults(obsidianConfigPath(process.platform, os.homedir(), process.env)),
+    };
+  }
+
+  /** Settings → Memory vault: switch roots, optionally carrying her notes across. */
+  private handleUpdateVaultSettings(ws: WebSocket, next: MemoryVault | undefined, moveExisting: boolean): void {
+    if (!next || (next.kind !== 'app' && next.kind !== 'obsidian')) return;
+    if (next.kind === 'obsidian') {
+      let isDir = false;
+      try { isDir = fs.statSync(next.vaultPath).isDirectory(); } catch { /* missing */ }
+      if (!isDir) { this.send(ws, { type: 'error', message: `No folder at ${next.vaultPath}` }); return; }
+    }
+    const before = this.vault.roots();
+    const after = resolveVaultRoots(next);
+    try {
+      if (moveExisting && before.writeRoot !== after.writeRoot) {
+        const r = moveYuriNotes(before.writeRoot, after.writeRoot);
+        activityLog.record({ kind: 'system', status: 'ok', title: 'memory vault · moved', detail: `${r.moved} note(s) moved to ${after.writeRoot}${r.skipped ? `, ${r.skipped} kept in ${before.writeRoot} (destination already had them)` : ''}` });
+      }
+    } catch (err) {
+      this.send(ws, { type: 'error', message: `Could not move notes: ${(err as Error).message}` });
+      return;
+    }
+    this.config.memoryVault = next;
+    this.saveConfig();
+    this.reportedVaultErrors.clear();
+    this.vaultIndex.clear();
+    try { this.vault.rescan(); } catch (err) { this.reportVaultError(err); }
+    this.broadcast(this.vaultSettingsMessage());
+    this.memoryGraphChanged();
+  }
+
+  /** A vault failure, shown once per distinct message per session (CLAUDE.md §7). */
+  private reportVaultError(err: unknown): void {
+    const message = err instanceof Error ? err.message : String(err);
+    console.error('[YURI:vault]', message);
+    if (this.reportedVaultErrors.has(message)) return;
+    this.reportedVaultErrors.add(message);
+    const missing = err instanceof VaultWriteError && /not found/.test(message);
+    activityLog.record({
+      kind: 'error', status: 'failed', title: 'memory vault',
+      detail: missing ? `${message} — reconnect it in Settings → Memory vault.` : message,
+    });
   }
 
   /**
@@ -381,15 +607,26 @@ export class DaemonServer {
     const root = findProjectRoot(dir);
     if (!root) return;
     const record = this.projectStore.touch(root);
-    const file = this.projectFile(record);
-    const md = renderProjectFile(this.readYuriFile(file), record, detectProjectFacts(root));
-    this.writeYuriFile(file, md);
+    try { this.projectMemory.refreshHub(record); } catch (err) { this.reportVaultError(err); }
+    // "Not installed" is its own state (ThinkerStatus offers the download), not a daily
+    // failure toast — and an unattempted study runs as soon as opencode appears.
+    if (findExecutable('opencode')) {
+      // 'plan' is opencode's read-only agent: studying a repo nobody asked her to touch must not edit it.
+      void this.projectMemory.maybeBootstrap(record, (prompt, cwd) => opencodeBrain.runJob(prompt, cwd, { timeoutMs: 10 * 60_000, agent: 'plan' }))
+        .then((r) => {
+          if (r === 'done') activityLog.record({ kind: 'system', status: 'ok', title: 'project · studied', detail: `Wrote first notes for ${record.name}` });
+          if (r === 'failed') activityLog.record({ kind: 'error', status: 'failed', title: 'project · study failed', detail: `${record.name}: the answer had no architecture section — will retry tomorrow` });
+        }).catch((err) => {
+          activityLog.record({ kind: 'error', status: 'failed', title: 'project · study failed', detail: `${record.name}: ${(err as Error).message} — will retry tomorrow` });
+        });
+    }
+    if (this.currentConversationId) this.vaultIndex.linkConversationProject(this.currentConversationId, record.slug);
     if (record.slug === this.activeProjectSlug) return;
     this.activeProjectSlug = record.slug;
     activityLog.record({ kind: 'system', title: 'project · active', status: 'ok', detail: `${record.name} — ${record.rootPath}` });
     try {
       this.activeSession?.sendClientContent({
-        turns: [{ role: 'user', parts: [{ text: `[system] ${buildProjectBlock(record, md)}` }] }],
+        turns: [{ role: 'user', parts: [{ text: `[system] ${this.projectMemory.projectBlock(record)}` }] }],
         turnComplete: false,
       });
     } catch (err) {
@@ -397,8 +634,8 @@ export class DaemonServer {
     }
   }
 
-  /** update_project_notes: edit a project's rules / tasks / notes. */
-  private editProjectNotes(dir: string | undefined, section: NoteSection, text: string, action: 'add' | 'remove'): string {
+  /** update_project_notes: edit a hub section or a knowledge/topic note. */
+  private editProjectNotes(dir: string | undefined, note: string, text: string, action: 'add' | 'remove'): string {
     let record: ProjectRecord | undefined;
     if (dir) {
       const root = findProjectRoot(dir);
@@ -409,12 +646,8 @@ export class DaemonServer {
       record = this.activeProjectSlug ? this.projectStore.get(this.activeProjectSlug) : undefined;
     }
     if (!record) return 'Error: no active project — say which project folder this is for.';
-    const file = this.projectFile(record);
-    const current = this.readYuriFile(file) ?? renderProjectFile(undefined, record, detectProjectFacts(record.rootPath));
-    const { md, changed } = editSection(current, section, text, action);
-    if (!changed) return action === 'remove' ? `Nothing in ${section} matched "${text}".` : `Already noted in ${record.name}.`;
-    this.writeYuriFile(file, md);
-    return `${action === 'remove' ? 'Removed from' : 'Saved to'} ${record.name} ${section}.`;
+    try { return this.projectMemory.editNote(record, note, text, action); }
+    catch (err) { this.reportVaultError(err); return `Error: ${(err as Error).message}`; }
   }
 
   /** The engagement config (with defaults applied) as sent to the UI. */
@@ -618,17 +851,30 @@ export class DaemonServer {
     const p = port ?? this.config.server.port;
     const host = this.config.server.host;
 
+    // Vault: move pre-vault project files in, then index what is on disk — BEFORE any
+    // client can connect. A noteProject arriving first would create a fresh hub, and
+    // migrateLegacy skips any project that already has one, stranding its legacy file.
+    try {
+      const moved = this.projectMemory.migrateLegacy(path.join(os.homedir(), '.yuri', 'projects'));
+      if (moved) console.log(`[YURI:daemon] Moved ${moved} project file(s) into the memory vault`);
+      const { changed, removed } = this.vault.rescan();
+      console.log(`[YURI:daemon] Memory vault indexed (${changed} changed, ${removed} removed)`);
+      if (!this.vault.writeAvailable()) this.reportVaultError(new VaultWriteError(`Memory vault not found at ${this.vault.roots().readRoot}`));
+    } catch (err) { this.reportVaultError(err); }
+
     this.wss = new WebSocketServer({ host, port: p });
 
     this.wss.on('listening', () => {
       console.log(`[YURI:daemon] WebSocket server listening on ${host}:${p}`);
-      // After startup settles: summarize what the last run never got to.
+      // After startup settles: embed the user's notes in the background.
+      setTimeout(() => {
+        try { this.scheduleEmbedBackfill(); } catch (err) { this.reportVaultError(err); }
+      }, 2_000);
+      // ...and summarize what the last run never got to.
       setTimeout(() => this.catchUpMemory(), 15_000);
     });
 
-    persistentMemory.onChange = (memories) => {
-      this.broadcast({ type: 'memory_sync', memories });
-    };
+    persistentMemory.onChange = () => this.memoryGraphChanged();
 
     activityLog.onChange = (event) => {
       this.broadcast({ type: 'activity', event });
@@ -651,7 +897,7 @@ export class DaemonServer {
 
       // Snapshot full state to the JOINING window only (others already have it).
       for (const m of [
-        { type: 'memory_sync', memories: persistentMemory.getMemories() },
+        this.memoryStatsMessage(),
         { type: 'activity_snapshot', events: activityLog.list() },
         { type: 'jobs_snapshot', jobs: jobManager.list() },
         { type: 'permission_snapshot', requests: [...opencodeBrain.listPermissions().map((r) => this.withJob(r)), ...this.approvals.list()] },
@@ -659,6 +905,7 @@ export class DaemonServer {
         { type: 'project_dirs', dirs: this.config.projectDirs || [] },
         { type: 'engagement_config', config: this.publicEngagementConfig() },
         { type: 'settings_config', settings: settingsDto(this.config) },
+        this.vaultSettingsMessage(),
         { type: 'usage_snapshot', snapshot: this.buildUsageSnapshot() },
         { type: 'models_config', config: this.currentModelsConfig() },
         this.agentsConfigMessage(),
@@ -1224,7 +1471,12 @@ ${agentsPromptBlock(agents)}` }] }],
     // The project worked in most recently (if lately) rides along in her prompt.
     const recentProject = this.projectStore.mostRecent(DaemonServer.ACTIVE_PROJECT_WINDOW_MS);
     this.activeProjectSlug = recentProject?.slug;
-    const activeProject = recentProject ? buildProjectBlock(recentProject, this.readYuriFile(this.projectFile(recentProject))) : '';
+    // Set here, not at conversation start: the slug is only resolved at connect.
+    if (this.activeProjectSlug && this.currentConversationId) this.vaultIndex.linkConversationProject(this.currentConversationId, this.activeProjectSlug);
+    try { this.vault.rescan(); } catch (err) { this.reportVaultError(err); }
+    let activeProject = '';
+    // A broken vault must not stop the session from starting; she just goes without the block.
+    try { activeProject = recentProject ? this.projectMemory.projectBlock(recentProject) : ''; } catch (err) { this.reportVaultError(err); }
     const modelsContext = buildModelsBlock(this.currentModelsConfig().primaryModel);
 
     const systemInstruction = buildSystemInstruction({
@@ -1868,6 +2120,18 @@ ${agentsPromptBlock(agents)}` }] }],
         }
         break;
 
+      case 'get_memory_graph':
+        this.send(ws, { type: 'memory_graph', ...this.buildGraphPayload(payload.includeWholeVault === true) });
+        break;
+
+      case 'get_memory_node':
+        if (typeof payload.id === 'string') this.send(ws, this.memoryNodeMessage(payload.id));
+        break;
+
+      case 'forget_memory_node':
+        if (typeof payload.id === 'string') this.forgetMemoryNode(ws, payload.id);
+        break;
+
       case 'get_project_dirs':
         this.send(ws, { type: 'project_dirs', dirs: this.config.projectDirs || [] });
         break;
@@ -1898,6 +2162,14 @@ ${agentsPromptBlock(agents)}` }] }],
 
       case 'update_project_dirs':
         this.handleUpdateProjectDirs(ws, payload.dirs, session);
+        break;
+
+      case 'get_vault_settings':
+        this.send(ws, this.vaultSettingsMessage());
+        break;
+
+      case 'update_vault_settings':
+        this.handleUpdateVaultSettings(ws, payload.memoryVault, payload.moveExisting === true);
         break;
 
       // Settings → Voice / Thinker / Advanced: the values that used to be env vars.
@@ -2653,10 +2925,20 @@ ${agentsPromptBlock(agents)}` }] }],
         // Memory/profiles go through the pooled text provider (rotates Gemini keys×models).
         // It self-records usage, so no usage callback is needed.
         const { provider, model } = this.resolveTextProvider();
+        const touched = this.vaultIndex.projectsForConversation(convId)
+          .map((slug) => this.projectStore.get(slug))
+          .filter((p): p is ProjectRecord => !!p);
         const result = await extractAndStoreMemories(provider, model, transcript, {
           previousState: this.readWorkingState().text,
           recentWork: buildRecentWorkBlock(this.workLog.recent(5)),
+          projects: touched.map((p) => ({ slug: p.slug, name: p.name, known: this.projectMemory.digestForExtract(p.slug) })),
         });
+        if (result.projectNotes.length) {
+          try {
+            const n = await this.projectMemory.applyNoteUpdates(result.projectNotes, `conv:${convId}`, (t) => this.pooledEmbed(t));
+            if (n) activityLog.record({ kind: 'system', status: 'ok', title: 'memory · project notes', detail: `${n} new note(s) for ${touched.map((p) => p.name).join(', ')}` });
+          } catch (err) { this.reportVaultError(err); }
+        }
         summary = result.summary;
         if (result.state) this.writeYuriFile(WORKING_STATE_FILE, `${result.state.trim()}\n`);
         console.log(
@@ -2788,6 +3070,7 @@ ${agentsPromptBlock(agents)}` }] }],
   }
 
   stop(): void {
+    if (this.backfillTimer) { clearInterval(this.backfillTimer); this.backfillTimer = null; }
     this.closeSession();
     if (this.wss) {
       this.wss.close();
