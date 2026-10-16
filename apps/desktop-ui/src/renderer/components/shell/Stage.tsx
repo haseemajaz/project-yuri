@@ -38,15 +38,19 @@ export interface StageProps {
   onUpdateAgents: (agents: Record<string, { enabled?: boolean; model?: string }>) => void
   onUpdateProjectDirs: (dirs: string[]) => void
   onUpdateEngagement: Parameters<typeof SettingsView>[0]['onUpdateEngagement']
+  onUpdateSettings: Parameters<typeof SettingsView>[0]['onUpdateSettings']
   onMcpAddServer: (config: Record<string, unknown>) => void
+  /** Generic sender for views that speak the daemon contract directly. */
+  onSend: (msg: Record<string, unknown>) => void
   onMcpRestartServer: (name: string) => void
   onMcpRemoveServer: (name: string) => void
   onMcpReload: () => void
-  onRequestConversations: () => void
   onUpdateModels: Parameters<typeof ModelsView>[0]['onUpdate']
   onRequestAvailableModels: () => void
   onAddGeminiKey: (key: string) => void
   onRemoveGeminiKey: (index: number) => void
+  /** Reopen the daemon link now (it also retries on its own, with backoff). */
+  onRetryLink: () => void
 }
 
 export default function Stage(props: StageProps) {
@@ -76,7 +80,7 @@ export default function Stage(props: StageProps) {
       {/* The panel stays mounted so its open/close transition can run. Rendering
           it only when open would make a view appear with no transition and
           vanish with none. */}
-      <section className="vpanel scrollarea" data-open={panelOpen} aria-hidden={!panelOpen}>
+      <section className="vpanel scrollarea" data-view={view} data-open={panelOpen} aria-hidden={!panelOpen}>
         <button
           type="button" className="vpanel-close" onClick={goHome}
           aria-label="Close and return to Yuri"
@@ -84,7 +88,7 @@ export default function Stage(props: StageProps) {
           ✕
         </button>
 
-        {view === 'chat' && <ChatView onRequest={props.onRequestConversations} />}
+        {view === 'chat' && <ChatView send={props.onSend} />}
         {view === 'screen' && (
           <ScreenView
             screenSharingActive={props.screenSharingActive}
@@ -97,7 +101,7 @@ export default function Stage(props: StageProps) {
             onTogglePause={props.onToggleScreenPause}
           />
         )}
-        {view === 'memory' && <MemoryView />}
+        {view === 'memory' && <MemoryView onSend={props.onSend} onRetry={props.onRetryLink} />}
         {view === 'tools' && (
           <ToolsView
             onUpdateAgents={props.onUpdateAgents}
@@ -119,11 +123,12 @@ export default function Stage(props: StageProps) {
         )}
         {view === 'settings' && (
           <SettingsView
-            displayState={props.displayState}
             projectDirs={props.projectDirs}
             onUpdateProjectDirs={props.onUpdateProjectDirs}
             onUpdateEngagement={props.onUpdateEngagement}
+            onUpdateSettings={props.onUpdateSettings}
             onMcpAddServer={props.onMcpAddServer}
+            onSend={props.onSend}
           />
         )}
       </section>

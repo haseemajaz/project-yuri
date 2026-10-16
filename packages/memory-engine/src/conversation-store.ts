@@ -1,6 +1,11 @@
 import type { DB } from './db';
 import { getDb } from './db';
 import { cosineSim, vecToBlob, blobToVec } from './embeddings';
+import { localDayKey } from './day-key';
+import { fuseRankings, type FusionOptions } from './hybrid-search';
+
+/** The single continuous conversation every message now belongs to. */
+export const MAIN_CONVERSATION_ID = 'main';
 
 export type MessageRole = 'user' | 'assistant' | 'tool';
 
@@ -13,12 +18,8 @@ export interface StoredMessage {
   toolName?: string;
   meta?: Record<string, unknown>;
   personId?: string;
-}
-
-export interface ConversationSummary {
-  id: string;
-  summary: string;
-  endedAt: number | null;
+  day?: string;
+  archived?: boolean;
 }
 
 export interface SemanticHit {
@@ -26,15 +27,8 @@ export interface SemanticHit {
   score: number;
 }
 
-export interface ConversationMeta {
-  id: string;
-  startedAt: number;
-  endedAt: number | null;
-  summary: string | null;
-}
-
 /** Turn arbitrary user text into a safe FTS5 MATCH expression (quoted tokens, implicit AND). */
-function toFtsQuery(query: string): string {
+export function toFtsQuery(query: string): string {
   const tokens = (query.match(/[\p{L}\p{N}]+/gu) ?? []).filter((t) => t.length > 1);
   return tokens.map((t) => `"${t}"`).join(' ');
 }
@@ -51,12 +45,11 @@ export class ConversationStore {
     this.db = db;
   }
 
-  startConversation(id?: string): string {
-    const convId = id ?? crypto.randomUUID();
+  /** Creates the continuous conversation row if absent (never touches an existing one). */
+  ensureMain(startedAt: number = Date.now()): void {
     this.db
-      .prepare('INSERT INTO conversations (id, started_at) VALUES (?, ?)')
-      .run(convId, Date.now());
-    return convId;
+      .prepare('INSERT OR IGNORE INTO conversations (id, started_at) VALUES (?, ?)')
+      .run(MAIN_CONVERSATION_ID, startedAt);
   }
 
   addMessage(
@@ -68,7 +61,7 @@ export class ConversationStore {
     const id = crypto.randomUUID();
     const ts = Date.now();
     const insertMsg = this.db.prepare(
-      'INSERT INTO messages (id, conversation_id, role, content, ts, tool_name, meta_json, person_id) VALUES (?, ?, ?, ?, ?, ?, ?, ?)',
+      'INSERT INTO messages (id, conversation_id, role, content, ts, tool_name, meta_json, person_id, day) VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?)',
     );
     const insertFts = this.db.prepare(
       'INSERT INTO messages_fts (content, message_id) VALUES (?, ?)',
@@ -87,6 +80,7 @@ export class ConversationStore {
         opts?.toolName ?? null,
         opts?.meta ? JSON.stringify(opts.meta) : null,
         opts?.personId ?? null,
+        localDayKey(ts),
       );
       insertFts.run(content, id);
       if (opts?.embedding && opts.embedding.length > 0) {
@@ -97,12 +91,6 @@ export class ConversationStore {
     return id;
   }
 
-  endConversation(conversationId: string, summary?: string): void {
-    this.db
-      .prepare('UPDATE conversations SET ended_at = ?, summary = COALESCE(?, summary) WHERE id = ?')
-      .run(Date.now(), summary ?? null, conversationId);
-  }
-
   getRecentMessages(conversationId: string, limit = 50): StoredMessage[] {
     const rows = this.db
       .prepare('SELECT * FROM messages WHERE conversation_id = ? ORDER BY ts DESC, rowid DESC LIMIT ?')
@@ -110,54 +98,12 @@ export class ConversationStore {
     return rows.reverse().map(rowToMessage);
   }
 
-  /** Recent conversations (metadata only), newest first — for the chat history panel. */
-  listConversations(limit = 20): ConversationMeta[] {
+  /** The oldest `limit` messages with ts > `ts`, oldest first — a gap is walked forward window by window. */
+  messagesAfter(ts: number, limit: number): StoredMessage[] {
     const rows = this.db
-      .prepare('SELECT id, started_at, ended_at, summary FROM conversations ORDER BY started_at DESC LIMIT ?')
-      .all(limit) as any[];
-    return rows.map((r) => ({
-      id: r.id,
-      startedAt: r.started_at,
-      endedAt: r.ended_at ?? null,
-      summary: r.summary ?? null,
-    }));
-  }
-
-  /**
-   * Conversations that never got a summary but have something to summarize,
-   * newest first. A conversation is only summarized when the last window
-   * disconnects cleanly — a quit, a daemon restart or a fresh voice reconnect
-   * left most of them unsummarized, so Yuri forgot them. `exceptId` is the
-   * conversation in progress.
-   */
-  listUnsummarized(limit = 3, exceptId?: string, minMessages = 2): ConversationMeta[] {
-    const rows = this.db
-      .prepare(
-        `SELECT c.id, c.started_at, c.ended_at, c.summary FROM conversations c
-         WHERE (c.summary IS NULL OR c.summary = '') AND c.id != ?
-           AND (SELECT COUNT(*) FROM messages m WHERE m.conversation_id = c.id) >= ?
-         ORDER BY c.started_at DESC LIMIT ?`,
-      )
-      .all(exceptId ?? '', minMessages, limit) as any[];
-    return rows.map((r) => ({ id: r.id, startedAt: r.started_at, endedAt: r.ended_at ?? null, summary: r.summary ?? null }));
-  }
-
-  /** Mark every still-open conversation except `exceptId` as ended (no summary).
-   *  For orphans too old to be worth a summary call. Returns how many. */
-  closeOrphans(exceptId?: string): number {
-    return this.db
-      .prepare('UPDATE conversations SET ended_at = COALESCE(ended_at, started_at) WHERE ended_at IS NULL AND id != ?')
-      .run(exceptId ?? '').changes;
-  }
-
-  /** Most recent conversation summaries (for connect-time context injection). */
-  getRecentSummaries(n = 5): ConversationSummary[] {
-    const rows = this.db
-      .prepare(
-        "SELECT id, summary, ended_at FROM conversations WHERE summary IS NOT NULL AND summary != '' ORDER BY started_at DESC LIMIT ?",
-      )
-      .all(n) as any[];
-    return rows.map((r) => ({ id: r.id, summary: r.summary, endedAt: r.ended_at ?? null }));
+      .prepare('SELECT * FROM messages WHERE ts > ? ORDER BY ts ASC, rowid ASC LIMIT ?')
+      .all(ts, limit) as any[];
+    return rows.map(rowToMessage);
   }
 
   /** Keyword (FTS5) search across all messages. */
@@ -180,6 +126,19 @@ export class ConversationStore {
     }
   }
 
+  /**
+   * Keyword + semantic search fused by rank (see hybrid-search.ts). Each method
+   * contributes a wider pool than `k` so an item ranked modestly by both can
+   * still beat one ranked well by only one. No vector (embedder down / no key)
+   * → keyword ranking alone, still recency-weighted.
+   */
+  searchHybrid(query: string, queryVec: Float32Array | null, k = 8, opts: FusionOptions = {}): StoredMessage[] {
+    const pool = k * 4;
+    const keyword = this.searchKeyword(query, pool);
+    const semantic = queryVec ? this.searchSemantic(queryVec, pool).map((h) => h.message) : [];
+    return fuseRankings(keyword, semantic, k, opts).map((h) => h.item);
+  }
+
   /** Semantic (cosine) search over message embeddings. Brute force — fine at personal scale. */
   searchSemantic(queryVec: Float32Array, k = 8): SemanticHit[] {
     if (!queryVec || queryVec.length === 0) return [];
@@ -200,7 +159,7 @@ export class ConversationStore {
   }
 }
 
-function rowToMessage(r: any): StoredMessage {
+export function rowToMessage(r: any): StoredMessage {
   return {
     id: r.id,
     conversationId: r.conversation_id,
@@ -210,5 +169,7 @@ function rowToMessage(r: any): StoredMessage {
     toolName: r.tool_name ?? undefined,
     meta: r.meta_json ? JSON.parse(r.meta_json) : undefined,
     personId: r.person_id ?? undefined,
+    day: r.day ?? undefined,
+    archived: !!r.archived,
   };
 }

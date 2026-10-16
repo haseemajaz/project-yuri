@@ -3,24 +3,29 @@ import type { ToolResult, AgentsConfig } from '@yuri/shared-types';
 import { checkDispatch, dispatchToolText, resolveContinuation, type PastJob } from './agent-policy';
 
 import { jobManager } from '../job-manager';
-import { persistentMemory } from '@yuri/memory-engine';
+import { persistentMemory, type TaskAction } from '@yuri/memory-engine';
 import { activityLog } from '../activity-log';
 import { opencodeBrain } from '../brain/opencode-brain';
 import { gatherContext, embedText } from '../brain/recall';
+import { trivialThinkReason } from '../brain/think-guard';
 import { ToolRegistry } from '@yuri/tool-system';
 import type { ToolParameter } from '@yuri/tool-system';
 
 import { executeAppleScript } from '../tools/applescript';
 import { runShellCommand, isWhitelisted, isDenied } from '../tools/shell';
+import { isDestructiveShell } from '../approvals';
 import { getTaskScheduler } from '../tasks/task-scheduler';
+import { probeCi, probeHttp } from '../tasks/watch-probes';
+import { findExecutable } from '../system-path';
 import { typeText, pressKey } from '../tools/keyboard';
 import { clickAt, moveTo, getMousePosition } from '../tools/mouse';
 import { captureScreen } from '../tools/screen-capture';
-import { openPath } from '../tools/open-path';
+import { openPath, openInEditor, EDITORS } from '../tools/open-path';
 import { readClipboard, writeClipboard } from '../tools/clipboard';
 import * as fileTools from '../tools/filesystem';
 import * as appTools from '../tools/app-manager';
 import { webSearchTool } from '../tools/web-search';
+import { gitDiff, runProjectTests } from '../tools/git-tools';
 
 export interface ToolAgent {
   readonly name: string;
@@ -43,7 +48,30 @@ export interface ToolAgent {
   refreshAgentTool(): void;
   /** Wire how a past job is found by id (the work log), for continueJob. */
   setPastJobLookup(fn: (id: string) => (PastJob & { status?: string }) | undefined): void;
-  runTaskAction(action: { type: string; command?: string; toolName?: string; args?: Record<string, unknown>; text?: string }): Promise<{ text: string; exitZero?: boolean }>;
+  /** Wire per-project context: note work in a folder, and edit a project's notes. */
+  setProjectHooks(hooks: ProjectHooks): void;
+  /** Wire the voice switch between conversation modes. Returns a status line. */
+  setConversationMode(fn: (mode: string, bargeIn: string | undefined) => string): void;
+  /** Wire the on-screen approval check run before every tool call. Resolves to null
+   *  when the call may go ahead, or the reason it may not. */
+  setApprovalGate(fn: (name: string, args: Record<string, unknown>) => Promise<string | null>): void;
+  runTaskAction(action: TaskAction): Promise<{ text: string; exitZero?: boolean }>;
+}
+
+export interface ProjectHooks {
+  /** Work just happened in this folder — make its project the active one. */
+  touch(dir: string): void;
+  /** Add/remove a note in a project's file (the active project when no path). Returns a status line. */
+  editNotes(dir: string | undefined, note: string, text: string, action: 'add' | 'remove'): string;
+  /** Yuri's compact memory of the project a folder belongs to (the active project when
+   *  dir is undefined), for a coding agent's prompt. Undefined when there is none. */
+  briefFor?(dir: string | undefined, task: string): Promise<string | undefined>;
+  /** Search the memory vault. scope: Yuri's own notes, the user's, or both. Returns a text listing. */
+  searchNotes?(query: string, scope: 'yuri' | 'mine' | 'all', project?: string): Promise<string>;
+  /** Read one indexed note by the path search_notes gave. "Error: ..." when unknown. */
+  readNote?(path: string): string;
+  /** Make the project the user named the active one. "Error: ..." when unknown. */
+  setActive?(query: string): string;
 }
 
 function param(type: ToolParameter['type'], description: string, required = false, items?: ToolParameter): ToolParameter {
@@ -95,11 +123,20 @@ const TOOL_CATEGORIES: Record<string, string> = {
   close_app: 'macos',
   get_active_apps: 'macos',
   switch_to_app: 'macos',
+  // Developer — checking code work
+  git_diff: 'developer',
+  run_project_tests: 'developer',
+  update_project_notes: 'developer',
+  search_notes: 'developer',
+  read_note: 'developer',
+  set_active_project: 'developer',
+  open_in_editor: 'developer',
   // Web
   web_search: 'web',
   // UI & system
   show_dashboard_modal: 'ui',
   set_mute: 'ui',
+  set_conversation_mode: 'ui',
   switch_model: 'system',
 };
 
@@ -112,6 +149,9 @@ export class ToolAgentImpl implements ToolAgent {
   private switchModelFn: ((model: string | undefined) => string) | null = null;
   private agentSettingsFn: (() => AgentsConfig | undefined) | null = null;
   private pastJobFn: ((id: string) => (PastJob & { status?: string }) | undefined) | null = null;
+  private projectHooks: ProjectHooks | null = null;
+  private approvalGate: ((name: string, args: Record<string, unknown>) => Promise<string | null>) | null = null;
+  private conversationModeFn: ((mode: string, bargeIn: string | undefined) => string) | null = null;
 
   constructor() {
     this.registry = new ToolRegistry();
@@ -152,6 +192,24 @@ export class ToolAgentImpl implements ToolAgent {
    */
   setPastJobLookup(fn: (id: string) => (PastJob & { status?: string }) | undefined): void {
     this.pastJobFn = fn;
+  }
+
+  setProjectHooks(hooks: ProjectHooks): void {
+    this.projectHooks = hooks;
+  }
+
+  setApprovalGate(fn: (name: string, args: Record<string, unknown>) => Promise<string | null>): void {
+    this.approvalGate = fn;
+  }
+
+  setConversationMode(fn: (mode: string, bargeIn: string | undefined) => string): void {
+    this.conversationModeFn = fn;
+  }
+
+  /** Never let project bookkeeping fail the tool that triggered it. */
+  private touchProject(dir: unknown): void {
+    if (typeof dir !== 'string' || !dir) return;
+    try { this.projectHooks?.touch(dir); } catch (e) { console.error('[YURI:tools] project touch failed:', e); }
   }
 
   refreshAgentTool(): void {
@@ -197,6 +255,22 @@ export class ToolAgentImpl implements ToolAgent {
     });
 
     this.registry.register({
+      name: 'set_conversation_mode',
+      description: 'Change how the user talks to you. "live": a continuous conversation — no wake word, you reply as soon as they finish (best when they are alone). "name": you only respond after "Hey Yuri" (cheapest). "listening": you judge each utterance (spends a classifier call each). bargeIn: whether they can interrupt you by talking — "headphones" (only when your voice is in headphones), "always", or "never". Your CURRENT mode is in your prompt (VOICE MODE) — never claim a mode is on without it saying so. Switching mode reconnects your voice for a moment once you finish speaking, so say one short sentence first.',
+      parameters: {
+        mode: param('string', '"live", "name" or "listening" (omit to change only bargeIn)'),
+        bargeIn: param('string', '"headphones", "always" or "never" (optional)'),
+      },
+      permissionTier: PermissionTier.Safe,
+      handler: async (args) => {
+        if (!this.conversationModeFn) return { id: crypto.randomUUID(), name: 'set_conversation_mode', success: false, error: 'Mode switching is not available.' };
+        const result = this.conversationModeFn(String(args.mode ?? ''), args.bargeIn ? String(args.bargeIn) : undefined);
+        const failed = result.startsWith('Error:');
+        return { id: crypto.randomUUID(), name: 'set_conversation_mode', success: !failed, ...(failed ? { error: result } : { result }) };
+      },
+    });
+
+    this.registry.register({
       name: 'think',
       description:
         'Your deep-reasoning brain, for HARD work ONLY: real analysis, research, comparison, multi-step logic, planning, or writing something substantial. It takes seconds to a minute, so do NOT use it for anything you can answer yourself in a sentence or two — greetings, small talk, acknowledgements, simple facts, and questions about yourself or this conversation must be answered DIRECTLY with no tool call. Never call it twice for the same task: if one is already running, tell the user you are still on it and wait. Tell the user you are thinking, then call think — it runs in the background, so keep talking meanwhile. When it finishes you receive the result; relay it ONCE, naturally, in your own voice, and never restate something you have already said. (For large/long-running coding builds, use dispatch_subagent instead.)',
@@ -208,8 +282,14 @@ export class ToolAgentImpl implements ToolAgent {
       handler: async (args) => {
         try {
           const task = args.task as string;
+          // Refused before any thinker call — no quota, no extra spoken turn later.
+          const trivial = trivialThinkReason(String(task ?? ''), args.topic ? String(args.topic) : undefined);
+          if (trivial) return { id: crypto.randomUUID(), name: 'think', success: false, error: trivial };
           const context = await gatherContext(task);
-          const answer = await opencodeBrain.consult(task, context);
+          // The active project's memory rides along; think still runs in its neutral
+          // workspace (a repo cwd makes opencode index the whole project and stall).
+          const brief = await this.projectHooks?.briefFor?.(undefined, task).catch(() => undefined);
+          const answer = await opencodeBrain.consult(task, brief ? `${brief}\n\n${context}` : context);
           return { id: crypto.randomUUID(), name: 'think', success: true, result: answer };
         } catch (e: any) {
           return { id: crypto.randomUUID(), name: 'think', success: false, error: e.message };
@@ -219,9 +299,9 @@ export class ToolAgentImpl implements ToolAgent {
 
     this.registry.register({
       name: 'dispatch_subagent',
-      description: 'Dispatch a LARGE, long-running coding/build task to a background sub-agent (opencode or claude) that runs asynchronously while you keep talking. Use ONLY for heavy multi-file builds or jobs that take minutes. For quick reasoning/answers, use the `think` tool instead (it returns immediately).',
+      description: 'Dispatch a LARGE, long-running coding/build task to a background sub-agent (opencode, claude or gemini) that runs asynchronously while you keep talking. Use ONLY for heavy multi-file builds or jobs that take minutes. For quick reasoning/answers, use the `think` tool instead (it returns immediately).',
       parameters: {
-        agent: param('string', 'The agent to use: "opencode" or "claude"'),
+        agent: param('string', 'The agent to use: "opencode", "claude" or "gemini"'),
         task: param('string', 'The detailed prompt/task for the agent to execute'),
         workingDir: param('string', 'Optional absolute path to the directory where the agent should run', false),
         continueJob: param('string', 'Optional: the id of a PAST job (from RECENT AGENT WORK) to continue in that job\'s own session, so the agent keeps everything it already knew and did. Use when the user says "continue/pick up/finish that job". Its agent and folder are reused; workingDir is ignored.', false),
@@ -256,7 +336,13 @@ export class ToolAgentImpl implements ToolAgent {
           model = check.model;
         }
         try {
-          const job = jobManager.dispatch(agent as any, args.task as string, cwd, { model, resume });
+          // Touch first so a brand-new folder has a project record (and so a brief) for this very job.
+          this.touchProject(cwd);
+          // Not for a continued job: its session already carries the brief it started with.
+          // Not without a cwd either: the job then runs in ~/.yuri/workspace, not the active
+          // project, and another repo's rules would mislead it (briefFor(undefined) means "active").
+          const brief = resume || !cwd ? undefined : await this.projectHooks?.briefFor?.(cwd, String(args.task)).catch(() => undefined);
+          const job = jobManager.dispatch(agent as any, args.task as string, cwd, { model, resume, brief });
           // Auto-save to persistent memory so UI sees it
           persistentMemory.addMemory(
             `${job.agent.toUpperCase()} JOB [${job.id}]`,
@@ -269,7 +355,7 @@ export class ToolAgentImpl implements ToolAgent {
             refId: job.id, detail: String(args.task).slice(0, 120),
             // The log path from the start, so a job that hangs can be inspected
             // while it is still running.
-            debug: { logFile: job.logFile, facts: { job: job.id, agent: job.agent, model: job.model ?? '', cwd: job.cwd ?? '', 'continues': job.continuedFrom ?? '', session: job.sessionId ?? '', task: String(args.task) } },
+            debug: { logFile: job.logFile, facts: { job: job.id, agent: job.agent, model: job.model ?? '', cwd: job.cwd ?? '', 'continues': job.continuedFrom ?? '', session: job.sessionId ?? '', task: String(args.task), brief: job.brief ? 'yes' : '' } },
           });
           return {
             id: crypto.randomUUID(), name: 'dispatch_subagent', success: true,
@@ -285,16 +371,29 @@ export class ToolAgentImpl implements ToolAgent {
 
     this.registry.register({
       name: 'check_agent_status',
-      description: 'Orchestrator Tool: Check the real-time status and read the latest logs of a dispatched background sub-agent job.',
+      description: 'Check a dispatched background job: its status, its last few steps (recentSteps), and the tail of its log. Use it when the user asks how a coding job is going.',
       parameters: {
         jobId: param('string', 'The ID of the job (e.g. job_a1b2c3d4)'),
       },
       permissionTier: PermissionTier.Safe,
       handler: async (args) => {
-        const status = jobManager.getStatus(args.jobId as string);
-        const st = (status as any)?.job?.status;
-        if (st) activityLog.update(args.jobId as string, { status: st === 'completed' ? 'ok' : st === 'failed' ? 'failed' : 'running', detail: `status: ${st}` });
-        return { id: crypto.randomUUID(), name: 'check_agent_status', success: true, result: status };
+        const id = args.jobId as string;
+        const status = jobManager.getStatus(id);
+        const st = status.job?.status;
+        if (st) activityLog.update(id, { status: st === 'completed' ? 'ok' : st === 'failed' ? 'failed' : 'running', detail: `status: ${st}` });
+        const runningFor = status.job ? Math.round(((status.job.endTime ?? Date.now()) - status.job.startTime) / 1000) : undefined;
+        return {
+          id: crypto.randomUUID(), name: 'check_agent_status', success: true,
+          result: {
+            ...status,
+            // What to answer "how's it going?" with: its last few actions, in order.
+            recentSteps: jobManager.recentSteps(id),
+            runningForSeconds: runningFor,
+            howToReport: st === 'running'
+              ? 'Answer in one or two spoken sentences from recentSteps: what it is doing now and roughly how far along. Do not read the steps out verbatim.'
+              : undefined,
+          },
+        };
       },
     });
 
@@ -564,6 +663,108 @@ export class ToolAgentImpl implements ToolAgent {
     });
 
     this.registry.register({
+      name: 'git_diff',
+      description: 'Show what changed in a git repository: a per-file summary, the patch, and new untracked files. Use after a coding job, or when the user asks what changed. Summarize it out loud in a sentence or two — never read the diff aloud.',
+      parameters: {
+        repoPath: param('string', 'Absolute path to the repository (or any folder inside it)', true),
+        staged: param('boolean', 'Only what is staged for commit (default: all uncommitted changes)'),
+      },
+      permissionTier: PermissionTier.Safe,
+      handler: async (args) => {
+        this.touchProject(args.repoPath);
+        const result = await gitDiff(String(args.repoPath), args.staged === true);
+        const failed = result.startsWith('Error:');
+        return { id: crypto.randomUUID(), name: 'git_diff', success: !failed, ...(failed ? { error: result } : { result }) };
+      },
+    });
+
+    this.registry.register({
+      name: 'run_project_tests',
+      description: 'Run a project\'s test suite and get a short verdict with any failures. Detects the command (pnpm/npm/yarn test, cargo test, go test, pytest, make test) unless one is given. Can take minutes; say you are running them first.',
+      parameters: {
+        projectPath: param('string', 'Absolute path to the project root', true),
+        testCmd: param('string', 'Optional exact test command, if the user named one (must start with an allowed command like pnpm or npm)'),
+      },
+      // It executes the project's own code.
+      permissionTier: PermissionTier.Sensitive,
+      handler: async (args) => {
+        this.touchProject(args.projectPath);
+        activityLog.record({ kind: 'system', title: 'tests · running', status: 'running', refId: `tests-${String(args.projectPath)}`, detail: String(args.projectPath) });
+        const result = await runProjectTests(String(args.projectPath), args.testCmd ? String(args.testCmd) : undefined);
+        const passed = /Tests PASSED/.test(result);
+        activityLog.update(`tests-${String(args.projectPath)}`, { status: passed ? 'ok' : 'failed', detail: result.split('\n')[2] ?? result.slice(0, 120) });
+        const failed = result.startsWith('Error:');
+        return { id: crypto.randomUUID(), name: 'run_project_tests', success: !failed, ...(failed ? { error: result } : { result }) };
+      },
+    });
+
+    this.registry.register({
+      name: 'update_project_notes',
+      description: 'Save something lasting about a code project to Yuri\'s project memory, which you are given whenever that project is active and which is passed to coding agents. note: "rules" (rules the user states), "tasks" (to-dos; remove when done), "notes", "overview", or a knowledge note — "architecture", "conventions", "decisions", "gotchas" — or any short topic name (e.g. "auth flow"), which becomes its own note.',
+      parameters: {
+        note: param('string', 'Where it goes: rules, tasks, notes, overview, architecture, conventions, decisions, gotchas, or a topic name', true),
+        text: param('string', 'One short self-contained line (or, to remove, words from it)', true),
+        action: param('string', '"add" (default) or "remove"'),
+        projectPath: param('string', 'The project folder. Omit for the active project.'),
+      },
+      permissionTier: PermissionTier.Safe,
+      handler: async (args) => {
+        const note = String(args.note ?? args.section ?? '').trim();
+        if (!note) return { id: crypto.randomUUID(), name: 'update_project_notes', success: false, error: 'note is required' };
+        if (!this.projectHooks) return { id: crypto.randomUUID(), name: 'update_project_notes', success: false, error: 'Project notes are not available.' };
+        const result = this.projectHooks.editNotes(
+          args.projectPath ? String(args.projectPath) : undefined,
+          note, String(args.text ?? ''), args.action === 'remove' ? 'remove' : 'add',
+        );
+        const failed = result.startsWith('Error:');
+        return { id: crypto.randomUUID(), name: 'update_project_notes', success: !failed, ...(failed ? { error: result } : { result }) };
+      },
+    });
+
+    this.registry.register({
+      name: 'search_notes',
+      description: 'Search your memory notes — your own project notes and, when the user has connected their Obsidian vault, their personal notes too. Use when the user asks what you or they wrote about something, or before answering a question their notes likely cover.',
+      parameters: {
+        query: param('string', 'What to look for, in plain words', true),
+        scope: param('string', '"yuri" (your notes), "mine" (the user\'s notes) or "all" (default)'),
+        project: param('string', 'Optional project name to limit your notes to'),
+      },
+      permissionTier: PermissionTier.Safe,
+      handler: async (args) => {
+        if (!this.projectHooks?.searchNotes) return { id: crypto.randomUUID(), name: 'search_notes', success: false, error: 'Notes are not available.' };
+        const scope = args.scope === 'yuri' || args.scope === 'mine' ? args.scope : 'all';
+        const result = await this.projectHooks.searchNotes(String(args.query ?? ''), scope, args.project ? String(args.project) : undefined);
+        return { id: crypto.randomUUID(), name: 'search_notes', success: true, result };
+      },
+    });
+
+    this.registry.register({
+      name: 'read_note',
+      description: 'Read one memory note in full, by the path search_notes or your ACTIVE PROJECT block gave you.',
+      parameters: { path: param('string', 'The note path, exactly as listed', true) },
+      permissionTier: PermissionTier.Safe,
+      handler: async (args) => {
+        if (!this.projectHooks?.readNote) return { id: crypto.randomUUID(), name: 'read_note', success: false, error: 'Notes are not available.' };
+        const result = this.projectHooks.readNote(String(args.path ?? ''));
+        const failed = result.startsWith('Error:');
+        return { id: crypto.randomUUID(), name: 'read_note', success: !failed, ...(failed ? { error: result } : { result }) };
+      },
+    });
+
+    this.registry.register({
+      name: 'set_active_project',
+      description: 'Make a code project the one you are working on, when the user says which project they mean ("let\'s work on yuri"). Loads your memory of it.',
+      parameters: { project: param('string', 'The project name as the user said it', true) },
+      permissionTier: PermissionTier.Safe,
+      handler: async (args) => {
+        if (!this.projectHooks?.setActive) return { id: crypto.randomUUID(), name: 'set_active_project', success: false, error: 'Projects are not available.' };
+        const result = this.projectHooks.setActive(String(args.project ?? ''));
+        const failed = result.startsWith('Error:');
+        return { id: crypto.randomUUID(), name: 'set_active_project', success: !failed, ...(failed ? { error: result } : { result }) };
+      },
+    });
+
+    this.registry.register({
       name: 'open_path',
       description: 'Open a file or folder path in Finder, or open it in a specific application. Use this to open directories, projects, or documents in apps like Trae, VS Code, Xcode, Finder, etc.',
       parameters: {
@@ -577,6 +778,23 @@ export class ToolAgentImpl implements ToolAgent {
           return { id: crypto.randomUUID(), name: 'open_path', success: false, error: result };
         }
         return { id: crypto.randomUUID(), name: 'open_path', success: true, result };
+      },
+    });
+
+    this.registry.register({
+      name: 'open_in_editor',
+      description: 'Open a file in a code editor, jumping to a line — or a folder in an editor or terminal. Use when the user says "open that file", "show me line 40", or "open a terminal there".',
+      parameters: {
+        path: param('string', 'Absolute path to the file or folder', true),
+        line: param('number', 'Line to jump to (files only)'),
+        editor: param('string', `Optional: ${EDITORS.join(', ')}. Omit to use the installed editor.`),
+      },
+      permissionTier: PermissionTier.Safe,
+      handler: async (args) => {
+        this.touchProject(args.path);
+        const result = await openInEditor(String(args.path), typeof args.line === 'number' ? args.line : undefined, args.editor ? String(args.editor) : undefined);
+        const failed = result.startsWith('Error:');
+        return { id: crypto.randomUUID(), name: 'open_in_editor', success: !failed, ...(failed ? { error: result } : { result }) };
       },
     });
 
@@ -718,19 +936,27 @@ export class ToolAgentImpl implements ToolAgent {
 
     this.registry.register({
       name: 'schedule_task',
-      description: 'Start a background task. kind="interval" (repeat every everySeconds, e.g. report something), "timer" (fire once after inSeconds — reminders/alarms), or "until" (poll every everySeconds until stopWhen matches, then report once). action.type is "shell" (command), "tool" (toolName+args), or "announce" (text). Set speak=true to say results aloud. Use for "every N…", "remind/wake me in…", "tell me when X is done".',
+      description: 'Start a background task. kind="interval" (repeat every everySeconds, e.g. report something), "timer" (fire once after inSeconds — reminders/alarms), or "until" (poll every everySeconds until stopWhen matches, then report once). action.type is "shell" (command), "tool" (toolName+args), "announce" (text), "http" (url, expectStatus — "tell me when the site is up") or "ci" (repoPath, branch — "tell me when the build finishes"). For http/ci with kind "until", stopWhen defaults to the check succeeding. Set speak=true to say results aloud. Use for "every N…", "remind/wake me in…", "tell me when X is done".',
       parameters: {
         label: param('string', 'Short name for the task (e.g. "memory-watch")'),
         kind: param('string', 'interval | timer | until'),
         everySeconds: param('number', 'Seconds between runs (interval/until). Min 3.', false),
         inSeconds: param('number', 'For timer: fire once after this many seconds', false),
-        action: param('object', 'What to run: {type:"shell",command} | {type:"tool",toolName,args} | {type:"announce",text}'),
+        action: param('object', 'What to run: {type:"shell",command} | {type:"tool",toolName,args} | {type:"announce",text} | {type:"http",url,expectStatus?} | {type:"ci",repoPath,branch?}'),
         speak: param('boolean', 'Speak each result aloud (default true)', false),
         stopWhen: param('object', 'For until: {contains?|matches?|exitZero?|changed?}', false),
       },
       permissionTier: PermissionTier.Safe,
       handler: async (args) => {
         try {
+          const action = args.action as TaskAction | undefined;
+          // Refuse now rather than poll a check that can never succeed.
+          if (action?.type === 'ci' && !findExecutable('gh')) {
+            return { id: crypto.randomUUID(), name: 'schedule_task', success: false, error: 'Watching CI needs the GitHub CLI (gh), which is not installed. Tell the user; offer to watch a URL instead.' };
+          }
+          if (action?.type === 'http' && !/^https?:\/\//i.test(action.url ?? '')) {
+            return { id: crypto.randomUUID(), name: 'schedule_task', success: false, error: 'An http watch needs a full http(s):// URL.' };
+          }
           const t = getTaskScheduler().create({
             label: args.label as string, kind: args.kind as any,
             everySeconds: args.everySeconds as number | undefined,
@@ -780,11 +1006,15 @@ export class ToolAgentImpl implements ToolAgent {
     });
   }
 
-  async runTaskAction(action: { type: string; command?: string; toolName?: string; args?: Record<string, unknown>; text?: string }): Promise<{ text: string; exitZero?: boolean }> {
+  async runTaskAction(action: TaskAction): Promise<{ text: string; exitZero?: boolean }> {
     if (action.type === 'announce') return { text: action.text ?? '' };
+    if (action.type === 'http') return probeHttp(action.url ?? '', action.expectStatus ?? 200);
+    if (action.type === 'ci') return probeCi(action.repoPath ?? '', action.branch);
     if (action.type === 'shell') {
       const cmd = action.command ?? '';
       if (isDenied(cmd) || !isWhitelisted(cmd)) return { text: `refused: ${cmd}`, exitZero: false };
+      // Unattended — nobody is there to approve it on screen.
+      if (isDestructiveShell(cmd)) return { text: `refused: "${cmd}" needs on-screen approval, which a scheduled task cannot ask for`, exitZero: false };
       const out = runShellCommand(cmd, 10000);
       return { text: out, exitZero: !out.startsWith('Error:') };
     }
@@ -807,6 +1037,9 @@ export class ToolAgentImpl implements ToolAgent {
     if (tool.permissionTier === PermissionTier.Sensitive || tool.permissionTier === PermissionTier.Approval) {
       console.log(`\n[YURI:Security] Executing risky tool '${name}' (Tier: ${tool.permissionTier}). Ensure Yuri asked for verbal/chat confirmation!`);
     }
+    // Some calls need a yes on screen, whatever she was told out loud (approvals.ts).
+    const denial = this.approvalGate ? await this.approvalGate(name, args) : null;
+    if (denial) return { id: crypto.randomUUID(), name, success: false, error: denial };
 
     return tool.handler(args, { sessionId });
   }

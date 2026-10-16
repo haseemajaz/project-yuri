@@ -31,6 +31,7 @@ export function openDb(dbPath?: string): DB {
 }
 
 function migrate(db: DB): void {
+  dropPathKeyedVaultIndex(db);
   db.exec(`
     CREATE TABLE IF NOT EXISTS conversations (
       id          TEXT PRIMARY KEY,
@@ -153,11 +154,112 @@ function migrate(db: DB): void {
       ended_at    INTEGER
     );
     CREATE INDEX IF NOT EXISTS idx_work_log_started ON work_log(started_at);
+
+    -- Code projects the user works on with her. The prose (stack, rules, open
+    -- tasks) lives in ~/.yuri/projects/<slug>.md; this is what finds it — by
+    -- folder — and what says which one is current.
+    CREATE TABLE IF NOT EXISTS projects (
+      slug            TEXT PRIMARY KEY,
+      root_path       TEXT NOT NULL UNIQUE,
+      name            TEXT NOT NULL,
+      last_active_at  INTEGER NOT NULL
+    );
+    CREATE INDEX IF NOT EXISTS idx_projects_active ON projects(last_active_at);
+
+    -- Derived index over the markdown memory vault (the files are the truth).
+    -- id is the FTS rowid: an explicit INTEGER PRIMARY KEY so VACUUM can't renumber it.
+    CREATE TABLE IF NOT EXISTS vault_notes (
+      id             INTEGER PRIMARY KEY,
+      path           TEXT NOT NULL UNIQUE,
+      owner          TEXT NOT NULL,
+      project_slug   TEXT,
+      title          TEXT NOT NULL,
+      kind           TEXT,
+      tags_json      TEXT,
+      updated_at     INTEGER NOT NULL,
+      hash           TEXT NOT NULL,
+      summary        TEXT,
+      embedding      BLOB,
+      embedded_hash  TEXT,
+      file_mtime     REAL,
+      file_size      INTEGER
+    );
+    CREATE INDEX IF NOT EXISTS idx_vault_notes_project ON vault_notes(project_slug);
+    CREATE TABLE IF NOT EXISTS vault_links (
+      from_path TEXT NOT NULL,
+      target    TEXT NOT NULL,
+      PRIMARY KEY (from_path, target)
+    );
+    CREATE VIRTUAL TABLE IF NOT EXISTS vault_notes_fts USING fts5(title, body);
+    -- Which projects a conversation touched (graph "about" links + project extraction).
+    CREATE TABLE IF NOT EXISTS conversation_projects (
+      conversation_id TEXT NOT NULL,
+      project_slug    TEXT NOT NULL,
+      PRIMARY KEY (conversation_id, project_slug)
+    );
+    -- One compacted summary per past day, plus intra-day session summaries and a
+    -- small kv for watermarks/counters (the continuous-conversation thread).
+    CREATE TABLE IF NOT EXISTS day_summaries (
+      day           TEXT PRIMARY KEY,
+      summary       TEXT NOT NULL,
+      message_count INTEGER,
+      compacted_at  INTEGER,
+      source        TEXT
+    );
+    CREATE TABLE IF NOT EXISTS session_summaries (
+      id      TEXT PRIMARY KEY,
+      day     TEXT NOT NULL,
+      from_ts INTEGER NOT NULL,
+      to_ts   INTEGER NOT NULL,
+      summary TEXT NOT NULL
+    );
+    CREATE TABLE IF NOT EXISTS kv (
+      key   TEXT PRIMARY KEY,
+      value TEXT NOT NULL
+    );
+    -- Daily cap on user-note embeddings (gemini-embedding-001 quota).
+    CREATE TABLE IF NOT EXISTS vault_embed_budget (
+      day  TEXT PRIMARY KEY,
+      used INTEGER NOT NULL DEFAULT 0
+    );
   `);
 
   // Idempotently add columns introduced after the original schema shipped.
   // CREATE TABLE IF NOT EXISTS won't alter a pre-existing table, so do it explicitly.
   addColumnIfMissing(db, 'messages', 'person_id', 'TEXT');
+  addColumnIfMissing(db, 'projects', 'bootstrap_attempted_at', 'INTEGER');
+  addColumnIfMissing(db, 'vault_notes', 'file_mtime', 'REAL');
+  addColumnIfMissing(db, 'vault_notes', 'file_size', 'INTEGER');
+  // The day backfill needs the user's time zone, so it is a daemon-side migration, not here.
+  addColumnIfMissing(db, 'messages', 'day', 'TEXT');
+  addColumnIfMissing(db, 'messages', 'archived', 'INTEGER NOT NULL DEFAULT 0');
+  addColumnIfMissing(db, 'messages', 'origin_conversation_id', 'TEXT');
+  addColumnIfMissing(db, 'conversation_projects', 'day', 'TEXT');
+  addColumnIfMissing(db, 'day_summaries', 'recompact', 'INTEGER NOT NULL DEFAULT 0');
+  // Indexes on the new columns can only be created once the columns exist.
+  db.exec(`
+    CREATE INDEX IF NOT EXISTS idx_messages_day ON messages(day);
+    CREATE INDEX IF NOT EXISTS idx_session_summaries_day ON session_summaries(day);
+    CREATE INDEX IF NOT EXISTS idx_conv_projects_day ON conversation_projects(day);
+    -- Every message is in 'main' now, so "newest N of a conversation" must not sort the whole table.
+    CREATE INDEX IF NOT EXISTS idx_messages_conv_ts ON messages(conversation_id, ts);
+  `);
+}
+
+const columns = (db: DB, table: string) => (db.prepare(`PRAGMA table_info(${table})`).all() as Array<{ name: string }>).map((c) => c.name);
+
+/**
+ * The first vault index keyed its FTS rows by an UNINDEXED path column, so every
+ * upsert/delete/body read was a full scan (quadratic on a first Obsidian index).
+ * The index is derived from the files, so the old layout is dropped and the next
+ * rescan rebuilds it. Runs once: afterwards neither condition holds.
+ */
+function dropPathKeyedVaultIndex(db: DB): void {
+  const fts = columns(db, 'vault_notes_fts');
+  const notes = columns(db, 'vault_notes');
+  const old = fts.includes('path') || (notes.length > 0 && !notes.includes('id'));
+  if (!old) return;
+  db.exec('DROP TABLE IF EXISTS vault_notes_fts; DROP TABLE IF EXISTS vault_notes; DROP TABLE IF EXISTS vault_links;');
 }
 
 /** Adds `column` to `table` if it isn't already present (safe to call on every startup). */

@@ -1,21 +1,36 @@
 import { persistentMemory, type StoredMessage } from '@yuri/memory-engine';
 import type { TextProvider } from '../providers/text-provider';
 import { embedText } from './recall';
+import { isDailyQuota, isOverloaded } from './transient';
 
 export interface ExtractionResult {
+  /** False when the pass did not run to a usable result (error, quota, busy, or an
+   *  unparseable reply). True for a parsed reply and for a dialogue too short to bother with. */
+  ok: boolean;
   summary: string;
   factsAdded: number;
   preferencesAdded: number;
   /** The updated "where we left off" note (markdown), or '' if none came back. */
   state: string;
+  /** Nothing was extracted because every text model was overloaded (503) — worth
+   *  trying again in a few minutes, unlike a quota or parse failure. */
+  busy?: boolean;
+  /** The daily / per-project free-tier quota was hit — will not clear for hours. */
+  quota?: boolean;
+  /** The model replied, but the reply was not the JSON shape we asked for. */
+  parseFailed?: boolean;
+  /** New durable notes about the projects that were touched. */
+  projectNotes: ProjectNoteUpdate[];
 }
 
+export interface ProjectNoteUpdate { project: string; note: string; bullets: string[] }
+
 /**
- * Retries a provider call on transient errors (503 overload / 429 rate-limit) with
+ * Retries a provider call on a transient 503 overload (never a daily-quota 429) with
  * exponential backoff. Honors the server-suggested retryDelay when present.
  * Rethrows on the final attempt so callers can fall back gracefully.
  */
-async function withRetry<T>(fn: () => Promise<T>, attempts = 3): Promise<T> {
+export async function withRetry<T>(fn: () => Promise<T>, attempts = 3): Promise<T> {
   for (let i = 1; i <= attempts; i++) {
     try {
       return await fn();
@@ -23,9 +38,8 @@ async function withRetry<T>(fn: () => Promise<T>, attempts = 3): Promise<T> {
       const message = err?.message || String(err);
       // A per-day/per-project free-tier quota won't recover in seconds — don't
       // burn retries on it. Only retry short-lived overloads (503).
-      const dailyQuota = /RESOURCE_EXHAUSTED|429|PerDay|PerProject/i.test(message);
       const transient = /UNAVAILABLE|503|high demand|overloaded/i.test(message);
-      if (dailyQuota || !transient || i === attempts) throw err;
+      if (isDailyQuota(err) || !transient || i === attempts) throw err;
       const suggested = Number(/retryDelay"?:\s*"?(\d+)/i.exec(message)?.[1]);
       const delayMs = Number.isFinite(suggested) && suggested > 0 ? Math.min(suggested * 1000, 5000) : 500 * i;
       await new Promise((r) => setTimeout(r, delayMs));
@@ -41,8 +55,16 @@ const MEMORY_SCHEMA = {
     facts: { type: 'array', items: { type: 'string' } },
     preferences: { type: 'array', items: { type: 'string' } },
     state: { type: 'string' },
+    projectNotes: {
+      type: 'array',
+      items: {
+        type: 'object',
+        properties: { project: { type: 'string' }, note: { type: 'string' }, bullets: { type: 'array', items: { type: 'string' } } },
+        required: ['project', 'note', 'bullets'],
+      },
+    },
   },
-  required: ['summary', 'facts', 'preferences', 'state'],
+  required: ['summary', 'facts', 'preferences', 'state', 'projectNotes'],
 };
 
 /** What the working-state note is merged FROM: the last note, and what the
@@ -50,6 +72,7 @@ const MEMORY_SCHEMA = {
 export interface ExtractionContext {
   previousState?: string;
   recentWork?: string;
+  projects?: Array<{ slug: string; name: string; known: string }>;
 }
 
 /**
@@ -67,7 +90,7 @@ export async function extractAndStoreMemories(
   transcript: StoredMessage[],
   ctx: ExtractionContext = {},
 ): Promise<ExtractionResult> {
-  const empty: ExtractionResult = { summary: '', factsAdded: 0, preferencesAdded: 0, state: '' };
+  const empty: ExtractionResult = { ok: true, summary: '', factsAdded: 0, preferencesAdded: 0, state: '', projectNotes: [] };
   const dialogue = transcript
     .filter((m) => m.role === 'user' || m.role === 'assistant')
     .map((m) => `${m.role === 'user' ? 'User' : 'Yuri'}: ${m.content}`)
@@ -87,16 +110,18 @@ export async function extractAndStoreMemories(
         'Merge the PREVIOUS NOTE with this conversation and the recent agent work: keep what is still true, update what changed, drop what is finished or stale. ' +
         'Markdown with exactly these sections, each a few short bullets: "## Current focus", "## Open threads", "## Decisions", "## Next steps". ' +
         'Concrete (project names, file paths, feature names, who/what is blocked). Under 250 words. If there is nothing worth carrying over, return the previous note unchanged.\n' +
-        'Respond ONLY with a JSON object of shape {"summary": string, "facts": string[], "preferences": string[], "state": string}.\n\n' +
+        '- projectNotes: NEW durable knowledge about the code projects listed under PROJECTS TOUCHED — how the code is built (note "architecture"), rules and style (note "conventions"), choices made and why (note "decisions"), traps and their fixes (note "gotchas"), or a short topic name for anything else. Each bullet one self-contained line naming files or commands. Skip anything already listed under KNOWN for that project, anything transient, and any project not listed. Empty array if none.\n' +
+        'Respond ONLY with a JSON object of shape {"summary": string, "facts": string[], "preferences": string[], "state": string, "projectNotes": {"project": string, "note": string, "bullets": string[]}[]}.\n\n' +
         `PREVIOUS NOTE:\n${ctx.previousState?.trim() || '(none yet)'}\n\n` +
         `RECENT AGENT WORK:\n${ctx.recentWork?.trim() || '(none)'}\n\n` +
+        `PROJECTS TOUCHED:\n${ctx.projects?.length ? ctx.projects.map((p) => `- ${p.slug} (${p.name})\n  KNOWN:\n${p.known.split('\n').map((l) => `    ${l}`).join('\n')}`).join('\n') : '(none — return an empty projectNotes)'}\n\n` +
         `TRANSCRIPT:\n${dialogue}`,
       schema: MEMORY_SCHEMA,
       temperature: 0.2,
     }));
 
-    const parsed = result.data as { summary?: string; facts?: string[]; preferences?: string[]; state?: string } | null;
-    if (!parsed) return empty;
+    const parsed = result.data as { summary?: string; facts?: string[]; preferences?: string[]; state?: string; projectNotes?: ProjectNoteUpdate[] } | null;
+    if (!parsed) return { ...empty, ok: false, parseFailed: true, busy: false, quota: false };
 
     let factsAdded = 0;
     for (const fact of parsed.facts ?? []) {
@@ -114,10 +139,19 @@ export async function extractAndStoreMemories(
       if (created) preferencesAdded++;
     }
 
-    return { summary: (parsed.summary ?? '').trim(), factsAdded, preferencesAdded, state: (parsed.state ?? '').trim() };
+    const allowed = new Set((ctx.projects ?? []).map((p) => p.slug));
+    const projectNotes = (parsed.projectNotes ?? [])
+      .filter((u) => allowed.has(u?.project) && typeof u.note === 'string' && Array.isArray(u.bullets))
+      .map((u) => ({ project: u.project, note: u.note.trim(), bullets: u.bullets.filter((b) => typeof b === 'string' && b.trim()) }))
+      // log.md is written by the daemon when jobs finish; bullets merged into it would corrupt its entries.
+      .filter((u) => u.note && u.note.toLowerCase() !== 'log' && u.bullets.length);
+
+    return { ok: true, summary: (parsed.summary ?? '').trim(), factsAdded, preferencesAdded, state: (parsed.state ?? '').trim(), projectNotes };
   } catch (err) {
-    console.error('[memory:extract] failed:', err);
-    return empty;
+    const busy = isOverloaded(err);
+    const quota = isDailyQuota(err);
+    console.error(`[memory:extract] failed${busy ? ' (models overloaded — will retry later)' : ''}${quota ? ' (daily quota hit)' : ''}:`, err);
+    return { ...empty, ok: false, busy, quota };
   }
 }
 

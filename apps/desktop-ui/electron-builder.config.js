@@ -12,6 +12,12 @@ module.exports = {
   // field of this, the daemon's and the root package.json to 1.0.0 on every
   // package run.
   "npmRebuild": false,
+  // The workspace uses pnpm's hoisted linker, so electron lives in the ROOT
+  // node_modules — electron-builder only looks beside this package.json and
+  // gave up with "Cannot compute electron version". Node's own resolution walks
+  // up and finds it; reading the installed copy keeps this exact and in step
+  // with whatever `pnpm install` put there.
+  "electronVersion": require('electron/package.json').version,
   "productName": "Yuri",
   "copyright": "Copyright © 2025 Yuri",
   "mac": {

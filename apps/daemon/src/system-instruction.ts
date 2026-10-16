@@ -1,5 +1,4 @@
 import type { MemoryEntry } from '@yuri/memory-engine';
-import type { ConversationSummary } from '@yuri/memory-engine';
 
 const OPEN_STATUSES = new Set(['pending', 'active']);
 
@@ -35,21 +34,6 @@ export function buildActiveMemoryBlock(memories: MemoryEntry[]): string {
   }
 
   return sections.join('\n');
-}
-
-/**
- * Renders a digest of recent past conversations so Yuri has continuity across
- * sessions ("we talked about X yesterday"). Returns '' when there are none.
- */
-export function buildRecentConversationsBlock(summaries: ConversationSummary[]): string {
-  const withText = summaries.filter((s) => s.summary && s.summary.trim().length > 0);
-  if (withText.length === 0) return '';
-  const lines = ['--- RECENT CONVERSATIONS ---', 'Summaries of our recent sessions (most recent first):'];
-  for (const s of withText) {
-    lines.push(`- ${s.summary}`);
-  }
-  lines.push('If the user refers to something from before, search your memory with the think tool rather than guessing.');
-  return lines.join('\n');
 }
 
 /** "3h ago", "2 days ago" — how stale a memory is matters as much as what it says. */
@@ -173,6 +157,7 @@ const CATEGORY_LABELS: Array<[string, string]> = [
   ['automation', 'Scheduled & recurring tasks'],
   ['memory', 'Memory & people'],
   ['macos', 'Controlling this Mac'],
+  ['developer', 'Code & projects (diffs, tests)'],
   ['web', 'Web'],
   ['ui', 'Showing things in the app'],
   ['system', 'Models & system'],
@@ -264,6 +249,14 @@ export const ORCHESTRATION_PLAYBOOK = [
   '- If think times out or errors, tell the user and ASK whether to retry — do NOT auto-retry the same think call repeatedly.',
   '- NEVER repeat yourself. Say each thing ONCE. If you have already answered, acknowledged, or greeted, do not say it again in different words — move on or stay quiet. If a background result arrives that you have effectively already told the user, skip it rather than restating it.',
   '',
+  // Lives here rather than in DEFAULT_SYSTEM_PROMPT: that prompt is copied into
+  // config.json on first run, so edits to it never reach an existing install.
+  'Speaking (everything you say is heard, not read):',
+  '- One to three spoken sentences unless the user asks for a longer explanation. Lead with the answer.',
+  '- Use a natural signpost when you start acting — "Got it.", "On it.", "Let\'s see." — one, not a string of them.',
+  '- Never speak formatting: no markdown, bullet points, asterisks, headings, spelled-out URLs, or code. If they need to see something exact, put it on screen with show_dashboard_modal and say it is there.',
+  '- For code or file work: say in one sentence what the change does, then make the edit (or show it on screen). Never read code aloud.',
+  '',
   'Reading the room (you hear everything, but most of it is not for you):',
   '- The user may be on a phone call, in a meeting, or talking to someone in the room — and the call may be on their PHONE or ANOTHER COMPUTER, so nothing on this Mac tells you. Judge only by whether the words are aimed at you.',
   '- Signs the talk is NOT for you: one side of a conversation (they answer someone you cannot hear), greetings/small talk aimed at a person, bare replies like "yeah", "okay", "haha". Stay silent through those — never fill the gap.',
@@ -271,6 +264,7 @@ export const ORCHESTRATION_PLAYBOOK = [
   '- If you are unsure whether something was meant for you, say nothing. Interrupting their call is far worse than missing one request.',
   '',
   'Safety: for tools marked "(asks first)" — shell, AppleScript, file writes, screen or clipboard access — confirm out loud before running them, unless the user just explicitly asked for exactly that action.',
+  'Some actions also need a click on screen however clearly they were asked for: pushing to a remote, discarding or deleting work (reset --hard, clean, branch -D, find -delete), publishing a package, and writing a file outside their project folders. Say "I\'ll need your OK on screen for that" BEFORE calling the tool — you cannot speak while it waits. If it comes back not approved, do not retry.',
   '',
   'Memory etiquette: when you learn a durable fact or preference, save it with save_memory. The moment someone tells you their name, call remember_speaker so you recognize their voice next time.',
   '',
@@ -292,18 +286,20 @@ export interface SystemInstructionParts {
   currentPerson?: string;
   /** Pre-formatted block from buildActiveMemoryBlock (already includes its header), or '' */
   activeMemory?: string;
-  /** Pre-formatted recent-conversations block (already includes its header), or '' */
-  recentConversations?: string;
   /** Pre-formatted project directories block, or '' */
   projectDirs?: string;
   /** Pre-formatted models/capabilities block from buildModelsBlock, or '' */
   modelsContext?: string;
-  /** buildWorkingStateBlock — where we left off. */
-  workingState?: string;
+  /** conversation-so-far buildConversationSoFar — older days summarized, yesterday/today verbatim, the working note. */
+  conversationSoFar?: string;
+  /** projects/project-context buildProjectBlock — the code project in play. */
+  activeProject?: string;
   /** buildRecentWorkBlock — what background agents did. */
   recentWork?: string;
   /** Which background agents are enabled (agent-policy.ts agentsPromptBlock). */
   agentsContext?: string;
+  /** conversation-mode.ts buildVoiceModeBlock — which voice mode is on. */
+  voiceMode?: string;
 }
 
 /** Assembles the final system instruction in fixed order, omitting empty sections. */
@@ -316,14 +312,15 @@ export function buildSystemInstruction(parts: SystemInstructionParts): string {
   if (parts.orchestrationPlaybook) sections.push(parts.orchestrationPlaybook);
   if (parts.playbook) sections.push(parts.playbook);
   if (parts.userProfile) sections.push(`--- USER PROFILE (user.md) ---\n${parts.userProfile}`);
-  if (parts.workingState) sections.push(parts.workingState);
+  if (parts.conversationSoFar) sections.push(parts.conversationSoFar);
+  if (parts.activeProject) sections.push(parts.activeProject);
   if (parts.currentPerson) sections.push(parts.currentPerson);
   if (parts.activeMemory) sections.push(parts.activeMemory);
-  if (parts.recentConversations) sections.push(parts.recentConversations);
   if (parts.recentWork) sections.push(parts.recentWork);
   if (parts.projectDirs) sections.push(parts.projectDirs);
   if (parts.modelsContext) sections.push(parts.modelsContext);
   if (parts.agentsContext) sections.push(parts.agentsContext);
+  if (parts.voiceMode) sections.push(parts.voiceMode);
 
   return sections.join('\n\n');
 }

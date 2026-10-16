@@ -1,12 +1,13 @@
 import { useUIStore } from '../stores/ui'
-import { useMemoryStore } from '../stores/memory'
+import { useMemoryGraphStore } from '../stores/memoryGraph'
 import { useEffect, useRef, useCallback } from 'react'
-import { PlaybackQueue, AudioStreamer, UtteranceSegmenter } from '../lib/audio'
+import { PlaybackQueue, AudioStreamer, UtteranceSegmenter, detectHeadphones } from '../lib/audio'
 import { setMicMutedShared } from '../lib/mute'
 import { isWindowVisible } from '../lib/visibility'
+import { enqueue, linkRetryDelayMs, linkStateAfterFailure, voiceAfterLinkDrop } from '../lib/link'
 import { useConnectionStore } from '../stores/connection'
 import { useConversationStore } from '../stores/conversation'
-import { useEngagementStore } from '../stores/engagement'
+import { useEngagementStore, isContinuousGate } from '../stores/engagement'
 import { useToolsStore } from '../stores/tools'
 import { useAudioStore } from '../stores/audio'
 import { useMCPServersStore } from '../stores/mcp-servers'
@@ -19,12 +20,10 @@ import { useUsageStore } from '../stores/usage'
 import { useModelsStore } from '../stores/models'
 import { useThinkerStore } from '../stores/thinker'
 import { useSetupStore } from '../stores/setup'
+import { useSettingsStore } from '../stores/settings'
+import { useVaultStore } from '../stores/vault'
 
 type ProjectDirsCallback = (dirs: string[]) => void;
-
-/** Thrown to jump out of the audio setup block on a probe connection. Not an
- *  error — see connect()'s `audio` option. */
-class SkipAudio extends Error {}
 
 /** Browser tools whose whole effect is putting something on screen. */
 const DISPLAY_ONLY_TOOLS = new Set(['show_dashboard_modal'])
@@ -56,10 +55,37 @@ export function useDaemonSocket(port = 9600, onProjectDirs?: ProjectDirsCallback
   const analyserRafRef = useRef(0)
   /** Timestamp of Yuri's most recent output audio chunk — for half-duplex echo suppression. */
   const lastModelAudioAtRef = useRef(0)
-  /** Whether the current socket carries the mic, or is a setup-time probe. */
-  const audioEnabledRef = useRef(true)
-  /** Messages queued while the socket was still connecting. */
+  /** The user wants voice in this window: `start_session` is sent (or will be,
+   *  the moment the link opens). Separate from the socket, which is always held. */
+  const voiceWantedRef = useRef(false)
+  /** Voice actually went out on the current link (start_session sent). A drop
+   *  then is a real loss; before that, Connect just waits for the link. */
+  const voiceBegunRef = useRef(false)
+  /** Bumped whenever voice stops, so a mic start still awaiting permission
+   *  knows it was overtaken and releases what it acquired. */
+  const voiceGenRef = useRef(0)
+  /** Pending link reconnect, and how many attempts in a row have failed. */
+  const retryTimerRef = useRef<ReturnType<typeof setTimeout> | null>(null)
+  const linkAttemptRef = useRef(0)
+  /** When the current run of failed attempts began (0 while the link is up). */
+  const firstFailureAtRef = useRef(0)
+  /** Set on unmount: a socket closing then must not schedule a reconnect. */
+  const disposedRef = useRef(false)
+  /** Messages queued while the link was not open; kept across a drop, flushed on open. */
   const outboxRef = useRef<string[]>([])
+  /** Whether her voice is going to headphones — see bargeInAllowed. */
+  const headphonesRef = useRef(false)
+  /** Removes the devicechange listener that keeps headphonesRef current. */
+  const stopRouteWatchRef = useRef<(() => void) | null>(null)
+  /** The user talked over her: drop the rest of the cut turn's audio still in
+   *  flight, until the daemon says the turn is over. */
+  const bargeInHoldRef = useRef(false)
+
+  /** Whether talking over her may cut her off (Settings → barge-in). */
+  const bargeInAllowed = () => {
+    const mode = useEngagementStore.getState().config.bargeIn ?? 'auto'
+    return mode === 'on' || (mode === 'auto' && headphonesRef.current)
+  }
 
   const setStatus = useConnectionStore((s) => s.setStatus)
   const setDaemonState = useConnectionStore((s) => s.setDaemonState)
@@ -69,33 +95,202 @@ export function useDaemonSocket(port = 9600, onProjectDirs?: ProjectDirsCallback
   const setAnalyserData = useAudioStore((s) => s.setAnalyserData)
   const addLog = useToolsStore((s) => s.addLog)
   const updateLog = useToolsStore((s) => s.updateLog)
-  const setMemories = useMemoryStore((s) => s.setMemories)
 
   const setMCPServers = useMCPServersStore((s) => s.setServers)
   const removeMCPServer = useMCPServersStore((s) => s.removeServer)
 
-  const addMemory = useCallback((key: string, value: string) => {
-    const stored = localStorage.getItem('yuri_memories') || '[]'
-    const list = JSON.parse(stored)
-    list.push({ key, value, timestamp: new Date().toISOString() })
-    localStorage.setItem('yuri_memories', JSON.stringify(list))
+  /** Stop the mic, her playback and the analyser pump. The link is untouched. */
+  const stopAudio = useCallback(() => {
+    voiceGenRef.current++
+    stopRouteWatchRef.current?.()
+    stopRouteWatchRef.current = null
+    bargeInHoldRef.current = false
+    cancelAnimationFrame(analyserRafRef.current)
+    analyserRafRef.current = 0
+    if (streamerRef.current) {
+      streamerRef.current.stop()
+      streamerRef.current = null
+    }
+    if (segmenterRef.current) {
+      segmenterRef.current.reset()
+      segmenterRef.current = null
+    }
+    if (pbQueueRef.current) {
+      // close(), not just stopAll(): every Connect makes a fresh AudioContext.
+      pbQueueRef.current.close()
+      pbQueueRef.current = null
+    }
   }, [])
 
   /**
-   * Open the socket.
-   *
-   * `audio: false` opens it WITHOUT touching the microphone. Setup needs the
-   * daemon's half of readiness (is there a key?) before the user has agreed to
-   * anything, and starting the mic to find that out would fire the macOS
-   * permission prompt with no explanation attached — which is the exact moment
-   * the setup flow exists to give context to. macOS only asks once, so getting
-   * that order wrong is not recoverable.
+   * Start the mic and her playback. Runs only when the user turns voice on —
+   * never at launch, where the link alone is opened — so the macOS microphone
+   * prompt still belongs to the moment that explains it (setup's mic step, or
+   * the user pressing Connect). macOS asks once, ever.
    */
-  const connect = useCallback((opts: { audio?: boolean } = {}) => {
-    const withAudio = opts.audio !== false
-    if (wsRef.current) return
-    audioEnabledRef.current = withAudio
-    setStatus('connecting')
+  const startAudio = useCallback(async () => {
+    const gen = voiceGenRef.current
+    try {
+      const outCtx = new (window.AudioContext || (window as any).webkitAudioContext)({ sampleRate: 24000 })
+      const pbQueue = new PlaybackQueue()
+      pbQueue.init(outCtx)
+      pbQueueRef.current = pbQueue
+
+      // Segment mic audio into discrete utterances and let the daemon decide
+      // whether each is addressed to Yuri (engagement gate), instead of
+      // streaming continuous audio that Gemini would auto-answer.
+      const segmenter = new UtteranceSegmenter((base64Utterance) => {
+        if (wsRef.current && wsRef.current.readyState === WebSocket.OPEN) {
+          wsRef.current.send(JSON.stringify({ type: 'utterance', data: base64Utterance }))
+        }
+      })
+      // Barge-in: sustained speech while she is talking cuts her off at once,
+      // here, rather than after the utterance ends and a round trip completes.
+      segmenter.onSpeechStart = () => {
+        const pb = pbQueueRef.current
+        if (!pb?.isPlaying || !bargeInAllowed()) return
+        pb.stopAll()
+        bargeInHoldRef.current = true
+        setDaemonState('listening')
+        if (wsRef.current?.readyState === WebSocket.OPEN) {
+          wsRef.current.send(JSON.stringify({ type: 'user_interrupted' }))
+        }
+      }
+      segmenterRef.current = segmenter
+
+      const streamer = new AudioStreamer()
+      await streamer.start((base64PCM) => {
+        // Muted: the mic keeps running (the analyser still drives the waveform,
+        // so the user can see the meter is alive and it is *we* who are not
+        // listening) but nothing is segmented or sent, so nothing reaches Yuri.
+        // Reset first — a half-built utterance from before the mute must not be
+        // flushed the moment it is lifted.
+        if (useAudioStore.getState().micMuted) {
+          segmenterRef.current?.reset()
+          return
+        }
+        // Both windows hold a mic so both waveforms stay live and switching
+        // focus costs no re-acquire, but only the window that owns audio may
+        // segment and send — the daemon drops the rest anyway, and building
+        // utterances twice is pure waste.
+        if (!useConnectionStore.getState().isPrimary) {
+          segmenterRef.current?.reset()
+          return
+        }
+        // Half-duplex: ignore the mic while Yuri is speaking (and for a short tail after) so
+        // her own voice — which slips past browser echo-cancellation — is never segmented into
+        // an utterance that barges in on her current turn (she'd interrupt herself + repeat).
+        // Barge-in lifts this when her voice cannot reach the mic (headphones, or 'on').
+        const pb = pbQueueRef.current
+        const herTurn = pb?.isPlaying || Date.now() - lastModelAudioAtRef.current < 600
+        if (herTurn && !bargeInAllowed()) {
+          segmenterRef.current?.reset()
+          return
+        }
+        // Continuous mode: Gemini hears the raw stream and takes turns itself. The
+        // segmenter still runs alongside for speaker ID and the do-not-disturb wake.
+        if (isContinuousGate(useEngagementStore.getState().config) && wsRef.current?.readyState === WebSocket.OPEN) {
+          wsRef.current.send(JSON.stringify({ type: 'audio', data: base64PCM }))
+        }
+        segmenterRef.current?.push(base64PCM)
+      }, {
+        echoCancellation: true,
+        noiseSuppression: true,
+        autoGainControl: true,
+      })
+      // Voice was turned off (or off and on again) while the mic was being
+      // acquired — this start was overtaken, so give back what it took.
+      if (gen !== voiceGenRef.current) {
+        streamer.stop()
+        return
+      }
+      streamerRef.current = streamer
+
+      // Where her voice goes decides whether barge-in is safe. Re-checked when a
+      // device comes or goes (AirPods connecting mid-session).
+      const reportRoute = async () => {
+        headphonesRef.current = await detectHeadphones()
+        if (wsRef.current?.readyState === WebSocket.OPEN) {
+          wsRef.current.send(JSON.stringify({ type: 'audio_route', headphones: headphonesRef.current }))
+        }
+      }
+      void reportRoute()
+      navigator.mediaDevices.addEventListener('devicechange', reportRoute)
+      stopRouteWatchRef.current = () => navigator.mediaDevices.removeEventListener('devicechange', reportRoute)
+
+      // One scratch buffer for the whole session rather than two fresh
+      // typed arrays every frame: this runs at the display's rate for as
+      // long as voice is on, so the allocations are the cost, not the
+      // read. fftSize is 256 on both analysers, so one size fits both.
+      let scratch: Uint8Array<ArrayBuffer> | null = null
+
+      const updateAnalyser = () => {
+        analyserRafRef.current = requestAnimationFrame(updateAnalyser)
+
+        // Nothing renders this in a window that cannot be seen, and the tray
+        // window is created hidden and usually never opened — Chromium still
+        // calls it visible, so without this the pump ran there all session.
+        if (!isWindowVisible()) return
+
+        const pb = pbQueueRef.current
+        const st = streamerRef.current
+        // While Yuri is speaking, visualize her output; otherwise visualize the mic (user speaking).
+        // (pb.analyser always exists, so gate on isPlaying — else the mic wave never shows.)
+        const analyser = pb?.isPlaying && pb.analyser ? pb.analyser : st?.analyser
+        if (!analyser) return
+
+        if (!scratch || scratch.length !== analyser.frequencyBinCount) {
+          scratch = new Uint8Array(analyser.frequencyBinCount)
+        }
+        analyser.getByteFrequencyData(scratch)
+        // The store's consumers (the orb, the waveform) read this array on
+        // their own frames and never hold it, but it still has to be a fresh
+        // array: handing out the scratch buffer would make every reader see
+        // the NEXT frame's samples the moment we overwrite it.
+        setAnalyserData(Array.from(scratch))
+      }
+      cancelAnimationFrame(analyserRafRef.current)
+      analyserRafRef.current = requestAnimationFrame(updateAnalyser)
+    } catch (err: any) {
+      if (gen !== voiceGenRef.current) return
+      console.error('[Yuri] Mic startup failed:', err)
+      setError(`Microphone error: ${err.message || err}`)
+      // Voice off; the link (and every page) stays up.
+      disconnect()
+    }
+  }, [])
+
+  /** Link is open and voice is wanted: join (or start) the shared session. */
+  const beginVoice = (ws: WebSocket) => {
+    ws.send(JSON.stringify({ type: 'start_session' }))
+    voiceBegunRef.current = true
+    // The link claimed audio when it opened, voice or not — so a window that
+    // turns voice on while focused re-claims it, rather than leaving it with a
+    // voice-off window (the daemon also moves it onto a voice window).
+    if (document.hasFocus()) ws.send(JSON.stringify({ type: 'claim_session' }))
+    setStatus('connected')
+    void startAudio()
+  }
+
+  /**
+   * Open the daemon link. Every window holds one from launch, voice or not, so
+   * every page can load data while Yuri is asleep. Opening it costs nothing: the
+   * daemon starts the Gemini Live session only on `start_session` (connect()).
+   * If it drops — the daemon restarting — it is reopened with backoff.
+   */
+  const openLink = useCallback(() => {
+    if (disposedRef.current) return
+    const current = wsRef.current
+    if (current && (current.readyState === WebSocket.CONNECTING || current.readyState === WebSocket.OPEN)) return
+    // A socket still CLOSING is abandoned rather than waited for: its onclose
+    // then sees it was superseded and does nothing, so voice intent survives
+    // and this new link picks it up on open.
+    if (current) wsRef.current = null
+    if (retryTimerRef.current) { clearTimeout(retryTimerRef.current); retryTimerRef.current = null }
+    // Once reported down, stay down until it is actually up — flipping back to
+    // 'connecting' for each retry is what made the Memory view flicker.
+    const conn = useConnectionStore.getState()
+    if (conn.link !== 'down') conn.setLink('connecting')
 
     const ws = new WebSocket(`ws://localhost:${port}`)
     wsRef.current = ws
@@ -107,115 +302,27 @@ export function useDaemonSocket(port = 9600, onProjectDirs?: ProjectDirsCallback
       }
     }
 
-    ws.onopen = async () => {
-      setStatus('connected')
+    ws.onopen = () => {
+      if (wsRef.current !== ws) return
+      linkAttemptRef.current = 0
+      firstFailureAtRef.current = 0
+      useConnectionStore.getState().setLink('up')
+      useChatHistoryStore.getState().resumeOlder()
       for (const queued of outboxRef.current.splice(0)) ws.send(queued)
-      try {
-        if (!withAudio) throw new SkipAudio()
-        const outCtx = new (window.AudioContext || (window as any).webkitAudioContext)({ sampleRate: 24000 })
-        const pbQueue = new PlaybackQueue()
-        pbQueue.init(outCtx)
-        pbQueueRef.current = pbQueue
-
-        // Segment mic audio into discrete utterances and let the daemon decide
-        // whether each is addressed to Yuri (engagement gate), instead of
-        // streaming continuous audio that Gemini would auto-answer.
-        const segmenter = new UtteranceSegmenter((base64Utterance) => {
-          if (wsRef.current && wsRef.current.readyState === WebSocket.OPEN) {
-            wsRef.current.send(JSON.stringify({ type: 'utterance', data: base64Utterance }))
-          }
-        })
-        segmenterRef.current = segmenter
-
-        const streamer = new AudioStreamer()
-        await streamer.start((base64PCM) => {
-          // Muted: the mic keeps running (the analyser still drives the waveform,
-          // so the user can see the meter is alive and it is *we* who are not
-          // listening) but nothing is segmented or sent, so nothing reaches Yuri.
-          // Reset first — a half-built utterance from before the mute must not be
-          // flushed the moment it is lifted.
-          if (useAudioStore.getState().micMuted) {
-            segmenterRef.current?.reset()
-            return
-          }
-          // Both windows hold a mic so both waveforms stay live and switching
-          // focus costs no re-acquire, but only the window that owns audio may
-          // segment and send — the daemon drops the rest anyway, and building
-          // utterances twice is pure waste.
-          if (!useConnectionStore.getState().isPrimary) {
-            segmenterRef.current?.reset()
-            return
-          }
-          // Half-duplex: ignore the mic while Yuri is speaking (and for a short tail after) so
-          // her own voice — which slips past browser echo-cancellation — is never segmented into
-          // an utterance that barges in on her current turn (she'd interrupt herself + repeat).
-          const pb = pbQueueRef.current
-          if (pb?.isPlaying || Date.now() - lastModelAudioAtRef.current < 600) {
-            segmenterRef.current?.reset()
-            return
-          }
-          segmenterRef.current?.push(base64PCM)
-        }, {
-          echoCancellation: true,
-          noiseSuppression: true,
-          autoGainControl: true,
-        })
-        streamerRef.current = streamer
-
-        // One scratch buffer for the whole session rather than two fresh
-        // typed arrays every frame: this runs at the display's rate for as
-        // long as the socket is open, so the allocations are the cost, not the
-        // read. fftSize is 256 on both analysers, so one size fits both.
-        let scratch: Uint8Array<ArrayBuffer> | null = null
-
-        const updateAnalyser = () => {
-          analyserRafRef.current = requestAnimationFrame(updateAnalyser)
-
-          // Nothing renders this in a window that cannot be seen, and the tray
-          // window is created hidden and usually never opened — Chromium still
-          // calls it visible, so without this the pump ran there all session.
-          if (!isWindowVisible()) return
-
-          const pb = pbQueueRef.current
-          const st = streamerRef.current
-          // While Yuri is speaking, visualize her output; otherwise visualize the mic (user speaking).
-          // (pb.analyser always exists, so gate on isPlaying — else the mic wave never shows.)
-          const analyser = pb?.isPlaying && pb.analyser ? pb.analyser : st?.analyser
-          if (!analyser) return
-
-          if (!scratch || scratch.length !== analyser.frequencyBinCount) {
-            scratch = new Uint8Array(analyser.frequencyBinCount)
-          }
-          analyser.getByteFrequencyData(scratch)
-          // The store's consumers (the orb, the waveform) read this array on
-          // their own frames and never hold it, but it still has to be a fresh
-          // array: handing out the scratch buffer would make every reader see
-          // the NEXT frame's samples the moment we overwrite it.
-          setAnalyserData(Array.from(scratch))
-        }
-        cancelAnimationFrame(analyserRafRef.current)
-        analyserRafRef.current = requestAnimationFrame(updateAnalyser)
-      } catch (err: any) {
-        if (err instanceof SkipAudio) {
-          // A deliberate probe, not a failure: socket only, no mic.
-        } else {
-          console.error('[Yuri] Mic startup failed:', err)
-          setError(`Microphone error: ${err.message || err}`)
-          ws.close()
-        }
-      }
-
       ws.send(JSON.stringify({ type: 'mcp_get_servers' }))
       // Claim audio ownership for this window (one shared session; focused window owns mic+voice).
       ws.send(JSON.stringify({ type: 'claim_session' }))
       window.addEventListener('focus', claimSession)
+      // Connect was pressed while the link was still opening.
+      if (voiceWantedRef.current) beginVoice(ws)
     }
-
     ws.onmessage = (event) => {
       try {
         const payload = JSON.parse(event.data)
         switch (payload.type) {
           case 'status':
+            // 'done' ends the turn that was cut, if any.
+            if (payload.state === 'done') bargeInHoldRef.current = false
             setDaemonState(payload.state)
             break
           case 'session_role':
@@ -224,11 +331,15 @@ export function useDaemonSocket(port = 9600, onProjectDirs?: ProjectDirsCallback
             useConnectionStore.getState().setPrimary(!!payload.primary)
             break
           case 'audio':
+            // Still in flight from the turn the user just talked over — or voice
+            // is off here and there is nothing to play it on.
+            if (bargeInHoldRef.current || !voiceWantedRef.current) break
             setDaemonState('speaking')
             lastModelAudioAtRef.current = Date.now()
             pbQueueRef.current?.playChunk(payload.data)
             break
           case 'interrupted':
+            bargeInHoldRef.current = false
             pbQueueRef.current?.stopAll()
             setDaemonState('listening')
             break
@@ -239,6 +350,7 @@ export function useDaemonSocket(port = 9600, onProjectDirs?: ProjectDirsCallback
             // setters do not accept, which stored the function itself as the
             // transcript — which is why nothing ever appeared on screen.
             pushYuriText(payload.text)
+            useChatHistoryStore.getState().bumpRefresh()
             break
           case 'user_transcription':
             // The transcript of a turn keeps arriving after the turn has ended,
@@ -248,6 +360,7 @@ export function useDaemonSocket(port = 9600, onProjectDirs?: ProjectDirsCallback
             // Typed composer message (broadcast to all windows): replace, don't
             // append — the sending window already echoed it optimistically.
             pushUserText(payload.text, !!payload.typed)
+            useChatHistoryStore.getState().bumpRefresh()
             break
           case 'engagement':
             useConversationStore.getState().setEngagement(payload.state === 'engaged' ? 'engaged' : 'passive')
@@ -261,6 +374,27 @@ export function useDaemonSocket(port = 9600, onProjectDirs?: ProjectDirsCallback
             break
           case 'engagement_config':
             if (payload.config) useEngagementStore.getState().setConfig(payload.config)
+            break
+          case 'vault_settings':
+            useVaultStore.getState().set({
+              current: payload.current, roots: payload.roots,
+              writeAvailable: payload.writeAvailable, detectedVaults: payload.detectedVaults ?? [],
+            })
+            break
+          case 'thinker_models':
+            useSettingsStore.getState().setThinkerModels({
+              available: payload.available === true,
+              providers: Array.isArray(payload.providers) ? payload.providers : [],
+            })
+            break
+          case 'settings_config':
+            if (payload.settings) {
+              useSettingsStore.getState().set(
+                payload.settings,
+                Array.isArray(payload.errors) ? payload.errors : [],
+                Array.isArray(payload.restart) ? payload.restart : [],
+              )
+            }
             break
                     case 'backend_tool_start':
             addLog({
@@ -300,15 +434,18 @@ export function useDaemonSocket(port = 9600, onProjectDirs?: ProjectDirsCallback
             }
             break
           }
-                    case 'memory_sync':
-            if (setMemories && payload.memories) {
-              setMemories(payload.memories.map((m: any) => ({
-                key: m.key,
-                value: m.content || m.value,
-                timestamp: m.timestamp
-              })));
-            }
-            break;
+          case 'memory_graph':
+            useMemoryGraphStore.getState().setGraph({ nodes: payload.nodes ?? [], links: payload.links ?? [] })
+            break
+          case 'memory_graph_changed':
+            useMemoryGraphStore.getState().markStale()
+            break
+          case 'memory_node':
+            useMemoryGraphStore.getState().setDetail({ id: payload.id, title: payload.title, markdown: payload.markdown, meta: payload.meta })
+            break
+          case 'memory_stats':
+            useMemoryGraphStore.getState().setStats({ memories: payload.memories ?? 0, notes: payload.notes ?? 0 })
+            break
           case 'project_dirs':
             if (payload.dirs && onProjectDirs) {
               onProjectDirs(payload.dirs);
@@ -364,8 +501,11 @@ export function useDaemonSocket(port = 9600, onProjectDirs?: ProjectDirsCallback
               useJobsStore.getState().output(payload.id, payload.text, payload.mode === 'replace' ? 'replace' : 'append');
             }
             break;
-          case 'conversations':
-            if (payload.conversations) useChatHistoryStore.getState().setSessions(payload.conversations);
+          case 'thread':
+            if (Array.isArray(payload.days) && Array.isArray(payload.messages)) useChatHistoryStore.getState().applyThread(payload);
+            break;
+          case 'day_archive':
+            if (typeof payload.day === 'string') useChatHistoryStore.getState().applyArchive(payload.day, payload.messages ?? []);
             break;
           case 'usage_snapshot':
             if (payload.snapshot) useUsageStore.getState().setSnapshot(payload.snapshot);
@@ -418,8 +558,18 @@ export function useDaemonSocket(port = 9600, onProjectDirs?: ProjectDirsCallback
             }
             break;
           case 'error':
+            // Shown, but the link stays: an error used to close the socket, which
+            // now would blank every page. A failed voice session is ended by
+            // the `session` message below instead.
             setError(payload.message)
-            disconnect()
+            useChatHistoryStore.getState().cancelOlder()
+            break
+          case 'session':
+            // The daemon's Live session failed or gave up. Stop this window's
+            // voice so the pill, orb and mic agree with it (and say stop_session,
+            // so a later Connect starts fresh). `active: true` needs nothing: the
+            // window that asked already shows connected.
+            if (payload.active === false && voiceWantedRef.current) disconnect()
             break
         }
       } catch (err) {
@@ -429,47 +579,93 @@ export function useDaemonSocket(port = 9600, onProjectDirs?: ProjectDirsCallback
 
     ws.onclose = () => {
       window.removeEventListener('focus', claimSession)
-      disconnect()
+      // Superseded (unmount, or a StrictMode remount that opened a fresh one).
+      if (wsRef.current !== ws) return
+      wsRef.current = null
+      // The outbox is kept: what was queued is flushed when the link reopens.
+      const failures = ++linkAttemptRef.current
+      if (!firstFailureAtRef.current) firstFailureAtRef.current = Date.now()
+      const link = linkStateAfterFailure(failures, Date.now() - firstFailureAtRef.current)
+      useConnectionStore.getState().setLink(link)
+      useChatHistoryStore.getState().cancelOlder()
+      // Voice that was up cannot outlive its link (a daemon restart ends the
+      // session anyway). A Connect pressed while the daemon is still starting is
+      // kept through the backoff — onopen starts it — until the link is down.
+      const voice = voiceAfterLinkDrop({ wanted: voiceWantedRef.current, begun: voiceBegunRef.current, link })
+      if (voice === 'lost') {
+        setError("Lost the connection to Yuri's daemon")
+        disconnect()
+      } else if (voice === 'unreachable') {
+        setError("Can't reach Yuri's daemon")
+        disconnect()
+      }
+      if (disposedRef.current) return
+      const delay = linkRetryDelayMs(failures - 1)
+      retryTimerRef.current = setTimeout(() => { retryTimerRef.current = null; openLink() }, delay)
     }
 
-    ws.onerror = () => {
-      window.removeEventListener('focus', claimSession)
-      setError('Connection error')
-      disconnect()
-    }
+    // onclose always follows; it does the cleanup and the retry.
+    ws.onerror = () => {}
   }, [port])
 
+  /** Retry the link now (the Memory view's Retry), skipping any backoff wait. */
+  const retryLink = useCallback(() => {
+    linkAttemptRef.current = 0
+    const ws = wsRef.current
+    if (!ws || ws.readyState === WebSocket.CLOSING || ws.readyState === WebSocket.CLOSED) {
+      useConnectionStore.getState().setLink('connecting')
+    }
+    openLink()
+  }, [openLink])
+
+  /**
+   * Turn voice ON: join the shared Gemini Live session (the daemon starts it if
+   * no window has yet) and start the mic. Idempotent — useSharedSession relies on
+   * it — and safe while the link is still opening: onopen picks it up.
+   */
+  const connect = useCallback(() => {
+    if (voiceWantedRef.current) return
+    voiceWantedRef.current = true
+    setStatus('connecting')
+    const ws = wsRef.current
+    if (ws?.readyState === WebSocket.OPEN) beginVoice(ws)
+    // No socket, or one still CLOSING/CLOSED: try the link now; its onopen
+    // starts voice. The backoff counter and link state are left alone, so if the
+    // daemon is still starting this Connect waits through the normal retries
+    // (see voiceAfterLinkDrop). CONNECTING needs nothing — onopen does it.
+    else if (ws?.readyState !== WebSocket.CONNECTING) openLink()
+  }, [openLink])
+
+  /**
+   * Turn voice OFF: stop the mic and her playback and leave the session (the
+   * daemon ends it once no window wants voice). The link stays open, so every
+   * page keeps working. Idempotent.
+   */
   const disconnect = useCallback(() => {
-    outboxRef.current = []
-    cancelAnimationFrame(analyserRafRef.current)
-    analyserRafRef.current = 0
-    if (streamerRef.current) {
-      streamerRef.current.stop()
-      streamerRef.current = null
-    }
-    if (segmenterRef.current) {
-      segmenterRef.current.reset()
-      segmenterRef.current = null
-    }
-    if (pbQueueRef.current) {
-      pbQueueRef.current.stopAll()
-      pbQueueRef.current = null
-    }
-    if (wsRef.current) {
-      if (wsRef.current.readyState === WebSocket.OPEN || wsRef.current.readyState === WebSocket.CONNECTING) {
-        wsRef.current.close()
-      }
-      wsRef.current = null
-    }
+    const wanted = voiceWantedRef.current
+    voiceWantedRef.current = false
+    voiceBegunRef.current = false
+    stopAudio()
+    const ws = wsRef.current
+    if (wanted && ws?.readyState === WebSocket.OPEN) ws.send(JSON.stringify({ type: 'stop_session' }))
     setStatus('disconnected')
     setDaemonState('idle')
-  }, [])
+  }, [stopAudio])
 
+  // The link lives as long as the window does.
   useEffect(() => {
+    disposedRef.current = false
+    openLink()
     return () => {
+      disposedRef.current = true
+      if (retryTimerRef.current) { clearTimeout(retryTimerRef.current); retryTimerRef.current = null }
       disconnect()
+      const ws = wsRef.current
+      wsRef.current = null
+      ws?.close()
     }
-  }, [])
+  }, [openLink, disconnect])
+
 
   const handleToolCall = useCallback(async (call: { name: string; args: Record<string, any>; id: string }, ws: WebSocket) => {
     const newLog = {
@@ -532,12 +728,6 @@ export function useDaemonSocket(port = 9600, onProjectDirs?: ProjectDirsCallback
           result = { success: true, message: 'Modal displayed to user' }
           break
         }
-        case 'saveMemoryItem': {
-          const { key, value } = call.args
-          addMemory(key, value)
-          result = { success: true, message: `Saved memory: ${key} = ${value}` }
-          break
-        }
         case 'set_mute': {
           // The mic lives here, in the renderer, so muting is a UI action even
           // though Yuri is the one deciding to take it. Both windows share one
@@ -567,7 +757,7 @@ export function useDaemonSocket(port = 9600, onProjectDirs?: ProjectDirsCallback
     if (ws.readyState === WebSocket.OPEN) {
       ws.send(JSON.stringify({ type: 'tool_response', response: { id: call.id, name: call.name, result } }))
     }
-  }, [addLog, updateLog, addMemory])
+  }, [addLog, updateLog])
 
   /** Send a typed task/question/link to the daemon; it's injected into the live
    *  session as an actionable user turn. Echoes locally for instant feedback. */
@@ -592,13 +782,20 @@ export function useDaemonSocket(port = 9600, onProjectDirs?: ProjectDirsCallback
       ws.send(JSON.stringify(data))
       return
     }
-    // Still handshaking: hold it rather than dropping it. Setup opens the socket
-    // and sends the moment the user clicks, and silently losing that message
-    // made the button look dead.
-    if (ws && ws.readyState === WebSocket.CONNECTING) {
-      outboxRef.current.push(JSON.stringify(data))
-    }
-  }, [])
+    // Not open: hold it rather than dropping it, and flush it when the link
+    // opens. The daemon only listens after indexing the vault, so the link
+    // cycles at startup — a setup "Check this key" or Save lost then left the
+    // spinner hanging and the gate closed on a key the daemon never got.
+    // Screen frames are the exception: a stale one is worthless and large.
+    if (data.type === 'video') return
+    outboxRef.current = enqueue(outboxRef.current, JSON.stringify(data))
+    // Only queue — never retryLink() here: that resets the backoff, so every send
+    // from a page while the daemon is down would hammer reconnects and flicker
+    // the link state. A closed link always has a retry timer pending; kick one
+    // only in the odd case it has none, without touching the counter or state.
+    const closed = !ws || ws.readyState === WebSocket.CLOSING || ws.readyState === WebSocket.CLOSED
+    if (closed && !retryTimerRef.current) openLink()
+  }, [openLink])
 
   const mcpAddServer = useCallback((config: Record<string, unknown>) => {
     sendRawJSON({ type: 'mcp_add_server', config })
@@ -623,14 +820,12 @@ export function useDaemonSocket(port = 9600, onProjectDirs?: ProjectDirsCallback
   const daemonState = useConnectionStore((s) => s.daemonState)
 
   return {
-    /** True when the open socket has the mic attached (not a setup probe). */
-    audioEnabledRef,
     sendTextMessage,
     sendCancel,
     sendRawJSON,
     connect,
     disconnect,
-    connected: !!wsRef.current,
+    retryLink,
     daemonState,
     streamerRef,
     pbQueueRef,

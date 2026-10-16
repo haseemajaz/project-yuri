@@ -64,6 +64,12 @@ export default function JobPanel({ job, onCancel, onOpenOpencode }: {
         <p className="jobpanel-cwd mono">continues {job.continuedFrom} in the same session</p>
       )}
       {job.task && <p className="jobpanel-task selectable">{job.task}</p>}
+      {job.brief && (
+        <details className="jobbrief">
+          <summary>Context sent to the agent</summary>
+          <pre className="selectable">{job.brief}</pre>
+        </details>
+      )}
       {job.cwd && <p className="jobpanel-cwd mono selectable">{job.cwd}</p>}
       {job.status === 'failed' && why && <p className="jobpanel-why selectable">{why}</p>}
       {job.output ? (

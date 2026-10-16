@@ -136,7 +136,7 @@ function ModelField({ agent, value, onCommit }: { agent: KnownAgent; value: stri
  */
 function BackgroundAgents({ onUpdate }: { onUpdate: ToolsViewProps['onUpdateAgents'] }) {
   const { known, agents, loaded } = useAgentsStore()
-  if (!loaded) return <div className="empty"><b>Waiting for the daemon</b>Connect to see her agents.</div>
+  if (!loaded) return <div className="empty"><b>Waiting for the daemon</b>Her agents appear as soon as it answers.</div>
   const enabledCount = known.filter((a) => agents[a.id]?.enabled).length
   return (
     <div className="rows">

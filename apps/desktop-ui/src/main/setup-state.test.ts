@@ -2,7 +2,7 @@ import { afterEach, describe, expect, it } from 'vitest'
 import { mkdirSync, mkdtempSync, writeFileSync } from 'fs'
 import { tmpdir } from 'os'
 import { join } from 'path'
-import { readSetupState } from './setup-state'
+import { readDaemonPort, readSetupState } from './setup-state'
 
 /** A throwaway HOME containing exactly the config given (or none at all). */
 function homeWith(config?: unknown): string {
@@ -52,5 +52,17 @@ describe('readSetupState', () => {
   it('treats a malformed config as not set up rather than throwing', () => {
     // Setup can repair a broken config; assuming it is fine cannot.
     expect(readSetupState(homeWith('{ not json'))).toEqual({ hasKey: false, keyCount: 0 })
+  })
+})
+
+describe('readDaemonPort', () => {
+  it('reads the port Settings saved', () => {
+    expect(readDaemonPort(homeWith({ server: { port: 9700, host: 'localhost' } }))).toBe(9700)
+  })
+
+  it('falls back to 9600 with no file, a broken file, or a nonsense port', () => {
+    expect(readDaemonPort(homeWith())).toBe(9600)
+    expect(readDaemonPort(homeWith('{oops'))).toBe(9600)
+    expect(readDaemonPort(homeWith({ server: { port: 80 } }))).toBe(9600)
   })
 })

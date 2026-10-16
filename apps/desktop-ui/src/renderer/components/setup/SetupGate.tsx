@@ -1,6 +1,7 @@
 import { useCallback, useEffect, useState } from 'react'
 import { isReady, useSetupStore, type Permission } from '../../stores/setup'
 import { useThinkerStore } from '../../stores/thinker'
+import { useConnectionStore } from '../../stores/connection'
 import { Icon } from '../ui'
 
 /**
@@ -83,7 +84,12 @@ export default function SetupGate({ onVerifyKey, onSaveKey, onDownloadModel }: S
 
   // Verified in this session, so it can be committed. The daemon only ever
   // stores a key that was proven to work.
-  const canSave = keyCheck.ok === true && key.trim().length > 0
+  // Checking and saving go over the daemon link. Messages sent while it is not
+  // up are queued, but the buttons wait for it anyway: a check that sits in a
+  // queue looks exactly like a hung one.
+  const linkUp = useConnectionStore((s) => s.link === 'up')
+  const canSave = linkUp && keyCheck.ok === true && key.trim().length > 0
+  const canCheck = linkUp && !!key.trim() && !keyCheck.pending
 
   const save = () => {
     onSaveKey(key.trim())
@@ -167,7 +173,7 @@ export default function SetupGate({ onVerifyKey, onSaveKey, onDownloadModel }: S
                       if (e.key !== 'Enter') return
                       e.preventDefault()
                       if (canSave) save()
-                      else if (key.trim()) { startKeyCheck(); onVerifyKey(key.trim()) }
+                      else if (canCheck) { startKeyCheck(); onVerifyKey(key.trim()) }
                     }}
                   />
                 </div>
@@ -179,13 +185,14 @@ export default function SetupGate({ onVerifyKey, onSaveKey, onDownloadModel }: S
                   ) : (
                     <button
                       type="button" className="btn primary"
-                      disabled={!key.trim() || keyCheck.pending}
+                      disabled={!canCheck}
                       onClick={() => { startKeyCheck(); onVerifyKey(key.trim()) }}
                     >
                       {keyCheck.pending ? <><span className="spinner" /> Checking…</> : 'Check this key'}
                     </button>
                   )}
                 </div>
+                {!linkUp && <p className="fhint">Waiting for Yuri&apos;s daemon to start…</p>}
                 {keyCheck.ok === true && <p className="fok">That key works.</p>}
                 {keyCheck.ok === false && <p className="ferror">{keyCheck.error ?? 'That key did not work.'}</p>}
               </>

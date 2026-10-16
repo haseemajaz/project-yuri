@@ -1,6 +1,6 @@
 import { useAudioStore } from '../../stores/audio'
 import { useConnectionStore, type DisplayState } from '../../stores/connection'
-import { useMemoryStore } from '../../stores/memory'
+import { useMemoryGraphStore } from '../../stores/memoryGraph'
 import { useToolsStore } from '../../stores/tools'
 import { presenceLine } from '../../lib/voiceui'
 
@@ -22,7 +22,7 @@ export default function Home({ away, displayState, screenSharing }: HomeProps) {
   const muted = useAudioStore((s) => s.micMuted)
   const wakeWordArmed = useAudioStore((s) => s.wakeWordEnabled)
   const error = useConnectionStore((s) => s.error)
-  const memories = useMemoryStore((s) => s.memories.length)
+  const memories = useMemoryGraphStore((s) => s.stats.memories + s.stats.notes)
   const busyTools = useToolsStore((s) => s.logs.filter((l) => l.status === 'pending').length)
 
   const line = presenceLine({

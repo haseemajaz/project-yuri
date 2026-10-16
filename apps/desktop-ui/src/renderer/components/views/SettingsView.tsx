@@ -1,24 +1,19 @@
 import { useState } from 'react'
 import { useAudioStore } from '../../stores/audio'
-import { useConnectionStore, type DisplayState } from '../../stores/connection'
+import { useConnectionStore } from '../../stores/connection'
 import { useEngagementStore, type EngagementConfig } from '../../stores/engagement'
 import { useMCPServersStore, type MCPServerConfigForm } from '../../stores/mcp-servers'
+import { useSettingsStore, type SettingsUpdate } from '../../stores/settings'
 import { Icon, Section, Switch } from '../ui'
-
-const VOICES = [
-  { name: 'Kore', desc: 'Warm, quick, high-energy. The default.' },
-  { name: 'Fenrir', desc: 'Bold and confident.' },
-  { name: 'Puck', desc: 'Playful and fast-paced.' },
-  { name: 'Charon', desc: 'Calm and supportive.' },
-  { name: 'Zephyr', desc: 'Soft and airy.' },
-]
+import { AdvancedSettings, MemoryVaultSettings, ThinkerSettings, VoiceSettings } from './SettingsSections'
 
 interface SettingsViewProps {
-  displayState: DisplayState
   projectDirs: string[]
   onUpdateProjectDirs: (dirs: string[]) => void
   onUpdateEngagement: (config: EngagementConfig) => void
+  onUpdateSettings: (update: SettingsUpdate) => void
   onMcpAddServer: (config: Record<string, unknown>) => void
+  onSend: (msg: Record<string, unknown>) => void
 }
 
 const EMPTY_MCP: MCPServerConfigForm = {
@@ -40,10 +35,9 @@ function parseHeaders(raw: string): Record<string, string> {
 }
 
 export default function SettingsView({
-  displayState, projectDirs, onUpdateProjectDirs, onUpdateEngagement, onMcpAddServer,
+  projectDirs, onUpdateProjectDirs, onUpdateEngagement, onUpdateSettings, onMcpAddServer, onSend,
 }: SettingsViewProps) {
-  const selectedVoice = useAudioStore((s) => s.selectedVoice)
-  const setSelectedVoice = useAudioStore((s) => s.setSelectedVoice)
+  const settings = useSettingsStore((s) => s.settings)
   const micFilterEcho = useAudioStore((s) => s.micFilterEcho)
   const setMicFilterEcho = useAudioStore((s) => s.setMicFilterEcho)
   const micFilterNoise = useAudioStore((s) => s.micFilterNoise)
@@ -65,7 +59,6 @@ export default function SettingsView({
   const [mcpMsg, setMcpMsg] = useState<string | null>(null)
   const [mcpErr, setMcpErr] = useState<string | null>(null)
 
-  const connected = displayState !== 'disconnected'
   const windowSec = Math.round(engagement.windowMs / 1000)
 
   const addDir = () => {
@@ -107,34 +100,13 @@ export default function SettingsView({
       <h2 className="viewtitle">Settings</h2>
       <p className="viewsub">Everything here saves as you change it.</p>
 
-      <Section
-        title="Her voice"
-        note={connected
-          ? 'A session is live — disconnect and reconnect to hear the new voice.'
-          : 'Picked up the next time she connects.'}
-      >
-        <div className="rows">
-          {VOICES.map((v) => (
-            <button
-              key={v.name}
-              type="button"
-              className="row"
-              data-tone={selectedVoice === v.name ? 'acc' : undefined}
-              aria-pressed={selectedVoice === v.name}
-              onClick={() => setSelectedVoice(v.name)}
-              style={{ textAlign: 'left', font: 'inherit', color: 'inherit', width: '100%' }}
-            >
-              <span className="row-main">
-                <span className="row-title" style={{ color: selectedVoice === v.name ? 'var(--acc)' : undefined }}>
-                  {v.name}
-                </span>
-                <span className="row-sub">{v.desc}</span>
-              </span>
-              {selectedVoice === v.name && <Icon name="check" style={{ color: 'var(--acc)', flex: '0 0 auto' }} />}
-            </button>
-          ))}
-        </div>
-      </Section>
+      {settings
+        ? <VoiceSettings settings={settings} onSave={onUpdateSettings} />
+        : (
+          <Section title="Her voice">
+            <p className="fhint" style={{ marginTop: 0 }}>Waiting for Yuri&apos;s daemon to send her settings…</p>
+          </Section>
+        )}
 
       <Section title="Wake word">
         <div className="rows">
@@ -188,14 +160,24 @@ export default function SettingsView({
                   >
                     Her name only
                   </button>
+                  <button
+                    type="button"
+                    aria-pressed={engagement.gateMode === 'continuous'}
+                    onClick={() => onUpdateEngagement({ ...engagement, gateMode: 'continuous' })}
+                  >
+                    Live conversation
+                  </button>
                 </div>
                 <span className="fhint">
                   {engagement.gateMode === 'classifier'
                     ? 'Smarter, but spends a classifier call on each utterance.'
-                    : 'Cheapest. Say "Hey Yuri" to start; she keeps answering follow-ups for the window below, then waits for her name again.'}
+                    : engagement.gateMode === 'continuous'
+                      ? 'Fastest back-and-forth: your voice streams straight to her and she decides when you have finished. No gate quota, but she answers everything she hears — best when you are alone. Switching reconnects her voice.'
+                      : 'Cheapest. Say "Hey Yuri" to start; she keeps answering follow-ups for the window below, then waits for her name again.'}
                 </span>
               </div>
 
+              {engagement.gateMode !== 'continuous' && (
               <div className="field" style={{ marginBottom: 0 }}>
                 <label htmlFor="window">
                   Follow-up window <span className="mono" style={{ color: 'var(--acc)' }}>{windowSec}s</span>
@@ -208,8 +190,32 @@ export default function SettingsView({
                   After you address her, she keeps answering follow-ups without a fresh "Yuri" for this long.
                 </span>
               </div>
+              )}
             </>
           )}
+
+          <div className="field" style={{ marginBottom: 0 }}>
+            <span className="flabel">Interrupting her</span>
+            <div className="seg" role="group" aria-label="Interrupting her">
+              {(['auto', 'on', 'off'] as const).map((mode) => (
+                <button
+                  key={mode}
+                  type="button"
+                  aria-pressed={(engagement.bargeIn ?? 'auto') === mode}
+                  onClick={() => onUpdateEngagement({ ...engagement, bargeIn: mode })}
+                >
+                  {mode === 'auto' ? 'On headphones' : mode === 'on' ? 'Always' : 'Never'}
+                </button>
+              ))}
+            </div>
+            <span className="fhint">
+              {(engagement.bargeIn ?? 'auto') === 'auto'
+                ? 'Talk over her and she stops — but only when her voice is in your headphones. Through speakers she would hear herself and cut herself off.'
+                : engagement.bargeIn === 'on'
+                  ? 'Talk over her and she stops, even on speakers. If she keeps stopping mid-sentence for no reason, she is hearing herself — switch back.'
+                  : 'She always finishes what she is saying; the mic waits until she is done.'}
+            </span>
+          </div>
 
           <Switch
             id="speakerid"
@@ -250,6 +256,8 @@ export default function SettingsView({
           />
         </div>
       </Section>
+
+      {settings && <ThinkerSettings settings={settings} onSave={onUpdateSettings} onSend={onSend} />}
 
       <Section
         title="Project directories"
@@ -392,6 +400,12 @@ export default function SettingsView({
         {mcpErr && <p className="ferror">{mcpErr}</p>}
         {mcpMsg && <p className="fok">{mcpMsg}</p>}
       </Section>
+
+      <Section title="Memory vault">
+        <MemoryVaultSettings onSend={onSend} />
+      </Section>
+
+      {settings && <AdvancedSettings settings={settings} onSave={onUpdateSettings} />}
 
       {daemonError && (
         <Section title="Last problem">

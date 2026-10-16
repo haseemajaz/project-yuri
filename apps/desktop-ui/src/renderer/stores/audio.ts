@@ -12,7 +12,6 @@ interface AudioState {
   micFilterEcho: boolean
   micFilterNoise: boolean
   micFilterGain: boolean
-  selectedVoice: string
   wakeWordEnabled: boolean
   wakeWordStatus: 'idle' | 'loading' | 'listening' | 'error'
   wakeWordError: string | null
@@ -24,7 +23,6 @@ interface AudioState {
   setMicFilterEcho: (enabled: boolean) => void
   setMicFilterNoise: (enabled: boolean) => void
   setMicFilterGain: (enabled: boolean) => void
-  setSelectedVoice: (voice: string) => void
   setWakeWordEnabled: (enabled: boolean) => void
   setWakeWordStatus: (status: 'idle' | 'loading' | 'listening' | 'error') => void
   setWakeWordError: (error: string | null) => void
@@ -39,9 +37,6 @@ export const useAudioStore = create<AudioState>((set) => ({
   micFilterEcho: true,
   micFilterNoise: true,
   micFilterGain: true,
-  selectedVoice: (() => {
-    try { return localStorage.getItem('yuri_voice') || 'Kore' } catch { return 'Kore' }
-  })(),
   wakeWordEnabled: (() => {
     try { return localStorage.getItem('yuri_wakeword') === 'true' } catch { return false }
   })(),
@@ -56,10 +51,6 @@ export const useAudioStore = create<AudioState>((set) => ({
   setMicFilterEcho: (micFilterEcho) => set({ micFilterEcho }),
   setMicFilterNoise: (micFilterNoise) => set({ micFilterNoise }),
   setMicFilterGain: (micFilterGain) => set({ micFilterGain }),
-  setSelectedVoice: (selectedVoice) => {
-    try { localStorage.setItem('yuri_voice', selectedVoice) } catch {}
-    set({ selectedVoice })
-  },
   setWakeWordEnabled: (wakeWordEnabled) => {
     try { localStorage.setItem('yuri_wakeword', String(wakeWordEnabled)) } catch {}
     set({ wakeWordEnabled })

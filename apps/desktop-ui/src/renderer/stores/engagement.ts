@@ -1,9 +1,13 @@
 import { create } from 'zustand'
 
+export type GateMode = 'classifier' | 'wakeword' | 'continuous'
+export type BargeInMode = 'auto' | 'on' | 'off'
+
 export interface EngagementConfig {
   gateEnabled: boolean
-  gateMode: 'classifier' | 'wakeword'
+  gateMode: GateMode
   windowMs: number
+  bargeIn?: BargeInMode
   capturePassive: boolean
   classifierModel?: string
   speakerId: {
@@ -19,6 +23,11 @@ const DEFAULT: EngagementConfig = {
   windowMs: 20000,
   capturePassive: true,
   speakerId: { enabled: true, sameSpeakerThreshold: 0.7, knownPersonThreshold: 0.75 },
+}
+
+/** Mirrors isContinuousGate in @yuri/shared-types (the renderer does not depend on it). */
+export function isContinuousGate(cfg: Pick<EngagementConfig, 'gateEnabled' | 'gateMode'>): boolean {
+  return cfg.gateEnabled !== false && cfg.gateMode === 'continuous'
 }
 
 interface EngagementState {

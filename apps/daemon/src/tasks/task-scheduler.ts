@@ -6,6 +6,7 @@ import { evaluateStopWhen } from './stop-when';
 
 export type RunActionFn = (action: TaskAction) => Promise<{ text: string; exitZero?: boolean }>;
 export type SpeakFn = (text: string) => void;
+export type NotifyFn = (title: string, body: string) => void;
 
 export interface CreateTaskInput {
   label: string;
@@ -28,6 +29,7 @@ export class TaskScheduler {
   private store: TaskStore;
   private activityLog: ActivityLog;
   private speakBridge: SpeakFn | null = null;
+  private notifyBridge: NotifyFn | null = null;
   private speakQueue: string[] = [];
   private live = new Map<string, Live>();
 
@@ -40,6 +42,11 @@ export class TaskScheduler {
   setSpeakBridge(fn: SpeakFn | null): void {
     this.speakBridge = fn;
     if (fn) this.flushSpeak();
+  }
+
+  /** Desktop notification when a watch fires — the user may be nowhere near the voice. */
+  setNotifyBridge(fn: NotifyFn | null): void {
+    this.notifyBridge = fn;
   }
 
   private flushSpeak(): void {
@@ -68,13 +75,16 @@ export class TaskScheduler {
         throw new Error(`Interval must be at least ${MIN_INTERVAL} seconds`);
       }
     }
+    // A watch on a URL or CI run means "until it succeeds" unless told otherwise.
+    const typedProbe = input.action?.type === 'http' || input.action?.type === 'ci';
+    const stopWhen = input.stopWhen ?? (input.kind === 'until' && typedProbe ? { exitZero: true } : undefined);
     const fireAtMs = input.kind === 'timer'
       ? (input.atTimeMs ?? Date.now() + (input.inSeconds ?? 0) * 1000)
       : undefined;
     const task: BackgroundTask = {
       id: `task_${crypto.randomUUID().split('-')[0]}`,
       label: input.label, kind: input.kind, everySeconds: input.everySeconds,
-      fireAtMs, action: input.action, stopWhen: input.stopWhen, speak: input.speak,
+      fireAtMs, action: input.action, stopWhen, speak: input.speak,
       status: 'running', createdAt: Date.now(),
     };
     this.store.save(task);
@@ -106,6 +116,7 @@ export class TaskScheduler {
     if (!l) return;
     const { text } = await this.runSafe(l);
     this.deliver(l.task, text);
+    this.notify(l.task, text);
     this.finish(id, 'done');
   }
 
@@ -118,6 +129,7 @@ export class TaskScheduler {
       if (l.task.kind === 'until' && l.task.stopWhen) {
         if (evaluateStopWhen(text, l.prev, l.task.stopWhen, exitZero)) {
           this.deliver(l.task, text);
+          this.notify(l.task, text);
           this.finish(id, 'done');
           return;
         }
@@ -151,6 +163,10 @@ export class TaskScheduler {
     if (task.speak) {
       this.speak(`[background task "${task.label}" update] ${resultText}\nTell the user this briefly in your own voice.`);
     }
+  }
+
+  private notify(task: BackgroundTask, text: string): void {
+    try { this.notifyBridge?.(`Yuri — ${task.label}`, text.slice(0, 200)); } catch { /* best effort */ }
   }
 
   private finish(id: string, status: 'done' | 'stopped' | 'failed'): void {

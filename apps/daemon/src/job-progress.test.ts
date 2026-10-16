@@ -1,5 +1,5 @@
 import { describe, expect, it } from 'vitest';
-import { formatClaudeEvent, formatOpencodeMessages, jobSettled, LineSplitter, opencodeWebPath, sessionDigest } from './job-progress';
+import { formatClaudeEvent, formatOpencodeMessages, GeminiEventFormatter, jobAnnouncement, quotaError, jobSettled, LineSplitter, opencodeWebPath, sessionDigest } from './job-progress';
 
 describe('formatClaudeEvent', () => {
   it('shows the start, text, tool calls and their results', () => {
@@ -119,5 +119,72 @@ describe('sessionDigest', () => {
   it('copes with an empty or tool-only session', () => {
     expect(sessionDigest([])).toEqual({ outcome: '', files: [], compacted: false });
     expect(sessionDigest([{ info: { role: 'assistant' }, parts: [{ type: 'tool' }] }]).outcome).toBe('');
+  });
+});
+
+describe('GeminiEventFormatter', () => {
+  it('joins streamed text deltas into one block and shows tool steps', () => {
+    const f = new GeminiEventFormatter();
+    const out = [
+      { type: 'init', session_id: 'abc-123', model: 'gemini-2.5-pro' },
+      { type: 'message', role: 'user', content: 'fix the bug' },
+      { type: 'message', role: 'assistant', content: 'Let me ', delta: true },
+      { type: 'message', role: 'assistant', content: 'look at the file.', delta: true },
+      { type: 'tool_use', tool_name: 'read_file', tool_id: 't1', parameters: { file_path: 'src/a.ts' } },
+      { type: 'tool_result', tool_id: 't1', status: 'success', output: 'export const a = 1' },
+      { type: 'message', role: 'assistant', content: 'Fixed.', delta: true },
+      { type: 'result', status: 'success', stats: { duration_ms: 4200 } },
+    ].flatMap((e) => f.push(e));
+    expect(out).toEqual([
+      '▸ started · gemini-2.5-pro',
+      'Let me look at the file.',
+      '→ read_file  src/a.ts',
+      '← export const a = 1',
+      'Fixed.',
+      '■ finished in 4.2s',
+    ]);
+    expect(f.sessionId).toBe('abc-123');
+  });
+
+  it('marks failed tools, errors and a failed run', () => {
+    const f = new GeminiEventFormatter();
+    expect(f.push({ type: 'tool_result', status: 'error', error: { message: 'permission denied' } })).toEqual(['✗ permission denied']);
+    expect(f.push({ type: 'error', severity: 'warning', message: 'Loop detected' })).toEqual(['! Loop detected']);
+    expect(f.push({ type: 'result', status: 'error' })).toEqual(['■ failed']);
+  });
+
+  it('releases held text when the stream ends without a result', () => {
+    const f = new GeminiEventFormatter();
+    f.push({ type: 'message', role: 'assistant', content: 'half a thought' });
+    expect(f.flush()).toEqual(['half a thought']);
+    expect(f.flush()).toEqual([]);
+  });
+});
+
+describe('jobAnnouncement', () => {
+  const job = { agent: 'gemini', task: 'add a retry', cwd: '/p' };
+
+  it('names the changed files and offers a review', () => {
+    const t = jobAnnouncement(job, 'finished', 'done', ['src/a.ts', 'src/b.ts']);
+    expect(t).toContain('Files changed (2): src/a.ts, src/b.ts');
+    expect(t).toContain('git_diff');
+    expect(t).toContain('never claim they passed');
+  });
+
+  it('says when git saw nothing, and leaves files out off-repo', () => {
+    expect(jobAnnouncement(job, 'finished', 'x', [])).toContain('Files changed: none');
+    expect(jobAnnouncement(job, 'failed', 'x', null)).not.toContain('Files changed');
+    expect(jobAnnouncement(job, 'failed', 'x', null)).toContain('offer to retry');
+  });
+});
+
+describe('quotaError', () => {
+  it('names an exhausted quota and when to retry', () => {
+    const err = "TerminalQuotaError: You have exhausted your daily quota on this model.\n  message: 'Please retry in 15h4m36.390034066s.'";
+    expect(quotaError('gemini', err)).toBe('The gemini CLI is out of quota on its own account (it says to retry in 15h4m36) — retrying now will not help.');
+  });
+
+  it('ignores ordinary stderr', () => {
+    expect(quotaError('gemini', 'Warning: 256-color support not detected.')).toBeNull();
   });
 });

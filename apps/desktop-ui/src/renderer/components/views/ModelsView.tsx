@@ -1,6 +1,7 @@
 import { useEffect, useState } from 'react'
 import { useModelsStore, type ModelsConfig } from '../../stores/models'
 import { useUsageStore } from '../../stores/usage'
+import { useConnectionStore } from '../../stores/connection'
 import { Icon, Section } from '../ui'
 
 interface ModelsViewProps {
@@ -26,11 +27,13 @@ export default function ModelsView({
   const geminiKeys = useUsageStore((s) => s.snapshot?.geminiKeys) ?? []
   const [newKey, setNewKey] = useState('')
 
-  // Refresh the available-model list when the view mounts. Deliberately not
-  // keyed on onRequestAvailable — it is a fresh closure each render, and
-  // depending on it would re-fire on the daemon's own reply and loop.
+  // Refresh the available-model list when the view mounts, and whenever the
+  // daemon link (re)opens — voice need not be on. Deliberately not keyed on
+  // onRequestAvailable — it is a fresh closure each render, and depending on it
+  // would re-fire on the daemon's own reply and loop.
+  const linkUp = useConnectionStore((s) => s.link === 'up')
   // eslint-disable-next-line react-hooks/exhaustive-deps
-  useEffect(() => { onRequestAvailable() }, [])
+  useEffect(() => { if (linkUp) onRequestAvailable() }, [linkUp])
 
   const provider: ModelsConfig['provider'] = 'gemini'
   const primaryModel = config?.primaryModel ?? ''

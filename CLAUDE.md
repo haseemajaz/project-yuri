@@ -52,19 +52,25 @@ Quick local typecheck of one app without turbo overhead:
 | Concern | File(s) |
 |---|---|
 | WS server, Gemini Live session, engagement gate, speaker ID, screen frames | `apps/daemon/src/server.ts` |
-| Config resolution (DEFAULT ← config.json ← env) | `apps/daemon/src/config.ts` |
+| Config resolution (DEFAULT ← config.json; `.env` imported ONCE, then ignored) | `apps/daemon/src/config.ts`, `apps/daemon/src/settings.ts` |
 | Shared config/types (single source of truth) | `packages/shared-types/src/config.ts` |
 | Live system prompt assembly | `apps/daemon/src/system-instruction.ts` |
 | Voice-callable tools | `apps/daemon/src/agents/tool-agent.ts` |
 | The "thinker" brain | `apps/daemon/src/brain/opencode-brain.ts` |
 | Memory extraction (post-conversation) | `apps/daemon/src/brain/extract-memory.ts` |
 | SQLite stores + schema | `packages/memory-engine/src/{db,conversation-store,person-store,…}.ts` |
+| The one continuous thread (day rows, summaries, kv watermark, one-time migration) | `packages/memory-engine/src/{thread-store,thread-migration,day-key}.ts` |
+| Day compaction (past days → summaries) | `apps/daemon/src/thread/{day-compactor,compaction-plan}.ts` |
+| CONVERSATION SO FAR prompt block + its char budgets | `apps/daemon/src/thread/conversation-so-far.ts`, `apps/daemon/src/brain/conversation-budget.ts` |
 | Speaker voiceprints (WASM) | `packages/voice-engine/src/speaker-id.ts` |
 | MCP client + transports | `packages/mcp-client/src/{client,transport,types}.ts` |
 | MCP lifecycle in daemon | `apps/daemon/src/mcp/server-manager.ts` |
 | Background tasks | `apps/daemon/src/tasks/task-scheduler.ts` |
 | Electron main (windows, tray, screen capture, daemon spawn) | `apps/desktop-ui/src/main/index.ts` |
 | Renderer UI shell (rail · stage · orb · dock) | `apps/desktop-ui/src/renderer/components/{shell,views,ui}` |
+| Memory vault (files, index, Obsidian) | `apps/daemon/src/vault/*` |
+| Per-project memory (hub, notes, log, brief, bootstrap) | `apps/daemon/src/projects/{project-memory,agent-brief,bootstrap}.ts` |
+| Memory graph | `apps/daemon/src/memory-graph/*`, renderer `components/views/{MemoryView,MemoryGraphCanvas}.tsx` |
 | Design system (tokens, all styling) | `apps/desktop-ui/src/renderer/styles/*.css` |
 | Orb geometry + state derivation (pure) | `apps/desktop-ui/src/renderer/lib/orb.ts` |
 | Renderer state / transport | `apps/desktop-ui/src/renderer/{hooks,stores,lib}` |
@@ -88,8 +94,36 @@ message type, handle it on **both** sides:
 
 Existing inbound-to-UI types include: `audio`, `user_transcription`, `model_transcription`,
 `status`, `interrupted`, `engagement`, `person`, `engagement_config`, `activity`,
-`activity_snapshot`, `memory_sync`, `mcp_servers_update`, `project_dirs`, `error`,
-`backend_tool_start`/`backend_tool_end`.
+`activity_snapshot`, `memory_sync`, `mcp_servers_update`, `project_dirs`, `error`, `session`,
+`backend_tool_start`/`backend_tool_end`, `thread` (a page of the one conversation), `day_archive`
+(one archived day's messages).
+Renderer → daemon voice messages: `utterance` (gated modes), `audio` (raw stream, continuous mode
+only), `user_interrupted` (barge-in), `audio_route` (`{headphones}`). History requests:
+`get_thread` (paged, answered by `thread`) and `get_day_archive` (answered by `day_archive`).
+
+**The socket is a data link; voice is a separate session.** Every window opens its socket at launch
+(no mic) and keeps it, reopening with backoff if it drops (`lib/link.ts`), so every page loads with
+voice off. Connecting NEVER starts Gemini — opening the app costs no quota. `start_session` makes
+that window a voice client and starts the one shared Live session if none is up; `stop_session`
+(Disconnect) leaves it, and the daemon finalizes + closes the session once no voice client remains
+(also when the last voice window's socket closes). A stop during a start or reconnect is deferred
+and re-checked when it lands. The rules are `shouldStartSession` / `endSessionAction` /
+`primaryAfterVoiceChange` / `primaryAfterClaim` in `session-owners.ts`; primary is moved onto a
+voice window, and a voice-off window's `claim_session` is ignored while another has voice, so a
+voice-off one (the hidden tray) never holds it. The daemon broadcasts `session` `{active}`: `true`
+when established, `false` when it failed or gave up (and then it is fully closed) — the renderer
+stops its mic on `false`. It is NOT sent for a deliberate stop nor in the join snapshot (either
+would race a Connect pressed right after and switch it off). `error` no longer closes the socket.
+Messages sent while the link is not open are queued (capped at 100, oldest dropped), kept across a
+drop and flushed on open. In the renderer, `connection.status` is the VOICE state (pill, orb, mic,
+composer); `connection.link` (`down|connecting|up`) is the socket — pages that only read data wait
+on `link`, never on `status`. `link` reads `down` only after 3 failed attempts in a row or 5s of
+them, so a daemon still starting does not flicker.
+
+**Approvals share one channel.** `permission_request` / `permission_reply` / `permission_resolved`
+carry both opencode's approvals and Yuri's own (`approvals.ts`, ids prefixed `yuri-`, `who: 'Yuri'`,
+empty `sessionId`). `handlePermissionReply` routes by prefix — keep it that way, or a click on one
+of hers is sent to opencode and the tool call waits out its 2-minute timeout.
 
 **Browser tools** (`BROWSER_TOOLS` in `server.ts`) are the other half of the contract: the daemon
 forwards them as `tool_call` and the renderer executes them and replies with `tool_response`. Add a
@@ -160,19 +194,19 @@ Gemini key and microphone permission; everything else is offered and never gates
 - **Readiness has two halves that nothing else joins.** The key lives in `~/.yuri/config.json`;
   microphone and screen permission belong to the OS. `stores/setup.ts` holds both and `isReady()`
   derives the answer.
-- **Never ask the daemon whether a key exists.** The daemon starts a Gemini Live session for ANY
-  client once a key is configured, so opening a socket merely to check readiness spends voice
-  quota and takes the microphone on every launch. Main reads `config.json` directly
-  (`setup-state` IPC). A key-less socket is opened only when `hasKey === false` — precisely when
-  the daemon will not start a session.
+- **The key half is read from the file.** Main reads `config.json` directly (`setup-state` IPC),
+  so it is known before the daemon is up. Opening the daemon link is free now (only
+  `start_session` starts Gemini), and its snapshot's `setup_status` also feeds the store; setup
+  verifies/saves keys over that same always-on link — it opens no socket of its own.
 - **`hasKey === null` means "not yet known" and counts as ready**, so the gate never flashes over
   a working install. Anything that acts on readiness must wait for it to stop being null, or it
   will fire against a state that has not been determined.
-- **The mic prompt belongs to the mic step.** macOS asks once, ever. `connect({ audio: false })`
-  exists so nothing opens the microphone before the step that explains why — get that order wrong
-  and the user answers a prompt with no context and cannot be asked again.
-- `sendRawJSON` buffers while the socket is CONNECTING, so a message sent the instant setup opens
-  one is not silently dropped.
+- **The mic prompt belongs to the mic step.** macOS asks once, ever. The link opened at launch
+  never touches the microphone; only `connect()` (voice on) starts it — so nothing opens the
+  microphone before the step that explains why. Get that order wrong and the user answers a
+  prompt with no context and cannot be asked again.
+- `sendRawJSON` buffers while the link is CONNECTING, so a message sent the instant the window
+  opens is not silently dropped (one sent while it is DOWN is — pages re-request on `link: 'up'`).
 
 ### The thinker (opencode)
 
@@ -214,6 +248,10 @@ and you must not regress these:
 - **Fail-open**: when the classifier errors, treat the utterance as addressed (respond) rather
   than dropping it — never let an API failure make Yuri mute.
 - **No retrying daily quota**: `withRetry` (extract-memory) retries 503 only, not 429/per-day.
+- **Day compaction is metered** (`thread/day-compactor.ts`): ≤ 1 text-model call per day, capped at 5/day
+  across all reasons (`COMPACTION_DAILY_CAP`), skipped while the text pool cools down. A daily-quota 429
+  latches it off until the next local day (kv `compaction_quota_day`); a 503 is retried at 1/5/15 min.
+  Session-end extraction goes first. Days with no dialogue are archived with no call.
 
 The Live voice model (`gemini-3.1-flash-live-preview`) and embeddings (`gemini-embedding-001`)
 are separate buckets from the cheap flash models.
@@ -234,6 +272,14 @@ a real failure in `console.error` alone.
 
 - Gemini Live `automaticActivityDetection` stays **disabled**; turns are gated manually with
   `activityStart`/`activityEnd`. Loose audio/video sent outside an activity window may be dropped.
+  The ONE exception is the opt-in `gateMode: 'continuous'` (`isContinuousGate`): the session is
+  opened with detection ON, the renderer streams raw `audio`, and the daemon must never send
+  `activityStart`/`activityEnd` (Gemini rejects them). The mode is fixed per session, so changing it
+  reconnects. Utterances still flow in that mode, for speaker ID and the do-not-disturb wake only.
+- **Barge-in is gated on the output route.** The renderer lifts its half-duplex mic hold only when
+  `bargeIn` allows it (default `'auto'` = headphones detected): through speakers her own voice
+  reaches the mic and she would cut herself off. `user_interrupted` → daemon `bargeInHold` drops
+  the rest of the cut turn and lets the next utterance past the self-echo guard (`barge-in.ts`).
 - The **current screen frame** (`lastVideoFrame`) is re-attached inside the addressed-turn
   activity window so Yuri answers about what's on screen. Don't remove that without another way
   to bind screen context to the turn.
@@ -242,11 +288,13 @@ a real failure in `console.error` alone.
   primary user) when it can't.
 - Voice embeddings/centroids reuse `cosineSim`/`blobToVec`/`vecToBlob` from memory-engine — use
   these, don't hand-roll vector math.
-- **Both windows hold their own socket.** The daemon is built for it: `clients` is a set, state is
-  broadcast to all of them, a joining window gets a full snapshot, and the single Live session is
-  started for the first client and closed when the last leaves. Don't reintroduce an "owner"
-  window that alone connects — the other one then sees almost nothing *and* has its outgoing
-  messages silently dropped. `useSharedSession` syncs **intent** (connect/disconnect), never state.
+- **Both windows hold their own socket, always.** The daemon is built for it: `clients` is a set,
+  state is broadcast to all of them, and a joining window gets a full snapshot. The single Live
+  session is started by `start_session` (the first window to turn voice on) and ended by
+  `stop_session` or the last voice window's socket closing — a data-only window closing never ends
+  it (`voiceClients`, `session-owners.ts`). Don't reintroduce an "owner" window that alone
+  connects — the other one then sees almost nothing *and* has its outgoing messages silently
+  dropped. `useSharedSession` syncs voice **intent** (connect/disconnect), never state or links.
 - **Exactly one window is `primary`.** The daemon follows window focus (`claim_session`) and tells
   each window its role (`session_role`). Primary alone plays her voice, feeds the mic, and
   **executes** browser tools — `tool_call` is broadcast so both activity feeds agree, so anything
@@ -269,6 +317,20 @@ a real failure in `console.error` alone.
   tables — follow that pattern; never assume a fresh DB.
 - Stores are **synchronous** (better-sqlite3) and take embeddings/data from callers — keep them
   free of network/model deps (the embedder/voiceprint is computed by the caller).
+- **One continuous conversation.** All messages live in the single `main` conversation. `messages` has `day`
+  (local day key) and `archived`: archived = no longer fed to the live prompt, still searchable, never
+  deleted. kv `memory_extracted_until` is the extraction watermark: advanced per 200-message window
+  (oldest first, ≤ 3 windows per run), held on 503/quota, and skipped after 3 generic failures at the same
+  watermark. `session_summaries` hold per-window summaries; `day_summaries` (source `compaction` |
+  `migrated`) hold one summary per past day. The old per-conversation history is merged once, guarded by
+  kv `thread_migrated`. Compaction never touches memories created after the day ended. Memory updates
+  (complete/update/drop) come ONLY from the newest compactable day, and not even then if a later day
+  already has a compaction summary — a backlog day sees a stale memory and would undo newer changes;
+  it gets its summary and archive only. `state.md` is likewise rewritten only for the newest compactable
+  day and only if the note predates that day's end. The CONVERSATION SO FAR block is bounded by 8,000
+  chars of summaries + 40,000 raw (`brain/conversation-budget.ts`). Overheard speech (`capturePassive`,
+  `meta.passive`) is kept and searchable by recall, but never replayed in that block and not counted in
+  `dayStats().dialogueChars` (so it cannot force yesterday's early compaction).
 - Personality/profile markdown lives under `~/.yuri/` and `~/.yuri/people/`; read via
   `readYuriFile`, write via `writeYuriFile` (creates parent dirs).
 

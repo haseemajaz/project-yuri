@@ -5,11 +5,11 @@ import { join } from 'path'
 /**
  * Whether this machine is already set up, read from ~/.yuri/config.json.
  *
- * Read from the FILE rather than asked over the daemon socket on purpose: the
- * daemon starts a Gemini Live session for any client once a key exists, so
- * connecting merely to ask "am I set up?" would spend voice quota and take the
- * microphone on every launch. This is the same file the daemon loads from, so
- * the two cannot disagree.
+ * Read from the FILE so the answer is there before the daemon is even up (the
+ * packaged app forks it as the windows load). Connecting is free now — the
+ * daemon starts a Gemini Live session only on `start_session`, and its link
+ * snapshot also carries `setup_status` — but this needs no daemon at all. This
+ * is the same file the daemon loads from, so the two cannot disagree.
  *
  * Derived every launch rather than remembered with a "setup completed" flag: a
  * flag goes on claiming everything is fine after the user removes their last
@@ -37,4 +37,19 @@ export function readSetupState(home = homedir()): SetupState {
     // a broken config, whereas assuming it is fine cannot.
     return { hasKey: false, keyCount: 0 }
   }
+}
+
+/**
+ * The daemon's port, from the same file the daemon reads it from (Settings →
+ * Advanced). Both main (to wait for the daemon) and the windows (to connect to it)
+ * need it before any socket exists, so it cannot be asked over the socket.
+ */
+export function readDaemonPort(home = homedir()): number {
+  try {
+    const port = JSON.parse(readFileSync(join(home, '.yuri', 'config.json'), 'utf-8'))?.server?.port
+    if (Number.isInteger(port) && port >= 1024 && port <= 65535) return port
+  } catch {
+    // No file yet, or a broken one: the default is what the daemon falls back to too.
+  }
+  return 9600
 }

@@ -1,6 +1,6 @@
 import { describe, it, expect, beforeEach } from 'vitest';
 import { openDb, type DB } from './db';
-import { ConversationStore } from './conversation-store';
+import { ConversationStore, MAIN_CONVERSATION_ID } from './conversation-store';
 import { PersistentMemory } from './persistent-store';
 import { cosineSim, vecToBlob, blobToVec } from './embeddings';
 
@@ -33,10 +33,11 @@ describe('ConversationStore', () => {
   beforeEach(() => {
     db = openDb(':memory:');
     store = new ConversationStore(db);
+    store.ensureMain();
   });
 
   it('stores and retrieves messages in chronological order', () => {
-    const c = store.startConversation();
+    const c = MAIN_CONVERSATION_ID;
     store.addMessage(c, 'user', 'hello there');
     store.addMessage(c, 'assistant', 'hi, how can I help');
     const msgs = store.getRecentMessages(c);
@@ -45,7 +46,7 @@ describe('ConversationStore', () => {
   });
 
   it('keyword search finds messages by token (FTS5)', () => {
-    const c = store.startConversation();
+    const c = MAIN_CONVERSATION_ID;
     store.addMessage(c, 'user', 'I need a freelance lead for a React project');
     store.addMessage(c, 'assistant', 'sure, here is a calendar update');
     const hits = store.searchKeyword('freelance');
@@ -54,14 +55,14 @@ describe('ConversationStore', () => {
   });
 
   it('keyword search tolerates punctuation / empty queries', () => {
-    const c = store.startConversation();
+    const c = MAIN_CONVERSATION_ID;
     store.addMessage(c, 'user', 'meeting at 3pm?');
     expect(store.searchKeyword('???')).toEqual([]);
     expect(store.searchKeyword('meeting')).toHaveLength(1);
   });
 
   it('semantic search ranks by cosine similarity', () => {
-    const c = store.startConversation();
+    const c = MAIN_CONVERSATION_ID;
     store.addMessage(c, 'user', 'about cats', { embedding: v(1, 0, 0) });
     store.addMessage(c, 'user', 'about dogs', { embedding: v(0, 1, 0) });
     const hits = store.searchSemantic(v(0.9, 0.1, 0), 2);
@@ -69,12 +70,19 @@ describe('ConversationStore', () => {
     expect(hits[0].score).toBeGreaterThan(hits[1].score);
   });
 
-  it('endConversation records summary, surfaced by getRecentSummaries', () => {
-    const c = store.startConversation();
-    store.addMessage(c, 'user', 'plan my week');
-    store.endConversation(c, 'Discussed weekly planning.');
-    const summaries = store.getRecentSummaries(5);
-    expect(summaries[0].summary).toBe('Discussed weekly planning.');
+  it('getRecentMessages reads the newest rows off an index, not a sort of the whole table', () => {
+    const plan = db
+      .prepare('EXPLAIN QUERY PLAN SELECT * FROM messages WHERE conversation_id = ? ORDER BY ts DESC, rowid DESC LIMIT ?')
+      .all(MAIN_CONVERSATION_ID, 50) as Array<{ detail: string }>;
+    expect(plan.map((r) => r.detail).join(' | ')).not.toMatch(/TEMP B-TREE/);
+  });
+
+  it('getRecentMessages keeps insertion order for messages stamped the same ms', () => {
+    const c = MAIN_CONVERSATION_ID;
+    for (const t of ['a', 'b', 'c']) {
+      db.prepare('INSERT INTO messages (id, conversation_id, role, content, ts) VALUES (?, ?, ?, ?, ?)').run(t, c, 'user', t, 7);
+    }
+    expect(store.getRecentMessages(c, 2).map((m) => m.content)).toEqual(['b', 'c']);
   });
 });
 
@@ -121,5 +129,19 @@ describe('PersistentMemory (SQLite)', () => {
     mem.onChange = () => { fired++; };
     mem.addMemory('k', 'v', 'fact');
     expect(fired).toBe(1);
+  });
+});
+
+describe('PersistentMemory.updateContent', () => {
+  it('changes content and clears a stale embedding', () => {
+    const mem = new PersistentMemory(openDb(':memory:'), { migrateLegacy: false });
+    const e = mem.addMemory('k', 'old', 'fact', undefined, new Float32Array([1, 0]));
+    expect(mem.embeddings()).toHaveLength(1);
+    expect(mem.updateContent(e.id, 'new')).toBe(true);
+    expect(mem.getMemories()[0].content).toBe('new');
+    expect(mem.embeddings()).toHaveLength(0);
+    expect(mem.updateContent(e.id, 'newer', new Float32Array([0, 1]))).toBe(true);
+    expect(mem.embeddings()).toHaveLength(1);
+    expect(mem.updateContent('missing', 'x')).toBe(false);
   });
 });

@@ -399,3 +399,149 @@
    overflow-wrap: anywhere;
    min-width: 0;
 }
+
+/* ---- rendered markdown (notes, pushed modals) ---- */
+.md { color: var(--ink); line-height: 1.55; font-size: 14px; }
+.md h1, .md h2, .md h3 { font-family: var(--body); margin: 1.1em 0 .4em; }
+.md h1 { font-size: 20px; } .md h2 { font-size: 16px; } .md h3 { font-size: 14px; color: var(--mut); }
+.md ul, .md ol { padding-left: 1.2em; } .md li { margin: .2em 0; }
+.md code { font-family: var(--mono); font-size: 12.5px; background: var(--panel2); padding: 1px 4px; border-radius: 4px; }
+.md pre { background: var(--panel2); border: 1px solid var(--line); border-radius: 8px; padding: 10px 12px; overflow: auto; }
+.md pre code { background: none; padding: 0; }
+.md a { color: var(--acc); }
+.md table { border-collapse: collapse; } .md th, .md td { border: 1px solid var(--line2); padding: 4px 8px; }
+.md hr { border: 0; border-top: 1px solid var(--line); }
+.md-wikilink { background: none; border: 0; padding: 0; color: var(--acc); cursor: pointer; font: inherit; text-decoration: underline dotted; }
+
+/* ---- side panel ---- */
+.sidepanel {
+   position: absolute; top: 0; right: 0; bottom: 0; width: min(440px, 92%);
+   background: var(--panel); border-left: 1px solid var(--line2);
+   display: flex; flex-direction: column; z-index: 6;
+   transform: translateX(104%); transition: transform .22s ease; pointer-events: none;
+}
+.sidepanel[data-open="true"] { transform: none; pointer-events: auto; }
+.sidepanel-head { display: flex; justify-content: space-between; gap: 12px; padding: 16px 18px 8px; }
+.sidepanel-head h3 { margin: 4px 0 0; font-size: 17px; }
+.sidepanel-sub { margin: 2px 0 0; color: var(--mut); font-size: 12px; }
+.sidepanel-badge { font-family: var(--mono); font-size: 11px; color: var(--acc); text-transform: uppercase; letter-spacing: .06em; }
+.sidepanel-actions { display: flex; flex-wrap: wrap; gap: 8px; padding: 0 18px 10px; }
+.sidepanel-body { padding: 4px 18px 18px; overflow-y: auto; flex: 1; }
+@media (max-width: 720px) { .sidepanel { width: 100%; } }
+
+/* ---- memory graph ---- */
+.memview { position: relative; height: 100%; display: flex; flex-direction: column; }
+.memtools { padding: 18px 22px 8px; display: flex; flex-direction: column; gap: 8px; z-index: 2; }
+.memgraph { flex: 1; min-height: 0; }
+/* Graph | reader. Inside the memory view the side panel is a real column, not
+   an overlay, so the canvas (which tracks its host with a ResizeObserver)
+   shrinks beside it and stays centred in what is actually visible. */
+.membody { flex: 1; min-height: 0; display: flex; }
+/* Loading / asleep / empty: centred in the graph area, a small constellation
+   echoing the graph itself — pulsing while she gathers, still when idle. */
+.memstate {
+   flex: 1; display: flex; flex-direction: column; align-items: center; justify-content: center;
+   gap: 6px; padding: 24px; text-align: center; animation: fade-in .3s ease;
+}
+.memstate-dots { position: relative; width: 64px; height: 64px; margin-bottom: 14px; }
+.memstate-dots i {
+   position: absolute; width: 8px; height: 8px; border-radius: 50%; background: var(--acc);
+   opacity: .25; animation: memstate-pulse 1.4s ease-in-out infinite;
+}
+.memstate-dots i:nth-child(1) { left: 28px; top: 28px; width: 10px; height: 10px; }
+.memstate-dots i:nth-child(2) { left: 6px;  top: 10px; background: var(--plan); animation-delay: .15s; }
+.memstate-dots i:nth-child(3) { left: 50px; top: 6px;  background: var(--good); animation-delay: .3s; }
+.memstate-dots i:nth-child(4) { left: 52px; top: 48px; background: var(--warn); animation-delay: .45s; }
+.memstate-dots i:nth-child(5) { left: 8px;  top: 50px; background: var(--ink);  animation-delay: .6s; }
+.memstate-dots.is-idle i { animation: none; opacity: .35; }
+@keyframes memstate-pulse { 0%, 100% { opacity: .2; transform: scale(.85); } 50% { opacity: 1; transform: scale(1.15); } }
+@media (prefers-reduced-motion: reduce) { .memstate-dots i { animation: none; opacity: .5; } }
+.memstate-title { margin: 0; color: var(--ink); font-size: 15px; }
+.memstate-sub { margin: 0; color: var(--mut); font-size: 12.5px; max-width: 320px; line-height: 1.5; }
+button.chip.memstate-cta { margin-top: 12px; color: var(--ink); border-color: var(--acc); padding: 5px 16px; }
+.memstage { flex: 1; min-width: 0; display: flex; flex-direction: column; }
+.membody .sidepanel {
+   position: static; transform: none; flex-shrink: 0;
+   width: 0; border-left-width: 0; overflow: hidden; transition: width .22s ease;
+}
+.membody .sidepanel[data-open="true"] { width: min(420px, 45%); border-left-width: 1px; }
+/* The view's own ✕ sits in this corner. */
+.membody .sidepanel-head { padding-right: 54px; }
+.memsearch { position: relative; max-width: 360px; }
+.memsearch input { width: 100%; }
+.memsearch-results { position: absolute; top: 100%; left: 0; right: 0; margin: 4px 0 0; padding: 4px; list-style: none; background: var(--panel); border: 1px solid var(--line2); border-radius: 8px; z-index: 3; }
+.memsearch-results button { width: 100%; text-align: left; background: none; border: 0; color: var(--ink); padding: 6px 8px; border-radius: 6px; cursor: pointer; }
+.memsearch-results button:hover { background: var(--panel2); }
+.memsearch-results span { color: var(--dim); font-size: 11px; margin-left: 6px; }
+.chips { display: flex; flex-wrap: wrap; gap: 6px; }
+/* button.chip, not .chip: the composer's decorative `.comp .chip` square (dock.css) is a span. */
+button.chip { border: 1px solid var(--line2); background: none; color: var(--mut); border-radius: 999px; padding: 3px 10px; font-size: 12px; cursor: pointer; }
+button.chip[data-on="true"] { color: var(--ink); border-color: var(--acc); }
+button.chip.danger { color: var(--danger); border-color: var(--danger); }
+.memlist { list-style: none; margin: 0; padding: 0 22px 22px; overflow-y: auto; flex: 1; }
+.memlist button { width: 100%; text-align: left; background: none; border: 0; border-bottom: 1px solid var(--line); color: var(--ink); padding: 8px 0; cursor: pointer; }
+.memlist-type { display: inline-block; width: 110px; color: var(--dim); font-size: 11px; font-family: var(--mono); }
+
+/* ---- the one continuous conversation ---- */
+.thread {
+   gap: 14px;
+}
+
+.daycard {
+   display: flex;
+   flex-direction: column;
+   gap: 3px;
+   width: 100%;
+   padding: 0;
+   background: none;
+   border: 0;
+   text-align: left;
+   color: inherit;
+   cursor: pointer;
+}
+
+.daycard:focus-visible {
+   outline: 1px solid var(--acc);
+   outline-offset: 3px;
+}
+
+.daycard-date {
+   font-family: var(--mono);
+   font-size: 10.5px;
+   letter-spacing: .08em;
+   text-transform: uppercase;
+   color: var(--acc);
+}
+
+.daycard-sum {
+   font-size: 12.5px;
+   color: var(--mut);
+   line-height: 1.6;
+   overflow-wrap: anywhere;
+}
+
+.daycard-n {
+   font-family: var(--mono);
+   font-size: 10.5px;
+   color: var(--dim);
+}
+
+.daycard-msgs,
+.daycard-load {
+   margin: 10px 0 2px 6px;
+   padding-left: 12px;
+   border-left: 1px solid var(--line);
+}
+
+.daycard-load {
+   font-size: 11px;
+   color: var(--dim);
+}
+
+.daydiv {
+   text-align: center;
+   font-family: var(--mono);
+   font-size: 10px;
+   letter-spacing: .18em;
+   color: var(--dim);
+}

@@ -23,12 +23,36 @@ export interface SpeakerIdConfig {
   knownPersonThreshold: number;
 }
 
+export type GateMode = 'classifier' | 'wakeword' | 'continuous';
+export type BargeInMode = 'auto' | 'on' | 'off';
+
+/**
+ * Whether the voice session runs as one continuous conversation (mic streamed,
+ * Gemini's own turn detection). The mode selector only exists while the gate is
+ * on, so a disabled gate means the plain open mic, whatever gateMode was left at.
+ */
+export function isContinuousGate(cfg: Pick<EngagementConfig, 'gateEnabled' | 'gateMode'> | undefined): boolean {
+  return !!cfg && cfg.gateEnabled !== false && cfg.gateMode === 'continuous';
+}
+
 /** When Yuri responds (vs. listens) and how she recognizes individual speakers. */
 export interface EngagementConfig {
   /** Master gate switch. false → "open mic" (reply to everything, no wake/classifier call). */
   gateEnabled: boolean;
-  /** When gated: 'classifier' (judge each utterance) or 'wakeword' ("Hey Yuri" only). */
-  gateMode: 'classifier' | 'wakeword';
+  /**
+   * When gated: 'classifier' (judge each utterance), 'wakeword' ("Hey Yuri" only), or
+   * 'continuous' — a live conversation: the mic streams straight into Gemini Live,
+   * which detects turns itself (automaticActivityDetection ON). No gate call, no
+   * segmentation delay, but she answers everything she hears; changing into or out
+   * of it reconnects the voice session, since activity detection is fixed at connect.
+   */
+  gateMode: GateMode;
+  /**
+   * Interrupting her by speaking. 'auto' (default): only when her voice is going to
+   * headphones — through speakers her own voice reaches the mic and would cut her
+   * off. 'on': always (trusts the browser's echo cancellation). 'off': never.
+   */
+  bargeIn?: BargeInMode;
   /** After being addressed, stay engaged for follow-ups this many ms. */
   windowMs: number;
   /**
@@ -50,6 +74,7 @@ export const DEFAULT_ENGAGEMENT_CONFIG: EngagementConfig = {
   gateMode: 'wakeword',
   windowMs: 20000,
   continuityMs: 8000,
+  bargeIn: 'auto',
   capturePassive: true,
   // Thresholds are for best-of-N exemplar matching (see PersonStore.identify).
   // 0.75 was set for single-centroid matching and proved far too strict — measured
@@ -221,6 +246,14 @@ export const KNOWN_AGENTS = [
     /** Passed as `claude --model`. An alias like sonnet or opus, or a full model id. */
     defaultModel: 'sonnet',
   },
+  {
+    id: 'gemini',
+    label: 'Gemini CLI',
+    description: 'Your Gemini CLI (`gemini -p`), with its own login and settings. Uses your Gemini CLI quota, not Yuri\'s keys.',
+    /** Passed as `gemini --model`. No default: the CLI's own configured model is
+     *  used, rather than pinning one the user's tier may barely cover. */
+    takesModel: true,
+  },
 ] as const;
 
 export type AgentId = (typeof KNOWN_AGENTS)[number]['id'];
@@ -259,6 +292,19 @@ export function enabledAgentIds(cfg: AgentsConfig | undefined): AgentId[] {
   return KNOWN_AGENTS.map((a) => a.id).filter((id) => r[id].enabled);
 }
 
+/** Yuri's embedded opencode server (the thinker). */
+export interface OpencodeConfig {
+  /** Fixed port. Unset → a free port is picked each start, so it never collides
+   *  with the user's own `opencode serve` (whose default is 4096). */
+  port?: number;
+}
+
+/** Where Yuri's markdown memory lives. 'app' = ~/.yuri/vault; 'obsidian' = a folder
+ *  inside the user's Obsidian vault, which she may also read (never write) outside of. */
+export type MemoryVault =
+  | { kind: 'app' }
+  | { kind: 'obsidian'; vaultPath: string; subfolder: string };
+
 export interface YuriConfig {
   server: ServerConfig;
   voice: VoiceConfig;
@@ -270,7 +316,30 @@ export interface YuriConfig {
   projectDirs?: string[];
   /** Which background agents Yuri may use, and their models. */
   agents?: AgentsConfig;
+  opencode?: OpencodeConfig;
+  /** Where her markdown memory lives (Settings → Memory vault). Unset = { kind: 'app' }. */
+  memoryVault?: MemoryVault;
+  /** Max user-note embeddings backfilled per day (gemini-embedding-001 quota). Default 300. */
+  vaultEmbedDailyCap?: number;
+  /**
+   * When values from a .env file were copied in. Settings live in this file and the
+   * app's Settings page; .env is read ONCE (the first start without this stamp) so
+   * an old install keeps its values, and never again — otherwise a stale .env line
+   * would silently undo every change made in the UI.
+   */
+  envImportedAt?: number;
 }
+
+/** The Settings page's view of the values that used to be environment variables. */
+export interface SettingsDto {
+  server: ServerConfig;
+  voice: { language: string; voiceName: string; systemPrompt: string };
+  thinker: { providerID?: string; modelID?: string };
+  opencode: OpencodeConfig;
+}
+
+/** Gemini Live's prebuilt voices. */
+export const GEMINI_LIVE_VOICES = ['Kore', 'Aoede', 'Leda', 'Zephyr', 'Puck', 'Charon', 'Fenrir', 'Orus'] as const;
 
 export const DEFAULT_CONFIG: YuriConfig = {
   server: { port: 9600, host: 'localhost' },

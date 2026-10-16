@@ -73,3 +73,30 @@ export function runnableModels(
   }
   return { keep, dropped };
 }
+
+export interface ThinkerProviderModels {
+  id: string;
+  name: string;
+  models: Array<{ id: string; name: string }>;
+}
+
+/** Every provider/model the user's opencode can run (from `config.providers()`), for
+ *  Settings → Her thinker. Sorted for a stable dropdown; providers with no listed
+ *  models are left out — nothing could be picked from them. */
+export function listProviderModels(providersResponse: any): ThinkerProviderModels[] {
+  const root = providersResponse?.data ?? providersResponse;
+  const providers = root?.providers;
+  if (!Array.isArray(providers)) return [];
+  const byName = (a: { name: string }, b: { name: string }) => a.name.localeCompare(b.name);
+  return providers
+    .filter((p: any) => typeof p?.id === 'string' && p.id && p.models && typeof p.models === 'object')
+    .map((p: any) => ({
+      id: p.id,
+      name: typeof p.name === 'string' && p.name ? p.name : p.id,
+      models: Object.entries(p.models as Record<string, any>)
+        .map(([id, m]) => ({ id, name: typeof m?.name === 'string' && m.name ? m.name : id }))
+        .sort(byName),
+    }))
+    .filter((p: ThinkerProviderModels) => p.models.length > 0)
+    .sort(byName);
+}

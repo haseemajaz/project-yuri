@@ -4,8 +4,9 @@ import * as path from 'path';
 import * as os from 'os';
 import { createOpencodeClient, createOpencodeServer, type OpencodeClient } from '@opencode-ai/sdk';
 import { randomBytes } from 'crypto';
+import * as net from 'net';
 import { expandedPath, findExecutable } from '../system-path';
-import { runnableModels } from './thinker-model';
+import { listProviderModels, runnableModels, type ThinkerProviderModels } from './thinker-model';
 import { formatOpencodeMessages, jobSettled, sessionDigest } from '../job-progress';
 import { activityLog, describeError } from '../activity-log';
 import { toPermissionReplied, toPermissionRequest, type PermissionReply, type PermissionRequest } from './permissions';
@@ -84,6 +85,19 @@ export interface BrainModel {
  * If the SDK/server path fails at any point, we fall back to spawning the
  * `opencode run` CLI so `think` never hard-fails.
  */
+/** A port nothing is listening on right now (the OS picks it). */
+function freePort(): Promise<number> {
+  return new Promise((resolve, reject) => {
+    const srv = net.createServer();
+    srv.unref();
+    srv.on('error', reject);
+    srv.listen(0, '127.0.0.1', () => {
+      const { port } = srv.address() as net.AddressInfo;
+      srv.close(() => resolve(port));
+    });
+  });
+}
+
 export class OpencodeBrain {
   private serverPromise: Promise<{ client: OpencodeClient; close: () => void }> | null = null;
   private client: OpencodeClient | null = null;
@@ -113,6 +127,13 @@ export class OpencodeBrain {
    * tried in order when a model errors (bad route, rate limit, gateway 500) before
    * finally dropping to opencode's own default. Empty → opencode default only.
    */
+  /** Settings → opencode port. Read when the server next starts. */
+  private fixedPort: number | undefined;
+
+  setServerPort(port: number | undefined): void {
+    this.fixedPort = port;
+  }
+
   configure(model?: BrainModel, fallbacks: BrainModel[] = []): void {
     this.models = [model, ...fallbacks].filter(
       (m): m is BrainModel => !!(m && m.providerID && m.modelID),
@@ -163,6 +184,19 @@ export class OpencodeBrain {
     return findExecutable('opencode');
   }
 
+  /** Every provider/model the user's opencode can run, for the Settings dropdown.
+   *  Null when opencode can't be reached (not installed, or its server won't start). */
+  async listModels(): Promise<ThinkerProviderModels[] | null> {
+    const client = await this.ensureServer();
+    if (!client) return null;
+    try {
+      return listProviderModels(await client.config.providers());
+    } catch (err) {
+      console.warn('[YURI:brain] could not list opencode models:', err);
+      return null;
+    }
+  }
+
   /** Why the thinker is unavailable, if it is. Surfaced in the UI. */
   get status(): ThinkerStatus {
     if (this.client) return { state: 'ready', binary: this.locateCli() };
@@ -201,10 +235,11 @@ export class OpencodeBrain {
         const password = randomBytes(24).toString('hex');
         process.env.OPENCODE_SERVER_PASSWORD = password;
 
-        // The SDK's default port is fixed (4096), so it collides with the user's
-        // own `opencode serve`/`opencode web`. YURI_OPENCODE_PORT moves Yuri's.
-        const port = Number(process.env.YURI_OPENCODE_PORT) || undefined;
-        const server = await createOpencodeServer(port ? { port } : {});
+        // The SDK's default port is fixed (4096) — the same as the user's own
+        // `opencode serve`, and a clash makes the server exit with ServeError. So
+        // unless Settings pins one, take whatever port the OS says is free.
+        const port = this.fixedPort ?? (await freePort());
+        const server = await createOpencodeServer({ port });
         this.serverUrl = server.url;
 
         // createOpencode() builds its client with a baseUrl and nothing else, so
@@ -600,6 +635,8 @@ export class OpencodeBrain {
       onSession?: (sessionId: string) => void;
       /** Continue this existing session (a past job) instead of starting fresh. */
       resumeSessionId?: string;
+      /** opencode agent to run as (e.g. 'plan', its read-only one); default is the user's default agent. */
+      agent?: string;
     } = {},
   ): Promise<string> {
     const timeoutMs = opts.timeoutMs ?? 15 * 60_000; // heavy builds get 15 min
@@ -635,7 +672,7 @@ export class OpencodeBrain {
     const started: any = await client.session.promptAsync({
       path: { id: sessionId },
       query: { directory: cwd },
-      body: { ...(model ? { model } : {}), parts: [{ type: 'text', text: task }] },
+      body: { ...(model ? { model } : {}), ...(opts.agent ? { agent: opts.agent } : {}), parts: [{ type: 'text', text: task }] },
     });
     if (started?.error) {
       throw new Error(typeof started.error === 'string' ? started.error : JSON.stringify(started.error));

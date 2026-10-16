@@ -3,28 +3,54 @@ import { GoogleGenAI, Modality } from '@google/genai';
 import * as fs from 'fs';
 import * as path from 'path';
 import * as os from 'os';
-import type { YuriConfig, MCPServerEntry, EngagementConfig, UsageSnapshot, ModelsConfig, GeminiModelGroups, GeminiKeyHealth } from '@yuri/shared-types';
-import { DEFAULT_USAGE_CONFIG, DEFAULT_MODELS_CONFIG, DEFAULT_GEMINI_MODEL_GROUPS } from '@yuri/shared-types';
+import type { MemoryVault, YuriConfig, MCPServerEntry, EngagementConfig, UsageSnapshot, ModelsConfig, GeminiModelGroups, GeminiKeyHealth } from '@yuri/shared-types';
+import { DEFAULT_USAGE_CONFIG, DEFAULT_MODELS_CONFIG, DEFAULT_GEMINI_MODEL_GROUPS, isContinuousGate } from '@yuri/shared-types';
 import { GeminiKeyPool } from './providers/gemini-key-pool';
 import type { ToolAgent } from './agents/tool-agent';
 import type { MCPServerManager } from './mcp/server-manager';
-import { persistentMemory, ConversationStore, PersonStore, UsageStore, WorkLogStore, createGeminiEmbedder, type Embedder, type StoredMessage } from '@yuri/memory-engine';
+import { persistentMemory, addDays, ConversationStore, MAIN_CONVERSATION_ID, migrateToMainThread, getDb, localDayKey, localDayBounds, PersonStore, ProjectStore, ThreadStore, VaultIndex, UsageStore, WorkLogStore, createGeminiEmbedder, type Embedder, type ProjectRecord, type StoredMessage } from '@yuri/memory-engine';
+import { findProjectRoot } from './projects/project-context';
+import { VaultService, VaultWriteError } from './vault/vault-service';
+import { obsidianUri, resolveVaultRoots, toWriteRel } from './vault/vault-roots';
+import { makeLinkResolver, parseNote } from './vault/note-format';
+import { buildMemoryGraph, noteNodeId } from './memory-graph/graph';
+import { dayLabel } from './thread/day-label';
+import { dayMarkdown, memoryMarkdown, parseNodeId } from './memory-graph/node-markdown';
+import { hubRel } from './projects/project-notes';
+import { runEmbedBackfill, shouldNotifyPaused } from './vault/embed-backfill';
+import { detectObsidianVaults, moveYuriNotes, obsidianConfigPath } from './vault/obsidian';
+import { ProjectMemory } from './projects/project-memory';
+import { matchProject } from './projects/match-project';
 import { createSpeakerIdentifier, type SpeakerIdentifier } from '@yuri/voice-engine';
 import { activityLog, describeError } from './activity-log';
 import { UsageMeter } from './usage-meter';
 import type { TextProvider, StructuredRequest, StructuredResult } from './providers/text-provider';
+import { findExecutable } from './system-path';
 import { opencodeBrain, type ThinkerStatus } from './brain/opencode-brain';
 import { resolveThinkerModels } from './brain/thinker-model';
 import { jobManager, type Job } from './job-manager';
 import { agentsPromptBlock, applyAgentsUpdate } from './agents/agent-policy';
-import { opencodeWebPath } from './job-progress';
+import { jobAnnouncement, opencodeWebPath } from './job-progress';
+import { echoTailMs, isSelfEcho } from './barge-in';
+import { ApprovalBroker, approvalNeeded } from './approvals';
+import { buildVoiceModeBlock, MODE_NAMES, parseModeChange } from './conversation-mode';
+import { applySettings, settingsDto, type SettingsUpdate } from './settings';
+import { formatRecall, selectRecall, worthRecalling } from './brain/proactive-recall';
 import { isPermissionReply, type PermissionRequest } from './brain/permissions';
 import { KNOWN_AGENTS } from '@yuri/shared-types';
 import { SpeechGate } from './speech-gate';
+import { shouldStartSession, endSessionAction, primaryAfterVoiceChange, primaryAfterClaim, shouldRunHeldReconnect } from './session-owners';
 import { DroppedTurnBreaker, ThinkingState } from './thinking-state';
-import { buildActiveMemoryBlock, buildRecentConversationsBlock, buildRecentWorkBlock, buildWorkingStateBlock, buildProjectDirsBlock, buildSystemInstruction, buildPersonBlock, buildModelsBlock, buildCapabilityBlock, ORCHESTRATION_PLAYBOOK, type CurrentPerson } from './system-instruction';
+import { buildActiveMemoryBlock, buildRecentWorkBlock, buildProjectDirsBlock, buildSystemInstruction, buildPersonBlock, buildModelsBlock, buildCapabilityBlock, ORCHESTRATION_PLAYBOOK, type CurrentPerson } from './system-instruction';
 import { configureRecall, embedText } from './brain/recall';
 import { extractAndStoreMemories, extractPersonProfile } from './brain/extract-memory';
+import { isOverloaded, memoryRetryDelayMs } from './brain/transient';
+import { classifyDays } from './thread/classify-days';
+import { buildConversationSoFar, loadOlderDays, promptDialogue } from './thread/conversation-so-far';
+import { parseThreadRequest } from './thread/thread-request';
+import { compactDay } from './thread/compact-day';
+import { COMPACTION_QUOTA_TITLE, DayCompactor } from './thread/day-compactor';
+import { MAX_HOLDS as MEMORY_HOLD_LIMIT, formatHoldCount, holdDecision, nextWatermark, parseHoldCount, sessionSummaryRow, trimTimestampTies } from './thread/extraction-window';
 
 
 /**
@@ -38,7 +64,7 @@ import { extractAndStoreMemories, extractPersonProfile } from './brain/extract-m
  */
 const MODEL_CACHE_DIR = path.join(os.homedir(), '.yuri', 'models');
 
-const BROWSER_TOOLS = new Set(['openWebsite', 'setReminder', 'getTime', 'searchWeb', 'saveMemoryItem', 'show_dashboard_modal', 'set_mute']);
+const BROWSER_TOOLS = new Set(['openWebsite', 'setReminder', 'getTime', 'searchWeb', 'show_dashboard_modal', 'set_mute']);
 
 /**
  * How many `think` calls may reason in parallel. Each runs in its own opencode
@@ -71,8 +97,13 @@ export function pcm16ToWavBase64(base64Pcm: string, sampleRate: number): string 
 
 /** The "where we left off" note, in ~/.yuri — plain markdown the user can read and edit. */
 const WORKING_STATE_FILE = 'state.md';
-/** Missed conversations summarized on startup (each is one memory-model call). */
-const MEMORY_CATCHUP_MAX = 3;
+/** Messages one memory extraction reads after the watermark (one memory-model call). */
+const MEMORY_WINDOW_MAX = 200;
+/** Full windows one extraction run walks before leaving the rest of a gap for the next trigger. */
+const MEMORY_WINDOWS_PER_RUN = 3;
+
+const isDialogue = (m: StoredMessage): boolean => m.role === 'user' || m.role === 'assistant';
+const threadMessageDto = (m: StoredMessage) => ({ id: m.id, role: m.role, content: m.content, ts: m.ts, day: m.day });
 
 export class DaemonServer {
   private wss: WebSocketServer | null = null;
@@ -94,17 +125,63 @@ export class DaemonServer {
   private primaryClient: WebSocket | null = null;
   /** Guards against two windows racing to start the single shared Live session. */
   private sessionStarting = false;
+  /**
+   * Windows that asked for voice (`start_session`) and have not stopped. A socket
+   * alone is only a data link — every page reads through it, voice on or off — so
+   * connecting costs no Gemini quota. The Live session lives exactly as long as
+   * this set is non-empty (see session-owners.ts).
+   */
+  private voiceClients = new Set<WebSocket>();
+  /** A reconnect asked for while a start was in flight; beginSession runs it after. */
+  private heldReconnectReason: string | null = null;
   /** Multi-account Gemini key rotation engine + one cached client per key index. */
   private keyPool: GeminiKeyPool;
   private geminiClients = new Map<number, GoogleGenAI>();
   /** Cached embedders per `${keyIndex}:${model}` for pooled, key-rotating embeddings. */
   private embedders = new Map<string, Embedder>();
   private conversationStore = new ConversationStore();
+  /** Day bookkeeping for the one thread: the extraction watermark and session summaries. */
+  private threadStore = new ThreadStore();
+  /** Messages older than this were not in her prompt at connect, so recall may surface them. */
+  private recallFloorTs = 0;
+  /** Ids of the raw messages already in her prompt; recall must not repeat them. */
+  private recallInContextIds: Set<string> = new Set();
+  private vaultIndex = new VaultIndex();
+  private vault!: VaultService;
+  private backfillTimer: NodeJS.Timeout | null = null;
+  private backfillPausedDay = '';
+
+  /** Embed the user's notes a batch at a time (every 2 min), within the daily cap.
+   *  Her own notes are embedded right after each write instead. */
+  private scheduleEmbedBackfill(): void {
+    if (this.backfillTimer) return;
+    const tick = async () => {
+      const day = new Date().toISOString().slice(0, 10);
+      if (this.backfillPausedDay === day || this.keyPool.keyCount === 0 || this.vault.roots().mode !== 'obsidian') return;
+      try {
+        const r = await runEmbedBackfill({ vault: this.vault, index: this.vaultIndex, cap: this.config.vaultEmbedDailyCap ?? 300, day, batch: 25 });
+        if (r.exhausted) {
+          this.backfillPausedDay = day;
+          if (shouldNotifyPaused(r, this.vaultIndex.pendingEmbeddings(1, 'user').length > 0)) {
+            activityLog.record({ kind: 'system', status: 'info', title: 'memory vault · embedding paused', detail: 'Reached today\'s embedding budget for your notes — keyword search still finds them; more tomorrow.' });
+          }
+        }
+      } catch (err) { console.error('[YURI:vault] backfill failed:', err); }
+    };
+    this.backfillTimer = setInterval(() => { void tick(); }, 120_000);
+    void tick();
+  }
+  private projectMemory!: ProjectMemory;
+  /** Errors already shown this session — vault problems are reported once, not per write. */
+  private reportedVaultErrors = new Set<string>();
   private personStore = new PersonStore();
   private usageStore = new UsageStore();
   private usageMeter: UsageMeter;
   private speakerId: SpeakerIdentifier;
-  private currentConversationId: string | undefined;
+  // Every message lands in the one continuous thread; sessions no longer own a conversation.
+  private currentConversationId: string | undefined = MAIN_CONVERSATION_ID;
+  /** A Live session is up and has turns that still need finalizing. */
+  private sessionOpen = false;
   private userTurnBuffer = '';
   private modelTurnBuffer = '';
 
@@ -129,15 +206,35 @@ export class DaemonServer {
   /** Grace tail after Yuri stops speaking, during which mic input is still treated
    *  as her own echo (speaker→mic bleed arrives slightly late). */
   private selfEchoUntilMs = 0;
+  /** Reported by the primary window. On headphones there is no speaker→mic bleed,
+   *  so the echo tail after her turn can be short. */
+  private headphones = false;
+  /** The user talked over her (barge-in). Until the cut turn ends, her remaining
+   *  audio is dropped instead of forwarded, and the self-echo guard steps aside so
+   *  what they are saying reaches her. */
+  private bargeInHold = false;
+  /** Whether the CURRENT Live session was opened with Gemini's own activity
+   *  detection (continuous mode). Fixed at connect — see isContinuousGate. */
+  private liveContinuous = false;
   /** The gap between the user's turn ending and her voice starting, surfaced as
    *  `status: thinking` so the UI shows her working out an answer instead of
    *  still listening. */
   private readonly thinking = new ThinkingState((state) => this.broadcast({ type: 'status', state }));
   /** What background agents did, across restarts (RECENT AGENT WORK in her prompt). */
   private readonly workLog = new WorkLogStore();
+  /** Code projects (per-project context in ~/.yuri/projects/<slug>.md). */
+  private readonly projectStore = new ProjectStore();
+  /** On-screen approvals for her own risky tool calls (approvals.ts). */
+  private readonly approvals = new ApprovalBroker();
+  /** Past messages already volunteered this session (proactive recall never repeats one). */
+  private sharedRecallIds = new Set<string>();
+  /** The project in her context right now — so a switch is announced once, not per call. */
+  private activeProjectSlug: string | undefined;
   /** Summaries run one at a time: each merges into ~/.yuri/state.md, and two
    *  merging at once would each overwrite the other's update. */
   private memoryQueue: Promise<void> = Promise.resolve();
+  /** Folds past days into summaries (startup, session start, midnight) on that same queue. */
+  private compactor: DayCompactor;
   /** Stops the reconnect loop when Gemini keeps killing sessions mid-turn. */
   private readonly droppedTurns = new DroppedTurnBreaker();
   /** When the last real exchange with Yuri happened — gates the tight fast path so a
@@ -153,11 +250,39 @@ export class DaemonServer {
 
   constructor(config: YuriConfig, toolAgent: ToolAgent, mcpManager: MCPServerManager) {
     this.config = config;
+    this.vault = new VaultService({
+      index: this.vaultIndex,
+      roots: () => resolveVaultRoots(this.config.memoryVault),
+      embed: (t) => this.pooledEmbed(t),
+      onChange: () => { this.memoryGraphChanged(); void this.vault?.embedPending(10, 'yuri').catch(() => 0); },
+    });
+    this.projectMemory = new ProjectMemory({ vault: this.vault, projects: this.projectStore, index: this.vaultIndex });
     this.toolAgent = toolAgent;
     this.mcpManager = mcpManager;
     const sid = config.engagement?.speakerId;
     this.speakerId = createSpeakerIdentifier({ enabled: sid?.enabled !== false, cacheDir: MODEL_CACHE_DIR });
     this.keyPool = new GeminiKeyPool(this.geminiKeys());
+    this.compactor = new DayCompactor({
+      thread: this.threadStore,
+      memories: {
+        list: () => persistentMemory.getMemories(),
+        updateStatus: (id, s) => persistentMemory.updateStatus(id, s),
+        deleteMemory: (id) => persistentMemory.deleteMemory(id),
+        updateContent: (id, c, e) => persistentMemory.updateContent(id, c, e),
+      },
+      compact: (i) => { const { provider, model } = this.resolveTextProvider(); return compactDay(provider, model, i); },
+      embed: (t) => this.pooledEmbed(t),
+      readState: () => this.readWorkingState(),
+      writeState: (md) => this.writeYuriFile(WORKING_STATE_FILE, `${md.trim()}\n`),
+      enqueue: (job) => this.enqueueMemory(job),
+      canCall: () => this.keyPool.keyCount > 0,
+      coolingDown: () => this.keyPool.isExhausted(this.modelGroups().text),
+      scheduleRetry: (key, rerun) => this.scheduleMemoryRetry(key, rerun),
+      clearRetry: (key) => this.clearMemoryRetry(key),
+      // Quota notes share the extraction's once-a-day guard, so a spent day says so once.
+      record: (e) => (e.title === COMPACTION_QUOTA_TITLE ? this.noteQuotaOnce(e.detail ?? '') : activityLog.record(e)),
+      onChanged: () => this.memoryGraphChanged(),
+    });
 
     // Model-usage meter for the quota page. Limits are operator estimates (no
     // quota API exists); usage is counted locally and persisted across restarts.
@@ -178,6 +303,7 @@ export class DaemonServer {
       try {
         this.personStore.setName(p.id, name);
         this.currentPerson = { ...p, displayName: name };
+        this.memoryGraphChanged();
         return `Saved — I'll remember your voice, ${name}.`;
       } catch (err) {
         console.error('[YURI:daemon] remember_speaker failed:', err);
@@ -219,6 +345,38 @@ export class DaemonServer {
     this.toolAgent.setAgentSettings(() => this.config.agents);
     // continueJob: this run's jobs first (so a still-running one is caught),
     // then the work log, which survives restarts.
+    this.toolAgent.setApprovalGate((name, args) => this.approveToolCall(name, args));
+    this.toolAgent.setConversationMode((mode, bargeIn) => this.switchConversationMode(mode, bargeIn));
+    this.toolAgent.setProjectHooks({
+      touch: (dir) => this.noteProject(dir),
+      editNotes: (dir, note, text, action) => this.editProjectNotes(dir, note, text, action),
+      briefFor: async (dir, task) => {
+        const root = dir ? findProjectRoot(dir) : undefined;
+        const record = dir ? (root ? this.projectStore.findByPath(root) : undefined)
+          : this.activeProjectSlug ? this.projectStore.get(this.activeProjectSlug) : undefined;
+        if (!record) return undefined;
+        try { return await this.projectMemory.briefFor(record, task); } catch (err) { this.reportVaultError(err); return undefined; }
+      },
+      searchNotes: async (query, scope, project) => {
+        try { this.vault.rescan(); } catch (err) { this.reportVaultError(err); }
+        const slug = project ? matchProject(project, this.projectStore.list(100))?.slug : undefined;
+        const owner = scope === 'yuri' ? 'yuri' : scope === 'mine' ? 'user' : undefined;
+        const hits = this.vault.search(query, { owner, projectSlug: slug, k: 8 });
+        if (!hits.length) return `No notes match "${query}".`;
+        return hits.map((h) => `- ${h.title} [${h.owner === 'yuri' ? 'yours' : 'user\'s'}] path: ${h.path}\n  ${h.snippet || h.summary}`).join('\n');
+      },
+      readNote: (p) => {
+        const md = this.vault.readIndexed(p);
+        if (md === undefined) return `Error: no note at ${p} (use a path from search_notes).`;
+        return md.length > 8000 ? `${md.slice(0, 8000)}\n… (truncated)` : md;
+      },
+      setActive: (q) => {
+        const record = matchProject(q, this.projectStore.list(100));
+        if (!record) return `Error: I don't know a project called "${q}" yet — work in its folder once (or name the path) and I'll remember it.`;
+        this.noteProject(record.rootPath);
+        return `Active project: ${record.name}. Its memory is loaded.`;
+      },
+    });
     this.toolAgent.setPastJobLookup((id) => {
       const live = jobManager.list().find((j) => j.id === id);
       if (live) return { id: live.id, agent: live.agent, sessionId: live.sessionId, directory: live.cwd, status: live.status };
@@ -270,9 +428,10 @@ export class DaemonServer {
   /** Deliver a finished background job's result: queue a spoken update + a desktop notification. */
   /** Remember what a background job did, for her next session. opencode jobs use
    *  the session's own digest (its compacted summary when it made one). */
-  private async recordWork(job: Job, tail: string): Promise<void> {
+  private async recordWork(job: Job, tail: string, changed: string[] | null): Promise<void> {
     let outcome = (tail || '').trim();
-    let files: string[] | undefined;
+    // The git view first (any agent); opencode's own digest refines it below.
+    let files: string[] | undefined = changed?.length ? changed : undefined;
     if (job.agent === 'opencode' && job.sessionId && job.cwd) {
       const d = await opencodeBrain.digestSession(job.sessionId, job.cwd).catch(() => null);
       if (d) {
@@ -285,10 +444,24 @@ export class DaemonServer {
       id: job.id, agent: job.agent, task: job.task, status: job.status, outcome: outcome || undefined, files,
       sessionId: job.sessionId, directory: job.cwd, startedAt: job.startTime, endedAt: job.endTime,
     });
+    const project = job.cwd ? this.projectStore.findByPath(job.cwd) : undefined;
+    if (project) {
+      try {
+        this.projectMemory.appendLog(project.slug, {
+          at: new Date(job.endTime ?? Date.now()), agent: job.agent, status: job.status,
+          task: job.task, outcome: outcome || undefined, files,
+        });
+      } catch (err) { this.reportVaultError(err); }
+    }
   }
 
   private handleJobComplete(job: Job, tail: string): void {
-    void this.recordWork(job, tail).catch((e) => console.error('[YURI:daemon] Failed to record work:', e));
+    void this.finishJob(job, tail).catch((e) => console.error('[YURI:daemon] Failed to report job:', e));
+  }
+
+  private async finishJob(job: Job, tail: string): Promise<void> {
+    const changed = await jobManager.changedFiles(job).catch(() => null);
+    void this.recordWork(job, tail, changed).catch((e) => console.error('[YURI:daemon] Failed to record work:', e));
     const verb = job.status === 'completed' ? 'finished' : job.status;
     const summary = (tail || '').trim().slice(-500) || '(no output captured)';
     // The whole log tail, not the 800-char excerpt Yuri is told about: when a job
@@ -322,13 +495,236 @@ export class DaemonServer {
     // Queue-or-speak: delivered immediately if streaming, else when the user re-streams.
     import('./tasks/task-scheduler').then((m) => {
       try {
-        m.getTaskScheduler().announce(
-          `[background job ${job.agent} ${verb}] Task: ${job.task}\nLatest output:\n${summary}\n\nGive the user a brief spoken update on this in your own voice.`,
-        );
+        m.getTaskScheduler().announce(jobAnnouncement(job, verb, summary, changed));
       } catch (e) { console.error('[YURI:daemon] job announce failed:', e); }
     }).catch(() => {});
     // Desktop notification to the focused window only (avoids a duplicate from each window).
     this.sendToPrimary({ type: 'notify', title: `Yuri — ${job.agent} job ${verb}`, body: String(job.task).slice(0, 140) });
+  }
+
+  /** How recently a project must have been worked in to be "the" project at session start. */
+  private static readonly ACTIVE_PROJECT_WINDOW_MS = 3 * 86_400_000;
+
+  private graphChangedTimer: NodeJS.Timeout | null = null;
+
+  /** Tell every window the memory graph changed — debounced, since one extract writes many notes. */
+  private memoryGraphChanged(): void {
+    if (this.graphChangedTimer) clearTimeout(this.graphChangedTimer);
+    this.graphChangedTimer = setTimeout(() => {
+      this.graphChangedTimer = null;
+      this.broadcast({ type: 'memory_graph_changed' });
+      this.broadcast(this.memoryStatsMessage());
+    }, 2_000);
+  }
+
+  private memoryStatsMessage() {
+    return { type: 'memory_stats', memories: persistentMemory.getMemories().length, notes: this.vaultIndex.list({ owner: 'yuri' }).length };
+  }
+
+  private buildGraphPayload(includeWholeVault: boolean) {
+    try { this.vault.rescan(); } catch (err) { this.reportVaultError(err); }
+    const today = localDayKey(Date.now());
+    const summarized = this.threadStore.listDaySummaries().filter((d) => d.summary.trim());
+    const recentDays = this.recentGraphDays(today, new Set(summarized.map((d) => d.day)));
+    const recentMessages = this.recentGraphMessages(recentDays);
+    return buildMemoryGraph({
+      projects: this.projectStore.list(200),
+      notes: this.vaultIndex.list(),
+      links: this.vaultIndex.links(),
+      memories: persistentMemory.getMemories(),
+      persons: this.personStore.list(200),
+      days: summarized.map((d) => ({ day: d.day, summary: d.summary })),
+      recent: recentMessages.length ? { updatedAt: recentMessages[recentMessages.length - 1].ts } : null,
+      recentDays,
+      dayProjects: this.vaultIndex.dayProjects(),
+      dayPersons: this.threadStore.dayPersons(),
+      memoryVectors: persistentMemory.embeddings(),
+      noteVectors: this.vaultIndex.embeddings({ owner: 'yuri' }),
+      includeWholeVault,
+      now: Date.now(),
+    });
+  }
+
+  /** Same split as the prompt, minus days that already have their own summary node (shown once, not twice). */
+  private recentGraphDays(today: string, summarizedDays: Set<string>): string[] {
+    return classifyDays(this.threadStore.dayStats(), today).recentDays.filter((d) => !summarizedDays.has(d));
+  }
+
+  private recentGraphMessages(recentDays: string[]): StoredMessage[] {
+    return recentDays.flatMap((d) => this.threadStore.dayMessages(d)).filter((m) => !m.archived);
+  }
+
+  private memoryNodeMessage(id: string): { type: 'memory_node'; id: string; title: string; markdown: string; meta: Record<string, any> } {
+    const p = parseNodeId(id);
+    const roots = this.vault.roots();
+    const base = { type: 'memory_node' as const, id };
+    if (!p) return { ...base, title: 'Unknown', markdown: '', meta: { type: 'unknown', editable: false, links: {} } };
+    if (p.kind === 'note' || p.kind === 'vault') {
+      const md = this.vault.readIndexed(p.ref) ?? '';
+      const parsed = parseNote(md, p.ref.split('/').pop()!.replace(/\.md$/, ''));
+      const rec = this.vaultIndex.get(p.ref);
+      const links: Record<string, string> = {};
+      const resolve = parsed.links.length ? makeLinkResolver(this.vaultIndex.list().map((n) => n.path)) : undefined;
+      for (const t of parsed.links) {
+        const to = resolve!(t, p.ref);
+        const target = to ? this.vaultIndex.get(to) : undefined;
+        if (target) links[t] = noteNodeId(target);
+      }
+      return {
+        ...base, title: parsed.title, markdown: parsed.body,
+        meta: {
+          type: p.kind === 'note' ? 'note' : 'user-note', project: rec?.projectSlug ?? undefined, path: path.join(roots.readRoot, p.ref),
+          updated: rec?.updatedAt, sources: parsed.frontmatter.sources, obsidianUri: obsidianUri(roots, p.ref),
+          editable: p.kind === 'note' && toWriteRel(roots, p.ref) !== undefined, links,
+        },
+      };
+    }
+    if (p.kind === 'project') {
+      const rec = this.projectStore.get(p.ref);
+      if (rec && this.projectMemory.hub(rec)) {
+        const inner = this.memoryNodeMessage(`note:${roots.yuriPrefix}${hubRel(rec.slug)}`);
+        return { ...inner, id, meta: { ...inner.meta, type: 'project', editable: false } };
+      }
+      return { ...base, title: rec?.name ?? p.ref, markdown: rec ? `Root: ${rec.rootPath}` : '', meta: { type: 'project', editable: false, links: {} } };
+    }
+    if (p.kind === 'day') {
+      if (p.ref === 'recent') {
+        const today = localDayKey(Date.now());
+        const summarized = new Set(this.threadStore.listDaySummaries().filter((d) => d.summary.trim()).map((d) => d.day));
+        const messages = this.recentGraphMessages(this.recentGraphDays(today, summarized)).slice(-20);
+        return { ...base, title: 'Recent', markdown: dayMarkdown('Recent', null, messages), meta: { type: 'conversation', updated: messages.at(-1)?.ts, editable: false, links: {} } };
+      }
+      if (!/^\d{4}-\d{2}-\d{2}$/.test(p.ref)) return { ...base, title: 'Unknown', markdown: '', meta: { type: 'unknown', editable: false, links: {} } };
+      const summary = this.threadStore.getDaySummary(p.ref);
+      return { ...base, title: dayLabel(p.ref), markdown: dayMarkdown(dayLabel(p.ref), summary?.summary ?? null, []), meta: { type: 'conversation', updated: localDayBounds(p.ref).startMs, editable: false, links: {} } };
+    }
+    if (p.kind === 'person') {
+      // Only a real person id reaches the file path — `person:../../x` must not read anything.
+      const person = this.personStore.get(p.ref);
+      return { ...base, title: person?.displayName || 'Someone', markdown: (person ? this.readPersonFile(person.id) : undefined) ?? person?.summary ?? '', meta: { type: 'person', updated: person?.lastSeen, editable: false, links: {} } };
+    }
+    if (p.kind === 'mem') {
+      const m = persistentMemory.getMemories().find((x) => x.id === p.ref);
+      return { ...base, title: m ? m.content.slice(0, 60) : 'Memory', markdown: m ? memoryMarkdown(m) : '', meta: { type: m?.type ?? 'fact', updated: m ? Date.parse(m.timestamp) : undefined, editable: !!m, links: {} } };
+    }
+    return { ...base, title: 'Yuri', markdown: this.readYuriFile('identity.md') ?? 'This is me.', meta: { type: 'yuri', editable: false, links: {} } };
+  }
+
+  private forgetMemoryNode(ws: WebSocket, id: string): void {
+    const p = parseNodeId(id);
+    let ok = false;
+    if (p?.kind === 'mem') ok = persistentMemory.deleteMemory(p.ref);
+    else if (p?.kind === 'note') {
+      const rel = toWriteRel(this.vault.roots(), p.ref);
+      ok = rel !== undefined && this.vault.remove(rel);
+    }
+    if (!ok) { this.send(ws, { type: 'error', message: "That memory can't be forgotten from here." }); return; }
+    activityLog.record({ kind: 'system', status: 'ok', title: 'memory · forgotten', detail: id });
+    this.memoryGraphChanged();
+  }
+
+  private vaultSettingsMessage() {
+    const roots = this.vault.roots();
+    return {
+      type: 'vault_settings',
+      current: this.config.memoryVault ?? { kind: 'app' },
+      roots: { readRoot: roots.readRoot, writeRoot: roots.writeRoot, mode: roots.mode },
+      writeAvailable: this.vault.writeAvailable(),
+      detectedVaults: detectObsidianVaults(obsidianConfigPath(process.platform, os.homedir(), process.env)),
+    };
+  }
+
+  /** Settings → Memory vault: switch roots, optionally carrying her notes across. */
+  private handleUpdateVaultSettings(ws: WebSocket, next: MemoryVault | undefined, moveExisting: boolean): void {
+    if (!next || (next.kind !== 'app' && next.kind !== 'obsidian')) return;
+    if (next.kind === 'obsidian') {
+      let isDir = false;
+      try { isDir = fs.statSync(next.vaultPath).isDirectory(); } catch { /* missing */ }
+      if (!isDir) { this.send(ws, { type: 'error', message: `No folder at ${next.vaultPath}` }); return; }
+    }
+    const before = this.vault.roots();
+    const after = resolveVaultRoots(next);
+    try {
+      if (moveExisting && before.writeRoot !== after.writeRoot) {
+        const r = moveYuriNotes(before.writeRoot, after.writeRoot);
+        activityLog.record({ kind: 'system', status: 'ok', title: 'memory vault · moved', detail: `${r.moved} note(s) moved to ${after.writeRoot}${r.skipped ? `, ${r.skipped} kept in ${before.writeRoot} (destination already had them)` : ''}` });
+      }
+    } catch (err) {
+      this.send(ws, { type: 'error', message: `Could not move notes: ${(err as Error).message}` });
+      return;
+    }
+    this.config.memoryVault = next;
+    this.saveConfig();
+    this.reportedVaultErrors.clear();
+    this.vaultIndex.clear();
+    try { this.vault.rescan(); } catch (err) { this.reportVaultError(err); }
+    this.broadcast(this.vaultSettingsMessage());
+    this.memoryGraphChanged();
+  }
+
+  /** A vault failure, shown once per distinct message per session (CLAUDE.md §7). */
+  private reportVaultError(err: unknown): void {
+    const message = err instanceof Error ? err.message : String(err);
+    console.error('[YURI:vault]', message);
+    if (this.reportedVaultErrors.has(message)) return;
+    this.reportedVaultErrors.add(message);
+    const missing = err instanceof VaultWriteError && /not found/.test(message);
+    activityLog.record({
+      kind: 'error', status: 'failed', title: 'memory vault',
+      detail: missing ? `${message} — reconnect it in Settings → Memory vault.` : message,
+    });
+  }
+
+  /**
+   * Work just happened in `dir` (a job, a diff, a test run): make its project the
+   * active one and refresh the facts in its file. When that changes which project
+   * is active mid-session, tell her — her system prompt is fixed at connect.
+   */
+  private noteProject(dir: string): void {
+    const root = findProjectRoot(dir);
+    if (!root) return;
+    const record = this.projectStore.touch(root);
+    try { this.projectMemory.refreshHub(record); } catch (err) { this.reportVaultError(err); }
+    // "Not installed" is its own state (ThinkerStatus offers the download), not a daily
+    // failure toast — and an unattempted study runs as soon as opencode appears.
+    if (findExecutable('opencode')) {
+      // 'plan' is opencode's read-only agent: studying a repo nobody asked her to touch must not edit it.
+      void this.projectMemory.maybeBootstrap(record, (prompt, cwd) => opencodeBrain.runJob(prompt, cwd, { timeoutMs: 10 * 60_000, agent: 'plan' }))
+        .then((r) => {
+          if (r === 'done') activityLog.record({ kind: 'system', status: 'ok', title: 'project · studied', detail: `Wrote first notes for ${record.name}` });
+          if (r === 'failed') activityLog.record({ kind: 'error', status: 'failed', title: 'project · study failed', detail: `${record.name}: the answer had no architecture section — will retry tomorrow` });
+        }).catch((err) => {
+          activityLog.record({ kind: 'error', status: 'failed', title: 'project · study failed', detail: `${record.name}: ${(err as Error).message} — will retry tomorrow` });
+        });
+    }
+    this.vaultIndex.linkDayProject(localDayKey(Date.now()), record.slug);
+    if (record.slug === this.activeProjectSlug) return;
+    this.activeProjectSlug = record.slug;
+    activityLog.record({ kind: 'system', title: 'project · active', status: 'ok', detail: `${record.name} — ${record.rootPath}` });
+    try {
+      this.activeSession?.sendClientContent({
+        turns: [{ role: 'user', parts: [{ text: `[system] ${this.projectMemory.projectBlock(record)}` }] }],
+        turnComplete: false,
+      });
+    } catch (err) {
+      console.error('[YURI:daemon] Failed to inject project context:', err);
+    }
+  }
+
+  /** update_project_notes: edit a hub section or a knowledge/topic note. */
+  private editProjectNotes(dir: string | undefined, note: string, text: string, action: 'add' | 'remove'): string {
+    let record: ProjectRecord | undefined;
+    if (dir) {
+      const root = findProjectRoot(dir);
+      if (!root) return `Error: ${dir} is not a project folder.`;
+      this.noteProject(root);
+      record = this.projectStore.findByPath(root);
+    } else {
+      record = this.activeProjectSlug ? this.projectStore.get(this.activeProjectSlug) : undefined;
+    }
+    if (!record) return 'Error: no active project — say which project folder this is for.';
+    try { return this.projectMemory.editNote(record, note, text, action); }
+    catch (err) { this.reportVaultError(err); return `Error: ${(err as Error).message}`; }
   }
 
   /** The engagement config (with defaults applied) as sent to the UI. */
@@ -338,6 +734,7 @@ export class DaemonServer {
       gateEnabled: c.gateEnabled,
       gateMode: c.gateMode,
       windowMs: c.windowMs,
+      bargeIn: c.bargeIn,
       capturePassive: c.capturePassive,
       speakerId: {
         enabled: c.speakerEnabled,
@@ -348,13 +745,24 @@ export class DaemonServer {
   }
 
   /** Applies a UI-driven engagement config change, persists it, and re-arms speaker ID. */
-  private handleUpdateEngagement(ws: WebSocket, incoming: Partial<EngagementConfig> | undefined): void {
+  private handleUpdateEngagement(_ws: WebSocket, incoming: Partial<EngagementConfig> | undefined): void {
     if (!incoming) return;
+    this.applyEngagement(incoming);
+  }
+
+  /**
+   * Merge, persist and broadcast an engagement change, from Settings or her voice.
+   * `deferReconnect`: the change came from her own tool call, which is still
+   * waiting for its answer — reconnecting now would cut her off mid-confirmation
+   * and drop the tool response, so the reconnect waits for her turn to end.
+   */
+  private applyEngagement(incoming: Partial<EngagementConfig>, opts: { deferReconnect?: boolean } = {}): EngagementConfig {
     const current = this.publicEngagementConfig();
     const merged: EngagementConfig = {
       gateEnabled: incoming.gateEnabled ?? current.gateEnabled,
       gateMode: incoming.gateMode ?? current.gateMode,
       windowMs: incoming.windowMs ?? current.windowMs,
+      bargeIn: incoming.bargeIn ?? current.bargeIn,
       capturePassive: incoming.capturePassive ?? current.capturePassive,
       speakerId: {
         enabled: incoming.speakerId?.enabled ?? current.speakerId.enabled,
@@ -374,7 +782,83 @@ export class DaemonServer {
     } catch (err) {
       console.error('[YURI:daemon] Failed to persist engagement config:', err);
     }
-    this.send(ws, { type: 'engagement_config', config: this.publicEngagementConfig() });
+    this.broadcast({ type: 'engagement_config', config: this.publicEngagementConfig() });
+
+    // Activity detection is part of the session's connect config, so moving into or
+    // out of continuous mode only takes effect on a new session — whose prompt then
+    // carries the new VOICE MODE line.
+    if (this.activeSession && isContinuousGate(merged) !== this.liveContinuous) {
+      if (opts.deferReconnect) this.scheduleModeReconnect();
+      else void this.reconnectLiveSession('conversation mode changed');
+    } else if (this.activeSession && !opts.deferReconnect &&
+      (merged.gateMode !== current.gateMode || merged.gateEnabled !== current.gateEnabled || merged.bargeIn !== current.bargeIn)) {
+      // No reconnect, so her prompt still names the old mode — correct it. (A change
+      // she made herself is already in her tool result.)
+      try {
+        this.activeSession.sendClientContent({
+          turns: [{ role: 'user', parts: [{ text: `[system] The user changed the voice mode in Settings. ${buildVoiceModeBlock(merged)}` }] }],
+          turnComplete: false,
+        });
+      } catch (err) {
+        console.error('[YURI:daemon] Failed to inject voice mode:', err);
+      }
+    }
+    return merged;
+  }
+
+  /**
+   * Apply a Settings-page change. Valid fields are saved even when another is
+   * rejected; the page is told the result either way, so a rejected field snaps
+   * back to the saved value instead of looking saved.
+   */
+  private handleUpdateSettings(incoming: unknown): void {
+    if (!incoming || typeof incoming !== 'object') return;
+    const res = applySettings(this.config, incoming as SettingsUpdate);
+    const changed = res.reconnectVoice || res.thinker || res.restart.length > 0;
+    if (changed) this.saveConfig();
+    this.broadcast({ type: 'settings_config', settings: settingsDto(this.config), errors: res.errors, restart: res.restart });
+    if (res.errors.length) {
+      activityLog.record({ kind: 'error', status: 'failed', title: 'settings · not saved', detail: res.errors.join(' ') });
+    }
+    if (res.thinker) this.applyModelSwitch();
+    if (res.restart.length) {
+      activityLog.record({ kind: 'system', status: 'info', title: 'settings · restart needed', detail: `Restart Yuri to apply the new ${res.restart.join(' and ')}.` });
+    }
+    // Language, voice and personality are fixed when the voice session connects.
+    if (res.reconnectVoice && this.activeSession) void this.reconnectLiveSession('voice settings changed');
+    if (changed) activityLog.record({ kind: 'system', status: 'ok', title: 'settings · saved', detail: [res.reconnectVoice && 'voice', res.thinker && 'thinker', ...res.restart].filter(Boolean).join(', ') });
+  }
+
+  /** A mode switch she made by voice: reconnect once her confirming turn ends. */
+  private modeReconnectPending = false;
+  private modeReconnectTimer: ReturnType<typeof setTimeout> | null = null;
+
+  private scheduleModeReconnect(): void {
+    this.modeReconnectPending = true;
+    if (this.modeReconnectTimer) clearTimeout(this.modeReconnectTimer);
+    // If her turn never completes (she stays silent), do not leave the old mode on.
+    this.modeReconnectTimer = setTimeout(() => this.runModeReconnect(), 15_000);
+  }
+
+  private runModeReconnect(): void {
+    if (!this.modeReconnectPending) return;
+    this.modeReconnectPending = false;
+    if (this.modeReconnectTimer) { clearTimeout(this.modeReconnectTimer); this.modeReconnectTimer = null; }
+    void this.reconnectLiveSession('conversation mode changed');
+  }
+
+  /** set_conversation_mode: the voice side of the activation-mode setting. */
+  private switchConversationMode(mode: string, bargeIn: string | undefined): string {
+    const parsed = parseModeChange(mode, bargeIn);
+    if (!parsed.ok) return parsed.error;
+    const before = this.liveContinuous;
+    const next = this.applyEngagement(parsed.change, { deferReconnect: true });
+    activityLog.record({ kind: 'system', title: 'voice · mode', status: 'ok', detail: buildVoiceModeBlock(next).split('\n')[1] });
+    const reconnect = isContinuousGate(next) !== before;
+    return `Done — mode is now ${next.gateEnabled === false ? 'open mic' : MODE_NAMES[next.gateMode]}.` +
+      (reconnect
+        ? ' Your voice will reconnect for a moment right after you speak: tell the user in ONE short sentence, e.g. "Switching now — give me a second."'
+        : ' Confirm it to the user in one short sentence.');
   }
 
   /** All Gemini account keys for the rotation pool. */
@@ -432,6 +916,7 @@ export class DaemonServer {
       // How soon after an exchange an utterance still counts as an immediate
       // follow-up (skips the classifier). Short on purpose — see the fast path.
       continuityMs: (e as { continuityMs?: number } | undefined)?.continuityMs ?? 8000,
+      bargeIn: e?.bargeIn ?? 'auto',
       capturePassive: e?.capturePassive ?? true,
       speakerEnabled: e?.speakerId?.enabled !== false,
       sameSpeakerThreshold: e?.speakerId?.sameSpeakerThreshold ?? 0.6,
@@ -443,17 +928,50 @@ export class DaemonServer {
     const p = port ?? this.config.server.port;
     const host = this.config.server.host;
 
+    // Vault: move pre-vault project files in, then index what is on disk — BEFORE any
+    // client can connect. A noteProject arriving first would create a fresh hub, and
+    // migrateLegacy skips any project that already has one, stranding its legacy file.
+    try {
+      const moved = this.projectMemory.migrateLegacy(path.join(os.homedir(), '.yuri', 'projects'));
+      if (moved) console.log(`[YURI:daemon] Moved ${moved} project file(s) into the memory vault`);
+      const { changed, removed } = this.vault.rescan();
+      console.log(`[YURI:daemon] Memory vault indexed (${changed} changed, ${removed} removed)`);
+      if (!this.vault.writeAvailable()) this.reportVaultError(new VaultWriteError(`Memory vault not found at ${this.vault.roots().readRoot}`));
+    } catch (err) { this.reportVaultError(err); }
+
+    // One-time fold of the old per-session conversations into the single thread — before any client connects.
+    try {
+      const m = migrateToMainThread(getDb());
+      if (m.ran && m.days > 0) {
+        activityLog.record({ kind: 'system', status: 'ok', title: 'memory · history merged', detail: `${m.stitched} past day(s) became summaries; ${m.queued} wait for compaction` });
+      }
+    } catch (err) {
+      activityLog.record({ kind: 'error', status: 'failed', title: 'memory · history merge failed', detail: (err as Error).message });
+    }
+    try {
+      this.conversationStore.ensureMain();
+    } catch (err) {
+      activityLog.record({ kind: 'error', status: 'failed', title: 'memory · main thread unavailable', detail: (err as Error).message });
+    }
+
     this.wss = new WebSocketServer({ host, port: p });
 
     this.wss.on('listening', () => {
       console.log(`[YURI:daemon] WebSocket server listening on ${host}:${p}`);
-      // After startup settles: summarize what the last run never got to.
-      setTimeout(() => this.catchUpMemory(), 15_000);
+      // After startup settles: embed the user's notes in the background.
+      setTimeout(() => {
+        try { this.scheduleEmbedBackfill(); } catch (err) { this.reportVaultError(err); }
+      }, 2_000);
+      // ...and extract what the last run never got to (a crash or quit mid-session).
+      setTimeout(() => {
+        void this.enqueueMemory(() => this.extractSessionMemory());
+        // Queued behind the extraction: what the last run left unextracted is read before its day is archived.
+        this.compactor.run('startup');
+      }, 15_000);
+      this.compactor.startMidnightTimer();
     });
 
-    persistentMemory.onChange = (memories) => {
-      this.broadcast({ type: 'memory_sync', memories });
-    };
+    persistentMemory.onChange = () => this.memoryGraphChanged();
 
     activityLog.onChange = (event) => {
       this.broadcast({ type: 'activity', event });
@@ -476,35 +994,31 @@ export class DaemonServer {
 
       // Snapshot full state to the JOINING window only (others already have it).
       for (const m of [
-        { type: 'memory_sync', memories: persistentMemory.getMemories() },
+        this.memoryStatsMessage(),
         { type: 'activity_snapshot', events: activityLog.list() },
         { type: 'jobs_snapshot', jobs: jobManager.list() },
-        { type: 'permission_snapshot', requests: opencodeBrain.listPermissions().map((r) => this.withJob(r)) },
+        { type: 'permission_snapshot', requests: [...opencodeBrain.listPermissions().map((r) => this.withJob(r)), ...this.approvals.list()] },
         { type: 'mcp_servers_update', servers: this.mcpManager.getStatus() },
         { type: 'project_dirs', dirs: this.config.projectDirs || [] },
         { type: 'engagement_config', config: this.publicEngagementConfig() },
+        { type: 'settings_config', settings: settingsDto(this.config) },
+        this.vaultSettingsMessage(),
         { type: 'usage_snapshot', snapshot: this.buildUsageSnapshot() },
         { type: 'models_config', config: this.currentModelsConfig() },
         this.agentsConfigMessage(),
         { type: 'thinker_status', status: opencodeBrain.status },
         { type: 'setup_status', status: this.setupStatus() },
+        // Deliberately no `session` state here: a window that pressed Connect
+        // while its link was opening sends start_session from onopen, and a
+        // snapshot `active: false` landing after that would switch it off again.
       ]) {
         if (ws.readyState === WebSocket.OPEN) ws.send(JSON.stringify(m));
       }
       this.broadcastRoles();
 
-      // ONE shared Live session across all windows — start it only for the first
-      // client, and only once there is a key to start it WITH. A brand-new
-      // install has none: starting anyway sent a fatal `error`, which made the
-      // renderer drop the socket — and the setup flow needs that socket open to
-      // verify the key the user is about to paste. Note this must not `return`,
-      // or the message and cleanup handlers below never get registered and the
-      // connection goes deaf.
-      const readyToTalk = this.keyPool.keyCount > 0;
-      if (readyToTalk && !this.activeSession && !this.sessionStarting && !this.reconnecting) {
-        this.sessionStarting = true;
-        void this.connectLiveSession(ws).finally(() => { this.sessionStarting = false; });
-      }
+      // Connecting deliberately does NOT start the Live session. Every window holds
+      // this link from launch so its pages can load with voice off; the session
+      // starts only on `start_session` (the user pressing Connect).
 
       ws.on('message', (data) => {
         try {
@@ -516,17 +1030,17 @@ export class DaemonServer {
 
       const cleanup = () => {
         this.clients.delete(ws);
+        this.voiceClients.delete(ws);
         if (this.primaryClient === ws) {
           this.primaryClient = this.clients.values().next().value ?? null;
           // The survivor is now the executor and has to hear about it, or a
           // tool call after the tray closes is executed by nobody.
           this.broadcastRoles();
         }
-        // Tear down the shared session only when the LAST window disconnects.
-        if (this.clients.size === 0) {
-          void this.finalizeConversation();
-          this.closeSession();
-        }
+        this.rebindPrimaryToVoice();
+        // Tear down the shared session only when the LAST voice window goes — a
+        // data-only window closing must not end a session another one is using.
+        this.endSessionIfUnowned();
       };
       ws.on('close', () => { console.log('[YURI:daemon] Client disconnected'); cleanup(); });
       ws.on('error', (err) => { console.error('[YURI:daemon] WebSocket error:', err); cleanup(); });
@@ -618,6 +1132,7 @@ export class DaemonServer {
 
   /** Apply a provider/model switch everywhere: reconfigure the thinker. */
   private applyModelSwitch(): void {
+    opencodeBrain.setServerPort(this.config.opencode?.port);
     const thinkerModels = resolveThinkerModels(this.config);
     opencodeBrain.configure(thinkerModels[0], thinkerModels.slice(1));
     opencodeBrain.setOnStatusChange((status) => this.announceThinkerStatus(status));
@@ -666,8 +1181,42 @@ export class DaemonServer {
     );
   }
 
+  /**
+   * Ask on screen before a tool call that needs it. Null = go ahead; otherwise the
+   * reason, which becomes the tool's error so she knows not to retry.
+   */
+  private async approveToolCall(name: string, args: Record<string, unknown>): Promise<string | null> {
+    const need = approvalNeeded(name, args, { projectDirs: this.config.projectDirs ?? [] });
+    if (!need || this.approvals.isAllowed(need)) return null;
+    if (this.clients.size === 0) return `Not done: this ${need.action.replace(/^wants to /, 'would ')}, which needs the user's approval on screen, and no Yuri window is open.`;
+    let requestId = '';
+    const reply = await this.approvals.request(need, (req) => {
+      requestId = req.id;
+      this.broadcast({ type: 'permission_request', request: req });
+      this.sendToPrimary({ type: 'notify', title: 'Yuri — approval needed', body: `Yuri ${need.action}` });
+      activityLog.record({
+        kind: 'system', status: 'running', title: 'approval needed', refId: `perm-${req.id}`,
+        detail: `Yuri ${need.action}: ${need.target.slice(0, 120)}`,
+        debug: { facts: { tool: name, kind: need.kind, target: need.target } },
+      });
+    });
+    // Clear the toast in every window, whichever answered (or the timeout did).
+    this.broadcast({ type: 'permission_resolved', id: requestId, reply });
+    const approved = reply !== 'reject';
+    activityLog.update(`perm-${requestId}`, { status: approved ? 'ok' : 'failed', detail: `${approved ? 'Approved' : 'Not approved'}: ${need.target.slice(0, 120)}` });
+    if (!approved) {
+      return `The user did not approve this on screen (${need.action}: ${need.target}) — they denied it or did not answer within 2 minutes. Do not retry; ask what they would like instead.`;
+    }
+    return null;
+  }
+
   private async handlePermissionReply(id: unknown, reply: unknown): Promise<void> {
     if (typeof id !== 'string' || !isPermissionReply(reply)) return;
+    // One of Yuri's own approvals, not opencode's.
+    if (ApprovalBroker.owns(id)) {
+      this.approvals.reply(id, reply);
+      return;
+    }
     const res = await opencodeBrain.replyPermission(id, reply);
     if (!res.ok) {
       // Already answered elsewhere (the opencode window) or gone — clear it here too.
@@ -822,9 +1371,15 @@ ${agentsPromptBlock(agents)}` }] }],
    */
   private async textGenerate(req: StructuredRequest): Promise<StructuredResult> {
     const models = this.modelGroups().text;
+    // Models overloaded for THIS request: a 503 is about the model, not the key or
+    // its quota, so move to the next text model now instead of failing the call.
+    const busy = new Set<string>();
     for (;;) {
-      const choice = this.keyPool.pick(models);
-      if (!choice) throw new Error('RESOURCE_EXHAUSTED: Gemini text pool exhausted');
+      const choice = this.keyPool.pick(models.filter((m) => !busy.has(m)));
+      if (!choice) {
+        if (busy.size) throw new Error(`UNAVAILABLE: every Gemini text model is overloaded right now (${[...busy].join(', ')})`);
+        throw new Error('RESOURCE_EXHAUSTED: Gemini text pool exhausted');
+      }
       try {
         const text = (req.systemPrompt ? `${req.systemPrompt}\n\n` : '') + req.userText;
         const response = await this.clientForKey(choice.keyIndex).models.generateContent({
@@ -840,6 +1395,11 @@ ${agentsPromptBlock(agents)}` }] }],
       } catch (err: any) {
         const m = err?.message || String(err);
         if (/RESOURCE_EXHAUSTED|429/i.test(m)) { this.noteKeyQuota(choice.keyIndex, choice.model, m); continue; }
+        if (isOverloaded(err)) {
+          console.warn(`[YURI:daemon] ${choice.model} is overloaded (503) — trying the next text model`);
+          busy.add(choice.model);
+          continue;
+        }
         throw err;
       }
     }
@@ -876,19 +1436,90 @@ ${agentsPromptBlock(agents)}` }] }],
     this.broadcast({ type: 'setup_status', status: this.setupStatus() });
   }
 
-  /**
-   * Open the Live session now that a key exists.
-   *
-   * A fresh install connects with no key, so the session is deliberately not
-   * started at connect time — without this the user would finish setup and still
-   * have to disconnect and reconnect before Yuri could hear them.
-   */
-  private startSessionIfReady(ws: WebSocket): void {
-    if (this.keyPool.keyCount === 0) return;
-    if (this.activeSession || this.sessionStarting || this.reconnecting) return;
-    if (this.clients.size === 0) return;
+  private sessionInputs() {
+    return {
+      voiceClients: this.voiceClients.size,
+      hasKey: this.keyPool.keyCount > 0,
+      active: !!this.activeSession,
+      starting: this.sessionStarting,
+      reconnecting: this.reconnecting,
+    };
+  }
+
+  private beginSession(ws: WebSocket): void {
     this.sessionStarting = true;
-    void this.connectLiveSession(ws).finally(() => { this.sessionStarting = false; });
+    void this.connectLiveSession(ws).finally(() => {
+      this.sessionStarting = false;
+      // Everyone who wanted voice left (or pressed Disconnect) while it was
+      // starting: closing then saw no session, so close the one that just opened.
+      this.endSessionIfUnowned();
+      // A goAway/close that landed during the tail of the start was held back
+      // (reconnecting then would have opened a second session) — run it now.
+      const held = this.heldReconnectReason;
+      this.heldReconnectReason = null;
+      if (shouldRunHeldReconnect({ held, active: !!this.activeSession, voiceClients: this.voiceClients.size })) void this.reconnectLiveSession(held!);
+    });
+  }
+
+  /** `start_session`: this window wants voice. Joins the shared session, starting it if needed. */
+  private handleStartSession(ws: WebSocket): void {
+    if (this.keyPool.keyCount === 0) {
+      // The setup gate normally prevents this; if it happens anyway, say so
+      // rather than leaving the window showing "connected" to nothing. Refused
+      // before it joins, so primary is not moved onto a window with no voice.
+      this.send(ws, { type: 'error', message: 'No Gemini API key configured' });
+      this.broadcast({ type: 'session', active: false });
+      return;
+    }
+    this.voiceClients.add(ws);
+    this.rebindPrimaryToVoice();
+    if (shouldStartSession(this.sessionInputs())) this.beginSession(ws);
+  }
+
+  /** `stop_session`: this window no longer wants voice. Its data link stays open. */
+  private handleStopSession(ws: WebSocket): void {
+    this.voiceClients.delete(ws);
+    this.rebindPrimaryToVoice();
+    this.endSessionIfUnowned();
+  }
+
+  /**
+   * Keep audio ownership on a window that has voice on. Utterances are taken only
+   * from the primary and her voice is sent only to it, so a voice-off primary
+   * (e.g. the hidden tray, which can win focus when both links open at launch)
+   * would leave her deaf and mute.
+   */
+  private rebindPrimaryToVoice(): void {
+    const next = primaryAfterVoiceChange(this.primaryClient, [...this.voiceClients]);
+    if (next === this.primaryClient) return;
+    this.primaryClient = next;
+    this.broadcastRoles();
+  }
+
+  /**
+   * A reconnect gave up (quota, repeated mid-turn drops, too many failures):
+   * finalize and fully close, so a later start_session starts a fresh session
+   * instead of joining the dead one, and tell every window to stop its voice.
+   */
+  private abandonSession(): void {
+    void this.finalizeSession();
+    this.closeSession();
+    this.broadcast({ type: 'session', active: false });
+  }
+
+  /** Finalize the conversation and close the Live session once no window wants voice. */
+  private endSessionIfUnowned(): void {
+    // 'defer' mid-start or mid-reconnect: closing now would be overwritten when
+    // the attempt lands. beginSession / reconnectLiveSession re-check when it does.
+    if (endSessionAction({
+      voiceClients: this.voiceClients.size,
+      active: !!this.activeSession,
+      hasConversation: this.sessionOpen,
+      starting: this.sessionStarting,
+      reconnecting: this.reconnecting,
+    }) !== 'end') return;
+    void this.finalizeSession();
+    this.closeSession();
   }
 
   /** Add a Gemini account key to the pool (persisted to config.json), then rebroadcast health. */
@@ -900,7 +1531,9 @@ ${agentsPromptBlock(agents)}` }] }],
     this.rebuildKeyPool();
     activityLog.record({ kind: 'system', title: 'gemini · account added', status: 'ok', detail: `${this.keyPool.keyCount} accounts in rotation` });
     this.send(ws, { type: 'usage_snapshot', snapshot: this.buildUsageSnapshot() });
-    this.startSessionIfReady(ws);
+    // No session is started here: one starts only on start_session, and a
+    // start_session without a key is refused (the window is not kept as a voice
+    // client), so there is never a voice window waiting for this key.
   }
 
   /** Remove a Gemini key from the pool by index. */
@@ -930,6 +1563,7 @@ ${agentsPromptBlock(agents)}` }] }],
   private async connectLiveSession(ws: WebSocket, opts: { resumeHandle?: string } = {}): Promise<void> {
     if (this.keyPool.keyCount === 0) {
       this.send(ws, { type: 'error', message: 'No Gemini API key configured' });
+      this.broadcast({ type: 'session', active: false });
       return;
     }
 
@@ -959,11 +1593,8 @@ ${agentsPromptBlock(agents)}` }] }],
     this.userTurnBuffer = '';
     this.modelTurnBuffer = '';
     if (!opts.resumeHandle) {
-      // A fresh session used to just start a new conversation, orphaning the
-      // old one unsummarized — the main reason she forgot. Summarize it first.
-      const replaced = this.currentConversationId;
-      if (replaced) this.enqueueSummary(replaced);
-      this.currentConversationId = this.conversationStore.startConversation();
+      // No new conversation per session: everything continues in `main`.
+      this.sessionOpen = true;
       this.engagedUntilMs = 0;
       this.engagedPersonId = undefined;
       this.currentPerson = undefined;
@@ -971,6 +1602,7 @@ ${agentsPromptBlock(agents)}` }] }],
       this.sessionSpeakerIds = new Set();
       this.lastVideoFrame = null;
       this.inflightThinks.clear();
+      this.sharedRecallIds = new Set();
       this.selfEchoUntilMs = 0;
       this.lastExchangeAt = 0;
       this.dndUntilMs = 0;
@@ -983,14 +1615,21 @@ ${agentsPromptBlock(agents)}` }] }],
 
     // Federated memory: preferences + open tasks/jobs injected directly into context.
     const activeMemory = buildActiveMemoryBlock(persistentMemory.getMemories());
-    // Cross-session continuity: digest of recent past conversations.
-    const recentConversations = buildRecentConversationsBlock(
-      this.conversationStore.getRecentSummaries(5),
-    );
-    // Where we left off + what her background agents did — so the user does
-    // not have to re-explain after a restart.
-    const state = this.readWorkingState();
-    const workingState = buildWorkingStateBlock(state.text, state.updatedAt);
+    // The one thread so far, plus the "where we left off" note, so the user never re-explains.
+    let soFar: { text: string; inContextSince: number | null; inContextIds: Set<string> };
+    try {
+      soFar = this.conversationSoFar();
+    } catch (err) {
+      // A broken thread read must not stop the session; she starts without the block and recall
+      // treats nothing as already in context.
+      console.error('[YURI:daemon] Building the conversation so far failed:', err);
+      activityLog.record({ kind: 'error', status: 'failed', title: 'memory · context unavailable', detail: (err as Error).message });
+      soFar = { text: '', inContextSince: null, inContextIds: new Set() };
+    }
+    if (!opts.resumeHandle) {
+      this.recallFloorTs = soFar.inContextSince ?? Date.now();
+      this.recallInContextIds = soFar.inContextIds;
+    }
     const recentWork = buildRecentWorkBlock(this.workLog.recent(5));
 
     // MCP status (for logging/activity; MCP tools appear in the capability map below).
@@ -1009,6 +1648,15 @@ ${agentsPromptBlock(agents)}` }] }],
     const capabilityMap = buildCapabilityBlock(this.toolAgent.getRegistry().list());
 
     const projectDirs = buildProjectDirsBlock(this.config.projectDirs || []);
+    // The project worked in most recently (if lately) rides along in her prompt.
+    const recentProject = this.projectStore.mostRecent(DaemonServer.ACTIVE_PROJECT_WINDOW_MS);
+    this.activeProjectSlug = recentProject?.slug;
+    // Set here, not at conversation start: the slug is only resolved at connect.
+    if (this.activeProjectSlug) this.vaultIndex.linkDayProject(localDayKey(Date.now()), this.activeProjectSlug);
+    try { this.vault.rescan(); } catch (err) { this.reportVaultError(err); }
+    let activeProject = '';
+    // A broken vault must not stop the session from starting; she just goes without the block.
+    try { activeProject = recentProject ? this.projectMemory.projectBlock(recentProject) : ''; } catch (err) { this.reportVaultError(err); }
     const modelsContext = buildModelsBlock(this.currentModelsConfig().primaryModel);
 
     const systemInstruction = buildSystemInstruction({
@@ -1020,14 +1668,20 @@ ${agentsPromptBlock(agents)}` }] }],
       playbook,
       userProfile,
       activeMemory,
-      recentConversations,
       projectDirs,
       modelsContext,
       agentsContext: agentsPromptBlock(this.config.agents),
-      workingState,
+      voiceMode: buildVoiceModeBlock(this.publicEngagementConfig()),
+      conversationSoFar: soFar.text,
+      activeProject,
       recentWork,
     });
     console.log(`[YURI:daemon] System instruction assembled (${systemInstruction.length} chars, ${this.toolAgent.getRegistry().list().length} tools mapped)`);
+    // Built from the thread as it was; a day compacted now shows in the next session. Planned on a
+    // later tick and never awaited — connecting must not wait on it.
+    if (!opts.resumeHandle) setImmediate(() => this.compactor.run('session'));
+
+    const continuous = isContinuousGate(this.config.engagement);
 
     try {
       this.send(ws, { type: 'status', state: 'connecting' });
@@ -1041,7 +1695,7 @@ ${agentsPromptBlock(agents)}` }] }],
           responseModalities: [Modality.AUDIO],
           speechConfig: {
             voiceConfig: {
-              prebuiltVoiceConfig: { voiceName: 'Kore' },
+              prebuiltVoiceConfig: { voiceName: this.config.voice?.voiceName || 'Kore' },
             },
             // Lock the output language so the model can't switch languages mid-response.
             languageCode: this.config.voice?.language || 'gu-IN',
@@ -1049,9 +1703,12 @@ ${agentsPromptBlock(agents)}` }] }],
           systemInstruction,
           inputAudioTranscription: {},
           outputAudioTranscription: {},
-          // Disable Gemini's automatic VAD: the daemon decides which utterances
-          // become answered turns (engagement gate) via manual activityStart/End.
-          realtimeInputConfig: { automaticActivityDetection: { disabled: true } },
+          // Gated modes: Gemini's automatic VAD is OFF — the daemon decides which
+          // utterances become answered turns via manual activityStart/End.
+          // Continuous mode (the user's explicit choice): VAD ON, the mic streams
+          // straight in and Gemini takes turns itself. The renderer still holds the
+          // mic while she plays through speakers, so she does not hear herself.
+          realtimeInputConfig: { automaticActivityDetection: { disabled: !continuous } },
           tools: toolDeclarations.length > 0 ? [{ functionDeclarations: toolDeclarations }] : undefined,
           // Keep long sessions alive: compress context so we don't hit the window cap,
           // and request resumption handles so we can transparently reconnect on goAway/drop.
@@ -1062,7 +1719,9 @@ ${agentsPromptBlock(agents)}` }] }],
           onmessage: (msg: any) => {
             try {
               const audioChunk = msg.serverContent?.modelTurn?.parts?.[0]?.inlineData?.data;
-              if (audioChunk) {
+              // Barged in on: the rest of the cut turn is not played. (Gemini keeps
+              // generating it until the user's own turn reaches it.)
+              if (audioChunk && !this.bargeInHold) {
                 // She's speaking now → hold any background injections until this turn ends.
                 this.speechGate?.noteTurnStart();
                 this.thinking.answered();
@@ -1072,6 +1731,7 @@ ${agentsPromptBlock(agents)}` }] }],
               }
 
               if (msg.serverContent?.interrupted) {
+                this.bargeInHold = false;
                 this.speechGate?.noteInterrupted();
                 this.thinking.cancel();
                 this.send(ws, { type: 'interrupted' });
@@ -1095,7 +1755,11 @@ ${agentsPromptBlock(agents)}` }] }],
                 this.thinking.cancel();
                 // Keep ignoring mic input briefly: the tail of her speech is still
                 // travelling speaker→mic and would otherwise look like a new utterance.
-                this.selfEchoUntilMs = Date.now() + 1200;
+                // Not after a barge-in — the mic then holds the user, mid-sentence.
+                this.selfEchoUntilMs = this.bargeInHold ? 0 : Date.now() + echoTailMs(this.headphones);
+                this.bargeInHold = false;
+                // She has confirmed a voice mode switch out loud — now apply it.
+                if (this.modeReconnectPending) setTimeout(() => this.runModeReconnect(), 300);
                 void this.flushTurn();
                 this.send(ws, { type: 'status', state: 'done' });
               }
@@ -1155,6 +1819,8 @@ ${agentsPromptBlock(agents)}` }] }],
       liveSession = session;
 
       this.activeSession = session;
+      this.liveContinuous = continuous;
+      this.bargeInHold = false;
       // Speech serializer for this session: anything injected (job/task updates, think
       // results) goes through the gate so Yuri finishes her current turn first.
       this.speechGate = new SpeechGate((text: string) => {
@@ -1167,9 +1833,11 @@ ${agentsPromptBlock(agents)}` }] }],
       const { getTaskScheduler } = await import('./tasks/task-scheduler');
       try {
         getTaskScheduler().setSpeakBridge((text: string) => this.speechGate?.submit(text));
+        getTaskScheduler().setNotifyBridge((title, body) => this.sendToPrimary({ type: 'notify', title, body }));
       } catch { /* scheduler not ready yet */ }
       console.log('[YURI:daemon] Gemini Live session established');
       this.send(ws, { type: 'status', state: 'listening' });
+      this.broadcast({ type: 'session', active: true });
 
       // Session lifecycle events so the Activity Log reflects what's happening
       // even before any tool fires.
@@ -1187,6 +1855,9 @@ ${agentsPromptBlock(agents)}` }] }],
         this.noteKeyQuota(voicePick.keyIndex, voiceModel, message);
       }
       this.send(ws, { type: 'error', message: `Gemini connection failed: ${message}` });
+      // Every voice window stops its mic on this (and sends stop_session); the
+      // data link stays up, so the pages keep working.
+      this.broadcast({ type: 'session', active: false });
     }
   }
 
@@ -1196,8 +1867,11 @@ ${agentsPromptBlock(agents)}` }] }],
    * The user shouldn't notice beyond a brief pause. No-op if nobody is connected.
    */
   private async reconnectLiveSession(reason: string): Promise<void> {
+    // A start in flight will set its own session; reconnecting alongside it
+    // would open a second one and orphan whichever lands first.
     if (this.reconnecting) return;
-    if (this.clients.size === 0) return; // nobody listening — a fresh session starts on next connect
+    if (this.sessionStarting) { this.heldReconnectReason = reason; return; }
+    if (this.voiceClients.size === 0) return; // nobody wants voice — a fresh session starts on next start_session
 
     // A stale resumption handle makes Gemini reject the reconnect ("Precondition check
     // failed") — retrying with the SAME handle just loops. Drop it and go fresh.
@@ -1212,6 +1886,7 @@ ${agentsPromptBlock(agents)}` }] }],
         detail: 'The live voice model hit its quota. Reconnecting will not help — wait for the daily reset or enable billing.',
       });
       this.reconnectFailures = 0;
+      this.abandonSession();
       return;
     }
     // Gemini keeps killing fresh sessions mid-turn. Every reconnect "succeeds",
@@ -1225,6 +1900,7 @@ ${agentsPromptBlock(agents)}` }] }],
       });
       this.thinking.cancel();
       this.broadcast({ type: 'status', state: 'idle' });
+      this.abandonSession();
       return;
     }
     // Bound the storm: back off, and give up after a few consecutive failures so we
@@ -1237,6 +1913,7 @@ ${agentsPromptBlock(agents)}` }] }],
         detail: 'Could not re-establish the live session after several tries. Toggle the orb to reconnect.',
       });
       this.reconnectFailures = 0;
+      this.abandonSession();
       return;
     }
 
@@ -1245,6 +1922,13 @@ ${agentsPromptBlock(agents)}` }] }],
       const backoffMs = Math.min(1000 * 2 ** this.reconnectFailures, 15_000);
       console.log(`[YURI:daemon] Reconnect backoff ${backoffMs}ms (attempt ${this.reconnectFailures + 1})`);
       await new Promise((r) => setTimeout(r, backoffMs));
+    }
+    // Everyone turned voice off during the backoff: don't open a session for
+    // nobody — close the old one (and finalize) instead.
+    if (this.voiceClients.size === 0) {
+      this.reconnecting = false;
+      this.endSessionIfUnowned();
+      return;
     }
     const handle = this.sessionResumptionHandle ?? undefined;
     activityLog.record({
@@ -1272,6 +1956,8 @@ ${agentsPromptBlock(agents)}` }] }],
       });
     } finally {
       this.reconnecting = false;
+      // The last voice window left mid-reconnect: don't keep the new session alive for nobody.
+      this.endSessionIfUnowned();
     }
   }
 
@@ -1554,14 +2240,31 @@ ${agentsPromptBlock(agents)}` }] }],
         }
         break;
 
+      // Voice on/off. The socket itself is only a data link; these start and end
+      // this window's share of the one Live session.
+      case 'start_session':
+        this.handleStartSession(ws);
+        break;
+
+      case 'stop_session':
+        this.handleStopSession(ws);
+        break;
+
       // The focused window claims audio ownership (mic + voice). Sent on window focus/show.
+      // A voice-off window gaining focus does not take audio from one with voice
+      // on (primaryAfterClaim); roles are re-sent either way so it knows.
       case 'claim_session':
-        this.primaryClient = ws;
+        this.primaryClient = primaryAfterClaim(ws, this.primaryClient, [...this.voiceClients]);
         this.broadcastRoles();
         break;
 
+      // Raw mic stream — continuous mode only. In the gated modes loose audio
+      // outside an activity window is meaningless (and may be dropped by Gemini),
+      // so it is not forwarded. Do-not-disturb holds it too: only the wake phrase,
+      // which arrives as an utterance, may end that.
       case 'audio':
         if (!session || ws !== this.primaryClient) return; // only the focused window feeds mic
+        if (!this.liveContinuous || this.dndUntilMs > Date.now()) return;
         if (payload.data) {
           session.sendRealtimeInput({
             audio: { data: payload.data, mimeType: 'audio/pcm;rate=16000' },
@@ -1576,6 +2279,24 @@ ${agentsPromptBlock(agents)}` }] }],
         if (payload.data) {
           void this.handleUtterance(ws, session, payload.data);
         }
+        break;
+
+      // The user started talking over her and the window has already silenced her
+      // playback. Stop forwarding the rest of the cut turn; their utterance (gated
+      // modes) or Gemini's own detection (continuous) ends it.
+      case 'user_interrupted':
+        if (!session || ws !== this.primaryClient) return;
+        if (!this.speechGate?.isResponding) return; // nothing to cut
+        this.bargeInHold = true;
+        this.selfEchoUntilMs = 0;
+        this.thinking.cancel();
+        activityLog.record({ kind: 'system', title: 'voice · interrupted', status: 'ok', detail: 'You spoke over her — she stopped.' });
+        break;
+
+      // Whether output is going to headphones (decides the echo tail). Not gated on
+      // primary: both windows share the Mac's one output device, so they agree.
+      case 'audio_route':
+        this.headphones = payload.headphones === true;
         break;
 
       // A message TYPED in the app's composer (task / requirement / info / link).
@@ -1612,6 +2333,18 @@ ${agentsPromptBlock(agents)}` }] }],
         }
         break;
 
+      case 'get_memory_graph':
+        this.send(ws, { type: 'memory_graph', ...this.buildGraphPayload(payload.includeWholeVault === true) });
+        break;
+
+      case 'get_memory_node':
+        if (typeof payload.id === 'string') this.send(ws, this.memoryNodeMessage(payload.id));
+        break;
+
+      case 'forget_memory_node':
+        if (typeof payload.id === 'string') this.forgetMemoryNode(ws, payload.id);
+        break;
+
       case 'get_project_dirs':
         this.send(ws, { type: 'project_dirs', dirs: this.config.projectDirs || [] });
         break;
@@ -1622,6 +2355,13 @@ ${agentsPromptBlock(agents)}` }] }],
 
       case 'get_models_config':
         this.send(ws, { type: 'models_config', config: this.currentModelsConfig() });
+        break;
+
+      // Settings → Her thinker: the providers/models the user's opencode can run.
+      case 'get_thinker_models':
+        void opencodeBrain.listModels().then((providers) => {
+          this.send(ws, { type: 'thinker_models', providers: providers ?? [], available: providers !== null });
+        });
         break;
 
       case 'get_available_models':
@@ -1642,6 +2382,23 @@ ${agentsPromptBlock(agents)}` }] }],
 
       case 'update_project_dirs':
         this.handleUpdateProjectDirs(ws, payload.dirs, session);
+        break;
+
+      case 'get_vault_settings':
+        this.send(ws, this.vaultSettingsMessage());
+        break;
+
+      case 'update_vault_settings':
+        this.handleUpdateVaultSettings(ws, payload.memoryVault, payload.moveExisting === true);
+        break;
+
+      // Settings → Voice / Thinker / Advanced: the values that used to be env vars.
+      case 'get_settings':
+        this.send(ws, { type: 'settings_config', settings: settingsDto(this.config) });
+        break;
+
+      case 'update_settings':
+        this.handleUpdateSettings(payload.settings);
         break;
 
       case 'get_engagement_config':
@@ -1672,19 +2429,30 @@ ${agentsPromptBlock(agents)}` }] }],
         this.handleMcpReload(ws);
         break;
 
-      case 'get_conversations': {
-        // Lazy-fetch recent conversations + their turns for the chat history panel.
-        const conversations = this.conversationStore.listConversations(20).map((c) => ({
-          id: c.id,
-          startedAt: c.startedAt,
-          endedAt: c.endedAt,
-          summary: c.summary,
-          messages: this.conversationStore
-            .getRecentMessages(c.id, 200)
-            .filter((m) => m.role === 'user' || m.role === 'assistant')
-            .map((m) => ({ role: m.role, content: m.content, ts: m.ts })),
-        }));
-        this.send(ws, { type: 'conversations', conversations });
+      case 'get_thread': {
+        const { limit, before } = parseThreadRequest(payload);
+        const today = localDayKey(Date.now());
+        const yesterday = addDays(today, -1);
+        const page = this.threadStore.threadPage({ before, limit, recentDays: [yesterday, today] });
+        this.send(ws, {
+          type: 'thread',
+          days: page.days,
+          messages: page.messages.filter(isDialogue).map(threadMessageDto),
+          hasMore: page.hasMore,
+          today,
+          yesterday,
+          before,
+        });
+        break;
+      }
+
+      case 'get_day_archive': {
+        const day = payload.day;
+        if (typeof day !== 'string' || !/^\d{4}-\d{2}-\d{2}$/.test(day)) {
+          this.send(ws, { type: 'error', message: 'Bad day' });
+          break;
+        }
+        this.send(ws, { type: 'day_archive', day, messages: this.threadStore.dayMessages(day).filter(isDialogue).map(threadMessageDto) });
         break;
       }
 
@@ -1907,6 +2675,13 @@ ${agentsPromptBlock(agents)}` }] }],
 
   private closeSession(): void {
     this.thinking.cancel();
+    // A voice-made mode switch still waiting to reconnect would otherwise fire
+    // after this and open a session for nobody.
+    this.modeReconnectPending = false;
+    if (this.modeReconnectTimer) { clearTimeout(this.modeReconnectTimer); this.modeReconnectTimer = null; }
+    this.heldReconnectReason = null;
+    // Nobody left to answer; "Always" lasts one session.
+    this.approvals.reset();
     // The user reconnecting by hand is their "try again".
     this.droppedTurns.reset();
     import('./tasks/task-scheduler').then(m => { try { m.getTaskScheduler().setSpeakBridge(null); } catch {} }).catch(() => {});
@@ -1959,8 +2734,29 @@ ${agentsPromptBlock(agents)}` }] }],
     // same speaker, the fast path below would answer it — she'd reply to herself and
     // appear to repeat things. Drop utterances captured while she's speaking (and for
     // a short tail afterwards, to catch the last words still in flight).
-    if (this.speechGate?.isResponding || Date.now() < this.selfEchoUntilMs) {
+    if (isSelfEcho({
+      responding: !!this.speechGate?.isResponding,
+      now: Date.now(),
+      selfEchoUntilMs: this.selfEchoUntilMs,
+      bargeInHold: this.bargeInHold,
+    })) {
       console.log('[YURI:daemon] Ignored utterance captured while Yuri was speaking (self-echo guard)');
+      return;
+    }
+
+    // CONTINUOUS: the mic already streams into Live and Gemini takes the turn on its
+    // own. Utterances still arrive for what only they can do — speaker ID (above) and
+    // ending do-not-disturb with the wake phrase. Never open a manual activity here:
+    // with automatic detection on, Gemini rejects activityStart/End.
+    if (this.liveContinuous) {
+      if (this.dndUntilMs > Date.now() && (await this.checkWakeWord(base64Pcm))) {
+        console.log('[YURI:daemon] Wake phrase during do-not-disturb → resuming (continuous).');
+        this.dndUntilMs = 0;
+        this.speechGate?.resume();
+        this.broadcast({ type: 'availability', busy: false });
+        // The streamed copy of this clip was held during DND; replay it so she answers.
+        session.sendRealtimeInput({ audio: { data: base64Pcm, mimeType: 'audio/pcm;rate=16000' } });
+      }
       return;
     }
 
@@ -1997,7 +2793,8 @@ ${agentsPromptBlock(agents)}` }] }],
     // `continuityMs` of the last exchange. Beyond that the conversation may have moved
     // on (you took a call, someone walked in) — those utterances get classified below
     // instead of being answered blindly, which is how she used to butt into calls.
-    const inContinuity = now - this.lastExchangeAt < cfg.continuityMs;
+    // Talking over her is the most live a conversation gets — that is a follow-up.
+    const inContinuity = this.bargeInHold || now - this.lastExchangeAt < cfg.continuityMs;
     if (engaged && sameSpeaker && inContinuity) {
       this.respondToUtterance(ws, session, base64Pcm, personId);
       return;
@@ -2111,6 +2908,8 @@ ${agentsPromptBlock(agents)}` }] }],
     // centroid is kept only for legacy/display purposes.
     this.personStore.addVoiceprint(person.id, embedding);
     this.personStore.updateCentroid(person.id, embedding);
+    // A new voice is a new person node in the memory graph.
+    if (isNew) this.memoryGraphChanged();
 
     // First time we've heard this voice this session → note it (diarization).
     const firstThisSession = !this.sessionSpeakerIds.has(person.id);
@@ -2299,6 +3098,7 @@ ${agentsPromptBlock(agents)}` }] }],
       if (userText) {
         const emb = await embedText(userText);
         this.conversationStore.addMessage(convId, 'user', userText, { embedding: emb, personId });
+        this.proactiveRecall(userText, emb);
       }
       if (modelText) {
         const emb = await embedText(modelText);
@@ -2309,52 +3109,197 @@ ${agentsPromptBlock(agents)}` }] }],
     }
   }
 
-  /** On disconnect: flush any pending turn, summarize, and auto-extract memory. */
-  private async finalizeConversation(): Promise<void> {
-    const convId = this.currentConversationId;
-    if (!convId) return;
-    this.currentConversationId = undefined;
-    try { await this.flushTurn(); } catch (err) { console.error('[YURI:daemon] Failed to flush turn:', err); }
-    await this.enqueueSummary(convId);
+  /**
+   * Bring up what earlier conversations said about what the user just said, ready
+   * for her next turn. Reuses the vector the turn was just stored with — no extra
+   * API call — and never starts a reply (turnComplete: false).
+   */
+  private proactiveRecall(userText: string, emb: Float32Array | null): void {
+    const session = this.activeSession;
+    if (!session || !worthRecalling(userText)) return;
+    try {
+      const picked = selectRecall({
+        keyword: this.conversationStore.searchKeyword(userText, 12),
+        semantic: emb ? this.conversationStore.searchSemantic(emb, 12) : [],
+        inContextSince: this.recallFloorTs,
+        inContext: this.recallInContextIds,
+        alreadyShared: this.sharedRecallIds,
+      });
+      if (picked.length === 0) return;
+      for (const m of picked) this.sharedRecallIds.add(m.id);
+      session.sendClientContent({ turns: [{ role: 'user', parts: [{ text: formatRecall(picked) }] }], turnComplete: false });
+      console.log(`[YURI:daemon] Proactive recall: ${picked.length} past snippet(s) added to context.`);
+    } catch (err) {
+      console.error('[YURI:daemon] Proactive recall failed:', err);
+    }
   }
 
-  /** Queue a conversation for summarizing; resolves when it is done. */
-  private enqueueSummary(convId: string): Promise<void> {
-    const run = this.memoryQueue.then(() => this.summarizeConversation(convId));
+  /** On disconnect: flush any pending turn, then extract memory from what the watermark has not covered. */
+  private async finalizeSession(): Promise<void> {
+    if (!this.sessionOpen) return;
+    // Cleared before the flush's await, so a second caller meanwhile is a no-op.
+    this.sessionOpen = false;
+    try { await this.flushTurn(); } catch (err) { console.error('[YURI:daemon] Failed to flush turn:', err); }
+    await this.enqueueMemory(() => this.extractSessionMemory());
+  }
+
+  /** Queue a memory job; resolves when it is done. */
+  private enqueueMemory(job: () => Promise<void>): Promise<void> {
+    const run = this.memoryQueue.then(job);
     this.memoryQueue = run.catch(() => {});
     return run;
   }
 
   /**
-   * Summarize one conversation: durable facts and preferences, a summary, and the
-   * updated "where we left off" note. ONE text-model call, as before — the note
-   * rides along in the same structured reply, so it costs no extra quota.
+   * Extract durable facts, project notes, a session summary and the updated
+   * "where we left off" note from the messages after the persisted watermark —
+   * ONE text-model call per window. The watermark only moves once a window is
+   * done, so a crash, quit or overload leaves the gap for the next trigger
+   * (session end, retry, or startup) instead of losing it. A gap larger than one
+   * window is walked oldest-first, a few windows per run to bound quota.
    */
-  private async summarizeConversation(convId: string): Promise<void> {
+  private async extractSessionMemory(): Promise<void> {
+    // Memory needs at least one Gemini key in the pool.
+    if (this.keyPool.keyCount === 0) return;
+    let wroteSummary = false;
+    // Messages of the windows that advanced — profiles run once on all of them, after the loop.
+    const extracted: StoredMessage[] = [];
+    let profileProvider: { provider: TextProvider; model: string } | undefined;
     try {
-      const transcript = this.conversationStore.getRecentMessages(convId, 200);
-      let summary = '';
-      // Memory needs at least one Gemini key in the pool.
-      if (this.keyPool.keyCount > 0 && transcript.length > 0) {
+      for (let pass = 0; pass < MEMORY_WINDOWS_PER_RUN; pass++) {
+        const watermark = this.threadStore.getWatermark();
+        const read = this.conversationStore.messagesAfter(watermark, MEMORY_WINDOW_MAX);
+        const window = trimTimestampTies(read, MEMORY_WINDOW_MAX);
+        if (window.length === 0) break;
         // Memory/profiles go through the pooled text provider (rotates Gemini keys×models).
         // It self-records usage, so no usage callback is needed.
         const { provider, model } = this.resolveTextProvider();
-        const result = await extractAndStoreMemories(provider, model, transcript, {
+        const days = [...new Set(window.map((m) => m.day ?? localDayKey(m.ts)))];
+        const touched = this.vaultIndex.projectsForDays(days)
+          .map((slug) => this.projectStore.get(slug))
+          .filter((p): p is ProjectRecord => !!p);
+        const result = await extractAndStoreMemories(provider, model, window, {
           previousState: this.readWorkingState().text,
           recentWork: buildRecentWorkBlock(this.workLog.recent(5)),
+          projects: touched.map((p) => ({ slug: p.slug, name: p.name, known: this.projectMemory.digestForExtract(p.slug) })),
         });
-        summary = result.summary;
+        if (result.projectNotes.length) {
+          try {
+            const n = await this.projectMemory.applyNoteUpdates(result.projectNotes, `day:${days[0]}`, (t) => this.pooledEmbed(t));
+            if (n) activityLog.record({ kind: 'system', status: 'ok', title: 'memory · project notes', detail: `${n} new note(s) for ${touched.map((p) => p.name).join(', ')}` });
+          } catch (err) { this.reportVaultError(err); }
+        }
         if (result.state) this.writeYuriFile(WORKING_STATE_FILE, `${result.state.trim()}\n`);
+        const row = sessionSummaryRow(window, result.summary);
+        if (row) { this.threadStore.addSessionSummary(row); wroteSummary = true; }
+
+        let next = nextWatermark(window, result);
+        if (next === null && !result.ok && !result.busy && !result.quota) {
+          // A generic failure: hold, but not forever — a window that always errors is skipped on the third try.
+          const hold = holdDecision(parseHoldCount(this.threadStore.getKv('memory_hold_count')), watermark);
+          if (hold.advance) {
+            next = window[window.length - 1].ts;
+            activityLog.record({ kind: 'error', status: 'failed', title: 'memory · extraction skipped', detail: `Extraction failed ${MEMORY_HOLD_LIMIT} times on the same ${window.length} messages, so they were skipped — their memory was not saved.` });
+          } else {
+            this.threadStore.setKv('memory_hold_count', formatHoldCount({ watermark, count: hold.count }));
+            // De-duped per watermark: the first failure there is reported, the retries are not.
+            if (hold.count === 1) activityLog.record({ kind: 'error', status: 'failed', title: 'memory · extraction failed', detail: 'Memory extraction failed; it will be retried at the next session end or start.' });
+          }
+        }
+        if (next === null) {
+          // Held: this window is read again by the retry or the next trigger.
+          if (result.busy) this.scheduleMemoryRetry('extract', () => { void this.enqueueMemory(() => this.extractSessionMemory()); });
+          else if (result.quota) this.noteQuotaOnce('The daily Gemini quota is spent, so memory from this session was not saved yet — it will catch up at the next session end or start.');
+          break;
+        }
+        // Advance right after the writes, with no await in between: a crash after
+        // this point must not re-extract (and re-file) the same window.
+        this.threadStore.setWatermark(next);
+        this.threadStore.setKv('memory_hold_count', '');
+        this.clearMemoryRetry('extract');
+        extracted.push(...window);
+        profileProvider = { provider, model };
         console.log(
-          `[YURI:daemon] Conversation summarized; +${result.factsAdded} facts, +${result.preferencesAdded} preferences${result.state ? ', state updated' : ''}`,
+          `[YURI:daemon] Memory extracted (${window.length} messages); +${result.factsAdded} facts, +${result.preferencesAdded} preferences${result.state ? ', state updated' : ''}`,
         );
-        await this.updatePersonProfiles(provider, model, transcript);
+        if (read.length < MEMORY_WINDOW_MAX) break;
       }
-      this.conversationStore.endConversation(convId, summary || undefined);
+      if (profileProvider && extracted.length) await this.updatePersonProfiles(profileProvider.provider, profileProvider.model, extracted);
     } catch (err) {
-      console.error('[YURI:daemon] Failed to finalize conversation:', err);
-      try { this.conversationStore.endConversation(convId); } catch {}
+      console.error('[YURI:daemon] Memory extraction failed:', err);
+    } finally {
+      // A session summary changes the graph's day nodes.
+      if (wroteSummary) this.memoryGraphChanged();
     }
+  }
+
+  /** Overload retries per memory job (`'extract'`, `'compact:<day>'`): attempts made and the pending timer. */
+  private memoryRetries = new Map<string, { attempt: number; timer: NodeJS.Timeout | null }>();
+
+  /**
+   * Every text model was overloaded (503) when this memory job ran, so nothing was
+   * saved. Try again later — 1, 5, then 15 min — rather than waiting for the next
+   * trigger (which still covers it if these run out). `rerun` re-queues the job and
+   * owns any skip-if-done check. Never used for quota errors: a spent daily quota
+   * does not come back in minutes.
+   */
+  private scheduleMemoryRetry(key: string, rerun: () => void): void {
+    const prev = this.memoryRetries.get(key);
+    if (prev?.timer) clearTimeout(prev.timer);
+    const attempt = prev?.attempt ?? 0;
+    const delay = memoryRetryDelayMs(attempt);
+    if (delay === null) {
+      this.memoryRetries.delete(key);
+      activityLog.record({ kind: 'system', status: 'info', title: 'memory · still busy', detail: 'Gemini stayed overloaded — memory will retry at the next session end or start.' });
+      return;
+    }
+    if (attempt === 0) {
+      activityLog.record({ kind: 'system', status: 'info', title: 'memory · busy', detail: `Gemini is overloaded — retrying in ${Math.round(delay / 60_000)} min.` });
+    }
+    const timer = setTimeout(() => {
+      const entry = this.memoryRetries.get(key);
+      if (entry) entry.timer = null;
+      rerun();
+    }, delay);
+    this.memoryRetries.set(key, { attempt: attempt + 1, timer });
+  }
+
+  /** The job succeeded: cancel any pending retry and reset its attempts. */
+  private clearMemoryRetry(key: string): void {
+    const entry = this.memoryRetries.get(key);
+    if (entry?.timer) clearTimeout(entry.timer);
+    this.memoryRetries.delete(key);
+  }
+
+  /** The local day a memory quota note was last recorded — one per day is enough, it will not clear sooner. */
+  private quotaNotedDay = '';
+
+  private noteQuotaOnce(detail: string): void {
+    const today = localDayKey(Date.now());
+    if (this.quotaNotedDay === today) return;
+    this.quotaNotedDay = today;
+    activityLog.record({ kind: 'system', status: 'info', title: 'memory · quota', detail });
+  }
+
+  /** The CONVERSATION SO FAR block: summaries of older days, yesterday and today verbatim, the working note. */
+  private conversationSoFar(): { text: string; inContextSince: number | null; inContextIds: Set<string> } {
+    const now = Date.now();
+    const today = localDayKey(now);
+    const { recentDays, olderDays } = classifyDays(this.threadStore.dayStats(), today);
+    const recent = promptDialogue(recentDays.flatMap((d) => this.threadStore.dayMessages(d))).filter((m) => !m.archived);
+    const older = loadOlderDays(olderDays, {
+      daySummary: (day) => this.threadStore.getDaySummary(day)?.summary,
+      sessionSummaries: (day) => this.threadStore.sessionSummariesFor([day]).map((s) => s.summary),
+      messages: (day) => this.threadStore.dayMessages(day),
+    });
+    return buildConversationSoFar({
+      today,
+      yesterday: addDays(today, -1),
+      olderDays: older,
+      recent,
+      workingNote: this.readWorkingState(),
+      now,
+    });
   }
 
   /** The "where we left off" note and when it was last written. */
@@ -2363,30 +3308,6 @@ ${agentsPromptBlock(agents)}` }] }],
     let updatedAt: number | undefined;
     try { updatedAt = fs.statSync(path.join(os.homedir(), '.yuri', WORKING_STATE_FILE)).mtimeMs; } catch { /* none yet */ }
     return { text, updatedAt };
-  }
-
-  /**
-   * Catch up on conversations the last run never summarized (it was quit, the
-   * daemon restarted, or a reconnect replaced it). Only the most recent few:
-   * each costs one call against the memory model's ~20/day free quota, and the
-   * newest matter most. Older orphans are closed without one.
-   */
-  private catchUpMemory(): void {
-    if (this.keyPool.keyCount === 0) return;
-    const pending = this.conversationStore.listUnsummarized(MEMORY_CATCHUP_MAX, this.currentConversationId);
-    if (pending.length) {
-      console.log(`[YURI:daemon] Memory catch-up: summarizing ${pending.length} conversation(s) the last run missed`);
-      activityLog.record({
-        kind: 'system', status: 'info', title: 'memory · catching up',
-        detail: `Summarizing ${pending.length} conversation(s) that were never summarized, so she remembers them.`,
-      });
-    }
-    // Oldest first, so the working-state note is merged in the order it happened.
-    const chain = [...pending].reverse().reduce<Promise<void>>((p, c) => p.then(() => this.enqueueSummary(c.id)), Promise.resolve());
-    void chain.then(() => {
-      const closed = this.conversationStore.closeOrphans(this.currentConversationId);
-      if (closed) console.log(`[YURI:daemon] Memory catch-up: closed ${closed} older unsummarized conversation(s)`);
-    });
   }
 
   /**
@@ -2410,6 +3331,7 @@ ${agentsPromptBlock(agents)}` }] }],
         if (!profile) continue;
         this.writeYuriFile(path.join('people', `${personId}.md`), profile.profileMd);
         if (profile.summary) this.personStore.setSummary(personId, profile.summary);
+        this.memoryGraphChanged();
         console.log(`[YURI:daemon] Updated profile for person ${person.displayName || personId}`);
       } catch (err) {
         console.error(`[YURI:daemon] Failed to update profile for ${personId}:`, err);
@@ -2474,6 +3396,8 @@ ${agentsPromptBlock(agents)}` }] }],
   }
 
   stop(): void {
+    if (this.backfillTimer) { clearInterval(this.backfillTimer); this.backfillTimer = null; }
+    this.compactor.stop();
     this.closeSession();
     if (this.wss) {
       this.wss.close();

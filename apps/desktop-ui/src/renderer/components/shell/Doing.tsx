@@ -20,7 +20,6 @@ function label(name: string): string {
     press_key: 'Pressing keys',
     click_at: 'Clicking',
     save_memory: 'Saving to memory',
-    saveMemoryItem: 'Saving to memory',
     get_memories: 'Recalling memory',
     update_memory_status: 'Updating memory',
     delete_memory: 'Updating memory',
