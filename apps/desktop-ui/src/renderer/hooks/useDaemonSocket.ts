@@ -11,6 +11,7 @@ import { useEngagementStore, isContinuousGate } from '../stores/engagement'
 import { useToolsStore } from '../stores/tools'
 import { useAudioStore } from '../stores/audio'
 import { useMCPServersStore } from '../stores/mcp-servers'
+import { useIntegrationsStore } from '../stores/integrations'
 import { useActivityStore } from '../stores/activity'
 import { useJobsStore } from '../stores/jobs'
 import { useAgentsStore } from '../stores/agents'
@@ -460,6 +461,17 @@ export function useDaemonSocket(port = 9600, onProjectDirs?: ProjectDirsCallback
             if (payload.servers) {
               setMCPServers(payload.servers);
             }
+            break;
+          // Integrations: the hub's whole state (snapshot on join, broadcast on change).
+          case 'connectors_state':
+            if (Array.isArray(payload.connectors)) useIntegrationsStore.getState().setConnectors(payload.connectors);
+            break;
+          // The answer to this window's connector_add_custom (sent to the asking socket only).
+          case 'connector_custom_result':
+            useIntegrationsStore.getState().setCustomResult({
+              ok: payload.ok === true,
+              ...(Array.isArray(payload.errors) ? { errors: payload.errors.map(String) } : {}),
+            });
             break;
           case 'activity':
             if (payload.event) useActivityStore.getState().upsertEvent(payload.event);

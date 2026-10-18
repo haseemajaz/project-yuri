@@ -16,6 +16,7 @@ describe('expandedPath', () => {
     const parts = expandedPath().split(path.delimiter);
     expect(parts).toContain(path.join(os.homedir(), '.opencode', 'bin'));
     expect(parts).toContain('/opt/homebrew/bin');
+    expect(parts).toContain(path.join(os.homedir(), 'go', 'bin'));
   });
 
   it('keeps what was already there, ahead of the additions', () => {

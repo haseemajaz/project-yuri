@@ -18,9 +18,25 @@ import type { PermissionReply, PermissionRequest } from './brain/permissions';
 
 export interface ApprovalNeed {
   /** Groups "Always": approving one force-push does not approve a file write. */
-  kind: 'write_outside_projects' | 'destructive_shell';
+  kind: 'write_outside_projects' | 'destructive_shell' | 'connector_write';
   action: string;
   target: string;
+  /** What "Always" will allow, when that is not just `target` (shown on the button). */
+  always?: string;
+}
+
+/**
+ * The toast for a connector write. Its "Always" is not per-target: the hub then makes the
+ * tool free for EVERY consumer, permanently (until changed in Integrations), so the label
+ * says exactly that. Pure.
+ */
+export function connectorApprovalNeed(a: { connector: string; tool: string; summary: string }): ApprovalNeed {
+  return {
+    kind: 'connector_write',
+    action: `wants to use ${a.summary}`,
+    target: a.summary,
+    always: `every ${a.connector} ${a.tool} call, by any agent`,
+  };
 }
 
 /** Shell commands that lose work or publish it — each needs a yes on screen. */
@@ -71,6 +87,14 @@ export function isDestructiveShell(cmd: string): boolean {
 /** Unanswered approvals are denied after this — a tool call cannot wait forever. */
 export const APPROVAL_TIMEOUT_MS = 2 * 60_000;
 
+/**
+ * With no window open nobody can see the toast, so a connector write is refused at
+ * once instead of waiting out the timeout. Pure.
+ */
+export function noWindowReply(clients: number): 'reject' | null {
+  return clients <= 0 ? 'reject' : null;
+}
+
 export type YuriApprovalRequest = PermissionRequest & { who: string };
 
 interface Pending {
@@ -82,7 +106,9 @@ interface Pending {
 
 /**
  * Pending approvals for Yuri's own tool calls. Ids are prefixed so a reply can be
- * told apart from one meant for opencode.
+ * told apart from one meant for opencode. A broker may use a longer prefix (the
+ * connector broker uses `yuri-conn-`); it must still start with PREFIX so owns()
+ * routes the reply to Yuri's side.
  */
 export class ApprovalBroker {
   static readonly PREFIX = 'yuri-';
@@ -90,7 +116,10 @@ export class ApprovalBroker {
   /** "Always" answers, per session: kind + exact target. */
   private allowed = new Set<string>();
 
-  constructor(private readonly timeoutMs = APPROVAL_TIMEOUT_MS) {}
+  constructor(
+    private readonly timeoutMs = APPROVAL_TIMEOUT_MS,
+    private readonly prefix = ApprovalBroker.PREFIX,
+  ) {}
 
   static owns(id: string): boolean {
     return id.startsWith(ApprovalBroker.PREFIX);
@@ -101,12 +130,16 @@ export class ApprovalBroker {
   }
 
   /** Open a request. `onOpen` publishes it (toast, notification); the promise settles on the answer. */
-  request(need: ApprovalNeed, onOpen: (req: YuriApprovalRequest) => void): Promise<PermissionReply> {
-    const id = `${ApprovalBroker.PREFIX}${crypto.randomUUID()}`;
+  request(
+    need: ApprovalNeed,
+    onOpen: (req: YuriApprovalRequest) => void,
+    who = 'Yuri',
+  ): Promise<PermissionReply> {
+    const id = `${this.prefix}${crypto.randomUUID()}`;
     const key = `${need.kind}\u0000${need.target}`;
     const request: YuriApprovalRequest = {
-      id, sessionId: '', directory: '', kind: need.kind, patterns: [need.target], always: [need.target],
-      target: need.target, action: need.action, askedAt: Date.now(), who: 'Yuri',
+      id, sessionId: '', directory: '', kind: need.kind, patterns: [need.target], always: [need.always ?? need.target],
+      target: need.target, action: need.action, askedAt: Date.now(), who,
     };
     return new Promise((resolve) => {
       const timer = setTimeout(() => this.reply(id, 'reject'), this.timeoutMs);

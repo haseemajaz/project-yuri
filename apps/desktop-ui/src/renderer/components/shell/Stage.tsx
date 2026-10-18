@@ -6,7 +6,7 @@ import Home from './Home'
 import Dock from './Dock'
 import Doing from './Doing'
 import {
-  ActivityView, ChatView, MemoryView, ModelsView, ScreenView, SettingsView, ToolsView, UsageView,
+  ActivityView, ChatView, IntegrationsView, MemoryView, ModelsView, ScreenView, SettingsView, ToolsView, UsageView,
 } from '../views'
 
 /**
@@ -111,6 +111,7 @@ export default function Stage(props: StageProps) {
             onRemoveServer={props.onMcpRemoveServer}
           />
         )}
+        {view === 'integrations' && <IntegrationsView onSend={props.onSend} />}
         {view === 'activity' && <ActivityView />}
         {view === 'usage' && <UsageView />}
         {view === 'models' && (

@@ -148,6 +148,15 @@ export class MCPClient {
     return this._tools;
   }
 
+  /**
+   * Replaces the HTTP headers (e.g. a refreshed Authorization). Mutates the shared
+   * config object, which the transport reads on every POST/GET, so the next request
+   * uses them without reconnecting.
+   */
+  setHeaders(headers: Record<string, string>): void {
+    this.config.headers = { ...headers };
+  }
+
   getConfig(): MCPServerConfig {
     return this.config;
   }

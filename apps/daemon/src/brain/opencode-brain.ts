@@ -2,14 +2,16 @@ import { spawn } from 'child_process';
 import * as fs from 'fs';
 import * as path from 'path';
 import * as os from 'os';
-import { createOpencodeClient, createOpencodeServer, type OpencodeClient } from '@opencode-ai/sdk';
+import { createOpencodeClient, createOpencodeServer, type Config, type OpencodeClient } from '@opencode-ai/sdk';
 import { randomBytes } from 'crypto';
 import * as net from 'net';
 import { expandedPath, findExecutable } from '../system-path';
 import { listProviderModels, runnableModels, type ThinkerProviderModels } from './thinker-model';
 import { formatOpencodeMessages, jobSettled, sessionDigest } from '../job-progress';
 import { activityLog, describeError } from '../activity-log';
+import { currentAgentMcp, opencodeMcpConfig } from '../connectors/consumers';
 import { toPermissionReplied, toPermissionRequest, type PermissionReply, type PermissionRequest } from './permissions';
+import { attemptVerdict, eventSessionId } from './session-activity';
 
 /**
  * Where to send someone who has not installed opencode.
@@ -105,6 +107,8 @@ export class OpencodeBrain {
   private serverUrl: string | null = null;
   /** Approvals opencode is waiting on, by request id (see permissions.ts). */
   private pending = new Map<string, PermissionRequest>();
+  /** When each session last produced ANY event — what tells a slow turn from a hung one. */
+  private lastActivity = new Map<string, number>();
   /** A session stopped to ask for approval — shown as a toast in Yuri. */
   public onPermission: ((req: PermissionRequest) => void) | null = null;
   /** It was answered — here, in the opencode window, or by the session ending. */
@@ -239,7 +243,12 @@ export class OpencodeBrain {
         // `opencode serve`, and a clash makes the server exit with ServeError. So
         // unless Settings pins one, take whatever port the OS says is free.
         const port = this.fixedPort ?? (await freePort());
-        const server = await createOpencodeServer({ port });
+        // Connector hub: handed to opencode in memory — the user's own opencode config
+        // is never written. Null (hub failed to start) spawns exactly as before.
+        const mcp = currentAgentMcp();
+        const server = await createOpencodeServer(
+          mcp ? { port, config: opencodeMcpConfig(mcp.endpoint) as Config } : { port },
+        );
         this.serverUrl = server.url;
 
         // createOpencode() builds its client with a baseUrl and nothing else, so
@@ -334,6 +343,15 @@ export class OpencodeBrain {
           if (this.client !== client) return;
           const directory = typeof ev?.directory === 'string' ? ev.directory : '';
           const payload = ev?.payload ?? ev;
+          const sid = eventSessionId(payload);
+          if (sid) {
+            const now = Date.now();
+            this.lastActivity.set(sid, now);
+            // Every think and job adds a session; forget the long-finished ones.
+            if (this.lastActivity.size > 200) {
+              for (const [k, t] of this.lastActivity) if (now - t > 60 * 60_000) this.lastActivity.delete(k);
+            }
+          }
           const req = toPermissionRequest(payload, directory);
           if (req) {
             this.pending.set(req.id, req);
@@ -525,7 +543,15 @@ export class OpencodeBrain {
     // (below) so ONE hanging route can't silently eat the entire budget — a hang
     // aborts that attempt and falls through to the next candidate model.
     const deadline = Date.now() + timeoutMs;
-    const PER_ATTEMPT_CAP_MS = 35_000;
+    // A route is hung only after this long with NO event in its session. Not a cap on
+    // total time: a turn that fetches from connectors several times is busy, not dead
+    // (session-activity.ts).
+    const IDLE_CAP_MS = 35_000;
+    // A turn that keeps working (connector calls, several steps) may run past the think's
+    // budget up to this cap; it runs in the background, so a longer wait costs no voice
+    // turn. The budget itself still gates STARTING another attempt (a fallback).
+    const ACTIVE_CAP_MS = 240_000;
+    const hardDeadline = Date.now() + Math.max(timeoutMs, ACTIVE_CAP_MS);
 
     const advanceCandidate = async (reason: string): Promise<boolean> => {
       if (candidateIdx >= candidates.length - 1) return false;
@@ -547,12 +573,25 @@ export class OpencodeBrain {
     for (let attempt = 1; attempt <= maxAttempts; attempt++) {
       const remainingMs = deadline - Date.now();
       if (remainingMs < 5_000) throw new Error('timeout');
-      const attemptBudgetMs = Math.min(remainingMs, PER_ATTEMPT_CAP_MS);
 
       const current = candidates[candidateIdx];
       const attemptStart = Date.now();
+      const attemptSession = sessionId;
       const controller = new AbortController();
-      const timer = setTimeout(() => controller.abort(), attemptBudgetMs);
+      let stalled = false;
+      const timer = setInterval(() => {
+        const verdict = attemptVerdict({
+          now: Date.now(), attemptStart, lastActivity: this.lastActivity.get(attemptSession), idleMs: IDLE_CAP_MS, hardDeadline,
+        });
+        if (verdict === 'ok') return;
+        stalled = verdict === 'stalled';
+        controller.abort();
+      }, 1_000);
+      // Aborting our HTTP request does not stop opencode's turn; without this the
+      // abandoned route keeps working (and calling tools) next to its fallback.
+      const stopTurn = () => {
+        void client.session.abort({ path: { id: attemptSession }, query: { directory: cwd } }).catch(() => {});
+      };
       let res: any;
       try {
         res = await client.session.prompt({
@@ -565,20 +604,30 @@ export class OpencodeBrain {
           signal: controller.signal,
         });
       } catch (err: any) {
-        clearTimeout(timer);
+        clearInterval(timer);
         if (err?.name === 'AbortError') {
-          // This route HUNG (no response within its slice) — a congested/dead
-          // free-tier route. Try the next candidate with the remaining budget.
-          trace.push(`attempt ${attempt}: ${current ? `${current.providerID}/${current.modelID}` : 'opencode default'} hung for ${((Date.now() - attemptStart) / 1000).toFixed(0)}s`);
+          stopTurn();
+          const route = current ? `${current.providerID}/${current.modelID}` : 'opencode default';
+          const secs = ((Date.now() - attemptStart) / 1000).toFixed(0);
+          if (!stalled) {
+            // Still working when the whole think ran out of time — not a dead route,
+            // so falling back would only start the same work over.
+            trace.push(`attempt ${attempt}: ${route} still working after ${secs}s — think timed out`);
+            console.warn(`[YURI:brain] attempt ${attempt}/${maxAttempts} still working after ${secs}s (model=${route}) — think timed out`);
+            throw new Error('timeout');
+          }
+          // This route HUNG: its session went silent for IDLE_CAP_MS — a congested
+          // or dead free-tier route. Try the next candidate with the remaining budget.
+          trace.push(`attempt ${attempt}: ${route} hung — no activity for ${IDLE_CAP_MS / 1000}s (after ${secs}s)`);
           console.warn(
-            `[YURI:brain] attempt ${attempt}/${maxAttempts} hung for ${((Date.now() - attemptStart) / 1000).toFixed(0)}s (model=${current ? `${current.providerID}/${current.modelID}` : 'opencode default'}) — abandoning this route`,
+            `[YURI:brain] attempt ${attempt}/${maxAttempts} hung — no activity for ${IDLE_CAP_MS / 1000}s after ${secs}s (model=${route}) — abandoning this route`,
           );
-          if (await advanceCandidate('hung — no response within attempt budget')) continue;
+          if (await advanceCandidate(`hung — no activity for ${IDLE_CAP_MS / 1000}s`)) continue;
           throw new Error('timeout');
         }
         throw err;
       }
-      clearTimeout(timer);
+      clearInterval(timer);
       trace.push(`attempt ${attempt}: ${current ? `${current.providerID}/${current.modelID}` : 'opencode default'} returned in ${((Date.now() - attemptStart) / 1000).toFixed(1)}s`);
       // If you never see this line after "think start", the prompt call itself is
       // hanging (upstream never responds) — that's what precedes a timeout.

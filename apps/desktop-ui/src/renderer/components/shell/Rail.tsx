@@ -36,6 +36,11 @@ const ROUTES: Route[] = [
     icon: <><circle cx="6" cy="6" r="2.4" /><circle cx="18" cy="12" r="2.4" /><circle cx="6" cy="18" r="2.4" /><path d="M8.2 7.1l7.6 3.8M8.2 16.9l7.6-3.8" /></>,
   },
   {
+    // A plug: the platforms she can reach (Slack, GitHub, …).
+    id: 'integrations', label: 'Integrations',
+    icon: <><path d="M9 3.5v4.5M15 3.5v4.5" /><path d="M6.5 8h11v3a5.5 5.5 0 0 1-11 0z" /><path d="M12 16.5v4" /></>,
+  },
+  {
     id: 'activity', label: 'Activity', badge: 'errors',
     icon: <path d="M3 13h3.6l2-5.5 3 11L17 6.5l1.7 6.5H21" />,
   },

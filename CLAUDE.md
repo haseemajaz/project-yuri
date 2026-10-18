@@ -65,6 +65,11 @@ Quick local typecheck of one app without turbo overhead:
 | Speaker voiceprints (WASM) | `packages/voice-engine/src/speaker-id.ts` |
 | MCP client + transports | `packages/mcp-client/src/{client,transport,types}.ts` |
 | MCP lifecycle in daemon | `apps/daemon/src/mcp/server-manager.ts` |
+| Connector hub (Integrations: platform servers, Keychain secrets, OAuth, write approvals) | `apps/daemon/src/connectors/{hub,secret-store,oauth-flow,local-process,sign-in,tool-index}.ts`; wired in `server.ts startConnectors()` |
+| Pure connector logic (catalog, manifests, write policy, OAuth/PKCE, summaries) | `packages/connectors/src/*` (`@yuri/connectors`) |
+| Agent MCP endpoint + consumers (loopback `find_connected_tools`/`use_connected_tool`; per-run configs for opencode, Claude Code, Gemini CLI) | `apps/daemon/src/connectors/{endpoint,consumers}.ts` |
+| Voice connector tools | `apps/daemon/src/connectors/voice-tools.ts` |
+| Integrations view | `apps/desktop-ui/src/renderer/components/views/{IntegrationsView,ConnectorPanel,AddConnectorForm,connector-ui}.tsx`, `stores/integrations.ts` |
 | Background tasks | `apps/daemon/src/tasks/task-scheduler.ts` |
 | Electron main (windows, tray, screen capture, daemon spawn) | `apps/desktop-ui/src/main/index.ts` |
 | Renderer UI shell (rail · stage · orb · dock) | `apps/desktop-ui/src/renderer/components/{shell,views,ui}` |
@@ -119,6 +124,16 @@ drop and flushed on open. In the renderer, `connection.status` is the VOICE stat
 composer); `connection.link` (`down|connecting|up`) is the socket — pages that only read data wait
 on `link`, never on `status`. `link` reads `down` only after 3 failed attempts in a row or 5s of
 them, so a daemon still starting does not flicker.
+
+**Integrations messages.** Daemon → UI: `connectors_state` (the hub's views; sent on join and, debounced,
+on every change) and `connector_custom_result` (`{ok, errors?}` answer to adding a custom connector).
+UI → daemon: `connector_connect`, `connector_disconnect`, `connector_add_custom`,
+`connector_remove_custom`, `connector_tool_mode` (handled in `server.ts`, parsed by
+`parseConnectorMessage`). Connector writes ask on screen through a SECOND `ApprovalBroker`
+(`connectorApprovals`, ids prefixed `yuri-conn-`) that rides the same `permission_*` messages;
+`handlePermissionReply` routes it by the `yuri-` prefix. It is deliberately NOT reset in
+`closeSession()` — background agents (opencode, Claude Code, Gemini CLI) hit connectors with no
+voice session up — only on daemon shutdown.
 
 **Approvals share one channel.** `permission_request` / `permission_reply` / `permission_resolved`
 carry both opencode's approvals and Yuri's own (`approvals.ts`, ids prefixed `yuri-`, `who: 'Yuri'`,
@@ -207,6 +222,21 @@ Gemini key and microphone permission; everything else is offered and never gates
   prompt with no context and cannot be asked again.
 - `sendRawJSON` buffers while the link is CONNECTING, so a message sent the instant the window
   opens is not silently dropped (one sent while it is DOWN is — pages re-request on `link: 'up'`).
+
+### Integrations (connectors)
+
+- **`uv`/`uvx` is a user-installed prerequisite for the Gmail/Calendar connector**, like opencode:
+  Yuri never installs it. Without it on PATH the cards show `not_installed` with a hint. The Google
+  server is pinned (`workspace-mcp==2.1.0` in `packages/connectors/src/catalog.ts`) — don't float it.
+- Platform tokens live in the Keychain (`KeychainSecretStore`), never in `config.json`, the temp MCP
+  dir, or logs. The agent configs written to `yuri-mcp-*` in the OS temp dir hold only the loopback
+  endpoint bearer and are removed on exit.
+- The hub starts BEFORE the WebSocket server and the thinker warm (opencode's MCP config is fixed at
+  its server start); it never throws — a failed start runs Yuri without integrations.
+- **Logos are fetched by the daemon, not bundled** (`connectors/logo-cache.ts`): `manifest.logoUrl`, else
+  the icon on `manifest.homepage` (apple-touch-icon, icon, `/favicon.ico`), https-only and size/time-capped,
+  cached as data URIs in `~/.yuri/connectors/logos/<id>.json` (30 days; misses 1 day) and sent as
+  `ConnectorView.logo`. The renderer never loads an outside URL.
 
 ### The thinker (opencode)
 

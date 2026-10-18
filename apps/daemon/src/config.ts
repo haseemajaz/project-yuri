@@ -101,6 +101,10 @@ export function loadConfig(): YuriConfig {
     memoryVault: raw.memoryVault,
     vaultEmbedDailyCap: raw.vaultEmbedDailyCap,
     envImportedAt: raw.envImportedAt,
+    // Connector records (secrets are in the Keychain). Leaving these out made every
+    // connector read as disconnected after a restart — and the next save erased them.
+    connections: raw.connections,
+    connectorRedirectPort: raw.connectorRedirectPort,
   };
 
   return config;

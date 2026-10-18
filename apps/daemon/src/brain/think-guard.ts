@@ -9,6 +9,49 @@
 // Deliberately narrow: it only refuses a think that is plainly about producing
 // her own conversational reply, or that is too short to be real work.
 
+/** Words that say nothing about WHAT a task is. */
+const STOPWORDS = new Set([
+  'a', 'an', 'the', 'and', 'or', 'of', 'to', 'in', 'on', 'for', 'from', 'with', 'my', 'me', 'i', 'it', 'its',
+  'is', 'are', 'be', 'what', 'whats', 'which', 'that', 'this', 'please', 'can', 'could', 'you', 'your', 'all',
+  'any', 'some', 'check', 'find', 'list', 'show', 'get', 'tell', 'look', 'up', 'about', 'new', 'latest',
+  'newest', 'recent', 'lately', 'now', 'today', 'google',
+]);
+
+/** Content words, lightly normalised so "summarise"/"summarize" and "files"/"file" match. */
+function contentWords(text: string): Set<string> {
+  const out = new Set<string>();
+  for (const raw of text.toLowerCase().split(/[^a-z0-9]+/)) {
+    if (!raw || STOPWORDS.has(raw)) continue;
+    let w = raw.replace(/is(e|ed|es|ing)$/, 'iz$1');
+    if (w.length > 3 && w.endsWith('s') && !w.endsWith('ss')) w = w.slice(0, -1);
+    out.add(w);
+  }
+  return out;
+}
+
+const normTopic = (t: string) => t.toLowerCase().replace(/[^a-z0-9]+/g, ' ').trim();
+
+/**
+ * A running think this one repeats, if any. The exact-text check in server.ts missed
+ * rephrasings: the voice model asks again in new words while the first is still
+ * working (each a full multi-step thinker run). Same topic label, or most of the
+ * shorter task's content words shared (≥ 3 of them), counts as the same task.
+ */
+export function duplicateThink<T extends { task: string; topic: string }>(
+  task: string, topic: string, running: readonly T[],
+): T | undefined {
+  const words = contentWords(task);
+  const topicKey = normTopic(topic);
+  return running.find((r) => {
+    if (topicKey && normTopic(r.topic) === topicKey) return true;
+    const other = contentWords(r.task);
+    let shared = 0;
+    for (const w of words) if (other.has(w)) shared++;
+    const smaller = Math.min(words.size, other.size);
+    return shared >= 3 && smaller > 0 && shared / smaller >= 0.6;
+  });
+}
+
 /** Topics/tasks that are about her own reply, not about a problem. */
 const META_REPLY = [
   /\bsmall\s*talk\b/i,

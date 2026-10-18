@@ -1,0 +1,338 @@
+/* ---- Integrations (components/views/IntegrationsView.tsx) ----
+   Zoey's layout — search + tabs, category chips, a card grid — spent in Yuri's
+   tokens only. Imported right after views.css, so anything overriding a later
+   file (forms, overlays) uses a compound selector rather than load order. */
+
+/* Search and the Browse / Connected tabs share a row, and wrap when narrow. */
+.intg-bar {
+   display: flex;
+   flex-wrap: wrap;
+   align-items: center;
+   gap: 10px 16px;
+   margin-bottom: 14px;
+}
+
+.intg-bar .ptabs {
+   /* overflow-x:auto on .ptabs makes y auto too; with no bottom border here a stray vertical bar showed. */
+   overflow-y: hidden;
+   margin-bottom: 0;
+   border-bottom: 0;
+   flex: 0 0 auto;
+}
+
+.intg-search {
+   position: relative;
+   flex: 1 1 220px;
+   min-width: 0;
+   display: block;
+}
+
+.intg-search svg {
+   position: absolute;
+   left: 13px;
+   top: 50%;
+   transform: translateY(-50%);
+   color: var(--dim);
+   pointer-events: none;
+}
+
+.intg-search input[type="search"] {
+   border-radius: 999px;
+   padding-left: 34px;
+}
+
+.intg-chips {
+   margin-bottom: 16px;
+}
+
+.intg-chips button.chip {
+   display: inline-flex;
+   align-items: center;
+   gap: 7px;
+   white-space: nowrap;
+}
+
+.intg-chip-n {
+   font-family: var(--mono);
+   font-size: 10.5px;
+   color: var(--dim);
+   font-variant-numeric: tabular-nums;
+}
+
+.intg-chips button.chip[data-on="true"] .intg-chip-n {
+   color: var(--acc);
+}
+
+/* ---- the card grid ----
+   min(100%, …) lets a single column shrink to the panel at narrow widths instead
+   of forcing a horizontal scroll. */
+.intg-grid {
+   display: grid;
+   grid-template-columns: repeat(auto-fill, minmax(min(100%, 230px), 1fr));
+   gap: 8px;
+}
+
+.intg-card {
+   display: flex;
+   align-items: center;
+   gap: 12px;
+   width: 100%;
+   min-width: 0;
+   padding: 12px;
+   border: 1px solid var(--line);
+   border-radius: 10px;
+   background: var(--panel);
+   color: var(--ink);
+   font: inherit;
+   text-align: left;
+   transition: border-color .15s ease, background .15s ease;
+}
+
+.intg-card:hover {
+   border-color: var(--line2);
+   background: var(--panel2);
+}
+
+.intg-card-new {
+   border-style: dashed;
+   border-color: var(--line2);
+   background: none;
+}
+
+.intg-text {
+   flex: 1;
+   min-width: 0;
+}
+
+.intg-name,
+.intg-desc {
+   display: block;
+   white-space: nowrap;
+   overflow: hidden;
+   text-overflow: ellipsis;
+}
+
+.intg-name {
+   font-size: 13px;
+   font-weight: 600;
+}
+
+.intg-desc {
+   font-size: 11.5px;
+   color: var(--mut);
+   margin-top: 1px;
+}
+
+.intg-add {
+   flex: 0 0 auto;
+   color: var(--mut);
+   display: grid;
+   place-items: center;
+}
+
+.intg-card:hover .intg-add {
+   color: var(--acc);
+}
+
+/* Status on a card: the pill's type, without its border (the card is the box). */
+.intg-state {
+   flex: 0 0 auto;
+   display: inline-flex;
+   align-items: center;
+   gap: 6px;
+   font-size: 10px;
+   letter-spacing: .11em;
+   text-transform: uppercase;
+   color: var(--dim);
+   white-space: nowrap;
+}
+
+.intg-state.good { color: var(--good); }
+.intg-state.warn { color: var(--warn); }
+.intg-state.bad { color: var(--danger); }
+.intg-state.acc { color: var(--acc); }
+
+/* ---- logos ----
+   An SVG glyph is drawn as a mask in the tile's text colour, so every brand sits in
+   Yuri's palette; a raster site icon keeps its own colours; a connector without a
+   logo shows its initial on an accent tile. */
+.intg-logo {
+   flex: 0 0 auto;
+   display: grid;
+   place-items: center;
+   border-radius: 10px;
+   border: 1px solid var(--line2);
+   background: var(--bg);
+   color: var(--ink);
+}
+
+.intg-logo-mark {
+   width: 50%;
+   height: 50%;
+   background: currentColor;
+   -webkit-mask: var(--logo) center / contain no-repeat;
+   mask: var(--logo) center / contain no-repeat;
+}
+
+.intg-logo-img {
+   width: 60%;
+   height: 60%;
+   object-fit: contain;
+   border-radius: 4px;
+}
+
+.intg-logo.initial {
+   width: 40px;
+   height: 40px;
+   font-family: var(--disp);
+   font-size: 17px;
+   color: var(--acc);
+   background: color-mix(in srgb, var(--acc) 12%, var(--bg));
+   border-color: color-mix(in srgb, var(--acc) 35%, transparent);
+}
+
+.intg-none {
+   margin-bottom: 10px;
+}
+
+/* ---- the connector panel and the add form (overlays.css's scrim + modal) ---- */
+.modal.intg-modal {
+   width: min(560px, 100%);
+}
+
+.intg-modal-title {
+   display: flex;
+   align-items: center;
+   gap: 10px;
+   min-width: 0;
+}
+
+.intg-modal-title .intg-logo {
+   font-size: 14px;
+}
+
+.intg-lede {
+   font-size: 13px;
+   color: var(--mut);
+   margin: 0 0 12px;
+}
+
+.intg-status {
+   display: flex;
+   align-items: center;
+   flex-wrap: wrap;
+   gap: 10px;
+   margin-bottom: 10px;
+}
+
+.intg-status .pill .spinner {
+   width: 9px;
+   height: 9px;
+   border-width: 1.5px;
+}
+
+.intg-note {
+   margin-bottom: 14px;
+}
+
+.fhint.intg-note {
+   font-size: 11.5px;
+   color: var(--dim);
+   line-height: 1.5;
+}
+
+.intg-modal .ferror {
+   margin: 0 0 14px;
+}
+
+.intg-modal .viewsec {
+   margin: 18px 0 0;
+}
+
+.intg-steps {
+   margin: 0 0 14px;
+   padding-left: 18px;
+   font-size: 12.5px;
+   color: var(--mut);
+   line-height: 1.6;
+}
+
+.intg-steps li + li {
+   margin-top: 4px;
+}
+
+/* The redirect URI inside a step: copyable text plus a copy button. */
+.intg-uri {
+   display: inline-flex;
+   align-items: center;
+   gap: 6px;
+   max-width: 100%;
+   margin: 2px 4px;
+   vertical-align: middle;
+}
+
+.intg-uri code {
+   font-family: var(--mono);
+   font-size: 11px;
+   color: var(--ink);
+   background: var(--bg);
+   border: 1px solid var(--line);
+   border-radius: 6px;
+   padding: 2px 6px;
+   overflow-wrap: anywhere;
+   min-width: 0;
+}
+
+.intg-uri .iconbtn {
+   width: 24px;
+   height: 24px;
+   border-radius: 7px;
+}
+
+.intg-actions {
+   margin-top: 4px;
+}
+
+/* "Sign in with Google": the G mark sits on a white chip so its colours read on any theme. */
+.intg-google {
+   gap: 8px;
+}
+
+.intg-gmark {
+   flex: none;
+   padding: 2px;
+   border-radius: 4px;
+   background: #fff;
+   box-sizing: content-box;
+}
+
+/* The user's own Google client, collapsed under the one-click sign-in. */
+.intg-advanced {
+   margin-top: 14px;
+   font-size: 12.5px;
+   color: var(--mut);
+}
+
+.intg-advanced > summary {
+   cursor: pointer;
+   color: var(--dim);
+}
+
+.intg-advanced-body {
+   margin-top: 10px;
+}
+
+.intg-tool {
+   align-items: center;
+   flex-wrap: wrap;
+}
+
+.intg-tool .row-title {
+   font-weight: 400;
+   font-size: 11.5px;
+}
+
+.intg-errors {
+   margin: 4px 0 0;
+   padding-left: 18px;
+}

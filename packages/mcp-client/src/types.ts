@@ -32,6 +32,12 @@ export interface MCPTool {
     properties?: Record<string, unknown>;
     required?: string[];
   };
+  /** Behaviour hints a server may attach (MCP spec); absent on many servers. */
+  annotations?: {
+    readOnlyHint?: boolean;
+    destructiveHint?: boolean;
+    title?: string;
+  };
 }
 
 export interface MCPToolResultContent {
@@ -74,6 +80,13 @@ export interface MCPServerConfig {
   args?: string[];
   url?: string;
   env?: Record<string, string>;
+  /**
+   * stdio only: start from the daemon's own environment (default true). When false the
+   * server gets ONLY `env` — for servers that must not see the daemon's secrets.
+   */
+  inheritEnv?: boolean;
+  /** stdio only: working directory of the spawned server (default: the daemon's). */
+  cwd?: string;
   /** Extra HTTP headers for remote transports (e.g. { Authorization: 'Bearer …' }). */
   headers?: Record<string, string>;
   permissionTier?: string;

@@ -31,6 +31,7 @@ function extraBinDirs(): string[] {
     path.join(home, '.npm-global', 'bin'),
     path.join(home, '.volta', 'bin'),
     path.join(home, '.cargo', 'bin'),
+    path.join(home, 'go', 'bin'),         // `go install` (e.g. whatsapp-mcp)
   ];
 }
 

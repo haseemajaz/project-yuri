@@ -305,6 +305,17 @@ export type MemoryVault =
   | { kind: 'app' }
   | { kind: 'obsidian'; vaultPath: string; subfolder: string };
 
+/** A connected platform account (Integrations). Secrets live in the Keychain, never here. */
+export interface ConnectionRecord {
+  connectorId: string;
+  account: string;
+  connectedAt: number;
+  /** e.g. the Slack team or Google email, if known. */
+  label?: string;
+  /** User overrides, keyed by raw tool name. */
+  toolModes?: Record<string, 'free' | 'ask'>;
+}
+
 export interface YuriConfig {
   server: ServerConfig;
   voice: VoiceConfig;
@@ -312,6 +323,10 @@ export interface YuriConfig {
   ai: AiConfig;
   usage?: UsageConfig;
   mcpServers?: MCPServerEntry[];
+  /** Connected platform accounts, keyed by connectorId. */
+  connections?: Record<string, ConnectionRecord>;
+  /** Loopback port for the OAuth redirect (http://127.0.0.1:<port>/oauth/callback). Default 47823. */
+  connectorRedirectPort?: number;
   /** Absolute paths to project directories Yuri can access and assist with. */
   projectDirs?: string[];
   /** Which background agents Yuri may use, and their models. */
