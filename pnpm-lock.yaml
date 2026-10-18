@@ -26,6 +26,9 @@ importers:
       '@yuri/agent-core':
         specifier: workspace:*
         version: link:../../packages/agent-core
+      '@yuri/connectors':
+        specifier: workspace:*
+        version: link:../../packages/connectors
       '@yuri/mcp-client':
         specifier: workspace:*
         version: link:../../packages/mcp-client
@@ -147,6 +150,18 @@ importers:
         specifier: ^5.8.0
         version: 5.9.3
 
+  packages/connectors:
+    devDependencies:
+      '@types/node':
+        specifier: ^22.0.0
+        version: 22.20.0
+      typescript:
+        specifier: ^5.8.0
+        version: 5.9.3
+      vitest:
+        specifier: 3.2.6
+        version: 3.2.6(@types/debug@4.1.13)(@types/node@22.20.0)(jiti@2.7.0)(lightningcss@1.32.0)(tsx@4.22.4)
+
   packages/mcp-client:
     devDependencies:
       '@types/node':
@@ -155,6 +170,9 @@ importers:
       typescript:
         specifier: ^5.8.0
         version: 5.9.3
+      vitest:
+        specifier: 3.2.6
+        version: 3.2.6(@types/debug@4.1.13)(@types/node@22.20.0)(jiti@2.7.0)(lightningcss@1.32.0)(tsx@4.22.4)
 
   packages/memory-engine:
     dependencies:
