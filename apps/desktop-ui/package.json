@@ -6,7 +6,8 @@
   "scripts": {
     "dev": "electron-vite dev",
     "build": "electron-vite build",
-    "package": "pnpm run stage:daemon-deps && electron-builder",
+    "package": "pnpm run clean:dist && pnpm run stage:daemon-deps && electron-builder",
+    "clean:dist": "rm -rf dist",
     "preview": "electron-vite preview",
     "typecheck": "tsc -p tsconfig.web.json --noEmit && tsc -p tsconfig.node.json --noEmit",
     "clean": "rm -rf out dist && pnpm --filter @yuri/daemon run clean",
