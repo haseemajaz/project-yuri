@@ -6,6 +6,7 @@ import { opencodeBrain } from './brain/opencode-brain';
 import { expandedPath, findExecutable } from './system-path';
 import { formatClaudeEvent, GeminiEventFormatter, LineSplitter, quotaError } from './job-progress';
 import { composeAgentPrompt } from './projects/agent-brief';
+import { claudeMcpArgs, currentAgentMcp, geminiMcpEnv } from './connectors/consumers';
 import { changedSince, gitStatusEntries } from './tools/git-tools';
 
 export interface Job {
@@ -131,6 +132,7 @@ export class JobManager {
     // Command construction (CLI-based agents: claude, gemini)
     let cmd = '';
     let args: string[] = [];
+    const agentMcp = currentAgentMcp();
     /** Gemini streams text as deltas, so its events need a stateful formatter. */
     const gemini = agent === 'gemini' ? new GeminiEventFormatter() : null;
 
@@ -147,6 +149,7 @@ export class JobManager {
       // Same Claude Code session as the job it continues — run from the same
       // directory, since Claude Code keeps sessions per project.
       if (opts.resume) args.push('--resume', opts.resume.sessionId);
+      if (agentMcp) args.push(...claudeMcpArgs(agentMcp.claudeConfig));
     } else if (agent === 'gemini') {
       cmd = 'gemini';
       // Refuse up front, so Yuri can say "Gemini CLI isn't installed" instead of
@@ -171,7 +174,13 @@ export class JobManager {
 
     const child = spawn(cmd, args, {
       cwd: cwd || defaultWorkspace,
-      env: { ...process.env, PATH: expandedPath(), FORCE_COLOR: '0' }, // force raw text
+      // Gemini is pointed at the connector endpoint through a per-run system-defaults file:
+      // the lowest-precedence scope, so the user's own settings still win. The installed CLI
+      // only loads that file when it is root-owned, so this may have no effect (consumers.ts).
+      env: {
+        ...process.env, PATH: expandedPath(), FORCE_COLOR: '0', // force raw text
+        ...(agent === 'gemini' && agentMcp ? geminiMcpEnv(agentMcp.geminiSettings) : {}),
+      },
       detached: true,
       stdio: ['ignore', 'pipe', 'pipe']
     });

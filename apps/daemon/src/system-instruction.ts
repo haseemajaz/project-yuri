@@ -158,6 +158,7 @@ const CATEGORY_LABELS: Array<[string, string]> = [
   ['memory', 'Memory & people'],
   ['macos', 'Controlling this Mac'],
   ['developer', 'Code & projects (diffs, tests)'],
+  ['integrations', 'Connected platforms (mail, calendar, Slack, GitHub)'],
   ['web', 'Web'],
   ['ui', 'Showing things in the app'],
   ['system', 'Models & system'],
@@ -298,6 +299,8 @@ export interface SystemInstructionParts {
   recentWork?: string;
   /** Which background agents are enabled (agent-policy.ts agentsPromptBlock). */
   agentsContext?: string;
+  /** connectorsPromptBlock — which platforms are connected right now. */
+  connectorsContext?: string;
   /** conversation-mode.ts buildVoiceModeBlock — which voice mode is on. */
   voiceMode?: string;
 }
@@ -320,7 +323,20 @@ export function buildSystemInstruction(parts: SystemInstructionParts): string {
   if (parts.projectDirs) sections.push(parts.projectDirs);
   if (parts.modelsContext) sections.push(parts.modelsContext);
   if (parts.agentsContext) sections.push(parts.agentsContext);
+  if (parts.connectorsContext) sections.push(parts.connectorsContext);
   if (parts.voiceMode) sections.push(parts.voiceMode);
 
   return sections.join('\n\n');
+}
+
+/** The block of her prompt about connected platforms. Built at session start; the
+ *  meta-tools always see the live state, so a mid-session change is not re-sent. */
+export function connectorsPromptBlock(names: string[]): string {
+  return [
+    '--- CONNECTED PLATFORMS ---',
+    `Connected: ${names.length ? names.join(', ') : 'none'}.`,
+    "Use find_connected_tools then use_connected_tool for quick reads (unread mail, today's events, a Slack thread, a PR).",
+    'Hand multi-step platform work (triage, drafting several replies, reviewing many PRs) to think or dispatch_subagent; they have the same platforms.',
+    "Anything that sends, posts, creates, edits or deletes needs the user's click on screen. Say what you are about to do and that they need to approve it on screen. A spoken yes does not approve it.",
+  ].join('\n');
 }

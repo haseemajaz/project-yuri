@@ -1,5 +1,5 @@
 import { describe, it, expect, vi, afterEach } from 'vitest';
-import { ApprovalBroker, approvalNeeded, isDestructiveShell } from './approvals';
+import { ApprovalBroker, approvalNeeded, connectorApprovalNeed, isDestructiveShell, noWindowReply, APPROVAL_TIMEOUT_MS } from './approvals';
 
 const ctx = { projectDirs: ['/Users/u/Projects/app'], home: '/Users/u' };
 
@@ -70,5 +70,72 @@ describe('ApprovalBroker', () => {
     const p = b.request(need, () => {});
     await vi.advanceTimersByTimeAsync(1000);
     await expect(p).resolves.toBe('reject');
+  });
+});
+
+describe('connector approvals', () => {
+  const need = { kind: 'connector_write' as const, action: 'wants to send an email', target: 'send an email' };
+
+  it('a broker with prefix yuri-conn- issues ids it and owns() recognise', () => {
+    const b = new ApprovalBroker(1000, 'yuri-conn-');
+    let id = '';
+    void b.request(need, (r) => { id = r.id; });
+    expect(id.startsWith('yuri-conn-')).toBe(true);
+    expect(ApprovalBroker.owns(id)).toBe(true);
+    b.reset();
+  });
+
+  it('who is carried into the request', () => {
+    const b = new ApprovalBroker(1000, 'yuri-conn-');
+    let who = '';
+    void b.request(need, (r) => { who = r.who; }, 'Claude Code');
+    expect(who).toBe('Claude Code');
+    expect(b.list()[0].who).toBe('Claude Code');
+    b.reset();
+  });
+
+  it('reset() on one broker leaves the other\'s pending request open', async () => {
+    const yuri = new ApprovalBroker();
+    const conn = new ApprovalBroker(APPROVAL_TIMEOUT_MS, 'yuri-conn-');
+    let connId = '';
+    const p = conn.request(need, (r) => { connId = r.id; });
+    void yuri.request({ kind: 'destructive_shell', action: 'wants to push', target: 'git push' }, () => {});
+    yuri.reset();
+    expect(yuri.list()).toHaveLength(0);
+    expect(conn.list()).toHaveLength(1);
+    expect(yuri.reply(connId, 'once')).toBe(false);
+    expect(conn.reply(connId, 'once')).toBe(true);
+    await expect(p).resolves.toBe('once');
+  });
+
+  it('a connector request reads naturally and labels "Always" as the whole tool, for every agent', () => {
+    const need = connectorApprovalNeed({
+      connector: 'Gmail', tool: 'send_gmail_message', summary: 'Gmail: send_gmail_message — to priya@x.com',
+    });
+    expect(need).toEqual({
+      kind: 'connector_write',
+      action: 'wants to use Gmail: send_gmail_message — to priya@x.com',
+      target: 'Gmail: send_gmail_message — to priya@x.com',
+      always: 'every Gmail send_gmail_message call, by any agent',
+    });
+    const b = new ApprovalBroker(1000, 'yuri-conn-');
+    void b.request(need, () => {}, 'Claude Code');
+    const req = b.list()[0]!;
+    expect(`${req.who} ${req.action}`).toBe('Claude Code wants to use Gmail: send_gmail_message — to priya@x.com');
+    expect(req.always).toEqual(['every Gmail send_gmail_message call, by any agent']);
+    expect(req.patterns).toEqual(['Gmail: send_gmail_message — to priya@x.com']);
+    b.reset();
+  });
+
+  it('other requests still offer "Always" for their exact target', () => {
+    const b = new ApprovalBroker(1000);
+    void b.request({ kind: 'destructive_shell', action: 'wants to push', target: 'git push' }, () => {});
+    expect(b.list()[0]!.always).toEqual(['git push']);
+    b.reset();
+  });
+
+  it('connectorApprove refuses with no window', () => {
+    expect(noWindowReply(0)).toBe('reject');
+    expect(noWindowReply(1)).toBeNull();
   });
 });

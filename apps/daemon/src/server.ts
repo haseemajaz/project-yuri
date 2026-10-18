@@ -3,6 +3,7 @@ import { GoogleGenAI, Modality } from '@google/genai';
 import * as fs from 'fs';
 import * as path from 'path';
 import * as os from 'os';
+import { execFile } from 'child_process';
 import type { MemoryVault, YuriConfig, MCPServerEntry, EngagementConfig, UsageSnapshot, ModelsConfig, GeminiModelGroups, GeminiKeyHealth } from '@yuri/shared-types';
 import { DEFAULT_USAGE_CONFIG, DEFAULT_MODELS_CONFIG, DEFAULT_GEMINI_MODEL_GROUPS, isContinuousGate } from '@yuri/shared-types';
 import { GeminiKeyPool } from './providers/gemini-key-pool';
@@ -28,20 +29,30 @@ import type { TextProvider, StructuredRequest, StructuredResult } from './provid
 import { findExecutable } from './system-path';
 import { opencodeBrain, type ThinkerStatus } from './brain/opencode-brain';
 import { resolveThinkerModels } from './brain/thinker-model';
+import { duplicateThink } from './brain/think-guard';
 import { jobManager, type Job } from './job-manager';
 import { agentsPromptBlock, applyAgentsUpdate } from './agents/agent-policy';
 import { jobAnnouncement, opencodeWebPath } from './job-progress';
 import { echoTailMs, isSelfEcho } from './barge-in';
-import { ApprovalBroker, approvalNeeded } from './approvals';
+import { APPROVAL_TIMEOUT_MS, ApprovalBroker, approvalNeeded, connectorApprovalNeed, noWindowReply } from './approvals';
+import { ConnectorHub, type ConnectorApproval } from './connectors/hub';
+import { KeychainSecretStore } from './connectors/secret-store';
+import { createLogoCache } from './connectors/logo-cache';
+import { builtinClients } from './connectors/builtin-clients';
+import { startConnectorEndpoint, type ConnectorEndpoint } from './connectors/endpoint';
+import { setConnectorEndpoint } from './connectors/consumers';
+import {
+  ErrorDeduper, connectorCallActivity, isOpenableUrl, loggableToolArgs, parseConnectorMessage, parseCustomManifest, type ConnectorMessage,
+} from './connectors/daemon-glue';
 import { buildVoiceModeBlock, MODE_NAMES, parseModeChange } from './conversation-mode';
 import { applySettings, settingsDto, type SettingsUpdate } from './settings';
 import { formatRecall, selectRecall, worthRecalling } from './brain/proactive-recall';
-import { isPermissionReply, type PermissionRequest } from './brain/permissions';
+import { isPermissionReply, type PermissionReply, type PermissionRequest } from './brain/permissions';
 import { KNOWN_AGENTS } from '@yuri/shared-types';
 import { SpeechGate } from './speech-gate';
 import { shouldStartSession, endSessionAction, primaryAfterVoiceChange, primaryAfterClaim, shouldRunHeldReconnect } from './session-owners';
 import { DroppedTurnBreaker, ThinkingState } from './thinking-state';
-import { buildActiveMemoryBlock, buildRecentWorkBlock, buildProjectDirsBlock, buildSystemInstruction, buildPersonBlock, buildModelsBlock, buildCapabilityBlock, ORCHESTRATION_PLAYBOOK, type CurrentPerson } from './system-instruction';
+import { buildActiveMemoryBlock, buildRecentWorkBlock, buildProjectDirsBlock, buildSystemInstruction, buildPersonBlock, buildModelsBlock, buildCapabilityBlock, connectorsPromptBlock, ORCHESTRATION_PLAYBOOK, type CurrentPerson } from './system-instruction';
 import { configureRecall, embedText } from './brain/recall';
 import { extractAndStoreMemories, extractPersonProfile } from './brain/extract-memory';
 import { isOverloaded, memoryRetryDelayMs } from './brain/transient';
@@ -101,6 +112,17 @@ const WORKING_STATE_FILE = 'state.md';
 const MEMORY_WINDOW_MAX = 200;
 /** Full windows one extraction run walks before leaving the rest of a gap for the next trigger. */
 const MEMORY_WINDOWS_PER_RUN = 3;
+
+/** Custom connector manifests, relative to ~/.yuri (one `<id>.json` each). */
+const CUSTOM_CONNECTORS_DIR = path.join('connectors', 'custom');
+/** Fetched connector logos (one JSON per connector), under ~/.yuri. */
+const LOGO_CACHE_DIR = path.join(os.homedir(), '.yuri', 'connectors', 'logos');
+/** A connector's failure reaches the activity log at most this often. */
+const CONNECTOR_ERROR_WINDOW_MS = 60 * 60_000;
+const CONNECTORS_STATE_DEBOUNCE_MS = 100;
+/** Startup waits this long for saved connections before the thinker starts without them. */
+const CONNECTORS_SETTLE_MS = 10_000;
+const DEFAULT_CONNECTOR_REDIRECT_PORT = 47823;
 
 const isDialogue = (m: StoredMessage): boolean => m.role === 'user' || m.role === 'assistant';
 const threadMessageDto = (m: StoredMessage) => ({ id: m.id, role: m.role, content: m.content, ts: m.ts, day: m.day });
@@ -226,6 +248,16 @@ export class DaemonServer {
   private readonly projectStore = new ProjectStore();
   /** On-screen approvals for her own risky tool calls (approvals.ts). */
   private readonly approvals = new ApprovalBroker();
+  /** On-screen approvals for connector writes. Not reset in closeSession(): background
+   *  agents outlive the voice session and may still be waiting on one. */
+  private readonly connectorApprovals = new ApprovalBroker(APPROVAL_TIMEOUT_MS, 'yuri-conn-');
+  /** The connector hub (Integrations). Null until startConnectors() succeeds, or when it failed. */
+  private connectorHub: ConnectorHub | null = null;
+  private connectorEndpoint: ConnectorEndpoint | null = null;
+  /** Resolves when saved connections have started (or CONNECTORS_SETTLE_MS passed). */
+  private connectorsSettled: Promise<void> = Promise.resolve();
+  private readonly connectorErrors = new ErrorDeduper(CONNECTOR_ERROR_WINDOW_MS);
+  private connectorsStateTimer: ReturnType<typeof setTimeout> | null = null;
   /** Past messages already volunteered this session (proactive recall never repeats one). */
   private sharedRecallIds = new Set<string>();
   /** The project in her context right now — so a switch is announced once, not per call. */
@@ -246,7 +278,7 @@ export class DaemonServer {
    *  background. Loop-breaker: Yuri re-dispatching the same task while the first
    *  run is still in flight (or after a timeout) is how she gets stuck repeating
    *  herself — duplicates are rejected instead of started. */
-  private inflightThinks = new Map<string, { topic: string; startedAt: number }>();
+  private inflightThinks = new Map<string, { topic: string; startedAt: number; task: string }>();
 
   constructor(config: YuriConfig, toolAgent: ToolAgent, mcpManager: MCPServerManager) {
     this.config = config;
@@ -997,7 +1029,8 @@ export class DaemonServer {
         this.memoryStatsMessage(),
         { type: 'activity_snapshot', events: activityLog.list() },
         { type: 'jobs_snapshot', jobs: jobManager.list() },
-        { type: 'permission_snapshot', requests: [...opencodeBrain.listPermissions().map((r) => this.withJob(r)), ...this.approvals.list()] },
+        { type: 'permission_snapshot', requests: [...opencodeBrain.listPermissions().map((r) => this.withJob(r)), ...this.approvals.list(), ...this.connectorApprovals.list()] },
+        this.connectorsStateMessage(),
         { type: 'mcp_servers_update', servers: this.mcpManager.getStatus() },
         { type: 'project_dirs', dirs: this.config.projectDirs || [] },
         { type: 'engagement_config', config: this.publicEngagementConfig() },
@@ -1212,9 +1245,9 @@ export class DaemonServer {
 
   private async handlePermissionReply(id: unknown, reply: unknown): Promise<void> {
     if (typeof id !== 'string' || !isPermissionReply(reply)) return;
-    // One of Yuri's own approvals, not opencode's.
+    // One of Yuri's own approvals (her tool calls or a connector write), not opencode's.
     if (ApprovalBroker.owns(id)) {
-      this.approvals.reply(id, reply);
+      if (!this.approvals.reply(id, reply)) this.connectorApprovals.reply(id, reply);
       return;
     }
     const res = await opencodeBrain.replyPermission(id, reply);
@@ -1222,6 +1255,189 @@ export class DaemonServer {
       // Already answered elsewhere (the opencode window) or gone — clear it here too.
       this.broadcast({ type: 'permission_resolved', id, reply: 'expired' });
       activityLog.update(`perm-${id}`, { status: 'failed', detail: res.error ?? 'Could not send the answer', debug: { error: res.error } });
+    }
+  }
+
+  // ── Integrations (connector hub) ─────────────────────────────────────────
+
+  /**
+   * Bring the connector hub up: start its saved connections, open the loopback MCP
+   * endpoint, and register it for the coding agents. index.ts awaits this BEFORE the
+   * WebSocket server opens and the thinker warms, because opencode's MCP config is
+   * fixed when its server starts — a server started first would never see the hub.
+   * Never throws: a failure is logged and Yuri runs without integrations.
+   */
+  async startConnectors(): Promise<void> {
+    const hub = new ConnectorHub({
+      secrets: new KeychainSecretStore(),
+      // The hub edits the returned object in place and hands it back to saveConnections.
+      getConnections: () => (this.config.connections ??= {}),
+      saveConnections: (c) => { this.config.connections = c; this.saveConfig(); },
+      loadCustom: () => this.loadCustomConnectors(),
+      // Throws on failure, so addCustom answers ok:false instead of claiming a save it did not make.
+      saveCustom: (m) => this.writeYuriFileOrThrow(path.join(CUSTOM_CONNECTORS_DIR, `${m.id}.json`), `${JSON.stringify(m, null, 2)}\n`),
+      deleteCustom: (id) => this.deleteCustomConnector(id),
+      approve: (a) => this.connectorApprove(a),
+      recordCall: (c) => {
+        const name = this.connectorHub?.views().find((v) => v.manifest.id === c.connectorId)?.manifest.name;
+        activityLog.record(connectorCallActivity(c, name));
+      },
+      reportError: (id, title, detail) => this.reportConnectorError(id, title, detail),
+      openUrl: (url) => this.openExternalUrl(url),
+      redirectPort: this.config.connectorRedirectPort ?? DEFAULT_CONNECTOR_REDIRECT_PORT,
+      findExecutable,
+      stateDir: (account) => path.join(os.homedir(), '.yuri', 'connectors', 'state', account),
+      logos: createLogoCache({ dir: LOGO_CACHE_DIR }),
+      builtinClients: builtinClients(),
+    });
+    const unsubscribe = hub.onChange(() => this.scheduleConnectorsState());
+    try {
+      // start() loads the custom manifests synchronously, then brings the saved
+      // accounts up. The endpoint reads the hub live (find_connected_tools covers what
+      // connects later), so it opens at once; slow local servers only delay the warm-up.
+      const started = hub.start();
+      this.connectorsSettled = Promise.race([
+        started.then(() => undefined, () => undefined),
+        new Promise<void>((r) => { setTimeout(r, CONNECTORS_SETTLE_MS).unref?.(); }),
+      ]);
+      const endpoint = await startConnectorEndpoint(hub);
+      setConnectorEndpoint(endpoint);
+      this.connectorHub = hub;
+      this.toolAgent.setConnectorHub(hub);
+      this.connectorEndpoint = endpoint;
+      console.log('[YURI:daemon] Connector hub ready');
+    } catch (err) {
+      unsubscribe();
+      this.connectorsSettled = Promise.resolve();
+      setConnectorEndpoint(null);
+      await hub.stop().catch(() => {});
+      const detail = err instanceof Error ? err.message : String(err);
+      console.error('[YURI:daemon] Connector hub failed to start; running without integrations:', detail);
+      activityLog.record({ kind: 'error', status: 'failed', title: 'integrations · unavailable', detail: `Connected platforms are off for this run: ${detail.slice(0, 200)}` });
+    }
+  }
+
+  /** Resolves once saved connections are up (or after CONNECTORS_SETTLE_MS). Never rejects. */
+  whenConnectorsSettled(): Promise<void> {
+    return this.connectorsSettled;
+  }
+
+  /** Shutdown: stop every platform server and close the endpoint. Pending connector approvals are denied. */
+  async stopConnectors(): Promise<void> {
+    const hub = this.connectorHub;
+    const endpoint = this.connectorEndpoint;
+    this.connectorHub = null;
+    this.toolAgent.setConnectorHub(null);
+    this.connectorEndpoint = null;
+    setConnectorEndpoint(null);
+    this.connectorApprovals.reset();
+    await Promise.allSettled([hub?.stop(), endpoint?.close()]);
+  }
+
+  private connectorsStateMessage(): Record<string, unknown> {
+    return { type: 'connectors_state', connectors: this.connectorHub?.views() ?? [] };
+  }
+
+  /** Coalesces a burst of hub changes (connect walks several statuses) into one broadcast. */
+  private scheduleConnectorsState(): void {
+    if (this.connectorsStateTimer) return;
+    this.connectorsStateTimer = setTimeout(() => {
+      this.connectorsStateTimer = null;
+      this.broadcast(this.connectorsStateMessage());
+    }, CONNECTORS_STATE_DEBOUNCE_MS);
+  }
+
+  /** Every ~/.yuri/connectors/custom/*.json, raw — the hub validates and reports bad ones. */
+  private loadCustomConnectors(): unknown[] {
+    const dir = path.join(os.homedir(), '.yuri', CUSTOM_CONNECTORS_DIR);
+    if (!fs.existsSync(dir)) return [];
+    return fs.readdirSync(dir)
+      .filter((f) => f.endsWith('.json'))
+      .sort()
+      .map((f) => parseCustomManifest(this.readYuriFile(path.join(CUSTOM_CONNECTORS_DIR, f))));
+  }
+
+  private deleteCustomConnector(id: string): void {
+    // Ids are slugs (validated by the hub); refuse anything that could leave the directory.
+    if (!/^[a-z0-9]+(?:-[a-z0-9]+)*$/.test(id)) return;
+    fs.rmSync(path.join(os.homedir(), '.yuri', CUSTOM_CONNECTORS_DIR, `${id}.json`), { force: true });
+  }
+
+  /** Sign-in pages open in the user's browser. Web URLs only, passed as one argv element (no shell). */
+  private openExternalUrl(url: string): void {
+    if (!isOpenableUrl(url)) {
+      console.warn('[YURI:daemon] Refused to open a non-web URL for a connector sign-in');
+      return;
+    }
+    execFile('/usr/bin/open', [url], (err) => {
+      if (err) console.error('[YURI:daemon] Could not open the browser for a connector sign-in:', err.message);
+    });
+  }
+
+  /** A connector failure, at most once per connector per hour (§7). */
+  private reportConnectorError(connectorId: string, title: string, detail: string): void {
+    console.warn(`[YURI:daemon] connector ${connectorId}: ${title}`);
+    if (!this.connectorErrors.shouldReport(connectorId)) return;
+    activityLog.record({ kind: 'error', status: 'failed', title, detail });
+  }
+
+  /**
+   * A connector write waits for a click on screen — the same toast and steps as
+   * approveToolCall. With no window open nobody could answer, so it is refused at once.
+   */
+  private async connectorApprove(a: ConnectorApproval): Promise<PermissionReply> {
+    const none = noWindowReply(this.clients.size);
+    if (none) return none;
+    const need = connectorApprovalNeed(a);
+    let requestId = '';
+    const reply = await this.connectorApprovals.request(need, (req) => {
+      requestId = req.id;
+      this.broadcast({ type: 'permission_request', request: req });
+      this.sendToPrimary({ type: 'notify', title: 'Yuri — approval needed', body: `${a.who} ${need.action}` });
+      activityLog.record({
+        kind: 'system', status: 'running', title: 'approval needed', refId: `perm-${req.id}`,
+        detail: `${a.who} ${need.action}`.slice(0, 200),
+        debug: { facts: { connector: a.connectorId, tool: a.tool, kind: need.kind, who: a.who } },
+      });
+    }, a.who);
+    this.broadcast({ type: 'permission_resolved', id: requestId, reply });
+    const approved = reply !== 'reject';
+    activityLog.update(`perm-${requestId}`, { status: approved ? 'ok' : 'failed', detail: `${approved ? 'Approved' : 'Not approved'}: ${a.summary.slice(0, 120)}` });
+    return reply;
+  }
+
+  private handleConnectorMessage(ws: WebSocket, msg: ConnectorMessage): void {
+    const hub = this.connectorHub;
+    const replyTo = (m: Record<string, unknown>) => {
+      if (ws.readyState === WebSocket.OPEN) ws.send(JSON.stringify(m));
+    };
+    if (!hub) {
+      if (msg.type === 'connector_add_custom') replyTo({ type: 'connector_custom_result', ok: false, errors: ['Integrations are unavailable in this run.'] });
+      return;
+    }
+    const fail = (id: string, title: string) => (err: unknown) =>
+      this.reportConnectorError(id, title, err instanceof Error ? err.message.slice(0, 300) : 'Unknown error');
+    switch (msg.type) {
+      case 'connector_connect':
+        // Not awaited: sign-in can take minutes. The hub sets the status (broadcast via
+        // onChange) and reports its own failures; its error text never carries `fields`.
+        hub.connect(msg.id, msg.fields).catch(() => {});
+        break;
+      case 'connector_disconnect':
+        hub.disconnect(msg.id).catch(fail(msg.id, 'Integration could not be disconnected'));
+        break;
+      case 'connector_add_custom': {
+        let r: { ok: true } | { ok: false; errors: string[] };
+        try { r = hub.addCustom(msg.manifest); } catch (err) { r = { ok: false, errors: [err instanceof Error ? err.message : String(err)] }; }
+        replyTo(r.ok ? { type: 'connector_custom_result', ok: true } : { type: 'connector_custom_result', ok: false, errors: r.errors });
+        break;
+      }
+      case 'connector_remove_custom':
+        hub.removeCustom(msg.id).catch(fail(msg.id, 'Custom integration could not be removed'));
+        break;
+      case 'connector_tool_mode':
+        hub.setToolMode(msg.id, msg.tool, msg.mode);
+        break;
     }
   }
 
@@ -1671,6 +1887,9 @@ ${agentsPromptBlock(agents)}` }] }],
       projectDirs,
       modelsContext,
       agentsContext: agentsPromptBlock(this.config.agents),
+      connectorsContext: connectorsPromptBlock(
+        (this.connectorHub?.views() ?? []).filter((v) => v.status === 'connected').map((v) => v.manifest.name),
+      ),
       voiceMode: buildVoiceModeBlock(this.publicEngagementConfig()),
       conversationSoFar: soFar.text,
       activeProject,
@@ -2033,15 +2252,17 @@ ${agentsPromptBlock(agents)}` }] }],
 
     if (isMacOSTool) {
       const kind = name === 'think' ? 'think' : 'tool';
+      // A platform call's arguments (mail bodies, messages) never reach the log or the feed.
+      const shownArgs = loggableToolArgs(name, args);
       activityLog.record({
         kind, title: `${kind} · ${name}`, status: 'running', refId: id,
         detail: name === 'think' ? String((args?.task ?? '')).slice(0, 120) : undefined,
         // What she called it WITH — half of debugging a tool failure is seeing
         // that the arguments were wrong.
-        debug: { facts: { tool: name, call: id, args: args && Object.keys(args).length ? JSON.stringify(args) : '' } },
+        debug: { facts: { tool: name, call: id, args: Object.keys(shownArgs).length ? JSON.stringify(shownArgs) : '' } },
       });
       const toolStart = Date.now();
-      this.send(ws, { type: 'backend_tool_start', call: { id, name, args: args || {} } });
+      this.send(ws, { type: 'backend_tool_start', call: { id, name, args: shownArgs } });
 
       if (name === 'think') {
         // Each think runs in its OWN opencode session (see OpencodeBrain), so several
@@ -2059,8 +2280,11 @@ ${agentsPromptBlock(agents)}` }] }],
           if (Date.now() - v.startedAt > IN_FLIGHT_TTL_MS) this.inflightThinks.delete(k);
         }
 
-        // Loop-breaker: the SAME task already reasoning → don't start it twice.
-        const existing = taskKey ? this.inflightThinks.get(taskKey) : undefined;
+        // Loop-breaker: the same task already reasoning → don't start it twice. A rephrasing
+        // counts too (duplicateThink): each repeat is a full multi-step thinker run.
+        const existing = taskKey
+          ? this.inflightThinks.get(taskKey) ?? duplicateThink(task, topic, [...this.inflightThinks.values()])
+          : undefined;
         if (existing) {
           const secs = Math.round((Date.now() - existing.startedAt) / 1000);
           session.sendToolResponse({
@@ -2092,7 +2316,7 @@ ${agentsPromptBlock(agents)}` }] }],
           return;
         }
 
-        this.inflightThinks.set(taskKey, { topic, startedAt: Date.now() });
+        this.inflightThinks.set(taskKey, { topic, startedAt: Date.now(), task });
         this.broadcastThoughts();
 
         // Non-blocking think: unblock the session immediately, run reasoning in background.
@@ -2210,6 +2434,17 @@ ${agentsPromptBlock(agents)}` }] }],
       case 'download_speaker_model':
         void this.downloadSpeakerModel(ws);
         break;
+
+      // Integrations view. Malformed messages are ignored.
+      case 'connector_connect':
+      case 'connector_disconnect':
+      case 'connector_add_custom':
+      case 'connector_remove_custom':
+      case 'connector_tool_mode': {
+        const msg = parseConnectorMessage(payload);
+        if (msg) this.handleConnectorMessage(ws, msg);
+        break;
+      }
 
       // An approval toast's Allow once / Always / Deny.
       case 'permission_reply':
@@ -3339,12 +3574,17 @@ ${agentsPromptBlock(agents)}` }] }],
     }
   }
 
+  /** Writes a file under ~/.yuri/<name>, creating parent dirs as needed. Throws on failure. */
+  private writeYuriFileOrThrow(name: string, contents: string): void {
+    const p = path.join(os.homedir(), '.yuri', name);
+    fs.mkdirSync(path.dirname(p), { recursive: true });
+    fs.writeFileSync(p, contents, 'utf-8');
+  }
+
   /** Writes a file under ~/.yuri/<name>, creating parent dirs as needed. */
   private writeYuriFile(name: string, contents: string): void {
     try {
-      const p = path.join(os.homedir(), '.yuri', name);
-      fs.mkdirSync(path.dirname(p), { recursive: true });
-      fs.writeFileSync(p, contents, 'utf-8');
+      this.writeYuriFileOrThrow(name, contents);
     } catch (err) {
       console.error(`[YURI:daemon] Failed to write ~/.yuri/${name}:`, err);
     }
@@ -3396,6 +3636,7 @@ ${agentsPromptBlock(agents)}` }] }],
   }
 
   stop(): void {
+    if (this.connectorsStateTimer) { clearTimeout(this.connectorsStateTimer); this.connectorsStateTimer = null; }
     if (this.backfillTimer) { clearInterval(this.backfillTimer); this.backfillTimer = null; }
     this.compactor.stop();
     this.closeSession();

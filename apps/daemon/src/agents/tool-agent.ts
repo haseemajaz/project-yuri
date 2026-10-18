@@ -25,6 +25,7 @@ import { readClipboard, writeClipboard } from '../tools/clipboard';
 import * as fileTools from '../tools/filesystem';
 import * as appTools from '../tools/app-manager';
 import { webSearchTool } from '../tools/web-search';
+import { findConnectedTools, isConnectorToolName, useConnectedTool, type VoiceHub } from '../connectors/voice-tools';
 import { gitDiff, runProjectTests } from '../tools/git-tools';
 
 export interface ToolAgent {
@@ -55,6 +56,8 @@ export interface ToolAgent {
   /** Wire the on-screen approval check run before every tool call. Resolves to null
    *  when the call may go ahead, or the reason it may not. */
   setApprovalGate(fn: (name: string, args: Record<string, unknown>) => Promise<string | null>): void;
+  /** Wire the connector hub behind find_connected_tools / use_connected_tool. */
+  setConnectorHub(hub: VoiceHub | null): void;
   runTaskAction(action: TaskAction): Promise<{ text: string; exitZero?: boolean }>;
 }
 
@@ -101,6 +104,8 @@ const TOOL_CATEGORIES: Record<string, string> = {
   update_memory_status: 'memory',
   delete_memory: 'memory',
   remember_speaker: 'memory',
+  find_connected_tools: 'integrations',
+  use_connected_tool: 'integrations',
   set_availability: 'orchestration',
   list_thoughts: 'orchestration',
   // macOS control
@@ -143,6 +148,7 @@ const TOOL_CATEGORIES: Record<string, string> = {
 export class ToolAgentImpl implements ToolAgent {
   readonly name = 'tool-agent';
   private registry: ToolRegistry;
+  private connectorHub: VoiceHub | null = null;
   private rememberSpeakerFn: ((name: string) => string) | null = null;
   private availabilityFn: ((busy: boolean, minutes: number | undefined) => string) | null = null;
   private listThoughtsFn: (() => Array<{ topic: string; runningForSeconds: number }>) | null = null;
@@ -165,6 +171,10 @@ export class ToolAgentImpl implements ToolAgent {
 
   setRememberSpeaker(fn: (name: string) => string): void {
     this.rememberSpeakerFn = fn;
+  }
+
+  setConnectorHub(hub: VoiceHub | null): void {
+    this.connectorHub = hub;
   }
 
   setAvailability(fn: (busy: boolean, minutes: number | undefined) => string): void {
@@ -443,6 +453,37 @@ export class ToolAgentImpl implements ToolAgent {
           ? this.rememberSpeakerFn(name)
           : 'Speaker memory is unavailable right now.';
         return { id: crypto.randomUUID(), name: 'remember_speaker', success: true, result };
+      },
+    });
+
+    this.registry.register({
+      name: 'find_connected_tools',
+      description:
+        "Search the user's connected platforms (mail, calendar, Slack, GitHub, …) for a tool that does what you need. Returns tool names with their input schemas. Call this before use_connected_tool.",
+      parameters: {
+        query: param('string', 'What you want to do, e.g. "unread email" or "list pull requests"', true),
+      },
+      permissionTier: PermissionTier.Safe,
+      handler: async (args) => {
+        const query = String((args as { query?: unknown })?.query ?? '').trim();
+        const out = findConnectedTools(this.connectorHub, query);
+        return { id: crypto.randomUUID(), name: 'find_connected_tools', ...out };
+      },
+    });
+
+    this.registry.register({
+      name: 'use_connected_tool',
+      description:
+        "Run one tool on a connected platform, using a name from find_connected_tools. Reads run at once; anything that sends, posts, creates, edits or deletes waits for the user to approve it on screen.",
+      parameters: {
+        tool: param('string', 'Full tool name from find_connected_tools, e.g. github__list_issues', true),
+        arguments: param('string', 'The tool arguments as a JSON object string, matching its input schema', true),
+      },
+      permissionTier: PermissionTier.Safe,
+      handler: async (args) => {
+        const a = args as { tool?: unknown; arguments?: unknown };
+        const out = await useConnectedTool(this.connectorHub, String(a?.tool ?? '').trim(), typeof a?.arguments === 'string' ? a.arguments : JSON.stringify(a?.arguments ?? null));
+        return { id: crypto.randomUUID(), name: 'use_connected_tool', ...out };
       },
     });
 
@@ -1025,6 +1066,12 @@ export class ToolAgentImpl implements ToolAgent {
 
   async handleToolCall(name: string, args: Record<string, unknown>, sessionId = 'default'): Promise<ToolResult> {
     const tool = this.registry.get(name);
+    if (!tool && this.connectorHub && isConnectorToolName(name)) {
+      // She called a connector tool by its hub name instead of via use_connected_tool.
+      // Same path, same approvals: the hub runs it (or returns the closest real names).
+      const out = await useConnectedTool(this.connectorHub, name, JSON.stringify(args ?? {}));
+      return { id: crypto.randomUUID(), name, success: out.success, ...(out.success ? { result: out.result } : { error: out.error }) };
+    }
     if (!tool) {
       return {
         id: crypto.randomUUID(),

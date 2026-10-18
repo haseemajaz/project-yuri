@@ -1,5 +1,30 @@
 import { describe, it, expect } from 'vitest';
-import { trivialThinkReason } from './think-guard';
+import { duplicateThink, trivialThinkReason } from './think-guard';
+
+describe('duplicateThink', () => {
+  const running = [{ task: 'List my recent Google Drive files and summarise the latest doc', topic: 'recent drive files' }];
+
+  it('catches a rephrasing of a task already running', () => {
+    expect(duplicateThink('Check my Google Drive for recent files and summarize the newest document', 'my drive files', running))
+      .toBe(running[0]);
+  });
+
+  it('catches the same topic label even with different wording', () => {
+    expect(duplicateThink('What is new in Drive lately?', 'Recent Drive Files', running)).toBe(running[0]);
+  });
+
+  it('lets a different task on the same platform through', () => {
+    expect(duplicateThink('Share the Q3 deck on Drive with Priya and set her as editor', 'share q3 deck', running)).toBeUndefined();
+  });
+
+  it('lets an unrelated task through', () => {
+    expect(duplicateThink('Summarise my unread Gmail from Priya today and draft replies', 'priya emails', running)).toBeUndefined();
+  });
+
+  it('is undefined when nothing is running', () => {
+    expect(duplicateThink('List my recent Google Drive files', 'drive', [])).toBeUndefined();
+  });
+});
 
 describe('trivialThinkReason', () => {
   it('refuses thinking about her own small-talk reply', () => {

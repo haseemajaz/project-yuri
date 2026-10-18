@@ -1,0 +1,35 @@
+import * as fs from 'fs';
+import * as os from 'os';
+import * as path from 'path';
+import { afterEach, beforeEach, describe, expect, it } from 'vitest';
+import { loadConfig } from './config';
+
+describe('loadConfig', () => {
+  let home: string;
+  let prevHome: string | undefined;
+
+  beforeEach(() => {
+    prevHome = process.env.HOME;
+    home = fs.mkdtempSync(path.join(os.tmpdir(), 'yuri-config-test-'));
+    process.env.HOME = home; // os.homedir() reads HOME, so the real ~/.yuri is never touched
+  });
+
+  afterEach(() => {
+    process.env.HOME = prevHome;
+    fs.rmSync(home, { recursive: true, force: true });
+  });
+
+  it('keeps connector connections across a restart', () => {
+    // Dropping these made every connector read as disconnected after a restart, and
+    // the next save then erased them from disk.
+    fs.mkdirSync(path.join(home, '.yuri'), { recursive: true });
+    fs.writeFileSync(path.join(home, '.yuri', 'config.json'), JSON.stringify({
+      envImportedAt: 1,
+      connections: { gmail: { connectorId: 'gmail', account: 'google', connectedAt: 1792300000000 } },
+      connectorRedirectPort: 47900,
+    }));
+    const config = loadConfig();
+    expect(config.connections).toEqual({ gmail: { connectorId: 'gmail', account: 'google', connectedAt: 1792300000000 } });
+    expect(config.connectorRedirectPort).toBe(47900);
+  });
+});

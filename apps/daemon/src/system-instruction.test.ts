@@ -252,3 +252,21 @@ describe('working memory blocks', () => {
     expect(ago(now - 40 * 3600_000, now)).toBe('2 days ago');
   });
 });
+
+import { connectorsPromptBlock } from './system-instruction';
+
+describe('connectorsPromptBlock', () => {
+  it('lists names and contains the on-screen approval rule', () => {
+    const b = connectorsPromptBlock(['GitHub', 'Slack']);
+    expect(b).toContain('--- CONNECTED PLATFORMS ---');
+    expect(b).toContain('GitHub');
+    expect(b).toContain('Slack');
+    expect(b).toContain("Anything that sends, posts, creates, edits or deletes needs the user's click on screen.");
+    expect(b).toContain('A spoken yes does not approve it.');
+    expect(b).toContain('Use find_connected_tools then use_connected_tool for quick reads');
+    expect(b).toContain('Hand multi-step platform work');
+  });
+  it('says none when empty', () => {
+    expect(connectorsPromptBlock([])).toMatch(/none/);
+  });
+});

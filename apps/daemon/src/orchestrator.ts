@@ -42,12 +42,27 @@ export class AgentOrchestrator {
       store: new TaskStore(getDb()),
       activityLog,
     });
-    await getTaskScheduler().restore();
 
-    // Warm the opencode "thinker" brain so the first `think` call isn't slow.
     // The model is an explicit opencode pin (+ its fallbacks) or the opencode default.
     const thinkerModels = resolveThinkerModels(this.config);
     opencodeBrain.configure(thinkerModels[0], thinkerModels.slice(1));
+  }
+
+  /**
+   * Re-arm saved tasks. Separate from initialize() for the same reason as warmThinker():
+   * a past-due task fires at once and may start opencode, so index.ts calls this only
+   * after the connector endpoint is registered.
+   */
+  async restoreTasks(): Promise<void> {
+    await getTaskScheduler().restore();
+  }
+
+  /**
+   * Warm the opencode "thinker" brain so the first `think` call isn't slow. Called by
+   * index.ts AFTER the connector endpoint is registered: warming starts opencode's
+   * server, and its MCP config (the connector hub) is fixed at that moment.
+   */
+  warmThinker(): void {
     void opencodeBrain.warm();
   }
 
