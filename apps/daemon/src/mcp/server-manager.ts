@@ -5,6 +5,7 @@ import type { MCPServerEntry } from '@yuri/shared-types';
 import { MCPClient } from '@yuri/mcp-client';
 import type { MCPTool, MCPServerStatus } from '@yuri/mcp-client';
 import { activityLog, describeError } from '../activity-log';
+import { missingCommand } from '../system-path';
 
 const MCP_TOOL_PREFIX = 'mcp_';
 
@@ -136,6 +137,11 @@ export class MCPServerManager {
       if (config.headers && Object.keys(config.headers).length > 0) {
         console.log(`[MCP]   Header keys: ${Object.keys(config.headers).join(', ')}`);
       }
+    }
+
+    if (config.transport === 'stdio' && config.command) {
+      const missing = missingCommand(config.command);
+      if (missing) throw new Error(`Can't start MCP server '${config.name}': ${missing}`);
     }
 
     const client = new MCPClient(config);
