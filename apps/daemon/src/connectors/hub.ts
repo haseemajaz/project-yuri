@@ -145,10 +145,32 @@ const errMessage = (e: unknown): string => (e instanceof Error ? e.message : Str
  */
 const transportKey = (m: ConnectorManifest): string => {
   const t = m.transport;
-  if (t.type === 'remote-mcp') return JSON.stringify([t.type, t.url]);
+  if (t.type === 'remote-mcp') {
+    const headers = Object.entries(t.headers ?? {}).sort(([a], [b]) => a.localeCompare(b));
+    return JSON.stringify([t.type, t.url, t.protocol ?? null, headers]);
+  }
   const env = Object.entries(t.env ?? {}).sort(([a], [b]) => a.localeCompare(b));
   return JSON.stringify([t.type, t.command, t.args, env, t.type === 'local-http' ? [t.port, t.path] : null]);
 };
+
+/**
+ * Headers a connector's client sends: a remote manifest's static extras, then the auth
+ * header on top. Auth wins a clash (header names are case-insensitive).
+ */
+function wireHeaders(m: ConnectorManifest, s: AccountSecrets): Record<string, string> {
+  const auth = headersFor(m, s);
+  if (m.transport.type !== 'remote-mcp') return auth;
+  const authNames = new Set(Object.keys(auth).map((k) => k.toLowerCase()));
+  const extra = Object.entries(m.transport.headers ?? {}).filter(([k]) => !authNames.has(k.toLowerCase()));
+  return { ...Object.fromEntries(extra), ...auth };
+}
+
+/** A remote manifest's static header VALUES never leave the daemon (views are broadcast): names only. */
+function maskHeaders(m: ConnectorManifest): ConnectorManifest {
+  const t = m.transport;
+  if (t.type !== 'remote-mcp' || !t.headers) return m;
+  return { ...m, transport: { ...t, headers: Object.fromEntries(Object.keys(t.headers).map((k) => [k, ''])) } };
+}
 
 /**
  * The environment a local server starts with: an allowlist, never all of ours — the
@@ -616,7 +638,9 @@ export class ConnectorHub {
     const name = `connector:${account}`;
     const headers = headersFor(m, s);
     const t = m.transport;
-    if (t.type === 'remote-mcp') return { name, transport: 'http', url: t.url, headers };
+    if (t.type === 'remote-mcp') {
+      return { name, transport: t.protocol === 'sse' ? 'sse' : 'http', url: t.url, headers: wireHeaders(m, s) };
+    }
 
     const exe = this.deps.findExecutable(t.command) ?? t.command;
     // Credentials reach a local server only where its manifest templates them
@@ -720,7 +744,7 @@ export class ConnectorHub {
       let logo: string | undefined;
       try { logo = this.deps.logos?.get(m); } catch { /* no logo */ }
       return {
-        manifest: m,
+        manifest: maskHeaders(m),
         status: st?.status ?? 'disconnected',
         ...(st?.error ? { error: st.error } : {}),
         ...(label ? { label } : {}),
@@ -787,7 +811,7 @@ export class ConnectorHub {
       const { secrets, refreshed } = await this.fresh(account, this.accountManifest(account) ?? m);
       rt = this.runtimes.get(account);
       if (!rt?.client) return unavailable(`${m.name} is not connected right now.`);
-      if (refreshed) rt.client.setHeaders(headersFor(this.accountManifest(account) ?? m, secrets));
+      if (refreshed) rt.client.setHeaders(wireHeaders(this.accountManifest(account) ?? m, secrets));
     } catch (e) {
       if (e instanceof NeedsAuthError) {
         await this.markNeedsAuth(account, e.detail);

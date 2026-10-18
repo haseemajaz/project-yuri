@@ -147,4 +147,14 @@ describe('validateManifest', () => {
       if (!bad.ok) expect(bad.errors.join()).toContain('usage')
     }
   })
+
+  it('validates remote-mcp protocol and headers', () => {
+    const t = (extra: object) => validateManifest({ ...base, transport: { ...base.transport, ...extra } })
+    expect(t({ protocol: 'sse' }).ok).toBe(true)
+    expect(t({ protocol: 'http' }).ok).toBe(false)
+    expect(t({ headers: { 'X-Team': 'a', 'Accept-Language': 'en' } }).ok).toBe(true)
+    expect(t({ headers: { 'bad name': 'a' } }).ok).toBe(false)
+    expect(t({ headers: { 'X-A': 5 } }).ok).toBe(false)
+    expect(t({ headers: ['x'] }).ok).toBe(false)
+  })
 })
