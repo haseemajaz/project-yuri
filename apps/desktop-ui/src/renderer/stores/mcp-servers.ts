@@ -13,18 +13,6 @@ export interface MCPServerInfo {
   error?: string
 }
 
-export interface MCPServerConfigForm {
-  name: string
-  transport: 'stdio' | 'sse' | 'http'
-  command: string
-  args: string
-  url: string
-  /** Raw "Key: Value" lines for remote transports (parsed into a headers object on submit). */
-  headers: string
-  permissionTier: string
-  autoStart: boolean
-}
-
 interface MCPServersState {
   servers: MCPServerInfo[]
   setServers: (servers: MCPServerInfo[]) => void

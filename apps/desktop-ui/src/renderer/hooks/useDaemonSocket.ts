@@ -809,10 +809,6 @@ export function useDaemonSocket(port = 9600, onProjectDirs?: ProjectDirsCallback
     if (closed && !retryTimerRef.current) openLink()
   }, [openLink])
 
-  const mcpAddServer = useCallback((config: Record<string, unknown>) => {
-    sendRawJSON({ type: 'mcp_add_server', config })
-  }, [sendRawJSON])
-
   const mcpRemoveServer = useCallback((name: string) => {
     sendRawJSON({ type: 'mcp_remove_server', name })
   }, [sendRawJSON])
@@ -841,7 +837,6 @@ export function useDaemonSocket(port = 9600, onProjectDirs?: ProjectDirsCallback
     daemonState,
     streamerRef,
     pbQueueRef,
-    mcpAddServer,
     mcpRemoveServer,
     mcpRestartServer,
     mcpRefreshServers,

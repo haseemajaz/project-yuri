@@ -37,6 +37,7 @@ import { echoTailMs, isSelfEcho } from './barge-in';
 import { APPROVAL_TIMEOUT_MS, ApprovalBroker, approvalNeeded, connectorApprovalNeed, noWindowReply } from './approvals';
 import { ConnectorHub, type ConnectorApproval } from './connectors/hub';
 import { KeychainSecretStore } from './connectors/secret-store';
+import { appendBackup, listCustomManifests, runMcpMigration } from './connectors/migrate-mcp';
 import { createLogoCache } from './connectors/logo-cache';
 import { builtinClients } from './connectors/builtin-clients';
 import { startConnectorEndpoint, type ConnectorEndpoint } from './connectors/endpoint';
@@ -1273,8 +1274,12 @@ export class DaemonServer {
    * Never throws: a failure is logged and Yuri runs without integrations.
    */
   async startConnectors(): Promise<void> {
+    const secrets = new KeychainSecretStore();
+    // One-time: hand-added Settings MCP servers become custom connectors. Must run before
+    // the hub loads its manifests and connections. Never throws.
+    await this.migrateSettingsMcpServers(secrets);
     const hub = new ConnectorHub({
-      secrets: new KeychainSecretStore(),
+      secrets,
       // The hub edits the returned object in place and hands it back to saveConnections.
       getConnections: () => (this.config.connections ??= {}),
       saveConnections: (c) => { this.config.connections = c; this.saveConfig(); },
@@ -1320,6 +1325,30 @@ export class DaemonServer {
       const detail = err instanceof Error ? err.message : String(err);
       console.error('[YURI:daemon] Connector hub failed to start; running without integrations:', detail);
       activityLog.record({ kind: 'error', status: 'failed', title: 'integrations · unavailable', detail: `Connected platforms are off for this run: ${detail.slice(0, 200)}` });
+    }
+  }
+
+  private async migrateSettingsMcpServers(secrets: KeychainSecretStore): Promise<void> {
+    try {
+      const customDir = path.join(os.homedir(), '.yuri', CUSTOM_CONNECTORS_DIR);
+      const { migrated } = await runMcpMigration({
+        config: this.config,
+        saveConfig: () => this.saveConfigOrThrow(),
+        secrets,
+        now: () => Date.now(),
+        saveCustom: (m) => this.writeYuriFileOrThrow(path.join(CUSTOM_CONNECTORS_DIR, `${m.id}.json`), `${JSON.stringify(m, null, 2)}\n`),
+        deleteCustom: (id) => this.deleteCustomConnector(id),
+        takenIds: () => listCustomManifests(customDir).taken,
+        existingMigrated: () => listCustomManifests(customDir).migrated,
+        // The backup holds the original entries (headers/env may carry secrets): 0600, never logged.
+        writeBackup: (json) => appendBackup(path.join(os.homedir(), '.yuri', 'mcp-servers.migrated.json'), json, Date.now()),
+        record: (e) => { activityLog.record(e); },
+        reportError: (title, detail) => { activityLog.record({ kind: 'error', status: 'failed', title, detail }); },
+      });
+      // The orchestrator already started these from config this run; the hub runs them now.
+      for (const name of migrated) await this.mcpManager.stopServer(name).catch(() => {});
+    } catch (err) {
+      console.error('[YURI:daemon] MCP server migration failed:', err instanceof Error ? err.message : String(err));
     }
   }
 
@@ -2763,7 +2792,8 @@ ${agentsPromptBlock(agents)}` }] }],
 
   private async handleMcpRemoveServer(ws: WebSocket, name: string): Promise<void> {
     try {
-      await this.mcpManager.removeServer(name);
+      // A server that is not running (failed to start, or never converted) must still be removable.
+      await this.mcpManager.removeServer(name).catch(() => {});
       if (this.config.mcpServers) {
         this.config.mcpServers = this.config.mcpServers.filter((s) => s.name !== name);
         try { this.saveConfig({ mcpServers: this.config.mcpServers }); } catch (e) { console.error('[YURI:daemon] Failed to persist MCP servers:', e); }
@@ -3673,10 +3703,14 @@ ${agentsPromptBlock(agents)}` }] }],
    * `this.config` first, then call this — the whole config is re-serialized (the optional partial
    * arg is ignored; it's kept only so existing call sites read clearly).
    */
+  /** Like saveConfig, but a failed write throws (for callers that must not claim a save they did not make). */
+  private saveConfigOrThrow(): void {
+    fs.writeFileSync(path.join(os.homedir(), '.yuri', 'config.json'), JSON.stringify(this.config, null, 2), 'utf-8');
+  }
+
   private saveConfig(_partial?: Partial<YuriConfig>): void {
-    const configPath = path.join(os.homedir(), '.yuri', 'config.json');
     try {
-      fs.writeFileSync(configPath, JSON.stringify(this.config, null, 2), 'utf-8');
+      this.saveConfigOrThrow();
     } catch (err) {
       console.error('[YURI:daemon] Failed to write config:', err);
     }
