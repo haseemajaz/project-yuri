@@ -1,3 +1,4 @@
+import type { SpawnOptions } from 'child_process';
 import type { JSONRPCRequest, JSONRPCResponse, JSONRPCNotification, MCPServerConfig } from './types';
 
 export interface Transport {
@@ -7,6 +8,20 @@ export interface Transport {
   onError(callback: (error: Error) => void): void;
   onClose(callback: () => void): void;
   disconnect(): Promise<void>;
+}
+
+/** The environment a stdio server is spawned with. */
+export function stdioEnv(config: Pick<MCPServerConfig, 'env' | 'inheritEnv'>, base: NodeJS.ProcessEnv = process.env): NodeJS.ProcessEnv {
+  return config.inheritEnv === false ? { ...config.env } : { ...base, ...config.env };
+}
+
+/** Spawn options for a stdio server. */
+export function stdioSpawnOptions(config: Pick<MCPServerConfig, 'env' | 'inheritEnv' | 'cwd'>): SpawnOptions {
+  return {
+    stdio: ['pipe', 'pipe', 'pipe'],
+    env: stdioEnv(config),
+    ...(config.cwd ? { cwd: config.cwd } : {}),
+  };
 }
 
 export class StdioTransport implements Transport {
@@ -29,13 +44,7 @@ export class StdioTransport implements Transport {
       throw new Error('MCP stdio transport requires a command');
     }
 
-    this.process = spawn(command, this.config.args || [], {
-      stdio: ['pipe', 'pipe', 'pipe'],
-      env: {
-        ...process.env,
-        ...this.config.env,
-      },
-    });
+    this.process = spawn(command, this.config.args || [], stdioSpawnOptions(this.config));
 
     this.process.stdout?.on('data', (data: Buffer) => {
       this.buffer += data.toString();

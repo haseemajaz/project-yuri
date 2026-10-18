@@ -1,5 +1,5 @@
 export { MCPClient } from './client';
-export { StdioTransport, SSETransport, createTransport } from './transport';
+export { StdioTransport, SSETransport, createTransport, stdioEnv } from './transport';
 export type { Transport } from './transport';
 export type {
   MCPTool,
