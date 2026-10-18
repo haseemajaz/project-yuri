@@ -134,4 +134,17 @@ describe('validateManifest', () => {
     expect(onToken.ok).toBe(false)
     if (!onToken.ok) expect(onToken.errors.join()).toContain('auth.tokenFallback')
   })
+
+  it('validates usage: optional, a trimmed string of at most 300 chars', () => {
+    expect(validateManifest({ ...base }).ok).toBe(true)
+    const r = validateManifest({ ...base, usage: '  Unread mail.  ' })
+    expect(r.ok).toBe(true)
+    if (r.ok) expect(r.manifest.usage).toBe('Unread mail.')
+    expect(validateManifest({ ...base, usage: 'x'.repeat(300) }).ok).toBe(true)
+    for (const u of ['x'.repeat(301), '', '   ', 5]) {
+      const bad = validateManifest({ ...base, usage: u })
+      expect(bad.ok, String(u)).toBe(false)
+      if (!bad.ok) expect(bad.errors.join()).toContain('usage')
+    }
+  })
 })

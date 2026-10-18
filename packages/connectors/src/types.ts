@@ -64,6 +64,8 @@ export interface ConnectorManifest {
   id: string
   name: string
   description: string
+  /** One sentence on WHEN Yuri should reach for this platform; falls back to `description`. */
+  usage?: string
   category: Category
   /** https URL of an SVG/PNG logo; the daemon fetches and caches it. */
   logoUrl?: string

@@ -132,6 +132,9 @@ export function validateManifest(
   }
   if (!isStr(raw.name)) errors.push('name must be a non-empty string')
   if (!isStr(raw.description)) errors.push('description must be a non-empty string')
+  if (raw.usage !== undefined && (!isStr(raw.usage) || raw.usage.trim().length > 300)) {
+    errors.push('usage must be a non-empty string of at most 300 characters')
+  }
   if (typeof raw.category !== 'string' || !(CATEGORIES as readonly string[]).includes(raw.category)) {
     errors.push(`category must be one of ${CATEGORIES.join(', ')}`)
   }
@@ -177,5 +180,6 @@ export function validateManifest(
   if (errors.length > 0) return { ok: false, errors }
   const manifest = { ...(raw as unknown as ConnectorManifest), account: (raw.account as string | undefined) ?? (raw.id as string) }
   manifest.category = raw.category as Category
+  if (typeof raw.usage === 'string') manifest.usage = raw.usage.trim()
   return { ok: true, manifest }
 }

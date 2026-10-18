@@ -52,6 +52,7 @@ import { KNOWN_AGENTS } from '@yuri/shared-types';
 import { SpeechGate } from './speech-gate';
 import { shouldStartSession, endSessionAction, primaryAfterVoiceChange, primaryAfterClaim, shouldRunHeldReconnect } from './session-owners';
 import { DroppedTurnBreaker, ThinkingState } from './thinking-state';
+import { connectorsPromptInput, connectorsSignature, connectorsThinkerContext, shouldNotify } from './connectors/prompt';
 import { buildActiveMemoryBlock, buildRecentWorkBlock, buildProjectDirsBlock, buildSystemInstruction, buildPersonBlock, buildModelsBlock, buildCapabilityBlock, connectorsPromptBlock, ORCHESTRATION_PLAYBOOK, type CurrentPerson } from './system-instruction';
 import { configureRecall, embedText } from './brain/recall';
 import { extractAndStoreMemories, extractPersonProfile } from './brain/extract-memory';
@@ -119,6 +120,7 @@ const CUSTOM_CONNECTORS_DIR = path.join('connectors', 'custom');
 const LOGO_CACHE_DIR = path.join(os.homedir(), '.yuri', 'connectors', 'logos');
 /** A connector's failure reaches the activity log at most this often. */
 const CONNECTOR_ERROR_WINDOW_MS = 60 * 60_000;
+const CONNECTORS_NOTICE_DEBOUNCE_MS = 2000;
 const CONNECTORS_STATE_DEBOUNCE_MS = 100;
 /** Startup waits this long for saved connections before the thinker starts without them. */
 const CONNECTORS_SETTLE_MS = 10_000;
@@ -133,6 +135,9 @@ export class DaemonServer {
   private toolAgent: ToolAgent;
   private mcpManager: MCPServerManager;
   private activeSession: any = null;
+  /** Signature of the connectors block the live session was last given; null when no session. */
+  private connectorsToldSig: string | null = null;
+  private connectorsNoticeTimer: ReturnType<typeof setTimeout> | null = null;
   /** Serializes injected speech (think results, job/task updates) so Yuri finishes one turn before the next. */
   private speechGate: SpeechGate | null = null;
   /** Latest resumable session handle from Gemini — used to transparently reconnect a long session. */
@@ -1290,7 +1295,7 @@ export class DaemonServer {
       logos: createLogoCache({ dir: LOGO_CACHE_DIR }),
       builtinClients: builtinClients(),
     });
-    const unsubscribe = hub.onChange(() => this.scheduleConnectorsState());
+    const unsubscribe = hub.onChange(() => { this.scheduleConnectorsState(); this.scheduleConnectorsNotice(); });
     try {
       // start() loads the custom manifests synchronously, then brings the saved
       // accounts up. The endpoint reads the hub live (find_connected_tools covers what
@@ -1304,6 +1309,7 @@ export class DaemonServer {
       setConnectorEndpoint(endpoint);
       this.connectorHub = hub;
       this.toolAgent.setConnectorHub(hub);
+      this.toolAgent.setConnectorsContextFn(() => connectorsThinkerContext(connectorsPromptInput(hub.views())));
       this.connectorEndpoint = endpoint;
       console.log('[YURI:daemon] Connector hub ready');
     } catch (err) {
@@ -1328,6 +1334,8 @@ export class DaemonServer {
     const endpoint = this.connectorEndpoint;
     this.connectorHub = null;
     this.toolAgent.setConnectorHub(null);
+    this.toolAgent.setConnectorsContextFn(null);
+    this.clearConnectorsNoticeTimer();
     this.connectorEndpoint = null;
     setConnectorEndpoint(null);
     this.connectorApprovals.reset();
@@ -1336,6 +1344,38 @@ export class DaemonServer {
 
   private connectorsStateMessage(): Record<string, unknown> {
     return { type: 'connectors_state', connectors: this.connectorHub?.views() ?? [] };
+  }
+
+  /**
+   * Tells the live voice session when its connected platforms changed, once per burst (a Google
+   * sign-in flips six cards). Debounced 2 s; skipped when nothing she was told has changed.
+   */
+  private clearConnectorsNoticeTimer(): void {
+    if (this.connectorsNoticeTimer) clearTimeout(this.connectorsNoticeTimer);
+    this.connectorsNoticeTimer = null;
+  }
+
+  private scheduleConnectorsNotice(): void {
+    if (this.connectorsNoticeTimer || !this.activeSession) return;
+    this.connectorsNoticeTimer = setTimeout(() => {
+      this.connectorsNoticeTimer = null;
+      try {
+        const session = this.activeSession;
+        const hub = this.connectorHub;
+        if (!session || !hub || this.connectorsToldSig === null) return;
+        const input = connectorsPromptInput(hub.views());
+        const sig = connectorsSignature(input);
+        if (!shouldNotify(this.connectorsToldSig, sig)) return;
+        this.connectorsToldSig = sig;
+        session.sendClientContent({
+          turns: [{ role: 'user', parts: [{ text: `[System] Your connected platforms changed. This replaces what you were told before:\n${connectorsPromptBlock(input)}` }] }],
+          turnComplete: false,
+        });
+      } catch (e) {
+        console.error('[YURI:daemon] Failed to tell the live session about connectors:', e);
+      }
+    }, CONNECTORS_NOTICE_DEBOUNCE_MS);
+    this.connectorsNoticeTimer.unref?.();
   }
 
   /** Coalesces a burst of hub changes (connect walks several statuses) into one broadcast. */
@@ -1875,6 +1915,11 @@ ${agentsPromptBlock(agents)}` }] }],
     try { activeProject = recentProject ? this.projectMemory.projectBlock(recentProject) : ''; } catch (err) { this.reportVaultError(err); }
     const modelsContext = buildModelsBlock(this.currentModelsConfig().primaryModel);
 
+    // The block carries the current state, so remember its signature: only a later change is announced.
+    const connectorsInput = connectorsPromptInput(this.connectorHub?.views() ?? []);
+    // A resumed session keeps the context it was first given, so keep what it was last told (a change
+    // made during the reconnect is then announced once it is active); a fresh one carries this block.
+    if (!(opts.resumeHandle && this.connectorsToldSig !== null)) this.connectorsToldSig = connectorsSignature(connectorsInput);
     const systemInstruction = buildSystemInstruction({
       basePrompt,
       identity,
@@ -1887,9 +1932,7 @@ ${agentsPromptBlock(agents)}` }] }],
       projectDirs,
       modelsContext,
       agentsContext: agentsPromptBlock(this.config.agents),
-      connectorsContext: connectorsPromptBlock(
-        (this.connectorHub?.views() ?? []).filter((v) => v.status === 'connected').map((v) => v.manifest.name),
-      ),
+      connectorsContext: connectorsPromptBlock(connectorsInput),
       voiceMode: buildVoiceModeBlock(this.publicEngagementConfig()),
       conversationSoFar: soFar.text,
       activeProject,
@@ -2038,6 +2081,8 @@ ${agentsPromptBlock(agents)}` }] }],
       liveSession = session;
 
       this.activeSession = session;
+      // A change while connecting was missed (no active session); the signature dedupe makes this a no-op otherwise.
+      this.scheduleConnectorsNotice();
       this.liveContinuous = continuous;
       this.bargeInHold = false;
       // Speech serializer for this session: anything injected (job/task updates, think
@@ -2927,6 +2972,8 @@ ${agentsPromptBlock(agents)}` }] }],
     // Null first so the session's onclose treats this as deliberate (no auto-reconnect).
     const old = this.activeSession;
     this.activeSession = null;
+    this.connectorsToldSig = null;
+    this.clearConnectorsNoticeTimer();
     this.sessionResumptionHandle = null; // full teardown — don't resume a stale handle later
     if (old) {
       try { old.close(); } catch {}

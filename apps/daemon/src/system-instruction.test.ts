@@ -256,17 +256,37 @@ describe('working memory blocks', () => {
 import { connectorsPromptBlock } from './system-instruction';
 
 describe('connectorsPromptBlock', () => {
-  it('lists names and contains the on-screen approval rule', () => {
-    const b = connectorsPromptBlock(['GitHub', 'Slack']);
+  const full = {
+    connected: [
+      { name: 'Gmail', usage: 'Unread mail.' },
+      { name: 'Google Calendar', usage: "Today's events." },
+    ],
+    attention: [{ name: 'GitHub', problem: 'needs signing in again' }],
+    available: ['Discord', 'Slack'],
+  };
+  it('renders every section and the rules', () => {
+    const b = connectorsPromptBlock(full);
     expect(b).toContain('--- CONNECTED PLATFORMS ---');
-    expect(b).toContain('GitHub');
-    expect(b).toContain('Slack');
+    expect(b).toContain('Connected right now (reach them with find_connected_tools, then use_connected_tool):');
+    expect(b).toContain('- Gmail — Unread mail.');
+    expect(b).toContain("- Google Calendar — Today's events.");
+    expect(b).toContain('Needs attention: GitHub needs signing in again. If the user asks for it, tell them to fix it in Integrations.');
+    expect(b).toContain("Not connected: Discord, Slack. If the user asks for one of these, say it isn't connected and they can connect it in Integrations — don't pretend you can reach it.");
+    expect(b).toContain('How to use them:');
+    expect(b).toContain('Always call find_connected_tools first and use the exact tool name it returns; never guess a tool name or call one directly.');
+    expect(b).toContain('Quick reads (unread mail');
+    expect(b).toContain('Hand multi-step platform work');
     expect(b).toContain("Anything that sends, posts, creates, edits or deletes needs the user's click on screen.");
     expect(b).toContain('A spoken yes does not approve it.');
-    expect(b).toContain('Use find_connected_tools then use_connected_tool for quick reads');
-    expect(b).toContain('Hand multi-step platform work');
   });
-  it('says none when empty', () => {
-    expect(connectorsPromptBlock([])).toMatch(/none/);
+  it('omits empty sections', () => {
+    const b = connectorsPromptBlock({ connected: [{ name: 'Gmail', usage: 'Mail.' }], attention: [], available: [] });
+    expect(b).not.toContain('Needs attention');
+    expect(b).not.toContain('Not connected');
+  });
+  it('says none when nothing is connected', () => {
+    const b = connectorsPromptBlock({ connected: [], attention: [], available: ['Slack'] });
+    expect(b).toContain('Connected right now: none.');
+    expect(b).toContain('Not connected: Slack.');
   });
 });

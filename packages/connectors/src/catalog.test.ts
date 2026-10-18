@@ -5,6 +5,14 @@ import { classifyTool } from './policy.js'
 import { renderLaunch } from './oauth.js'
 
 describe('BUILTIN_CONNECTORS', () => {
+  it('every built-in has a usage hint of at most 160 chars', () => {
+    for (const m of BUILTIN_CONNECTORS) {
+      expect(m.usage, m.id).toBeTruthy()
+      expect(m.usage!.trim().length, m.id).toBeGreaterThan(0)
+      expect(m.usage!.length, m.id).toBeLessThanOrEqual(160)
+    }
+  })
+
   it('every built-in passes validateManifest', () => {
     for (const m of BUILTIN_CONNECTORS) {
       const r = validateManifest(m)

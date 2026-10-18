@@ -1,3 +1,4 @@
+import type { ConnectorsPromptInput } from './connectors/prompt';
 import type { MemoryEntry } from '@yuri/memory-engine';
 
 const OPEN_STATUSES = new Set(['pending', 'active']);
@@ -329,14 +330,28 @@ export function buildSystemInstruction(parts: SystemInstructionParts): string {
   return sections.join('\n\n');
 }
 
-/** The block of her prompt about connected platforms. Built at session start; the
- *  meta-tools always see the live state, so a mid-session change is not re-sent. */
-export function connectorsPromptBlock(names: string[]): string {
-  return [
-    '--- CONNECTED PLATFORMS ---',
-    `Connected: ${names.length ? names.join(', ') : 'none'}.`,
-    "Use find_connected_tools then use_connected_tool for quick reads (unread mail, today's events, a Slack thread, a PR).",
-    'Hand multi-step platform work (triage, drafting several replies, reviewing many PRs) to think or dispatch_subagent; they have the same platforms.',
-    "Anything that sends, posts, creates, edits or deletes needs the user's click on screen. Say what you are about to do and that they need to approve it on screen. A spoken yes does not approve it.",
-  ].join('\n');
+/** The block of her prompt about connected platforms: who is connected and how to use it, who needs
+ *  a fix, who is not set up. Built at session start and re-sent (replacing it) when it changes. */
+export function connectorsPromptBlock(input: ConnectorsPromptInput): string {
+  const lines = ['--- CONNECTED PLATFORMS ---'];
+  if (input.connected.length) {
+    lines.push('Connected right now (reach them with find_connected_tools, then use_connected_tool):');
+    for (const c of input.connected) lines.push(`- ${c.name} — ${c.usage}`);
+  } else {
+    lines.push('Connected right now: none.');
+  }
+  if (input.attention.length) {
+    lines.push(`Needs attention: ${input.attention.map((a) => `${a.name} ${a.problem}`).join('; ')}. If the user asks for it, tell them to fix it in Integrations.`);
+  }
+  if (input.available.length) {
+    lines.push(`Not connected: ${input.available.join(', ')}. If the user asks for one of these, say it isn't connected and they can connect it in Integrations — don't pretend you can reach it.`);
+  }
+  lines.push(
+    'How to use them:',
+    '- Always call find_connected_tools first and use the exact tool name it returns; never guess a tool name or call one directly.',
+    "- Quick reads (unread mail, today's events, a Slack thread, a PR) you do yourself.",
+    '- Hand multi-step platform work (triage, drafting several replies, reviewing many PRs) to think or dispatch_subagent; they have the same platforms.',
+    "- Anything that sends, posts, creates, edits or deletes needs the user's click on screen. Say what you are about to do and that they need to approve it on screen. A spoken yes does not approve it.",
+  );
+  return lines.join('\n');
 }

@@ -45,6 +45,8 @@ export interface ToolAgent {
   setSwitchModel(fn: (model: string | undefined) => string): void;
   /** Wire the daemon's live background-agent settings (Settings → Background agents). */
   setAgentSettings(fn: () => AgentsConfig | undefined): void;
+  /** The connected-platforms section handed to the thinker ('' when none). */
+  setConnectorsContextFn(fn: (() => string) | null): void;
   /** Re-derive dispatch_subagent's description from the current agent settings. */
   refreshAgentTool(): void;
   /** Wire how a past job is found by id (the work log), for continueJob. */
@@ -154,6 +156,7 @@ export class ToolAgentImpl implements ToolAgent {
   private listThoughtsFn: (() => Array<{ topic: string; runningForSeconds: number }>) | null = null;
   private switchModelFn: ((model: string | undefined) => string) | null = null;
   private agentSettingsFn: (() => AgentsConfig | undefined) | null = null;
+  private connectorsContextFn: (() => string) | null = null;
   private pastJobFn: ((id: string) => (PastJob & { status?: string }) | undefined) | null = null;
   private projectHooks: ProjectHooks | null = null;
   private approvalGate: ((name: string, args: Record<string, unknown>) => Promise<string | null>) | null = null;
@@ -192,6 +195,10 @@ export class ToolAgentImpl implements ToolAgent {
   setAgentSettings(fn: () => AgentsConfig | undefined): void {
     this.agentSettingsFn = fn;
     this.refreshAgentTool();
+  }
+
+  setConnectorsContextFn(fn: (() => string) | null): void {
+    this.connectorsContextFn = fn;
   }
 
   /**
@@ -299,7 +306,10 @@ export class ToolAgentImpl implements ToolAgent {
           // The active project's memory rides along; think still runs in its neutral
           // workspace (a repo cwd makes opencode index the whole project and stall).
           const brief = await this.projectHooks?.briefFor?.(undefined, task).catch(() => undefined);
-          const answer = await opencodeBrain.consult(task, brief ? `${brief}\n\n${context}` : context);
+          let connectors = '';
+          try { connectors = this.connectorsContextFn?.() ?? ''; } catch { /* the thinker still answers without it */ }
+          const full = [brief, context, connectors].filter(Boolean).join('\n\n');
+          const answer = await opencodeBrain.consult(task, full);
           return { id: crypto.randomUUID(), name: 'think', success: true, result: answer };
         } catch (e: any) {
           return { id: crypto.randomUUID(), name: 'think', success: false, error: e.message };
