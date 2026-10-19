@@ -2,9 +2,10 @@ import { describe, it, expect, vi } from 'vitest';
 import type { StoredMessage } from '@yuri/memory-engine';
 
 vi.mock('./recall', () => ({ embedText: async () => null }));
+const upserts: Array<{ content: string; type: string }> = [];
 vi.mock('@yuri/memory-engine', async (orig) => {
   const real: any = await orig();
-  return { ...real, persistentMemory: { upsertMemory: () => ({ created: true }) } };
+  return { ...real, persistentMemory: { upsertMemory: (_k: string, content: string, type: string) => { upserts.push({ content, type }); return { created: true }; } } };
 });
 
 const { extractAndStoreMemories } = await import('./extract-memory');
@@ -69,5 +70,33 @@ describe('extractAndStoreMemories projectNotes', () => {
       projects: [{ slug: 'app-1', name: 'App', known: '' }],
     });
     expect(r.projectNotes).toEqual([{ project: 'app-1', note: 'gotchas', bullets: ['g'] }]);
+  });
+});
+
+describe('extractAndStoreMemories active routines', () => {
+  const prefProvider = (prompts: string[]) => ({
+    generateStructured: async (req: any) => {
+      prompts.push(req.userText);
+      return { data: { summary: 's', facts: [], preferences: ['Check my mail every morning at 9', 'prefers concise answers'], state: '', projectNotes: [] } };
+    },
+  }) as any;
+  const routines = [{ name: 'Morning briefing', instruction: 'Check all mail from the last 2 days' }];
+
+  it('drops a preference duplicating an active routine', async () => {
+    const prompts: string[] = [];
+    upserts.length = 0;
+    const r = await extractAndStoreMemories(prefProvider(prompts), 'm', twoMsgs, { activeRoutines: routines });
+    expect(r.preferencesAdded).toBe(1);
+    expect(upserts.map((u) => u.content)).toEqual(['prefers concise answers']);
+    expect(prompts[0]).toContain('ACTIVE ROUTINES (do not store preferences that restate these)');
+    expect(prompts[0]).toContain('Morning briefing');
+  });
+
+  it('keeps it without routines', async () => {
+    const prompts: string[] = [];
+    upserts.length = 0;
+    const r = await extractAndStoreMemories(prefProvider(prompts), 'm', twoMsgs);
+    expect(r.preferencesAdded).toBe(2);
+    expect(upserts.map((u) => u.content)).toContain('Check my mail every morning at 9');
   });
 });

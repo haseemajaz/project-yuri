@@ -1,0 +1,167 @@
+/* ---- Routines (components/views/RoutinesView.tsx, RoutineForm.tsx, RoutineResultCard.tsx) ----
+   Layout only: rows, pills, buttons, fields and the modal are views/forms/base/overlays.css's.
+   Imported right after integrations.css, so an override of a later file uses a compound selector. */
+
+/* The action buttons sit under the text — four of them beside it would squeeze the name. */
+.row.rt-row {
+   flex-direction: column;
+   align-items: stretch;
+}
+
+.rt-title {
+   display: flex;
+   flex-wrap: wrap;
+   align-items: center;
+   gap: 6px 8px;
+}
+
+.rt-title .pill {
+   font-weight: 400;
+}
+
+.rt-title .pill .spinner {
+   width: 9px;
+   height: 9px;
+   border-width: 1.5px;
+}
+
+.rt-actions {
+   flex-wrap: wrap;
+}
+
+.rt-actions .btn {
+   padding: 6px 12px;
+}
+
+.rt-new {
+   margin: 0 0 12px;
+}
+
+/* The last result: one clickable line — status, time, then the summary or the error. */
+.rt-last {
+   display: flex;
+   align-items: center;
+   gap: 8px;
+   width: 100%;
+   min-width: 0;
+   margin-top: 7px;
+   padding: 5px 8px;
+   border: 1px solid var(--line);
+   border-radius: 8px;
+   background: var(--bg);
+   color: var(--mut);
+   font: inherit;
+   font-size: 11.5px;
+   text-align: left;
+   cursor: pointer;
+}
+
+.rt-last:hover {
+   border-color: var(--line2);
+}
+
+.rt-last-sum,
+.rt-last-err {
+   flex: 1;
+   min-width: 0;
+   overflow: hidden;
+   text-overflow: ellipsis;
+   white-space: nowrap;
+}
+
+.rt-last-err {
+   color: var(--danger);
+}
+
+/* ---- the form ---- */
+/* The native date/time pickers draw their icons for a light page unless told otherwise. */
+.rt-form input[type="date"],
+.rt-form input[type="time"] {
+   color-scheme: dark;
+}
+
+.rt-form .rt-time {
+   max-width: 50%;
+}
+
+.rt-preview {
+   min-height: 20px;
+   font-size: 12.5px;
+   color: var(--mut);
+   margin: 4px 0 2px;
+   line-height: 1.55;
+}
+
+.rt-preview b {
+   color: var(--ink);
+   font-weight: 600;
+}
+
+.rt-preview-dim {
+   color: var(--dim);
+}
+
+.rt-preview-err {
+   color: var(--danger);
+}
+
+/* ---- result cards ---- */
+.rt-card+.rt-card {
+   margin-top: 16px;
+   padding-top: 16px;
+   border-top: 1px solid var(--line);
+}
+
+.rt-card-name {
+   font-family: var(--disp);
+   text-transform: uppercase;
+   font-size: 13px;
+   letter-spacing: .06em;
+   font-weight: 400;
+   color: var(--ink);
+   margin: 0 0 2px;
+}
+
+.rt-card-time {
+   font-family: var(--mono);
+   font-size: 10.5px;
+   color: var(--dim);
+   margin-bottom: 8px;
+}
+
+.rt-card-sum {
+   margin: 0 0 10px;
+   color: var(--ink);
+}
+
+.rt-card-err {
+   display: flex;
+   align-items: flex-start;
+   gap: 6px;
+   font-size: 12px;
+   color: var(--danger);
+   background: var(--panel);
+   border: 1px solid color-mix(in srgb, var(--danger) 40%, transparent);
+   border-radius: 9px;
+   padding: 8px 10px;
+   margin-bottom: 10px;
+   overflow-wrap: anywhere;
+}
+
+.rt-card-err svg {
+   flex: 0 0 auto;
+   margin-top: 3px;
+}
+
+/* Delete's second click: the armed state reads as armed. */
+.btn.danger.rt-confirm {
+   border-color: var(--danger);
+   font-weight: 600;
+}
+
+.rt-hint {
+   font-size: 11px;
+   color: var(--dim);
+   margin-top: 8px;
+   line-height: 1.5;
+}

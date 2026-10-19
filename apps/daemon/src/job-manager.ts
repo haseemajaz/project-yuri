@@ -33,6 +33,25 @@ export interface Job {
   signal?: string | null;
   /** Why it failed, when the reason is not just an exit code (spawn error, SDK error). */
   error?: string;
+  /** Set for a scheduled routine's run: it owns its own delivery, so no generic "job finished" announcement. */
+  origin?: 'routine';
+}
+
+export interface DispatchOpts {
+  model?: string;
+  resume?: { sessionId: string; fromJob: string };
+  brief?: string;
+  /** What the agent receives instead of composeAgentPrompt(task, brief); `task` stays the display label. */
+  prompt?: string;
+  /** opencode agent to run as (e.g. 'plan', its read-only one). opencode jobs only. */
+  opencodeAgent?: string;
+  /** Hard cap on the run, passed to opencode's runJob. opencode jobs only. */
+  timeoutMs?: number;
+  origin?: 'routine';
+  /** Called once when the job ends (completed / failed / cancelled), with its FULL text — '' unless completed. */
+  onSettled?: (job: Job, text: string) => void;
+  /** The opencode session the run lands in, as soon as it exists. opencode jobs only. */
+  onSession?: (sessionId: string) => void;
 }
 
 export class JobManager {
@@ -40,6 +59,8 @@ export class JobManager {
   private jobsDir = path.join(os.homedir(), '.yuri', 'jobs');
   /** Abort controllers for SDK-run (non-process) jobs, keyed by job id. */
   private sdkAborts = new Map<string, AbortController>();
+  /** Pending `onSettled` callbacks, keyed by job id. Taking one out is what makes it fire exactly once. */
+  private settlers = new Map<string, (job: Job, text: string) => void>();
   /** Called when a dispatched job finishes (success/fail), with a short tail of its output. */
   public onComplete: ((job: Job, tail: string) => void) | null = null;
   /** Called on dispatch and on every status change — drives the job's tab in the UI. */
@@ -106,13 +127,13 @@ export class JobManager {
     agent: 'opencode' | 'claude' | 'gemini',
     task: string,
     cwd?: string,
-    opts: { model?: string; resume?: { sessionId: string; fromJob: string }; brief?: string } = {},
+    opts: DispatchOpts = {},
   ): Job {
     const id = `job_${crypto.randomUUID().split('-')[0]}`;
     const logFile = path.join(this.jobsDir, `${id}.log`);
 
     fs.writeFileSync(logFile, `[YURI ORCHESTRATOR] Dispatched ${agent} at ${new Date().toISOString()}\nTask: ${task}\n---\n`);
-    const prompt = composeAgentPrompt(task, opts.brief);
+    const prompt = opts.prompt ?? composeAgentPrompt(task, opts.brief);
     if (opts.brief) fs.appendFileSync(logFile, `${opts.brief}\n---\n`);
 
     const defaultWorkspace = path.join(os.homedir(), '.yuri', 'workspace');
@@ -126,7 +147,8 @@ export class JobManager {
     if (opts.resume) fs.appendFileSync(logFile, `Continuing ${opts.resume.fromJob} in session ${opts.resume.sessionId}\n`);
     this.snapshotGit(id, cwd || defaultWorkspace);
     if (agent === 'opencode') {
-      return this.dispatchViaSdk(id, task, prompt, cwd || defaultWorkspace, logFile, opts.resume, opts.brief);
+      if (opts.onSettled) this.settlers.set(id, opts.onSettled);
+      return this.dispatchViaSdk(id, task, prompt, cwd || defaultWorkspace, logFile, opts);
     }
 
     // Command construction (CLI-based agents: claude, gemini)
@@ -288,7 +310,8 @@ export class JobManager {
   }
 
   /** Run an opencode job through the embedded SDK server (no child process, no PID). */
-  private dispatchViaSdk(id: string, task: string, prompt: string, cwd: string, logFile: string, resume?: { sessionId: string; fromJob: string }, brief?: string): Job {
+  private dispatchViaSdk(id: string, task: string, prompt: string, cwd: string, logFile: string, opts: DispatchOpts): Job {
+    const { resume, brief } = opts;
     const job: Job = {
       id,
       agent: 'opencode',
@@ -300,6 +323,7 @@ export class JobManager {
       cwd,
       sessionId: resume?.sessionId,
       continuedFrom: resume?.fromJob,
+      origin: opts.origin,
     };
     this.jobs.set(id, job);
     this.changed(job);
@@ -312,8 +336,13 @@ export class JobManager {
       .runJob(prompt, cwd, {
         signal: controller.signal,
         onProgress: (t) => this.emit(id, t, 'replace'),
-        onSession: (sid) => { job.sessionId = sid; this.changed(job); },
+        onSession: (sid) => {
+          job.sessionId = sid; this.changed(job);
+          try { opts.onSession?.(sid); } catch (e) { console.error('[YURI:jobs] onSession failed:', e); }
+        },
         resumeSessionId: resume?.sessionId,
+        ...(opts.opencodeAgent ? { agent: opts.opencodeAgent } : {}),
+        ...(opts.timeoutMs ? { timeoutMs: opts.timeoutMs } : {}),
       })
       .then((text) => {
         const j = this.jobs.get(id);
@@ -322,7 +351,10 @@ export class JobManager {
         j.endTime = Date.now();
         fs.appendFileSync(logFile, `${text}\n--- Completed at ${new Date().toISOString()} ---\n`);
         this.changed(j);
-        try { this.onComplete?.(j, text.slice(-800)); } catch (e) { console.error('[YURI:jobs] onComplete failed:', e); }
+        if (j.origin !== 'routine') {
+          try { this.onComplete?.(j, text.slice(-800)); } catch (e) { console.error('[YURI:jobs] onComplete failed:', e); }
+        }
+        this.settle(j, text);
       })
       .catch((err: any) => {
         const j = this.jobs.get(id);
@@ -336,15 +368,24 @@ export class JobManager {
         this.emit(id, `✗ ${j.status}: ${msg}`, 'append');
         this.changed(j);
         console.error(`[YURI:jobs] opencode SDK job ${id} ${j.status}:`, msg);
-        if (!aborted) {
+        if (!aborted && j.origin !== 'routine') {
           try { this.onComplete?.(j, `The opencode job failed: ${msg.slice(0, 400)}`); } catch (e) { console.error('[YURI:jobs] onComplete failed:', e); }
         }
+        this.settle(j, '');
       })
       .finally(() => {
         this.sdkAborts.delete(id);
       });
 
     return job;
+  }
+
+  /** Fire the job's `onSettled` once; later calls are no-ops. */
+  private settle(job: Job, text: string): void {
+    const cb = this.settlers.get(job.id);
+    if (!cb) return;
+    this.settlers.delete(job.id);
+    try { cb(job, text); } catch (e) { console.error('[YURI:jobs] onSettled failed:', e); }
   }
 
   public getStatus(id: string): { job?: Job; logs: string } {
@@ -377,6 +418,7 @@ export class JobManager {
       try { fs.appendFileSync(job.logFile, '\n--- Cancelled by Yuri ---'); } catch { /* ok */ }
       this.emit(id, '■ cancelled', 'append');
       this.changed(job);
+      this.settle(job, '');
       return true;
     }
     if (job && job.status === 'running' && job.pid) {

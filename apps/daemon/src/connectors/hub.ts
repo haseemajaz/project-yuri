@@ -23,6 +23,7 @@ import type { AccountSecrets, SecretStore } from './secret-store';
 import { expandedPath } from '../system-path';
 import { isPortFree, spawnLocalProcess, waitForPort, type SpawnedProcess } from './local-process';
 import { attributeTool, rankTools, resultText, scrub, truncateResult } from './tool-index';
+import { ROUTINE_GRANT_ARG } from '../routines/grants';
 import {
   NeedsAuthError, accountClient, builtinClientFor, defaultOAuthOps, headersFor, redirectUri, refreshIfNeeded,
   secretValues, signIn, signInLabel, type BuiltinClients, type OAuthOps, type SignInCtx,
@@ -85,6 +86,12 @@ export interface HubDeps {
   saveCustom(m: ConnectorManifest): void;
   deleteCustom(id: string): void;
   approve(a: ConnectorApproval): Promise<'once' | 'always' | 'reject'>;
+  /**
+   * A routine run's grant (routines/grants.ts): true → run this `ask` call without asking,
+   * as `once`. The caller logs it. Consulted only for `ask` tools and only when a grant came
+   * with the call; false (unknown, stale, foreign) falls back to approve().
+   */
+  autoApprove?: (grant: string, a: ConnectorApproval) => boolean;
   /** Every callTool, whatever its outcome (spec §4). */
   recordCall(c: ConnectorCall): void;
   /** The server de-dupes and logs. */
@@ -760,12 +767,14 @@ export class ConnectorHub {
   // ── calls ────────────────────────────────────────────────────────────────
 
   /** Runs a tool through the policy. Every call, whatever its outcome, is reported via recordCall. */
-  async callTool(name: string, args: Record<string, unknown>, who: Consumer): Promise<{ ok: boolean; text: string }> {
+  async callTool(name: string, args: Record<string, unknown>, who: Consumer, grant?: string): Promise<{ ok: boolean; text: string }> {
+    // A grant is never a tool argument: the endpoint lifts it out, and a stray copy is dropped here.
+    if (ROUTINE_GRANT_ARG in args) { const { [ROUTINE_GRANT_ARG]: _g, ...rest } = args; args = rest; }
     const sep = name.indexOf('__');
     const call = { connectorId: sep > 0 ? name.slice(0, sep) : '', tool: sep > 0 ? name.slice(sep + 2) : name, who };
     let r: CallResult = { ok: false, text: '', outcome: 'failed' };
     try {
-      r = await this.runTool(name, args, who);
+      r = await this.runTool(name, args, who, grant);
       return { ok: r.ok, text: r.text };
     } finally {
       try {
@@ -774,7 +783,15 @@ export class ConnectorHub {
     }
   }
 
-  private async runTool(name: string, args: Record<string, unknown>, who: Consumer): Promise<CallResult> {
+  private autoApproved(grant: string, a: ConnectorApproval): boolean {
+    try {
+      return this.deps.autoApprove?.(grant, a) === true;
+    } catch {
+      return false; // a broken check must fall back to asking, never to running
+    }
+  }
+
+  private async runTool(name: string, args: Record<string, unknown>, who: Consumer, grant?: string): Promise<CallResult> {
     const t = this.tools().find((x) => x.name === name);
     if (!t) {
       const prefix = name.split('__')[0] ?? '';
@@ -797,9 +814,12 @@ export class ConnectorHub {
     const account = m.account;
 
     if (t.mode === 'ask') {
-      const reply = await this.deps.approve({
+      const approval: ConnectorApproval = {
         connectorId: t.connectorId, connector: m.name, tool: t.tool, who, summary: describeAction(m.name, t.tool, args),
-      });
+      };
+      // A live routine grant stands in for the click — as `once`, never `always`.
+      const granted = !!grant && this.autoApproved(grant, approval);
+      const reply = granted ? 'once' : await this.deps.approve(approval);
       if (reply === 'reject') return { ok: false, outcome: 'not_approved', text: NOT_APPROVED };
       if (reply === 'always') this.setToolMode(t.connectorId, t.tool, 'free');
     }

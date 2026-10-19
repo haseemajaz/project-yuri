@@ -185,4 +185,60 @@ describe('SpeechGate', () => {
     gate.submit('fresh');
     expect(injected).toEqual(['fresh']);
   });
+
+  describe('claim (commit only when actually spoken)', () => {
+    it('claims right before an immediate send', () => {
+      const order: string[] = [];
+      const g = new SpeechGate((t) => order.push(`inject:${t}`));
+      g.submit('note', { claim: () => { order.push('claim'); return true; } });
+      expect(order).toEqual(['claim', 'inject:note']);
+    });
+
+    it('a queued item is claimed only when its turn comes, not when submitted', () => {
+      const claim = vi.fn(() => true);
+      gate.noteTurnStart();
+      gate.submit('note', { claim });
+      expect(claim).not.toHaveBeenCalled();
+      gate.noteTurnComplete();
+      expect(claim).toHaveBeenCalledTimes(1);
+      expect(injected).toEqual(['note']);
+    });
+
+    it('a refused claim drops the item and releases the next one', () => {
+      gate.noteTurnStart();
+      gate.submit('stale note', { claim: () => false });
+      gate.submit('job update');
+      gate.noteTurnComplete();
+      expect(injected).toEqual(['job update']);
+      expect(gate.isResponding).toBe(true);
+    });
+
+    it('a refused claim with nothing behind it leaves the gate idle', () => {
+      gate.submit('stale note', { claim: () => false });
+      expect(injected).toEqual([]);
+      expect(gate.isResponding).toBe(false);
+      gate.submit('next');
+      expect(injected).toEqual(['next']);
+    });
+
+    it('an item cleared with the session is never claimed', () => {
+      const claim = vi.fn(() => true);
+      gate.pause();
+      gate.submit('note', { claim });
+      gate.clear();
+      gate.resume();
+      expect(claim).not.toHaveBeenCalled();
+      expect(injected).toEqual([]);
+    });
+
+    it('held through do-not-disturb, it is claimed on resume', () => {
+      const claim = vi.fn(() => true);
+      gate.pause();
+      gate.submit('note', { claim });
+      expect(claim).not.toHaveBeenCalled();
+      gate.resume();
+      expect(claim).toHaveBeenCalledTimes(1);
+      expect(injected).toEqual(['note']);
+    });
+  });
 });

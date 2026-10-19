@@ -10,7 +10,12 @@
 //   - write_file outside the user's project folders (and outside ~/.yuri);
 //   - shell commands that destroy work or publish it (force-push, reset --hard,
 //     clean -f, publish, …). The truly catastrophic ones (rm -rf, sudo, …) are
-//     still refused outright by tools/shell.ts and never reach this point.
+//     still refused outright by tools/shell.ts and never reach this point;
+//   - a voice-made routine that may make changes on its own (create_routine with
+//     allowChanges, update_routine turning it on or rewriting such a routine's
+//     instruction). Something read aloud — an email, a web page — could otherwise
+//     talk her into an unattended job that writes without asking. The Routines
+//     form's own toggle is an explicit click and does not come through here.
 
 import * as os from 'os';
 import * as path from 'path';
@@ -18,11 +23,53 @@ import type { PermissionReply, PermissionRequest } from './brain/permissions';
 
 export interface ApprovalNeed {
   /** Groups "Always": approving one force-push does not approve a file write. */
-  kind: 'write_outside_projects' | 'destructive_shell' | 'connector_write';
+  kind: 'write_outside_projects' | 'destructive_shell' | 'connector_write' | 'routine_allow_changes';
   action: string;
   target: string;
   /** What "Always" will allow, when that is not just `target` (shown on the button). */
   always?: string;
+  /** Never remembered: "Always" counts as yes for this one request only. */
+  once?: true;
+}
+
+/** What approvalNeeded needs to know about an existing routine (update_routine). */
+export interface RoutineLookup {
+  (idOrName: string): { name: string; instruction: string; allowChanges: boolean } | undefined;
+}
+
+const ROUTINE_EXCERPT_MAX = 160;
+
+function routineAllowNeed(name: string, instruction: string): ApprovalNeed {
+  const flat = instruction.replace(/\s+/g, ' ').trim();
+  const excerpt = flat.length <= ROUTINE_EXCERPT_MAX ? flat : `${flat.slice(0, ROUTINE_EXCERPT_MAX - 1).trimEnd()}…`;
+  const n = name.replace(/\s+/g, ' ').trim().slice(0, 60) || 'unnamed';
+  return {
+    kind: 'routine_allow_changes',
+    action: `wants to let routine "${n}" make changes on its own`,
+    target: `Let routine "${n}" make changes on its own: ${excerpt}`,
+    always: 'this request only (not remembered)',
+    once: true,
+  };
+}
+
+/** create_routine / update_routine calls that would leave a routine writing without asking. */
+function routineApprovalNeeded(toolName: string, args: Record<string, unknown>, lookup?: RoutineLookup): ApprovalNeed | null {
+  const str = (v: unknown) => (typeof v === 'string' ? v : '');
+  // `=== true` matches what the tool saves: anything else is stored as false.
+  if (toolName === 'create_routine') {
+    return args.allowChanges === true ? routineAllowNeed(str(args.name), str(args.instruction)) : null;
+  }
+  const id = str(args.id).trim();
+  if (!lookup) return args.allowChanges === true ? routineAllowNeed(str(args.name) || id, str(args.instruction)) : null;
+  const cur = lookup(id);
+  if (!cur) return null; // the update fails as not found
+  const newInstruction = typeof args.instruction === 'string' && args.instruction.trim() ? args.instruction : undefined;
+  const turningOn = args.allowChanges === true && !cur.allowChanges;
+  // Only a boolean is a change (the tool treats null / "" as not given).
+  const willAllow = typeof args.allowChanges === 'boolean' ? args.allowChanges : cur.allowChanges;
+  const rewritingWriter = willAllow && cur.allowChanges && newInstruction !== undefined && newInstruction.trim() !== cur.instruction.trim();
+  if (!turningOn && !rewritingWriter) return null;
+  return routineAllowNeed(cur.name, newInstruction ?? cur.instruction);
 }
 
 /**
@@ -60,8 +107,9 @@ function inside(p: string, dir: string): boolean {
 export function approvalNeeded(
   toolName: string,
   args: Record<string, unknown>,
-  ctx: { projectDirs: string[]; home?: string },
+  ctx: { projectDirs: string[]; home?: string; routine?: RoutineLookup },
 ): ApprovalNeed | null {
+  if (toolName === 'create_routine' || toolName === 'update_routine') return routineApprovalNeeded(toolName, args, ctx.routine);
   if (toolName === 'write_file') {
     const target = typeof args.path === 'string' ? args.path : '';
     if (!target) return null; // the tool itself rejects it
@@ -99,7 +147,8 @@ export type YuriApprovalRequest = PermissionRequest & { who: string };
 
 interface Pending {
   request: YuriApprovalRequest;
-  key: string;
+  /** Null for a once-only need: its "Always" is not remembered. */
+  key: string | null;
   resolve: (reply: PermissionReply) => void;
   timer: ReturnType<typeof setTimeout>;
 }
@@ -126,6 +175,7 @@ export class ApprovalBroker {
   }
 
   isAllowed(need: ApprovalNeed): boolean {
+    if (need.once) return false;
     return this.allowed.has(`${need.kind}\u0000${need.target}`);
   }
 
@@ -136,7 +186,7 @@ export class ApprovalBroker {
     who = 'Yuri',
   ): Promise<PermissionReply> {
     const id = `${this.prefix}${crypto.randomUUID()}`;
-    const key = `${need.kind}\u0000${need.target}`;
+    const key = need.once ? null : `${need.kind}\u0000${need.target}`;
     const request: YuriApprovalRequest = {
       id, sessionId: '', directory: '', kind: need.kind, patterns: [need.target], always: [need.always ?? need.target],
       target: need.target, action: need.action, askedAt: Date.now(), who,
@@ -154,7 +204,7 @@ export class ApprovalBroker {
     if (!p) return false;
     clearTimeout(p.timer);
     this.pending.delete(id);
-    if (reply === 'always') this.allowed.add(p.key);
+    if (reply === 'always' && p.key !== null) this.allowed.add(p.key);
     p.resolve(reply);
     return true;
   }

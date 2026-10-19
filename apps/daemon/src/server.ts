@@ -9,7 +9,7 @@ import { DEFAULT_USAGE_CONFIG, DEFAULT_MODELS_CONFIG, DEFAULT_GEMINI_MODEL_GROUP
 import { GeminiKeyPool } from './providers/gemini-key-pool';
 import type { ToolAgent } from './agents/tool-agent';
 import type { MCPServerManager } from './mcp/server-manager';
-import { persistentMemory, addDays, ConversationStore, MAIN_CONVERSATION_ID, migrateToMainThread, getDb, localDayKey, localDayBounds, PersonStore, ProjectStore, ThreadStore, VaultIndex, UsageStore, WorkLogStore, createGeminiEmbedder, type Embedder, type ProjectRecord, type StoredMessage } from '@yuri/memory-engine';
+import { persistentMemory, addDays, ConversationStore, MAIN_CONVERSATION_ID, migrateToMainThread, getDb, localDayKey, localDayBounds, PersonStore, ProjectStore, RoutineStore, ThreadStore, VaultIndex, UsageStore, WorkLogStore, createGeminiEmbedder, type Embedder, type ProjectRecord, type StoredMessage } from '@yuri/memory-engine';
 import { findProjectRoot } from './projects/project-context';
 import { VaultService, VaultWriteError } from './vault/vault-service';
 import { obsidianUri, resolveVaultRoots, toWriteRel } from './vault/vault-roots';
@@ -63,6 +63,13 @@ import { buildConversationSoFar, loadOlderDays, promptDialogue } from './thread/
 import { parseThreadRequest } from './thread/thread-request';
 import { compactDay } from './thread/compact-day';
 import { COMPACTION_QUOTA_TITLE, DayCompactor } from './thread/day-compactor';
+import { RoutineGrants, type RoutineGrant } from './routines/grants';
+import { RoutineService, type PendingGreeting } from './routines/service';
+import { ContinuousGreetingHandoff } from './routines/greeting-handoff';
+import { handleRoutineMessage } from './routines/ws-contract';
+import { approveConnectorWrite, noteAutoApprovedPermission, routineGrantForPermission } from './routines/auto-approve';
+import { getTaskScheduler } from './tasks/task-scheduler';
+import { taskView } from './tasks/task-view';
 import { MAX_HOLDS as MEMORY_HOLD_LIMIT, formatHoldCount, holdDecision, nextWatermark, parseHoldCount, sessionSummaryRow, trimTimestampTies } from './thread/extraction-window';
 
 
@@ -123,6 +130,8 @@ const LOGO_CACHE_DIR = path.join(os.homedir(), '.yuri', 'connectors', 'logos');
 const CONNECTOR_ERROR_WINDOW_MS = 60 * 60_000;
 const CONNECTORS_NOTICE_DEBOUNCE_MS = 2000;
 const CONNECTORS_STATE_DEBOUNCE_MS = 100;
+/** A run's end touches routines_state twice (the service and the runner) — one broadcast for both. */
+const ROUTINES_STATE_DEBOUNCE_MS = 100;
 /** Startup waits this long for saved connections before the thinker starts without them. */
 const CONNECTORS_SETTLE_MS = 10_000;
 const DEFAULT_CONNECTOR_REDIRECT_PORT = 47823;
@@ -264,6 +273,21 @@ export class DaemonServer {
   private connectorsSettled: Promise<void> = Promise.resolve();
   private readonly connectorErrors = new ErrorDeduper(CONNECTOR_ERROR_WINDOW_MS);
   private connectorsStateTimer: ReturnType<typeof setTimeout> | null = null;
+  /** Run-scoped auto-approval tokens for "allow changes" routines. A field initializer, so it
+   *  exists before startConnectors() hands the hub its autoApprove. */
+  private readonly routineGrants = new RoutineGrants();
+  /** Scheduled routines: CRUD, the runner, and what is delivered when. Started by startRoutines(). */
+  private readonly routines: RoutineService;
+  /** Continuous mode: routine results go out through the speech gate after her answer, never
+   *  injected on the utterance (it would race Gemini's own turn detection). */
+  private readonly routineHandoff = new ContinuousGreetingHandoff({
+    hasPending: () => this.routines.hasPendingGreeting(),
+    isResponding: () => !!this.speechGate?.isResponding,
+    deliver: () => this.deliverRoutineNoteProactively(),
+  });
+  private routinesStateTimer: ReturnType<typeof setTimeout> | null = null;
+  /** opencode permissions being answered for a routine run right now — kept out of the join snapshot. */
+  private readonly autoApprovingPerms = new Set<string>();
   /** Past messages already volunteered this session (proactive recall never repeats one). */
   private sharedRecallIds = new Set<string>();
   /** The project in her context right now — so a switch is announced once, not per call. */
@@ -461,6 +485,147 @@ export class DaemonServer {
         detail: reply === 'reject' ? 'Denied' : reply === 'always' ? 'Allowed (always, for this pattern)' : reply === 'once' ? 'Allowed once' : 'No longer waiting',
       });
     };
+
+    // Routines. Constructed (and bridged) here; started by startRoutines() once connectors settle.
+    this.routines = new RoutineService({
+      store: new RoutineStore(),
+      startJob: (req) => this.startRoutineJob(req),
+      cancelJob: (id) => { jobManager.cancel(id); },
+      activityLog,
+      grants: this.routineGrants,
+    });
+    this.routines.setBridges({
+      isVoiceLive: () => !!this.activeSession && !!this.speechGate,
+      // Through the one live session's gate, so a result waits for her current turn to end.
+      speak: (t) => this.speechGate?.submit(t),
+      // notify is primary only, or each window would raise its own notification. Cards are
+      // broadcast: only the dashboard mounts RoutineResultCard (so it opens once), and a tray
+      // that happens to be primary must not swallow them.
+      notify: (title, body) => this.sendToPrimary({ type: 'notify', title, body }),
+      showCards: (cards) => this.broadcast({ type: 'routine_result', cards }),
+      changed: () => this.scheduleRoutinesState(),
+    });
+    this.toolAgent.setRoutineService(this.routines);
+    try {
+      getTaskScheduler().setChangeListener(() => this.broadcast(this.tasksStateMessage()));
+    } catch (e) { console.error('[YURI:daemon] Task scheduler not ready; Running tasks will not update live:', e); }
+  }
+
+  /** One routine run as an opencode job: read-only (`plan`) unless the routine may make changes. */
+  private startRoutineJob(req: { label: string; prompt: string; allowChanges: boolean; timeoutMs: number; grant?: string }): { jobId: string; done: Promise<string> } {
+    let settle!: (job: Job, text: string) => void;
+    const done = new Promise<string>((resolve, reject) => {
+      settle = (job, text) => (job.status === 'completed' ? resolve(text) : reject(new Error(job.error ?? job.status)));
+    });
+    const grant = req.grant;
+    const job = jobManager.dispatch('opencode', req.label, undefined, {
+      prompt: req.prompt,
+      opencodeAgent: req.allowChanges ? undefined : 'plan',
+      timeoutMs: req.timeoutMs,
+      origin: 'routine',
+      onSettled: (j, text) => settle(j, text),
+      // Its session's permission asks are then answered by handlePermissionAsked.
+      onSession: grant ? (sid) => this.routineGrants.bindSession(grant, sid) : undefined,
+    });
+    return { jobId: job.id, done };
+  }
+
+  /** Start the routine runner (catch-up included). index.ts calls this after connectors settle,
+   *  so a run due at launch can reach the user's mail and calendar. */
+  startRoutines(): void {
+    try {
+      this.routines.start();
+    } catch (err) {
+      console.error('[YURI:daemon] Routines failed to start:', err);
+      activityLog.record({ kind: 'error', status: 'failed', title: 'routines · unavailable', detail: describeError(err) });
+    }
+  }
+
+  private routinesStateMessage(): Record<string, unknown> {
+    try {
+      return { type: 'routines_state', routines: this.routines.views() };
+    } catch (err) {
+      console.error('[YURI:daemon] routines_state failed:', err);
+      return { type: 'routines_state', routines: [] };
+    }
+  }
+
+  private tasksStateMessage(): Record<string, unknown> {
+    try {
+      return { type: 'tasks_state', tasks: getTaskScheduler().list().map(taskView) };
+    } catch {
+      return { type: 'tasks_state', tasks: [] };
+    }
+  }
+
+  private scheduleRoutinesState(): void {
+    if (this.routinesStateTimer) return;
+    this.routinesStateTimer = setTimeout(() => {
+      this.routinesStateTimer = null;
+      this.broadcast(this.routinesStateMessage());
+    }, ROUTINES_STATE_DEBOUNCE_MS);
+  }
+
+  /**
+   * Routine results waiting for the user's next turn: marks them delivered, shows their cards and
+   * returns the system note to put before the turn (null when none). A second call in the same
+   * turn returns null. Gated modes and typed text only — continuous mode uses the hand-off.
+   */
+  private takeRoutineNote(): string | null {
+    let pending: PendingGreeting | null;
+    try {
+      pending = this.routines.planGreetingNote('turn');
+    } catch (err) {
+      console.error('[YURI:daemon] Routine greeting note failed:', err);
+      return null;
+    }
+    return pending && this.commitRoutineNote(pending) ? pending.note : null;
+  }
+
+  /** Continuous mode: hand the waiting results to the speech gate, which speaks them once she is
+   *  quiet. They are marked delivered (and their cards shown) only when the gate really sends. */
+  private deliverRoutineNoteProactively(): void {
+    const gate = this.speechGate;
+    if (!gate) return;
+    let pending: PendingGreeting | null;
+    try {
+      pending = this.routines.planGreetingNote('proactive');
+    } catch (err) {
+      console.error('[YURI:daemon] Routine greeting note failed:', err);
+      return;
+    }
+    if (!pending) return;
+    const p = pending;
+    gate.submit(p.note, { claim: () => this.commitRoutineNote(p) });
+  }
+
+  /** Marks a planned note's runs spoken, shows their cards and logs it. False when they already
+   *  went out another way — then nothing is said. */
+  private commitRoutineNote(p: PendingGreeting): boolean {
+    try {
+      if (!this.routines.commitGreeting(p)) return false;
+    } catch (err) {
+      console.error('[YURI:daemon] Routine greeting commit failed:', err);
+      return false;
+    }
+    // Broadcast — see showCards above: only the dashboard shows them.
+    this.broadcast({ type: 'routine_result', cards: p.cards });
+    activityLog.record({
+      kind: 'task', status: 'ok', title: 'routine · delivered',
+      detail: p.cards.map((c) => c.name).join(', ').slice(0, 160),
+    });
+    return true;
+  }
+
+  /** Put the waiting routine note ahead of the user's turn without starting a reply. */
+  private injectRoutineNote(session: any): void {
+    const note = this.takeRoutineNote();
+    if (!note) return;
+    try {
+      session.sendClientContent({ turns: [{ role: 'user', parts: [{ text: note }] }], turnComplete: false });
+    } catch (err) {
+      console.error('[YURI:daemon] Failed to inject routine results:', err);
+    }
   }
 
   /** Deliver a finished background job's result: queue a spoken update + a desktop notification. */
@@ -1035,8 +1200,10 @@ export class DaemonServer {
         this.memoryStatsMessage(),
         { type: 'activity_snapshot', events: activityLog.list() },
         { type: 'jobs_snapshot', jobs: jobManager.list() },
-        { type: 'permission_snapshot', requests: [...opencodeBrain.listPermissions().map((r) => this.withJob(r)), ...this.approvals.list(), ...this.connectorApprovals.list()] },
+        { type: 'permission_snapshot', requests: [...opencodeBrain.listPermissions().filter((r) => !this.autoApprovingPerms.has(r.id)).map((r) => this.withJob(r)), ...this.approvals.list(), ...this.connectorApprovals.list()] },
         this.connectorsStateMessage(),
+        this.routinesStateMessage(),
+        this.tasksStateMessage(),
         { type: 'mcp_servers_update', servers: this.mcpManager.getStatus() },
         { type: 'project_dirs', dirs: this.config.projectDirs || [] },
         { type: 'engagement_config', config: this.publicEngagementConfig() },
@@ -1198,6 +1365,34 @@ export class DaemonServer {
   }
 
   private handlePermissionAsked(req: PermissionRequest): void {
+    // An "allow changes" routine run's own session: answered here, once, with no toast.
+    const grant = routineGrantForPermission(this.routineGrants, req.sessionId);
+    if (grant) {
+      void this.autoApprovePermission(req, grant);
+      return;
+    }
+    this.askPermissionOnScreen(req);
+  }
+
+  private async autoApprovePermission(req: PermissionRequest, grant: RoutineGrant): Promise<void> {
+    this.autoApprovingPerms.add(req.id);
+    // On the grant too, so the run's details list it under "Changes Yuri approved automatically".
+    noteAutoApprovedPermission(grant, `${req.action}${req.target ? `: ${req.target}` : ''}`, (e) => activityLog.record(e));
+    let res: { ok: boolean; error?: string };
+    try {
+      res = await opencodeBrain.replyPermission(req.id, 'once');
+    } catch (err) {
+      res = { ok: false, error: describeError(err) };
+    } finally {
+      this.autoApprovingPerms.delete(req.id);
+    }
+    if (res.ok) return;
+    // The answer did not land: ask on screen rather than leave the run stalled until its cap.
+    console.error('[YURI:daemon] Routine auto-approval failed; asking on screen:', res.error);
+    if (opencodeBrain.listPermissions().some((p) => p.id === req.id)) this.askPermissionOnScreen(req);
+  }
+
+  private askPermissionOnScreen(req: PermissionRequest): void {
     const r = this.withJob(req);
     this.broadcast({ type: 'permission_request', request: r });
     const who = r.job ? `${r.job.agent} job ${r.job.id.replace(/^job_/, '').slice(0, 4)}` : 'Her thinking';
@@ -1225,7 +1420,11 @@ export class DaemonServer {
    * reason, which becomes the tool's error so she knows not to retry.
    */
   private async approveToolCall(name: string, args: Record<string, unknown>): Promise<string | null> {
-    const need = approvalNeeded(name, args, { projectDirs: this.config.projectDirs ?? [] });
+    const need = approvalNeeded(name, args, {
+      projectDirs: this.config.projectDirs ?? [],
+      // update_routine: whether it turns "make changes" on, judged against the saved routine.
+      routine: (id) => this.routines?.resolve(id),
+    });
     if (!need || this.approvals.isAllowed(need)) return null;
     if (this.clients.size === 0) return `Not done: this ${need.action.replace(/^wants to /, 'would ')}, which needs the user's approval on screen, and no Yuri window is open.`;
     let requestId = '';
@@ -1288,6 +1487,8 @@ export class DaemonServer {
       saveCustom: (m) => this.writeYuriFileOrThrow(path.join(CUSTOM_CONNECTORS_DIR, `${m.id}.json`), `${JSON.stringify(m, null, 2)}\n`),
       deleteCustom: (id) => this.deleteCustomConnector(id),
       approve: (a) => this.connectorApprove(a),
+      // A write carrying a live "allow changes" routine run's grant needs no click.
+      autoApprove: (token, a) => approveConnectorWrite(this.routineGrants, token, a, (e) => activityLog.record(e)),
       recordCall: (c) => {
         const name = this.connectorHub?.views().find((v) => v.manifest.id === c.connectorId)?.manifest.name;
         activityLog.record(connectorCallActivity(c, name));
@@ -2036,6 +2237,9 @@ ${agentsPromptBlock(agents)}` }] }],
 
               const userText = msg.serverContent?.inputTranscription?.text;
               if (userText) {
+                // Continuous: the user is speaking — arm a waiting routine result from here. The
+                // utterance can arrive after her reply has begun and be dropped as self-echo.
+                if (this.liveContinuous && this.dndUntilMs <= Date.now()) this.routineHandoff.onUserSpeech();
                 this.userTurnBuffer += userText;
                 this.send(ws, { type: 'user_transcription', text: userText });
               }
@@ -2043,6 +2247,8 @@ ${agentsPromptBlock(agents)}` }] }],
               if (msg.serverContent?.turnComplete) {
                 // Turn finished → release the next held injection (if any), in order.
                 this.speechGate?.noteTurnComplete();
+                // Continuous mode: a routine result armed by the user's last utterance goes now.
+                this.routineHandoff.onTurnComplete();
                 this.thinking.cancel();
                 // Keep ignoring mic input briefly: the tail of her speech is still
                 // travelling speaker→mic and would otherwise look like a new utterance.
@@ -2233,6 +2439,7 @@ ${agentsPromptBlock(agents)}` }] }],
       const old = this.activeSession;
       this.activeSession = null;
       if (this.speechGate) { this.speechGate.clear(); this.speechGate = null; }
+      this.routineHandoff.reset();
       this.thinking.cancel();
       if (old) { try { old.close(); } catch { /* already gone */ } }
 
@@ -2497,6 +2704,11 @@ ${agentsPromptBlock(agents)}` }] }],
 
   private handleMessage(ws: WebSocket, payload: any): void {
     const session = this.activeSession;
+
+    // The Routines page (create / update / pause / resume / delete / run now / preview / runs,
+    // and stopping a running task). Answers go to the asking window only.
+    const replyTo = (m: object) => { if (ws.readyState === WebSocket.OPEN) ws.send(JSON.stringify(m)); };
+    if (handleRoutineMessage(this.routines, payload, replyTo, (id) => getTaskScheduler().stop(id))) return;
 
     switch (payload.type) {
       // Setup: prove a pasted key works before it is committed to config.
@@ -2999,6 +3211,7 @@ ${agentsPromptBlock(agents)}` }] }],
       this.speechGate.clear();
       this.speechGate = null;
     }
+    this.routineHandoff.reset();
     // Null first so the session's onclose treats this as deliberate (no auto-reconnect).
     const old = this.activeSession;
     this.activeSession = null;
@@ -3041,6 +3254,11 @@ ${agentsPromptBlock(agents)}` }] }],
     }
     const personId = this.resolveSpeaker(ws, session, embedding);
 
+    // Continuous: arm a waiting routine result BEFORE the echo guard — Gemini usually starts her
+    // reply before this utterance arrives, so the guard would drop it. Delivery still waits for
+    // her turn to end (greeting-handoff.ts); the input transcription arms it too.
+    if (this.liveContinuous && this.dndUntilMs <= Date.now()) this.routineHandoff.onUtterance();
+
     // SELF-ECHO GUARD: while Yuri is mid-turn, her own voice leaks from the speakers
     // into the mic and arrives here as an "utterance". Since she's engaged with the
     // same speaker, the fast path below would answer it — she'd reply to herself and
@@ -3061,7 +3279,10 @@ ${agentsPromptBlock(agents)}` }] }],
     // ending do-not-disturb with the wake phrase. Never open a manual activity here:
     // with automatic detection on, Gemini rejects activityStart/End.
     if (this.liveContinuous) {
-      if (this.dndUntilMs > Date.now() && (await this.checkWakeWord(base64Pcm))) {
+      // A waiting routine result was armed above (never injected here — Gemini is already
+      // taking this turn on its own). Outside do-not-disturb there is nothing else to do.
+      if (this.dndUntilMs <= Date.now()) return;
+      if (await this.checkWakeWord(base64Pcm)) {
         console.log('[YURI:daemon] Wake phrase during do-not-disturb → resuming (continuous).');
         this.dndUntilMs = 0;
         this.speechGate?.resume();
@@ -3182,6 +3403,9 @@ ${agentsPromptBlock(agents)}` }] }],
     this.engagedPersonId = personId ?? this.engagedPersonId;
     this.pendingUserPersonId = personId ?? null;
     this.send(ws, { type: 'engagement', state: 'engaged' });
+    // Routine results waiting for this turn go in first, as a note (no reply of its own),
+    // so she opens with them. Before activityStart: nothing is injected mid-utterance.
+    this.injectRoutineNote(session);
     try {
       // Manual turn: open activity, attach the screen the user is currently
       // showing (if any), stream the clip, close activity → Yuri answers about it.
@@ -3356,11 +3580,14 @@ ${agentsPromptBlock(agents)}` }] }],
       if (this.lastVideoFrame) {
         session.sendRealtimeInput({ video: { data: this.lastVideoFrame, mimeType: 'image/jpeg' } });
       }
+      // Routine results waiting for this turn ride in front of it (one turn, one reply).
+      const routineNote = this.takeRoutineNote();
       session.sendClientContent({
         turns: [{
           role: 'user',
           parts: [{
             text:
+              (routineNote ? `${routineNote}\n\n` : '') +
               '[The user TYPED this in the app composer — it may be a task, a requirement, information worth remembering, or a link to process.]\n\n' +
               `${text}\n\n` +
               'Handle it per your playbook: act with your tools where action is called for, save durable information to memory, and if it needs background work announce briefly out loud that you are starting. Reply in speech as usual.',
@@ -3493,6 +3720,7 @@ ${agentsPromptBlock(agents)}` }] }],
         const result = await extractAndStoreMemories(provider, model, window, {
           previousState: this.readWorkingState().text,
           recentWork: buildRecentWorkBlock(this.workLog.recent(5)),
+          activeRoutines: this.routines.activeRoutines(),
           projects: touched.map((p) => ({ slug: p.slug, name: p.name, known: this.projectMemory.digestForExtract(p.slug) })),
         });
         if (result.projectNotes.length) {
@@ -3718,6 +3946,9 @@ ${agentsPromptBlock(agents)}` }] }],
 
   stop(): void {
     if (this.connectorsStateTimer) { clearTimeout(this.connectorsStateTimer); this.connectorsStateTimer = null; }
+    // Running routine jobs are not cancelled here; a run still `running` is failed as interrupted on next start.
+    this.routines.stop();
+    if (this.routinesStateTimer) { clearTimeout(this.routinesStateTimer); this.routinesStateTimer = null; }
     if (this.backfillTimer) { clearInterval(this.backfillTimer); this.backfillTimer = null; }
     this.compactor.stop();
     this.closeSession();

@@ -10,13 +10,13 @@ const tool: HubTool = {
 const writeTool: HubTool = { ...tool, name: 'github__create_issue', tool: 'create_issue', description: 'Create', mode: 'ask' };
 
 function makeHub() {
-  const calls: Array<{ name: string; args: Record<string, unknown>; who: Consumer }> = [];
+  const calls: Array<{ name: string; args: Record<string, unknown>; who: Consumer; grant?: string }> = [];
   return {
     calls,
     tools: () => [tool, writeTool],
     searchTools: (q: string) => (q === 'issue' ? [tool] : []),
-    callTool: async (name: string, args: Record<string, unknown>, who: Consumer) => {
-      calls.push({ name, args, who });
+    callTool: async (name: string, args: Record<string, unknown>, who: Consumer, grant?: string) => {
+      calls.push({ name, args, who, ...(grant !== undefined ? { grant } : {}) });
       return name === 'github__list_issues' ? { ok: true, text: 'two issues' } : { ok: false, text: `Unknown tool "${name}".` };
     },
   };
@@ -107,5 +107,34 @@ describe('connector endpoint', () => {
     expect(await handleRpc({ jsonrpc: '2.0', method: 'notifications/initialized' }, makeHub(), 'Yuri')).toBeNull();
     expect(formatToolHits([writeTool])).toContain('[asks first]');
     expect(formatToolHits([])).toMatch(/no/i);
+  });
+
+  it('strips yuri_grant from a direct tool call and passes it to callTool', async () => {
+    const hub = makeHub();
+    await handleRpc({ jsonrpc: '2.0', id: 1, method: 'tools/call', params: { name: 'github__create_issue', arguments: { title: 'A', yuri_grant: 'rg_x' } } }, hub, 'opencode');
+    expect(hub.calls).toEqual([{ name: 'github__create_issue', args: { title: 'A' }, who: 'opencode', grant: 'rg_x' }]);
+  });
+
+  it('strips yuri_grant from use_connected_tool arguments and passes it to callTool', async () => {
+    const hub = makeHub();
+    await handleRpc({ jsonrpc: '2.0', id: 1, method: 'tools/call', params: { name: 'use_connected_tool', arguments: { tool: 'github__create_issue', arguments: { title: 'B', yuri_grant: 'rg_x' } } } }, hub, 'opencode');
+    expect(hub.calls).toEqual([{ name: 'github__create_issue', args: { title: 'B' }, who: 'opencode', grant: 'rg_x' }]);
+  });
+
+  it('takes yuri_grant from use_connected_tool outer arguments too, never forwarding it', async () => {
+    const hub = makeHub();
+    await handleRpc({ jsonrpc: '2.0', id: 1, method: 'tools/call', params: { name: 'use_connected_tool', arguments: { tool: 'github__create_issue', yuri_grant: 'rg_outer', arguments: { title: 'C' } } } }, hub, 'Claude Code');
+    expect(hub.calls).toEqual([{ name: 'github__create_issue', args: { title: 'C' }, who: 'Claude Code', grant: 'rg_outer' }]);
+  });
+
+  it('a call without yuri_grant passes no grant; a non-string one is dropped, not forwarded', async () => {
+    const hub = makeHub();
+    await handleRpc({ jsonrpc: '2.0', id: 1, method: 'tools/call', params: { name: 'github__create_issue', arguments: { title: 'A' } } }, hub, 'opencode');
+    await handleRpc({ jsonrpc: '2.0', id: 2, method: 'tools/call', params: { name: 'github__create_issue', arguments: { title: 'A', yuri_grant: 42 } } }, hub, 'opencode');
+    expect(hub.calls).toEqual([
+      { name: 'github__create_issue', args: { title: 'A' }, who: 'opencode' },
+      { name: 'github__create_issue', args: { title: 'A' }, who: 'opencode' },
+    ]);
+    expect('grant' in hub.calls[0]!).toBe(false);
   });
 });

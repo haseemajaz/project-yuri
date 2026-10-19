@@ -122,6 +122,40 @@ function migrate(db: DB): void {
     );
     CREATE INDEX IF NOT EXISTS idx_tasks_status ON tasks(status);
 
+    -- Routines: user-defined recurring/one-off jobs, plus one row per run.
+    CREATE TABLE IF NOT EXISTS routines (
+      id            TEXT PRIMARY KEY,
+      name          TEXT NOT NULL,
+      instruction   TEXT NOT NULL,
+      schedule_json TEXT NOT NULL,
+      delivery      TEXT NOT NULL,
+      allow_changes INTEGER NOT NULL DEFAULT 0,
+      enabled       INTEGER NOT NULL DEFAULT 1,
+      created_at    INTEGER NOT NULL,
+      updated_at    INTEGER NOT NULL,
+      anchor_at     INTEGER NOT NULL,
+      next_run_at   INTEGER,
+      last_run_id   TEXT
+    );
+    CREATE INDEX IF NOT EXISTS idx_routines_due ON routines(enabled, next_run_at);
+    CREATE TABLE IF NOT EXISTS routine_runs (
+      id            TEXT PRIMARY KEY,
+      routine_id    TEXT NOT NULL,
+      scheduled_for INTEGER NOT NULL,
+      late          INTEGER NOT NULL DEFAULT 0,
+      started_at    INTEGER,
+      finished_at   INTEGER,
+      status        TEXT NOT NULL,
+      summary       TEXT,
+      details_md    TEXT,
+      error         TEXT,
+      job_id        TEXT,
+      delivered_at  INTEGER,
+      delivered_via TEXT
+    );
+    CREATE INDEX IF NOT EXISTS idx_routine_runs_routine ON routine_runs(routine_id, scheduled_for);
+    CREATE INDEX IF NOT EXISTS idx_routine_runs_status ON routine_runs(status);
+
     -- Per-(provider, model, day) model-usage tallies for quota monitoring.
     -- Keyed by day so a daemon restart doesn't zero the running daily count.
     CREATE TABLE IF NOT EXISTS model_usage (

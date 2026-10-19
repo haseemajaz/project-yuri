@@ -30,6 +30,7 @@ export class TaskScheduler {
   private activityLog: ActivityLog;
   private speakBridge: SpeakFn | null = null;
   private notifyBridge: NotifyFn | null = null;
+  private changeListener: (() => void) | null = null;
   private speakQueue: string[] = [];
   private live = new Map<string, Live>();
 
@@ -47,6 +48,16 @@ export class TaskScheduler {
   /** Desktop notification when a watch fires — the user may be nowhere near the voice. */
   setNotifyBridge(fn: NotifyFn | null): void {
     this.notifyBridge = fn;
+  }
+
+  /** Told whenever the set of live tasks changes (create, finish, stop, restore) — the
+   *  Routines page's "Running tasks" list is pushed from here. */
+  setChangeListener(fn: (() => void) | null): void {
+    this.changeListener = fn;
+  }
+
+  private changed(): void {
+    try { this.changeListener?.(); } catch (e) { console.error('[YURI:tasks] change listener failed:', e); }
   }
 
   private flushSpeak(): void {
@@ -91,6 +102,7 @@ export class TaskScheduler {
     this.activityLog.record({ kind: 'task', title: `task · ${task.label}`, status: 'running', refId: task.id,
       detail: this.describe(task) });
     this.arm(task);
+    this.changed();
     return task;
   }
 
@@ -176,6 +188,7 @@ export class TaskScheduler {
     clearTimeout(l.handle as NodeJS.Timeout);
     this.live.delete(id);
     this.store.updateStatus(id, status);
+    this.changed();
   }
 
   stop(idOrLabel: string): boolean {
@@ -205,6 +218,7 @@ export class TaskScheduler {
         this.activityLog.record({ kind: 'task', title: `task · ${task.label}`, status: 'info', detail: 'restored' });
       }
     }
+    if (running.length) this.changed();
   }
 }
 

@@ -178,6 +178,17 @@ describe('ORCHESTRATION_PLAYBOOK', () => {
     expect(ORCHESTRATION_PLAYBOOK).toContain('Activity Log');
   });
 
+  it('playbook routes future and recurring work to create_routine', () => {
+    expect(ORCHESTRATION_PLAYBOOK).toContain('create_routine');
+    expect(ORCHESTRATION_PLAYBOOK).toContain('never a memory note');
+    expect(ORCHESTRATION_PLAYBOOK).toContain('ONLY after the tool succeeded');
+    expect(ORCHESTRATION_PLAYBOOK).toContain('list_routines');
+    expect(ORCHESTRATION_PLAYBOOK).toContain('run_routine_now');
+    const scheduleLine = ORCHESTRATION_PLAYBOOK.split('\n').find((l) => /^\d+[a-z]?\. schedule_task/.test(l));
+    expect(scheduleLine).toBeDefined();
+    expect(scheduleLine).toContain('short-lived');
+  });
+
   it('carries the spoken-pacing rules regardless of the saved base prompt', () => {
     expect(ORCHESTRATION_PLAYBOOK).toContain('One to three spoken sentences');
     expect(ORCHESTRATION_PLAYBOOK).toContain('Never speak formatting');

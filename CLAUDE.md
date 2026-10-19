@@ -71,6 +71,9 @@ Quick local typecheck of one app without turbo overhead:
 | Voice connector tools | `apps/daemon/src/connectors/voice-tools.ts` |
 | Integrations view | `apps/desktop-ui/src/renderer/components/views/{IntegrationsView,ConnectorPanel,AddConnectorForm,connector-ui}.tsx`, `stores/integrations.ts` |
 | Background tasks | `apps/daemon/src/tasks/task-scheduler.ts` |
+| Routines (schedule math, runner, grants/auto-approve, delivery, service, memory guard, WS contract) | `apps/daemon/src/routines/*.ts`; running-task descriptions `apps/daemon/src/tasks/task-view.ts`; wired in `server.ts startRoutines()` |
+| Routine store (tables + queries) | `packages/memory-engine/src/routine-store.ts` |
+| Routines view, form, result card, store | `apps/desktop-ui/src/renderer/components/views/{RoutinesView,RoutineForm}.tsx`, `components/RoutineResultCard.tsx` (mounted by `Dashboard.tsx`), `stores/routines.ts` |
 | Electron main (windows, tray, screen capture, daemon spawn) | `apps/desktop-ui/src/main/index.ts` |
 | Renderer UI shell (rail · stage · orb · dock) | `apps/desktop-ui/src/renderer/components/{shell,views,ui}` |
 | Memory vault (files, index, Obsidian) | `apps/daemon/src/vault/*` |
@@ -134,6 +137,14 @@ UI → daemon: `connector_connect`, `connector_disconnect`, `connector_add_custo
 `handlePermissionReply` routes it by the `yuri-` prefix. It is deliberately NOT reset in
 `closeSession()` — background agents (opencode, Claude Code, Gemini CLI) hit connectors with no
 voice session up — only on daemon shutdown.
+
+**Routines messages** (`routines/ws-contract.ts`, handled by `handleRoutineMessage`). UI → daemon:
+`create_routine`, `update_routine`, `pause_routine`, `resume_routine`, `delete_routine`,
+`run_routine_now`, `preview_routine`, `get_routine_runs`, `stop_task`. Daemon → UI: `routines_state`
+(broadcast on join and debounced on change), `tasks_state` (running tasks), `routine_op_result`,
+`routine_preview`, `routine_runs` (these three answer the ASKING window only), `routine_result`
+(`{cards}`, BROADCAST — only the Dashboard mounts the card, so it opens once) and `notify`
+(`sendToPrimary` only, or every window raises its own notification).
 
 **Approvals share one channel.** `permission_request` / `permission_reply` / `permission_resolved`
 carry both opencode's approvals and Yuri's own (`approvals.ts`, ids prefixed `yuri-`, `who: 'Yuri'`,
@@ -263,6 +274,52 @@ or auto-installs it.
   before each start attempt (so installing it mid-session needs no restart), and the UI offers the
   download instead of showing a stack trace — see `ThinkerStatus` and the Tools view.
 
+### Routines
+
+Scheduled/one-off jobs (`routines/*`), created by voice (`create_routine`) or the Routines page.
+
+- **A run is an opencode job** via the job manager (`origin: 'routine'`), on the read-only `plan`
+  agent by default. At most 2 run at once (rest queue FIFO); each is capped at 10 minutes, with a
+  watchdog behind the cap. No new `generateContent` calls anywhere in this feature (§6).
+- **Allow mode (`allowChanges`)** = a per-run grant token (`yuri_grant`) the agent passes inside
+  `use_connected_tool`'s `arguments` (a direct tool's strict schema may drop it) — stripped by the
+  endpoint/hub before any platform call — plus session-scoped opencode auto-approval (`grants.ts`,
+  `auto-approve.ts`). Only `once`, never `always`; logged as `auto-approved` with `refId` = the run
+  id (not "done"); revoked on every terminal state. Anything else asks on screen. Each
+  auto-approval is also recorded on the grant, and the runner appends "## Changes Yuri approved
+  automatically" to the run's details (failed runs too) — the record never rests on the agent's
+  own "Changes made". The grant token is redacted from job transcripts (`job-progress.ts`).
+- **Turning allow mode on BY VOICE needs an on-screen yes** (`approvalNeeded` →
+  `routine_allow_changes`): `create_routine` with `allowChanges: true`, `update_routine` flipping it
+  on, or rewriting the instruction of a routine that already has it. Rejected/timeout/no window →
+  the tool fails and nothing is saved; "Always" is never remembered for it (`once`). Something read
+  aloud (an email, a page) must not be able to set up an unattended writer. The Routines form's
+  toggle is an explicit click and does not ask.
+- **`update_routine` treats `null`, `""` and `{}` as not given** (Gemini fills unused fields);
+  only a real boolean changes `allowChanges`, so `null` never turns allow mode off.
+- **`runNow` is refused until the runner has started** (routines start after connectors settle);
+  otherwise start()'s interrupted-run sweep would fail the fresh run.
+- **The system time zone is never stored** — every computation reads the Mac's current zone.
+- **Catch-up** (`schedule.ts`/`runner.ts`): `once` fires late; `daily`/`weekly` catch up once, only
+  for a slot still today (also after a multi-day gap — in-between days get one `skipped` entry);
+  `every` collapses missed slots. A paused routine never catches up what it slept through.
+- **Delivery** (`delivery.ts`): in the gated modes and for typed text, `next_greeting` notes are
+  taken once per addressed turn, BEFORE the turn is handled (`takeRoutineNote`: before
+  `activityStart`, or in front of the typed text), and marked delivered at hand-out. **Continuous
+  mode never injects on the utterance** (it races Gemini's own turn detection): the user's speech
+  only arms `ContinuousGreetingHandoff` (`greeting-handoff.ts`) — from the turn's first
+  `inputTranscription` (`onUserSpeech`) and from the utterance BEFORE the self-echo guard (her reply
+  has usually begun by the time the utterance arrives, so the guard would drop it). After her
+  answer's `turnComplete` — or at a 4 s re-check, repeated while she is still speaking, so a lost
+  `turnComplete` cannot strand it — it plans a `proactive` note and `speechGate.submit`s it with a `claim`;
+  the runs are marked spoken (`commitGreeting`) and the cards broadcast only when the gate really
+  sends it — a note dropped with the session stays undelivered, and one already taken by a typed
+  turn is skipped. Newest run per routine; ≤ 3 spoken combined (rest "on the dashboard"); older
+  runs are superseded, daily/weekly past their next slot are stale. `now` speaks after the current
+  sentence + notifies; `quiet` only logs.
+- **`save_memory` refuses schedule+request notes** (`memory-guard.ts`: a timed phrase AND an ask);
+  plain habits/preferences that merely mention a time still save.
+
 ## 6. Gemini quota — the dominant operational constraint
 
 Free tier = **20 `generateContent` requests/day per model**. The codebase already mitigates,
@@ -363,6 +420,11 @@ a real failure in `console.error` alone.
   `dayStats().dialogueChars` (so it cannot force yesterday's early compaction).
 - Personality/profile markdown lives under `~/.yuri/` and `~/.yuri/people/`; read via
   `readYuriFile`, write via `writeYuriFile` (creates parent dirs).
+- **Routines** are two tables (`routines`, `routine_runs`; `routine-store.ts`). `routines` holds the
+  `schedule_json`, `delivery`, `allow_changes`, `enabled`, `anchor_at`, `next_run_at`, `last_run_id`
+  — never a time zone. `routine_runs` is one row per run: `scheduled_for`, `late`, `status`
+  (running/ready/failed/skipped), `summary`, `details_md`, `job_id`, `delivered_at`/`delivered_via`.
+  Deleting a routine deletes its runs; a run still `running` at startup is failed as interrupted.
 
 ---
 

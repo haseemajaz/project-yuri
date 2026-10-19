@@ -72,4 +72,25 @@ describe('TaskScheduler', () => {
     expect(s.list()).toHaveLength(0);
     expect(notify).toHaveBeenCalledWith('Yuri — deploy', 'site answered HTTP 200');
   });
+
+  it('notifies the change listener on create and stop', () => {
+    const { s } = makeScheduler();
+    const listener = vi.fn();
+    s.setChangeListener(listener);
+    const t = s.create({ label: 'm', kind: 'interval', everySeconds: 5, action: { type: 'shell', command: 'x' }, speak: false });
+    s.stop(t.id);
+    expect(listener).toHaveBeenCalledTimes(2);
+  });
+
+  it('notifies the change listener when a timer finishes, and not after it is cleared', async () => {
+    const { s } = makeScheduler();
+    const listener = vi.fn();
+    s.setChangeListener(listener);
+    s.create({ label: 'r', kind: 'timer', inSeconds: 5, action: { type: 'announce', text: 'x' }, speak: false });
+    await vi.advanceTimersByTimeAsync(5000); await Promise.resolve();
+    expect(listener).toHaveBeenCalledTimes(2);
+    s.setChangeListener(null);
+    s.create({ label: 'r2', kind: 'timer', inSeconds: 5, action: { type: 'announce', text: 'x' }, speak: false });
+    expect(listener).toHaveBeenCalledTimes(2);
+  });
 });

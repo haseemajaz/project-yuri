@@ -8,6 +8,7 @@ import { createServer, type IncomingMessage, type Server, type ServerResponse } 
 import type { Socket } from 'node:net';
 import { randomBytes, timingSafeEqual } from 'node:crypto';
 import type { ConnectorHub, Consumer, HubTool } from './hub';
+import { ROUTINE_GRANT_ARG } from '../routines/grants';
 
 type HubLike = Pick<ConnectorHub, 'tools' | 'searchTools' | 'callTool'>;
 
@@ -60,6 +61,19 @@ const rpcResult = (id: unknown, result: unknown) => ({ jsonrpc: '2.0', id, resul
 const textResult = (text: string, isError: boolean) => ({ content: [{ type: 'text', text }], isError });
 const isObject = (v: unknown): v is Record<string, unknown> => typeof v === 'object' && v !== null && !Array.isArray(v);
 
+/** The argument a routine run's prompt tells the agent to pass its grant in (routines/grants.ts). */
+const GRANT_ARG = ROUTINE_GRANT_ARG;
+
+/**
+ * Splits the run grant off a tool's arguments. It is always removed — it must never reach
+ * the platform server — and only a string is kept as the grant.
+ */
+function takeGrant(args: Record<string, unknown>): { args: Record<string, unknown>; grant?: string } {
+  if (!(GRANT_ARG in args)) return { args };
+  const { [GRANT_ARG]: g, ...rest } = args;
+  return typeof g === 'string' && g ? { args: rest, grant: g } : { args: rest };
+}
+
 export async function handleRpc(msg: unknown, hub: HubLike, who: Consumer): Promise<object | null> {
   if (!isObject(msg) || typeof msg.method !== 'string') return rpcError(isObject(msg) ? msg.id : null, -32600, 'Invalid request');
   const { method, id } = msg;
@@ -98,11 +112,13 @@ export async function handleRpc(msg: unknown, hub: HubLike, who: Consumer): Prom
       }
       if (name === USE_TOOL) {
         if (typeof args.tool !== 'string') return rpcResult(id, textResult('use_connected_tool needs a "tool" name.', true));
-        const inner = isObject(args.arguments) ? args.arguments : {};
-        const r = await hub.callTool(args.tool, inner, who);
+        const outer = takeGrant(args);
+        const inner = takeGrant(isObject(args.arguments) ? args.arguments : {});
+        const r = await hub.callTool(args.tool, inner.args, who, inner.grant ?? outer.grant);
         return rpcResult(id, textResult(r.text, !r.ok));
       }
-      const r = await hub.callTool(name, args, who);
+      const direct = takeGrant(args);
+      const r = await hub.callTool(name, direct.args, who, direct.grant);
       return rpcResult(id, textResult(r.text, !r.ok));
     }
     default:

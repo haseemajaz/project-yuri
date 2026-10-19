@@ -49,6 +49,7 @@ interface Setup {
   tools?: MCPTool[];
   handler?: (name: string, args: Record<string, unknown>) => MCPToolResult | Promise<MCPToolResult>;
   approve?: HubDeps['approve'];
+  autoApprove?: HubDeps['autoApprove'];
   findExecutable?: HubDeps['findExecutable'];
   loadCustom?: unknown[];
   connections?: Record<string, ConnectionRecord>;
@@ -119,6 +120,7 @@ function setup(o: Setup = {}) {
     },
     waitForPort: async () => {},
     portFree: async () => o.portFree ?? true,
+    ...(o.autoApprove ? { autoApprove: o.autoApprove } : {}),
     ...(o.stateDir ? { stateDir: o.stateDir } : {}),
     ...(o.logos ? { logos: o.logos } : {}),
     ...(o.builtinClients ? { builtinClients: o.builtinClients } : {}),
@@ -416,6 +418,82 @@ describe('ConnectorHub', () => {
     expect(approvals[0]!.summary).toContain('Bug');
     // `once` does not change the mode
     expect(s.hub.tools()[0]!.mode).toBe('ask');
+  });
+
+  describe('run-scoped grants', () => {
+    const VALID = 'rg_valid';
+    const grantSetup = () => {
+      const approve = vi.fn(async () => 'once' as const);
+      const autoApprove = vi.fn((grant: string, _a: ConnectorApproval) => grant === VALID);
+      const s = setup({ tools: [tool('create_issue'), tool('list_issues', 'List', true)], approve, autoApprove });
+      return { s, approve, autoApprove };
+    };
+
+    it('ask tool with a valid grant runs without approve', async () => {
+      const { s, approve, autoApprove } = grantSetup();
+      await s.hub.start();
+      await s.hub.connect('github', { token: 'ghp_SECRET' });
+      const r = await s.hub.callTool('github__create_issue', { title: 'Bug' }, 'opencode', VALID);
+      expect(r).toEqual({ ok: true, text: 'ran create_issue' });
+      expect(approve).not.toHaveBeenCalled();
+      expect(autoApprove).toHaveBeenCalledTimes(1);
+      expect(autoApprove.mock.calls[0]![0]).toBe(VALID);
+      expect(autoApprove.mock.calls[0]![1]).toMatchObject({ connectorId: 'github', tool: 'create_issue', who: 'opencode' });
+      expect(s.calls.at(-1)).toMatchObject({ tool: 'create_issue', ok: true, outcome: 'ok' });
+      expect(s.clients[0]!.calls).toEqual([{ name: 'create_issue', args: { title: 'Bug' } }]);
+    });
+
+    it('ask tool with an invalid grant asks as before', async () => {
+      const { s, approve, autoApprove } = grantSetup();
+      await s.hub.start();
+      await s.hub.connect('github', { token: 'ghp_SECRET' });
+      expect((await s.hub.callTool('github__create_issue', {}, 'opencode', 'rg_stale')).ok).toBe(true);
+      expect(autoApprove).toHaveBeenCalledTimes(1);
+      expect(approve).toHaveBeenCalledTimes(1);
+    });
+
+    it('ask tool without a grant never consults autoApprove', async () => {
+      const { s, approve, autoApprove } = grantSetup();
+      await s.hub.start();
+      await s.hub.connect('github', { token: 'ghp_SECRET' });
+      await s.hub.callTool('github__create_issue', {}, 'Yuri');
+      expect(autoApprove).not.toHaveBeenCalled();
+      expect(approve).toHaveBeenCalledTimes(1);
+    });
+
+    it('auto-approval never sets the tool free', async () => {
+      const { s, approve } = grantSetup();
+      await s.hub.start();
+      await s.hub.connect('github', { token: 'ghp_SECRET' });
+      await s.hub.callTool('github__create_issue', {}, 'opencode', VALID);
+      await s.hub.callTool('github__create_issue', {}, 'opencode', VALID);
+      expect(s.hub.tools().find((t) => t.tool === 'create_issue')!.mode).toBe('ask');
+      expect(s.connections().github?.toolModes ?? {}).toEqual({});
+      expect(approve).not.toHaveBeenCalled();
+      // without the grant it asks again
+      await s.hub.callTool('github__create_issue', {}, 'opencode');
+      expect(approve).toHaveBeenCalledTimes(1);
+    });
+
+    it('free and unknown tools behave as before with a grant', async () => {
+      const { s, approve, autoApprove } = grantSetup();
+      await s.hub.start();
+      await s.hub.connect('github', { token: 'ghp_SECRET' });
+      expect((await s.hub.callTool('github__list_issues', {}, 'opencode', VALID)).ok).toBe(true);
+      const u = await s.hub.callTool('github__nope', {}, 'opencode', VALID);
+      expect(u.ok).toBe(false);
+      expect(s.calls.at(-1)!.outcome).toBe('unknown_tool');
+      expect(autoApprove).not.toHaveBeenCalled();
+      expect(approve).not.toHaveBeenCalled();
+    });
+
+    it('a stray yuri_grant argument never reaches the platform server', async () => {
+      const { s } = grantSetup();
+      await s.hub.start();
+      await s.hub.connect('github', { token: 'ghp_SECRET' });
+      await s.hub.callTool('github__list_issues', { repo: 'a', yuri_grant: VALID }, 'Yuri');
+      expect(s.clients[0]!.calls).toEqual([{ name: 'list_issues', args: { repo: 'a' } }]);
+    });
   });
 
   it('reject returns a not-approved message', async () => {

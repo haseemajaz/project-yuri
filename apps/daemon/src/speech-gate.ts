@@ -12,6 +12,15 @@
 
 export type InjectFn = (text: string) => void;
 
+export interface SubmitOptions {
+  /** Called right before the text is actually injected (never for an item dropped as a
+   *  duplicate or cleared with the session). Returning false skips it — the next queued item
+   *  goes instead. Lets a caller commit "this was said" only when it really is. */
+  claim?: () => boolean;
+}
+
+interface Item { text: string; claim?: () => boolean }
+
 export interface SpeechGateOptions {
   /** Force-release a held injection if a turn never completes (stalled session). */
   forceDrainMs?: number;
@@ -22,7 +31,7 @@ export interface SpeechGateOptions {
 export class SpeechGate {
   private responding = false;
   private paused = false;
-  private queue: string[] = [];
+  private queue: Item[] = [];
   private timer: ReturnType<typeof setTimeout> | null = null;
   private readonly inject: InjectFn;
   private readonly forceDrainMs: number;
@@ -49,15 +58,16 @@ export class SpeechGate {
    * this, a duplicated background result makes Yuri say the same thing twice in a
    * row, which reads as broken rather than natural.
    */
-  submit(text: string): void {
+  submit(text: string, opts: SubmitOptions = {}): void {
     if (this.isDuplicate(text)) {
       console.log('[YURI:speech-gate] Dropped duplicate injection (already queued/just spoken)');
       return;
     }
+    const item: Item = { text, claim: opts.claim };
     if (this.responding || this.paused) {
-      this.queue.push(text); // hold until the turn finishes / we're un-paused
+      this.queue.push(item); // hold until the turn finishes / we're un-paused
     } else {
-      this.sendNow(text);
+      this.sendNow(item);
     }
   }
 
@@ -73,10 +83,7 @@ export class SpeechGate {
   /** Resume after do-not-disturb and release anything that piled up, in order. */
   resume(): void {
     this.paused = false;
-    if (!this.responding) {
-      const next = this.queue.shift();
-      if (next !== undefined) this.sendNow(next);
-    }
+    if (!this.responding) this.releaseNext();
   }
 
   /** True if this exact text is pending, or was sent within the repeat window. */
@@ -92,7 +99,7 @@ export class SpeechGate {
   private isDuplicate(text: string): boolean {
     const norm = SpeechGate.normalize(text);
     if (!norm) return false;
-    if (this.queue.some((q) => SpeechGate.normalize(q) === norm)) return true;
+    if (this.queue.some((q) => SpeechGate.normalize(q.text) === norm)) return true;
     const cutoff = Date.now() - this.repeatWindowMs;
     return this.recentSent.some((r) => r.norm === norm && r.at >= cutoff);
   }
@@ -108,8 +115,7 @@ export class SpeechGate {
     this.responding = false;
     this.clearTimer();
     if (this.paused) return; // hold everything until do-not-disturb ends
-    const next = this.queue.shift();
-    if (next !== undefined) this.sendNow(next);
+    this.releaseNext();
   }
 
   /** User barged in: the turn was cut but another is incoming — keep holding. */
@@ -128,7 +134,21 @@ export class SpeechGate {
     this.clearTimer();
   }
 
-  private sendNow(text: string): void {
+  /** Send the next queued item whose claim holds; refused ones are dropped. */
+  private releaseNext(): void {
+    while (this.queue.length > 0) {
+      if (this.sendNow(this.queue.shift()!)) return;
+    }
+  }
+
+  /** False when the item's claim refused it (nothing was sent; the gate stays as it was). */
+  private sendNow(item: Item): boolean {
+    if (item.claim) {
+      let ok = false;
+      try { ok = item.claim(); } catch (e) { console.error('[YURI:speech-gate] claim failed:', e); }
+      if (!ok) return false;
+    }
+    const text = item.text;
     this.responding = true;
     this.lastSentText = text;
     this.lastSentAt = Date.now();
@@ -136,6 +156,7 @@ export class SpeechGate {
     if (this.recentSent.length > 8) this.recentSent.shift();
     this.armTimer();
     this.inject(text);
+    return true;
   }
 
   private armTimer(): void {
@@ -155,7 +176,6 @@ export class SpeechGate {
     // background updates aren't lost forever; if more remain the next send re-arms.
     this.responding = false;
     this.clearTimer();
-    const next = this.queue.shift();
-    if (next !== undefined) this.sendNow(next);
+    this.releaseNext();
   }
 }
