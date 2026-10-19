@@ -41,6 +41,11 @@ const ROUTES: Route[] = [
     icon: <><path d="M9 3.5v4.5M15 3.5v4.5" /><path d="M6.5 8h11v3a5.5 5.5 0 0 1-11 0z" /><path d="M12 16.5v4" /></>,
   },
   {
+    // A clock with a circular arrow: things she does again and again, on a schedule.
+    id: 'routines', label: 'Routines',
+    icon: <><path d="M20.5 12a8.5 8.5 0 1 1-2.5-6" /><path d="M20.5 3.5V8H16" /><path d="M12 7.5V12l3 2" /></>,
+  },
+  {
     id: 'activity', label: 'Activity', badge: 'errors',
     icon: <path d="M3 13h3.6l2-5.5 3 11L17 6.5l1.7 6.5H21" />,
   },

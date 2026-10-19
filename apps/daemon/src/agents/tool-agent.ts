@@ -27,6 +27,9 @@ import * as appTools from '../tools/app-manager';
 import { webSearchTool } from '../tools/web-search';
 import { findConnectedTools, isConnectorToolName, useConnectedTool, type VoiceHub } from '../connectors/voice-tools';
 import { gitDiff, runProjectTests } from '../tools/git-tools';
+import type { RoutineService } from '../routines/service';
+import { describeDelivery } from '../routines/schedule';
+import { isScheduledRequest } from '../routines/memory-guard';
 
 export interface ToolAgent {
   readonly name: string;
@@ -60,6 +63,8 @@ export interface ToolAgent {
   setApprovalGate(fn: (name: string, args: Record<string, unknown>) => Promise<string | null>): void;
   /** Wire the connector hub behind find_connected_tools / use_connected_tool. */
   setConnectorHub(hub: VoiceHub | null): void;
+  /** Wire the routine service behind create_routine & co. (null: they refuse honestly). */
+  setRoutineService(svc: RoutineService | null): void;
   runTaskAction(action: TaskAction): Promise<{ text: string; exitZero?: boolean }>;
 }
 
@@ -100,6 +105,13 @@ const TOOL_CATEGORIES: Record<string, string> = {
   schedule_task: 'automation',
   stop_task: 'automation',
   list_tasks: 'automation',
+  create_routine: 'automation',
+  list_routines: 'automation',
+  update_routine: 'automation',
+  pause_routine: 'automation',
+  resume_routine: 'automation',
+  delete_routine: 'automation',
+  run_routine_now: 'automation',
   // Memory — durable recall about the user & people
   save_memory: 'memory',
   get_memories: 'memory',
@@ -161,6 +173,7 @@ export class ToolAgentImpl implements ToolAgent {
   private projectHooks: ProjectHooks | null = null;
   private approvalGate: ((name: string, args: Record<string, unknown>) => Promise<string | null>) | null = null;
   private conversationModeFn: ((mode: string, bargeIn: string | undefined) => string) | null = null;
+  private routineService: RoutineService | null = null;
 
   constructor() {
     this.registry = new ToolRegistry();
@@ -221,6 +234,10 @@ export class ToolAgentImpl implements ToolAgent {
 
   setConversationMode(fn: (mode: string, bargeIn: string | undefined) => string): void {
     this.conversationModeFn = fn;
+  }
+
+  setRoutineService(svc: RoutineService | null): void {
+    this.routineService = svc;
   }
 
   /** Never let project bookkeeping fail the tool that triggered it. */
@@ -440,6 +457,10 @@ export class ToolAgentImpl implements ToolAgent {
       },
       permissionTier: PermissionTier.Safe,
       handler: async (args) => {
+        // A future or repeating request saved as a note is a promise nothing keeps.
+        if ((args.type === 'preference' || args.type === 'task') && isScheduledRequest(String(args.content ?? ''))) {
+          return { id: crypto.randomUUID(), name: 'save_memory', success: false, error: 'This is a future or repeating request — use create_routine, not a memory note.' };
+        }
         const emb = await embedText(args.content as string);
         const mem = persistentMemory.addMemory(args.key as string, args.content as string, args.type as any, undefined, emb);
         return { id: crypto.randomUUID(), name: 'save_memory', success: true, result: mem };
@@ -985,9 +1006,11 @@ export class ToolAgentImpl implements ToolAgent {
 
     this.registry.register(webSearchTool);
 
+    this.registerRoutineTools();
+
     this.registry.register({
       name: 'schedule_task',
-      description: 'Start a background task. kind="interval" (repeat every everySeconds, e.g. report something), "timer" (fire once after inSeconds — reminders/alarms), or "until" (poll every everySeconds until stopWhen matches, then report once). action.type is "shell" (command), "tool" (toolName+args), "announce" (text), "http" (url, expectStatus — "tell me when the site is up") or "ci" (repoPath, branch — "tell me when the build finishes"). For http/ci with kind "until", stopWhen defaults to the check succeeding. Set speak=true to say results aloud. Use for "every N…", "remind/wake me in…", "tell me when X is done".',
+      description: 'Start a background task. kind="interval" (repeat every everySeconds, e.g. report something), "timer" (fire once after inSeconds — reminders/alarms), or "until" (poll every everySeconds until stopWhen matches, then report once). action.type is "shell" (command), "tool" (toolName+args), "announce" (text), "http" (url, expectStatus — "tell me when the site is up") or "ci" (repoPath, branch — "tell me when the build finishes"). For http/ci with kind "until", stopWhen defaults to the check succeeding. Set speak=true to say results aloud. Only for SHORT-LIVED watchers and timers within minutes to hours: "every N seconds/minutes for now", "remind/wake me in 10 minutes", "tell me when X is done". Anything at a calendar time or repeating across days ("tomorrow at 4", "every morning", "every Friday") is create_routine, not this.',
       parameters: {
         label: param('string', 'Short name for the task (e.g. "memory-watch")'),
         kind: param('string', 'interval | timer | until'),
@@ -1057,6 +1080,206 @@ export class ToolAgentImpl implements ToolAgent {
     });
   }
 
+  /** create/list/update/pause/resume/delete/run routines — thin wrappers over RoutineService.
+   *  Service errors are passed through verbatim; with no service every tool refuses (never a fake success). */
+  private registerRoutineTools(): void {
+    const NO_SERVICE = 'Routines are not available right now.';
+    const ok = (name: string, result: unknown): ToolResult => ({ id: crypto.randomUUID(), name, success: true, result });
+    const err = (name: string, error: string): ToolResult => ({ id: crypto.randomUUID(), name, success: false, error });
+    const idParam = () => param('string', 'The routine id or its exact name', true);
+    const withService = (name: string, fn: (svc: RoutineService, args: Record<string, unknown>) => ToolResult) =>
+      async (args: Record<string, unknown>): Promise<ToolResult> => {
+        const svc = this.routineService;
+        if (!svc) return err(name, NO_SERVICE);
+        try { return fn(svc, args ?? {}); } catch (e: any) { return err(name, String(e?.message ?? e)); }
+      };
+    const idOf = (args: Record<string, unknown>) => String(args.id ?? '').trim();
+    // Gemini sometimes sends an object parameter as its JSON text, and may fill fields that do
+    // not apply to the type with "" or [] — dropped, so `days: []` reads as "every day", not an error.
+    const scheduleArg = (v: unknown): unknown => {
+      let o = v;
+      if (typeof o === 'string') {
+        try { o = JSON.parse(o); } catch { return v; }
+      }
+      if (!o || typeof o !== 'object' || Array.isArray(o)) return o;
+      return Object.fromEntries(Object.entries(o).filter(([, x]) =>
+        x !== null && x !== undefined && x !== '' && !(Array.isArray(x) && x.length === 0)));
+    };
+    // Declared field by field: an object parameter with no properties lets Gemini send {}.
+    const WEEKDAY_ENUM = ['mon', 'tue', 'wed', 'thu', 'fri', 'sat', 'sun'];
+    const scheduleParam = (description: string, required: boolean): ToolParameter => ({
+      type: 'object', description, required,
+      properties: {
+        type: { type: 'string', description: 'once | daily | weekly | every', enum: ['once', 'daily', 'weekly', 'every'], required: true },
+        at: { type: 'string', description: 'once only: local date and time, YYYY-MM-DDTHH:MM (e.g. 2026-10-20T16:00)' },
+        time: { type: 'string', description: 'daily / weekly: 24-hour local time, HH:MM (e.g. 09:00)' },
+        days: {
+          type: 'array', description: 'daily only, optional: the weekdays it runs on (omit for every day)',
+          items: { type: 'string', description: 'a weekday', enum: WEEKDAY_ENUM },
+        },
+        day: { type: 'string', description: 'weekly only: the weekday', enum: WEEKDAY_ENUM },
+        minutes: { type: 'number', description: 'every only: whole minutes between runs, at least 15' },
+      },
+    });
+    const nextLine = (text: string | null) => text ? `Next run: ${text}.` : 'It has no next run (paused or finished).';
+
+    this.registry.register({
+      name: 'create_routine',
+      description:
+        'Schedule work for LATER or on a REPEATING calendar time: "every morning at 9, check my mail and brief me", "every Friday at 6 pm summarise my open PRs", "tomorrow at 4 pm remind me to call the bank". It runs in the background at that time (on this Mac, while Yuri is running) and its result is delivered to the user. ' +
+        'schedule is one of: {"type":"once","at":"2026-10-20T16:00"} (local date and time) · {"type":"daily","time":"09:00"} (optionally "days":["mon","tue","wed","thu","fri"] for weekdays) · {"type":"weekly","day":"fri","time":"18:00"} · {"type":"every","minutes":30} (at least 15). Times are 24-hour local HH:MM. ' +
+        '"Every morning at 9 after my first greeting" means {"type":"daily","time":"09:00"} with delivery "next_greeting" — it runs at 9 and the result waits for their first hello after that. ' +
+        'delivery: "next_greeting" (default: told at their next hello), "now" (spoken as soon as it finishes, plus a notification), "quiet" (only on the dashboard). ' +
+        'If the timing is ambiguous ("in the morning", "regularly", "later"), ask ONE short clarifying question that proposes a default ("9 every weekday morning?") BEFORE calling. ' +
+        'instruction is what to do each run, written as a complete task for a background agent (it does not see this conversation). ' +
+        'allowChanges: leave false (runs are read-only) unless the instruction must send, post or change something AND the user confirmed out loud that it may make those changes on its own; the user must then also approve it on screen (if they do not, nothing is saved — tell them so). Each change then runs without asking and is logged. When it is true, say so when you read it back ("…and it can make those changes without asking"). ' +
+        'Only say it is scheduled after this succeeds, and read back the next run it returns. Never use save_memory for this.',
+      parameters: {
+        name: param('string', 'A short name for the routine (e.g. "Morning briefing")', true),
+        instruction: param('string', 'What to do on each run, as a complete self-contained task', true),
+        schedule: scheduleParam('When to run: {type:"once",at:"YYYY-MM-DDTHH:MM"} | {type:"daily",time:"HH:MM",days?:["mon",…]} | {type:"weekly",day:"fri",time:"HH:MM"} | {type:"every",minutes:N≥15}', true),
+        delivery: param('string', '"next_greeting" (default), "now" or "quiet"'),
+        allowChanges: param('boolean', 'true only if the user confirmed out loud it may send/post/change things on its own (default false)'),
+      },
+      permissionTier: PermissionTier.Safe,
+      handler: withService('create_routine', (svc, args) => {
+        const r = svc.create({
+          name: args.name as string, instruction: args.instruction as string, schedule: scheduleArg(args.schedule),
+          delivery: args.delivery === undefined || args.delivery === null || args.delivery === '' ? undefined : String(args.delivery),
+          allowChanges: args.allowChanges === true,
+        });
+        if (!r.ok) return err('create_routine', r.error);
+        const nextRun = r.nextRunText ?? '';
+        const readBack = `Next run: ${nextRun}, delivered ${describeDelivery(r.routine.delivery)}.`;
+        const allow = r.routine.allowChanges ? ' Then add that it can make those changes without asking.' : '';
+        return ok('create_routine', {
+          id: r.routine.id, nextRun,
+          _instruction: `Read back exactly: "${readBack}"${allow} Do not say anything else is scheduled.`,
+        });
+      }),
+    });
+
+    this.registry.register({
+      name: 'list_routines',
+      description:
+        'List the user\'s routines: id, name, schedule, next run and last result. With id, that routine\'s instruction and its last run\'s full result — use this for "brief me again" / "what was in my briefing" instead of running it again.',
+      parameters: {
+        id: param('string', 'Optional: a routine id or exact name, for its details and last result'),
+      },
+      permissionTier: PermissionTier.Safe,
+      handler: withService('list_routines', (svc, args) => {
+        const views = svc.views();
+        const key = idOf(args);
+        if (!key) {
+          if (!views.length) return ok('list_routines', 'No routines yet.');
+          return ok('list_routines', views.map((v) => {
+            const next = v.enabled ? (v.nextRunText ?? 'none') : 'paused';
+            const last = v.running ? 'running now'
+              : v.lastRun ? `${v.lastRun.status}${v.lastRun.summary || v.lastRun.error ? ` (${clipLine(v.lastRun.summary || v.lastRun.error || '', 160)})` : ''}`
+              : 'never';
+            return `${v.id} · ${v.name} · ${v.scheduleText} · next: ${next} · last: ${last}`;
+          }).join('\n'));
+        }
+        const r = svc.resolve(key);
+        const v = r ? views.find((x) => x.id === r.id) : undefined;
+        if (!v) return err('list_routines', `No routine called "${key}".`);
+        const lines = [
+          `${v.name} (${v.id}) — ${v.scheduleText}, delivered ${v.deliveryText}${v.allowChanges ? ', may make changes without asking' : ''}.`,
+          v.enabled ? `Next run: ${v.nextRunText ?? 'none'}.` : 'Paused.',
+          `Instruction: ${v.instruction}`,
+        ];
+        const run = v.lastRun;
+        if (!run) lines.push('No run yet.');
+        else {
+          lines.push(`Last run: ${run.status}.`);
+          if (run.summary) lines.push(`Summary: ${run.summary}`);
+          if (run.error) lines.push(`Error: ${run.error}`);
+          if (run.detailsMd) lines.push(`Details:\n${run.detailsMd}`);
+        }
+        if (v.running) lines.push('It is running right now.');
+        const text = lines.join('\n');
+        return ok('list_routines', text.length <= 1500 ? text : `${text.slice(0, 1499)}…`);
+      }),
+    });
+
+    this.registry.register({
+      name: 'update_routine',
+      description: 'Change a routine: its name, instruction, schedule (same shapes as create_routine), delivery or allowChanges. Pass only what changes. Read back the new next run it returns.',
+      parameters: {
+        id: idParam(),
+        name: param('string', 'New name'),
+        instruction: param('string', 'New instruction'),
+        schedule: scheduleParam('New schedule, same shapes as create_routine', false),
+        delivery: param('string', '"next_greeting", "now" or "quiet"'),
+        allowChanges: param('boolean', 'true only if the user confirmed out loud it may make changes on its own'),
+      },
+      permissionTier: PermissionTier.Safe,
+      handler: withService('update_routine', (svc, args) => {
+        // Gemini fills fields it was not asked to change with null, "" or {}: those are "not given".
+        // allowChanges in particular: only a real boolean changes it, so null never turns it off.
+        const given = (v: unknown) => v !== undefined && v !== null && v !== ''
+          && !(typeof v === 'object' && !Array.isArray(v) && Object.keys(v as object).length === 0);
+        const patch: Record<string, unknown> = {};
+        if (given(args.name)) patch.name = args.name;
+        if (given(args.instruction)) patch.instruction = args.instruction;
+        const schedule = scheduleArg(args.schedule);
+        if (given(schedule)) patch.schedule = schedule;
+        if (given(args.delivery)) patch.delivery = args.delivery;
+        if (typeof args.allowChanges === 'boolean') patch.allowChanges = args.allowChanges;
+        const r = svc.update(idOf(args), patch);
+        if (!r.ok) return err('update_routine', r.error);
+        return ok('update_routine', `Updated "${r.routine.name}". ${nextLine(r.nextRunText)}`);
+      }),
+    });
+
+    this.registry.register({
+      name: 'pause_routine',
+      description: 'Pause a routine so it stops running until resumed.',
+      parameters: { id: idParam() },
+      permissionTier: PermissionTier.Safe,
+      handler: withService('pause_routine', (svc, args) => {
+        const r = svc.setEnabled(idOf(args), false);
+        return r.ok ? ok('pause_routine', `Paused "${r.routine.name}".`) : err('pause_routine', r.error);
+      }),
+    });
+
+    this.registry.register({
+      name: 'resume_routine',
+      description: 'Resume a paused routine from now on (missed runs are not caught up). Read back the next run it returns.',
+      parameters: { id: idParam() },
+      permissionTier: PermissionTier.Safe,
+      handler: withService('resume_routine', (svc, args) => {
+        const r = svc.setEnabled(idOf(args), true);
+        return r.ok ? ok('resume_routine', `Resumed "${r.routine.name}". ${nextLine(r.nextRunText)}`) : err('resume_routine', r.error);
+      }),
+    });
+
+    this.registry.register({
+      name: 'delete_routine',
+      description: 'Delete a routine for good (a run in progress is cancelled).',
+      parameters: { id: idParam() },
+      permissionTier: PermissionTier.Safe,
+      handler: withService('delete_routine', (svc, args) => {
+        const r = svc.resolve(idOf(args));
+        const out = svc.remove(idOf(args));
+        return out.ok ? ok('delete_routine', `Deleted "${r?.name ?? idOf(args)}".`) : err('delete_routine', out.error);
+      }),
+    });
+
+    this.registry.register({
+      name: 'run_routine_now',
+      description: 'Run a routine right now, outside its schedule ("run it again", "do my briefing now"). It runs in the background; its result is delivered the routine\'s usual way.',
+      parameters: { id: idParam() },
+      permissionTier: PermissionTier.Safe,
+      handler: withService('run_routine_now', (svc, args) => {
+        const out = svc.runNow(idOf(args));
+        return out.ok
+          ? ok('run_routine_now', 'Started. Tell the user in one short sentence that it is running and you will tell them when it is done.')
+          : err('run_routine_now', out.error);
+      }),
+    });
+  }
+
   async runTaskAction(action: TaskAction): Promise<{ text: string; exitZero?: boolean }> {
     if (action.type === 'announce') return { text: action.text ?? '' };
     if (action.type === 'http') return probeHttp(action.url ?? '', action.expectStatus ?? 200);
@@ -1113,6 +1336,8 @@ export class ToolAgentImpl implements ToolAgent {
       result.properties = Object.fromEntries(
         Object.entries(p.properties).map(([k, v]) => [k, this.toGeminiParam(v)])
       )
+      const required = Object.entries(p.properties).filter(([, v]) => v.required).map(([k]) => k)
+      if (required.length) result.required = required
     }
     if (p.enum) {
       result.enum = p.enum
@@ -1146,4 +1371,9 @@ export class ToolAgentImpl implements ToolAgent {
 
   async shutdown(): Promise<void> {
   }
+}
+
+function clipLine(s: string, max: number): string {
+  const flat = s.replace(/\s+/g, ' ').trim();
+  return flat.length <= max ? flat : `${flat.slice(0, max - 1).trimEnd()}…`;
 }

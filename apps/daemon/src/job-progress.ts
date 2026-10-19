@@ -4,10 +4,20 @@
 // job's tab in the UI and its log file. Pure — no I/O — so it can be tested
 // against recorded events.
 
+import { ROUTINE_GRANT_ARG, ROUTINE_GRANT_PREFIX } from './routines/grants';
+
 /** Keep one line short: a tool input can be a whole file. */
 function clip(s: string, n = 160): string {
   const one = s.replace(/\s+/g, ' ').trim();
   return one.length > n ? `${one.slice(0, n)}…` : one;
+}
+
+const GRANT_TOKEN_RE = new RegExp(`${ROUTINE_GRANT_PREFIX}[0-9a-f]{8,}`, 'gi');
+
+/** A routine run's write grant is a live credential while the run lasts: the job tab and its
+ *  log file show `[redacted]` instead, whether it sits under `yuri_grant` or anywhere in text. */
+function redactGrants(s: string): string {
+  return s.replace(GRANT_TOKEN_RE, '[redacted]');
 }
 
 /** The most telling field of a tool input, so `Read` shows its path, `Bash` its command. */
@@ -15,9 +25,12 @@ function brief(input: unknown): string {
   if (!input || typeof input !== 'object') return '';
   const o = input as Record<string, unknown>;
   for (const k of ['command', 'file_path', 'filePath', 'path', 'pattern', 'url', 'query', 'description', 'prompt']) {
-    if (typeof o[k] === 'string' && o[k]) return clip(o[k] as string, 120);
+    if (typeof o[k] === 'string' && o[k]) return clip(redactGrants(o[k] as string), 120);
   }
-  try { return clip(JSON.stringify(o), 120); } catch { return ''; }
+  try {
+    const json = JSON.stringify(o, (k, v) => (k === ROUTINE_GRANT_ARG ? '[redacted]' : v));
+    return clip(redactGrants(json), 120);
+  } catch { return ''; }
 }
 
 function resultText(content: unknown): string {
@@ -158,7 +171,7 @@ export function formatOpencodeMessages(messages: any[]): string {
       else if (p?.type === 'tool') {
         const st = p.state ?? {};
         const mark = st.status === 'completed' ? '←' : st.status === 'error' ? '✗' : '→';
-        const what = st.title || brief(st.input);
+        const what = redactGrants(st.title || brief(st.input));
         out.push(`${mark} ${p.tool}${what ? `  ${clip(what, 120)}` : ''}${st.status === 'error' && st.error ? ` — ${clip(String(st.error), 160)}` : ''}`);
       }
     }

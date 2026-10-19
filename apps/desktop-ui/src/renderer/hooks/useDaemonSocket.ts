@@ -12,6 +12,7 @@ import { useToolsStore } from '../stores/tools'
 import { useAudioStore } from '../stores/audio'
 import { useMCPServersStore } from '../stores/mcp-servers'
 import { useIntegrationsStore } from '../stores/integrations'
+import { useRoutinesStore } from '../stores/routines'
 import { useActivityStore } from '../stores/activity'
 import { useJobsStore } from '../stores/jobs'
 import { useAgentsStore } from '../stores/agents'
@@ -472,6 +473,40 @@ export function useDaemonSocket(port = 9600, onProjectDirs?: ProjectDirsCallback
               ok: payload.ok === true,
               ...(Array.isArray(payload.errors) ? { errors: payload.errors.map(String) } : {}),
             });
+            break;
+          // Routines page: state arrives in the join snapshot and on every change.
+          case 'routines_state':
+            if (Array.isArray(payload.routines)) useRoutinesStore.getState().setRoutines(payload.routines);
+            break;
+          case 'tasks_state':
+            if (Array.isArray(payload.tasks)) useRoutinesStore.getState().setTasks(payload.tasks);
+            break;
+          case 'routine_preview':
+            useRoutinesStore.getState().setPreview({
+              requestId: String(payload.requestId ?? ''),
+              ok: payload.ok === true,
+              nextRunText: payload.nextRunText ?? null,
+              scheduleText: payload.scheduleText,
+              deliveryText: payload.deliveryText,
+              error: payload.error,
+            });
+            break;
+          case 'routine_op_result':
+            useRoutinesStore.getState().setOpResult({
+              requestId: String(payload.requestId ?? ''),
+              ok: payload.ok === true,
+              ...(typeof payload.id === 'string' ? { id: payload.id } : {}),
+              ...(typeof payload.error === 'string' ? { error: payload.error } : {}),
+            });
+            break;
+          case 'routine_runs':
+            if (typeof payload.routineId === 'string' && Array.isArray(payload.runs)) {
+              useRoutinesStore.getState().setRuns(payload.routineId, payload.runs);
+            }
+            break;
+          // Broadcast to every window; only the dashboard mounts RoutineResultCard, so it opens once.
+          case 'routine_result':
+            if (Array.isArray(payload.cards) && payload.cards.length > 0) useRoutinesStore.getState().showCards(payload.cards);
             break;
           case 'activity':
             if (payload.event) useActivityStore.getState().upsertEvent(payload.event);

@@ -31,6 +31,10 @@ export { PersonStore } from './person-store';
 export type { Person, IdentifyResult } from './person-store';
 
 export { TaskStore } from './task-store';
+export { RoutineStore, WEEKDAYS } from './routine-store';
+export type {
+  Weekday, RoutineSchedule, RoutineDelivery, RoutineRunStatus, DeliveredVia, Routine, RoutineRun,
+} from './routine-store';
 export { WorkLogStore, OUTCOME_CAP } from './work-log-store';
 export { ProjectStore, projectSlug } from './project-store';
 export type { ProjectRecord } from './project-store';

@@ -55,6 +55,21 @@ describe('formatOpencodeMessages', () => {
     expect(t).toBe('Checking.\n← bash  ls src\n→ read  /a.ts\n✗ edit  /b.ts — not found');
   });
 
+  it("never shows a routine run's write grant", () => {
+    const grant = `rg_${'ab'.repeat(32)}`;
+    const t = formatOpencodeMessages([
+      { info: { role: 'assistant' }, parts: [
+        { type: 'tool', tool: 'yuri_use_connected_tool', state: { status: 'completed', input: { name: 'gmail.send', arguments: { yuri_grant: grant, to: 'a@b.c' } } } },
+        { type: 'tool', tool: 'yuri_send', state: { status: 'running', input: { yuri_grant: grant } } },
+        { type: 'tool', tool: 'x', state: { status: 'completed', title: `sent with ${grant}` } },
+      ] },
+    ]);
+    expect(t).not.toContain(grant);
+    expect(t).not.toContain('abab');
+    expect(t).toContain('[redacted]');
+    expect(t).toContain('a@b.c');
+  });
+
   it('surfaces a message-level provider error', () => {
     expect(formatOpencodeMessages([{ info: { role: 'assistant', error: { name: 'ProviderError', data: { message: 'rate limited' } } }, parts: [] }]))
       .toBe('✗ rate limited');

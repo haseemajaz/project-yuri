@@ -2,6 +2,7 @@ import { persistentMemory, type StoredMessage } from '@yuri/memory-engine';
 import type { TextProvider } from '../providers/text-provider';
 import { embedText } from './recall';
 import { isDailyQuota, isOverloaded } from './transient';
+import { duplicatesRoutine } from '../routines/memory-guard';
 
 export interface ExtractionResult {
   /** False when the pass did not run to a usable result (error, quota, busy, or an
@@ -73,6 +74,9 @@ export interface ExtractionContext {
   previousState?: string;
   recentWork?: string;
   projects?: Array<{ slug: string; name: string; known: string }>;
+  /** Enabled routines. A preference restating one ("check my mail every morning") is a promise
+   *  the routine already keeps — stored as memory it would drift from the routine's real schedule. */
+  activeRoutines?: Array<{ name: string; instruction: string }>;
 }
 
 /**
@@ -104,7 +108,7 @@ export async function extractAndStoreMemories(
         'You are Yuri\'s memory. Read this conversation transcript and extract durable, long-term memory about the USER (not transient chit-chat).\n' +
         '- summary: two to four sentences on what this conversation was about — name the projects, files, features and decisions involved, so it is useful months later.\n' +
         '- facts: durable facts about the user, their projects, people, tools, or decisions worth remembering long-term. Empty if none.\n' +
-        '- preferences: standing preferences ("always open links in Chrome", "prefers concise answers"). Empty if none.\n' +
+        '- preferences: standing preferences ("always open links in Chrome", "prefers concise answers"). Empty if none. Never a future or repeating request ("every morning at 9, check my mail") — that is a routine, not a preference.\n' +
         'Do NOT include one-off requests, greetings, or things that are only true today.\n' +
         '- state: the UPDATED "where we left off" note Yuri reads at the start of her next session, so the user never has to re-explain. ' +
         'Merge the PREVIOUS NOTE with this conversation and the recent agent work: keep what is still true, update what changed, drop what is finished or stale. ' +
@@ -114,6 +118,9 @@ export async function extractAndStoreMemories(
         'Respond ONLY with a JSON object of shape {"summary": string, "facts": string[], "preferences": string[], "state": string, "projectNotes": {"project": string, "note": string, "bullets": string[]}[]}.\n\n' +
         `PREVIOUS NOTE:\n${ctx.previousState?.trim() || '(none yet)'}\n\n` +
         `RECENT AGENT WORK:\n${ctx.recentWork?.trim() || '(none)'}\n\n` +
+        (ctx.activeRoutines?.length
+          ? `ACTIVE ROUTINES (do not store preferences that restate these):\n${ctx.activeRoutines.map((r) => `- ${JSON.stringify(r.name.replace(/\s+/g, ' ').slice(0, 60))}: ${JSON.stringify(r.instruction.replace(/\s+/g, ' ').slice(0, 200))}`).join('\n')}\n\n`
+          : '') +
         `PROJECTS TOUCHED:\n${ctx.projects?.length ? ctx.projects.map((p) => `- ${p.slug} (${p.name})\n  KNOWN:\n${p.known.split('\n').map((l) => `    ${l}`).join('\n')}`).join('\n') : '(none — return an empty projectNotes)'}\n\n` +
         `TRANSCRIPT:\n${dialogue}`,
       schema: MEMORY_SCHEMA,
@@ -134,6 +141,8 @@ export async function extractAndStoreMemories(
     let preferencesAdded = 0;
     for (const pref of parsed.preferences ?? []) {
       if (!pref?.trim()) continue;
+      // The prompt asks for this too; this makes it true when the model ignores it.
+      if (duplicatesRoutine(pref, ctx.activeRoutines ?? [])) continue;
       const emb = await embedText(pref);
       const { created } = persistentMemory.upsertMemory('auto_preference', pref.trim(), 'preference', emb);
       if (created) preferencesAdded++;

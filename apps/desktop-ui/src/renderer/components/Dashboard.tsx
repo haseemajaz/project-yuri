@@ -3,6 +3,7 @@ import { Rail, Stage } from './shell'
 import ErrorToaster from './ErrorToaster'
 import ApprovalToasts from './ApprovalToasts'
 import PushedModal from './PushedModal'
+import RoutineResultCard from './RoutineResultCard'
 import SetupGate, { useSetupNeeded } from './setup/SetupGate'
 import { useConnectionStore, type DisplayState } from '../stores/connection'
 import { useEngagementStore, type EngagementConfig } from '../stores/engagement'
@@ -262,6 +263,7 @@ export default function Dashboard() {
         <ErrorToaster />
       </div>
       <PushedModal />
+      <RoutineResultCard />
     </div>
   )
 }
