@@ -2,7 +2,60 @@ import { afterEach, beforeEach, describe, expect, it } from 'vitest';
 import { chmodSync, mkdtempSync, writeFileSync } from 'fs';
 import * as os from 'os';
 import * as path from 'path';
-import { expandedPath, findExecutable, installSystemPath } from './system-path';
+import { mkdirSync, rmSync } from 'fs';
+import { expandedPath, findExecutable, installSystemPath, missingCommand, nvmNodeBin } from './system-path';
+
+describe('missingCommand', () => {
+  it('explains a command that is not on the PATH instead of failing later with EPIPE', () => {
+    const msg = missingCommand('definitely-not-a-real-command-xyz');
+    expect(msg).toContain('definitely-not-a-real-command-xyz');
+    expect(msg).toContain("isn't on Yuri's PATH");
+  });
+  it('is null for a command that exists, and for an absolute path that exists', () => {
+    expect(missingCommand('sh')).toBeNull();
+    expect(missingCommand('/bin/sh')).toBeNull();
+  });
+  it('explains an absolute path that does not exist', () => {
+    expect(missingCommand('/nope/bin/tool')).toContain('/nope/bin/tool');
+  });
+});
+
+describe('nvmNodeBin', () => {
+  // Node installed only through nvm is invisible to a Finder-launched app, so every
+  // `npx` MCP server died at spawn ("write EPIPE") in the packaged build.
+  let nvm: string;
+  const version = (v: string) => mkdirSync(path.join(nvm, 'versions', 'node', v, 'bin'), { recursive: true });
+  const alias = (a: string) => { mkdirSync(path.join(nvm, 'alias'), { recursive: true }); writeFileSync(path.join(nvm, 'alias', 'default'), `${a}\n`); };
+  beforeEach(() => {
+    nvm = mkdtempSync(path.join(os.tmpdir(), 'yuri-nvm-'));
+    for (const v of ['v22.1.0', 'v24.2.0', 'v24.16.0', 'v10.24.1']) version(v);
+  });
+  afterEach(() => rmSync(nvm, { recursive: true, force: true }));
+
+  it('resolves a major-version default to the newest matching install', () => {
+    alias('24');
+    expect(nvmNodeBin(nvm)).toBe(path.join(nvm, 'versions', 'node', 'v24.16.0', 'bin'));
+  });
+
+  it('uses an exact default version when it is installed', () => {
+    alias('v22.1.0');
+    expect(nvmNodeBin(nvm)).toBe(path.join(nvm, 'versions', 'node', 'v22.1.0', 'bin'));
+  });
+
+  it('falls back to the newest install for node / lts/* / no alias', () => {
+    const newest = path.join(nvm, 'versions', 'node', 'v24.16.0', 'bin');
+    alias('node');
+    expect(nvmNodeBin(nvm)).toBe(newest);
+    alias('lts/*');
+    expect(nvmNodeBin(nvm)).toBe(newest);
+    rmSync(path.join(nvm, 'alias'), { recursive: true });
+    expect(nvmNodeBin(nvm)).toBe(newest);
+  });
+
+  it('is null without nvm', () => {
+    expect(nvmNodeBin(path.join(nvm, 'nope'))).toBeNull();
+  });
+});
 
 /** What a Finder-launched .app actually inherits — the case this module exists for. */
 const FINDER_PATH = '/usr/bin:/bin:/usr/sbin:/sbin';
