@@ -32,4 +32,18 @@ describe('loadConfig', () => {
     expect(config.connections).toEqual({ gmail: { connectorId: 'gmail', account: 'google', connectedAt: 1792300000000 } });
     expect(config.connectorRedirectPort).toBe(47900);
   });
+
+  it('keeps the MCP migration flag and remaining servers across a restart', () => {
+    fs.mkdirSync(path.join(home, '.yuri'), { recursive: true });
+    fs.writeFileSync(path.join(home, '.yuri', 'config.json'), JSON.stringify({
+      envImportedAt: 1,
+      mcpServers: [],
+      mcpServersMigratedAt: 1792300000000,
+      mcpServersSkipped: ['Insecure'],
+    }));
+    const config = loadConfig();
+    expect(config.mcpServersMigratedAt).toBe(1792300000000);
+    expect(config.mcpServers).toEqual([]);
+    expect(config.mcpServersSkipped).toEqual(['Insecure']);
+  });
 });

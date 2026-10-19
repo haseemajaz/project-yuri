@@ -58,6 +58,13 @@ function checkTransport(t: unknown, errors: string[]): void {
   }
   if (t.type === 'remote-mcp') {
     checkUrl(t.url, 'transport.url', errors)
+    if (t.protocol !== undefined && t.protocol !== 'sse') errors.push('transport.protocol must be "sse" when set')
+    if (t.headers !== undefined) {
+      if (!isStrMap(t.headers)) errors.push('transport.headers must be a string map')
+      else if (Object.keys(t.headers as Obj).some((k) => !/^[A-Za-z0-9-]+$/.test(k))) {
+        errors.push('transport.headers names may only contain letters, digits and hyphens')
+      }
+    }
     return
   }
   if (!isStr(t.command)) errors.push('transport.command must be a non-empty string')

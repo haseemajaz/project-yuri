@@ -93,6 +93,8 @@ export function loadConfig(): YuriConfig {
     },
     usage: { ...DEFAULT_CONFIG.usage, ...raw.usage },
     mcpServers: raw.mcpServers,
+    mcpServersMigratedAt: raw.mcpServersMigratedAt,
+    mcpServersSkipped: raw.mcpServersSkipped,
     projectDirs: raw.projectDirs,
     // Resolved against the registry so every known agent has explicit settings,
     // and one added in a later version appears with its defaults.

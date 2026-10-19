@@ -2,8 +2,8 @@ import { useState } from 'react'
 import { useAudioStore } from '../../stores/audio'
 import { useConnectionStore } from '../../stores/connection'
 import { useEngagementStore, type EngagementConfig } from '../../stores/engagement'
-import { useMCPServersStore, type MCPServerConfigForm } from '../../stores/mcp-servers'
 import { useSettingsStore, type SettingsUpdate } from '../../stores/settings'
+import { useUIStore } from '../../stores/ui'
 import { Icon, Section, Switch } from '../ui'
 import { AdvancedSettings, MemoryVaultSettings, ThinkerSettings, VoiceSettings } from './SettingsSections'
 
@@ -12,30 +12,11 @@ interface SettingsViewProps {
   onUpdateProjectDirs: (dirs: string[]) => void
   onUpdateEngagement: (config: EngagementConfig) => void
   onUpdateSettings: (update: SettingsUpdate) => void
-  onMcpAddServer: (config: Record<string, unknown>) => void
   onSend: (msg: Record<string, unknown>) => void
 }
 
-const EMPTY_MCP: MCPServerConfigForm = {
-  name: '', transport: 'stdio', command: 'npx', args: '', url: '', headers: '',
-  permissionTier: 'approval', autoStart: true,
-}
-
-/** Parse "Key: Value" lines into a headers object (blank/malformed lines ignored). */
-function parseHeaders(raw: string): Record<string, string> {
-  const headers: Record<string, string> = {}
-  for (const line of raw.split('\n')) {
-    const idx = line.indexOf(':')
-    if (idx <= 0) continue
-    const key = line.slice(0, idx).trim()
-    const value = line.slice(idx + 1).trim()
-    if (key && value) headers[key] = value
-  }
-  return headers
-}
-
 export default function SettingsView({
-  projectDirs, onUpdateProjectDirs, onUpdateEngagement, onUpdateSettings, onMcpAddServer, onSend,
+  projectDirs, onUpdateProjectDirs, onUpdateEngagement, onUpdateSettings, onSend,
 }: SettingsViewProps) {
   const settings = useSettingsStore((s) => s.settings)
   const micFilterEcho = useAudioStore((s) => s.micFilterEcho)
@@ -51,13 +32,10 @@ export default function SettingsView({
 
   const daemonError = useConnectionStore((s) => s.error)
   const engagement = useEngagementStore((s) => s.config)
-  const servers = useMCPServersStore((s) => s.servers)
+  const setView = useUIStore((s) => s.setView)
 
   const [dir, setDir] = useState('')
   const [dirMsg, setDirMsg] = useState<string | null>(null)
-  const [mcp, setMcp] = useState<MCPServerConfigForm>(EMPTY_MCP)
-  const [mcpMsg, setMcpMsg] = useState<string | null>(null)
-  const [mcpErr, setMcpErr] = useState<string | null>(null)
 
   const windowSec = Math.round(engagement.windowMs / 1000)
 
@@ -69,30 +47,6 @@ export default function SettingsView({
     setDir('')
     setDirMsg('Added — saved to config.')
     setTimeout(() => setDirMsg(null), 2500)
-  }
-
-  const addMcp = () => {
-    if (!mcp.name.trim()) { setMcpErr('A name is required.'); return }
-    if (servers.some((s) => s.name === mcp.name.trim())) { setMcpErr('A server with that name is already connected.'); return }
-    setMcpErr(null)
-    const config: Record<string, unknown> = {
-      name: mcp.name.trim(),
-      transport: mcp.transport,
-      permissionTier: mcp.permissionTier,
-      autoStart: mcp.autoStart,
-    }
-    if (mcp.transport === 'stdio') {
-      config.command = mcp.command.trim() || 'npx'
-      config.args = mcp.args.trim() ? mcp.args.trim().split(/\s+/) : []
-    } else {
-      config.url = mcp.url.trim()
-      const headers = parseHeaders(mcp.headers)
-      if (Object.keys(headers).length > 0) config.headers = headers
-    }
-    onMcpAddServer(config)
-    setMcp(EMPTY_MCP)
-    setMcpMsg('Connecting…')
-    setTimeout(() => setMcpMsg(null), 3000)
   }
 
   return (
@@ -300,105 +254,14 @@ export default function SettingsView({
       </Section>
 
       <Section
-        title="Connect an MCP server"
-        count={servers.length > 0 ? `${servers.length} connected` : undefined}
-        note="Connected servers, their tools and their status live in the Tools view."
+        title="MCP servers"
+        note="MCP servers now live in Integrations, where Yuri, the thinker and your agents can all use them."
       >
-        <div className="field">
-          <label htmlFor="mcp-name">Name</label>
-          <input
-            id="mcp-name" type="text" value={mcp.name}
-            onChange={(e) => setMcp({ ...mcp, name: e.target.value })}
-            placeholder="notion"
-          />
-        </div>
-
-        <div className="fgrid">
-          <div className="field">
-            <label htmlFor="mcp-transport">Transport</label>
-            <div className="selwrap">
-              <select
-                id="mcp-transport" value={mcp.transport}
-                onChange={(e) => setMcp({ ...mcp, transport: e.target.value as MCPServerConfigForm['transport'] })}
-              >
-                <option value="stdio">stdio (local process)</option>
-                <option value="http">HTTP (streamable)</option>
-                <option value="sse">SSE (legacy)</option>
-              </select>
-            </div>
-          </div>
-          <div className="field">
-            <label htmlFor="mcp-tier">Permission</label>
-            <div className="selwrap">
-              <select
-                id="mcp-tier" value={mcp.permissionTier}
-                onChange={(e) => setMcp({ ...mcp, permissionTier: e.target.value })}
-              >
-                <option value="safe">Safe — no asking</option>
-                <option value="approval">Ask first</option>
-                <option value="sensitive">Sensitive</option>
-              </select>
-            </div>
-          </div>
-        </div>
-
-        {mcp.transport === 'stdio' ? (
-          <div className="fgrid">
-            <div className="field">
-              <label htmlFor="mcp-cmd">Command</label>
-              <input
-                id="mcp-cmd" type="text" value={mcp.command}
-                onChange={(e) => setMcp({ ...mcp, command: e.target.value })}
-                placeholder="npx"
-              />
-            </div>
-            <div className="field">
-              <label htmlFor="mcp-args">Arguments</label>
-              <input
-                id="mcp-args" type="text" value={mcp.args}
-                onChange={(e) => setMcp({ ...mcp, args: e.target.value })}
-                placeholder="@notionhq/mcp-server"
-              />
-            </div>
-          </div>
-        ) : (
-          <>
-            <div className="field">
-              <label htmlFor="mcp-url">URL</label>
-              <input
-                id="mcp-url" type="text" value={mcp.url}
-                onChange={(e) => setMcp({ ...mcp, url: e.target.value })}
-                placeholder={mcp.transport === 'http'
-                  ? 'http://localhost:20128/api/mcp/stream'
-                  : 'http://localhost:3100/sse'}
-              />
-            </div>
-            <div className="field">
-              <label htmlFor="mcp-headers">Headers</label>
-              <textarea
-                id="mcp-headers" value={mcp.headers} rows={2}
-                onChange={(e) => setMcp({ ...mcp, headers: e.target.value })}
-                placeholder={'One per line\nAuthorization: Bearer sk-…'}
-              />
-            </div>
-          </>
-        )}
-
-        <div className="rows">
-          <Switch
-            id="mcp-auto" title="Start on connect"
-            checked={mcp.autoStart}
-            onChange={(autoStart) => setMcp({ ...mcp, autoStart })}
-          />
-        </div>
-
         <div className="frow">
-          <button type="button" className="btn primary" onClick={addMcp} disabled={!mcp.name.trim()}>
-            <Icon name="plus" /> Connect
+          <button type="button" className="btn primary" onClick={() => setView('integrations')}>
+            Open Integrations
           </button>
         </div>
-        {mcpErr && <p className="ferror">{mcpErr}</p>}
-        {mcpMsg && <p className="fok">{mcpMsg}</p>}
       </Section>
 
       <Section title="Memory vault">

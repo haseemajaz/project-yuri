@@ -738,6 +738,49 @@ describe('fix round 1', () => {
     }
   });
 
+  it('remote-mcp: sse protocol and extra headers reach the client config; auth wins over a clashing header', async () => {
+    const m = {
+      id: 'acme', name: 'Acme', description: 'Acme', category: 'other',
+      transport: { type: 'remote-mcp', url: 'https://mcp.acme.dev/sse', protocol: 'sse', headers: { 'X-Team': 'blue', 'X-Key': 'static' } },
+      auth: { kind: 'token', header: 'X-Key' },
+    };
+    const s = setup({ tools: [tool('lookup', 'Look up', true)] });
+    await s.hub.start();
+    expect(s.hub.addCustom(m)).toEqual({ ok: true });
+    await s.hub.connect('acme', { token: 'REAL' });
+    const cfg = s.clients[0]!.cfg as { transport: string; headers: Record<string, string> };
+    expect(cfg.transport).toBe('sse');
+    expect(cfg.headers).toEqual({ 'X-Team': 'blue', 'X-Key': 'REAL' });
+  });
+
+  it('views() never carries header values, only names', async () => {
+    const s = setup({});
+    await s.hub.start();
+    s.hub.addCustom({
+      id: 'acme', name: 'Acme', description: 'x', category: 'other',
+      transport: { type: 'remote-mcp', url: 'https://mcp.acme.dev/mcp', headers: { 'X-Team': 'blue-SECRET' } }, auth: { kind: 'none' },
+    });
+    const v = view(s.hub, 'acme');
+    expect(JSON.stringify(v)).not.toContain('blue-SECRET');
+    expect(Object.keys((v.manifest.transport as { headers?: object }).headers ?? {})).toEqual(['X-Team']);
+  });
+
+  it('changing the protocol or headers of a custom connector drops its connection', async () => {
+    const base = {
+      id: 'acme', name: 'Acme', description: 'Acme', category: 'other',
+      transport: { type: 'remote-mcp', url: 'https://mcp.acme.dev/mcp' }, auth: { kind: 'token', header: 'X-Key' },
+    };
+    const s = setup({ tools: [tool('lookup', 'Look up', true)] });
+    await s.hub.start();
+    s.hub.addCustom(base);
+    await s.hub.connect('acme', { token: 'K' });
+    s.hub.addCustom({ ...base, transport: { ...base.transport, protocol: 'sse' } });
+    expect(view(s.hub, 'acme').status).toBe('disconnected');
+    await s.hub.connect('acme', { token: 'K' });
+    s.hub.addCustom({ ...base, transport: { ...base.transport, protocol: 'sse', headers: { 'X-A': 'b' } } });
+    expect(view(s.hub, 'acme').status).toBe('disconnected');
+  });
+
   it('replacing a custom connector with a new endpoint drops its connection and secrets', async () => {
     const base = {
       id: 'acme', name: 'Acme', description: 'Acme', category: 'other',

@@ -13,7 +13,14 @@ export const CATEGORIES = [
 export type Category = (typeof CATEGORIES)[number]
 
 export type Transport =
-  | { type: 'remote-mcp'; url: string }
+  | {
+      type: 'remote-mcp'
+      url: string
+      /** Wire protocol. Default Streamable HTTP; 'sse' for legacy servers. */
+      protocol?: 'sse'
+      /** Extra static, non-secret headers. Credentials go through `auth`, which wins on a clash. */
+      headers?: Record<string, string>
+    }
   | { type: 'local-mcp'; command: string; args: string[]; env?: Record<string, string> }
   | {
       type: 'local-http'

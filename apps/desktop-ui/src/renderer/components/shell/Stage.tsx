@@ -39,7 +39,6 @@ export interface StageProps {
   onUpdateProjectDirs: (dirs: string[]) => void
   onUpdateEngagement: Parameters<typeof SettingsView>[0]['onUpdateEngagement']
   onUpdateSettings: Parameters<typeof SettingsView>[0]['onUpdateSettings']
-  onMcpAddServer: (config: Record<string, unknown>) => void
   /** Generic sender for views that speak the daemon contract directly. */
   onSend: (msg: Record<string, unknown>) => void
   onMcpRestartServer: (name: string) => void
@@ -128,7 +127,6 @@ export default function Stage(props: StageProps) {
             onUpdateProjectDirs={props.onUpdateProjectDirs}
             onUpdateEngagement={props.onUpdateEngagement}
             onUpdateSettings={props.onUpdateSettings}
-            onMcpAddServer={props.onMcpAddServer}
             onSend={props.onSend}
           />
         )}

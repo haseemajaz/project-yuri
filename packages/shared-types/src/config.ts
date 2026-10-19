@@ -323,6 +323,10 @@ export interface YuriConfig {
   ai: AiConfig;
   usage?: UsageConfig;
   mcpServers?: MCPServerEntry[];
+  /** When the Settings MCP servers were moved into Integrations (one-time, at daemon start). */
+  mcpServersMigratedAt?: number;
+  /** Settings MCP servers the migration judged unconvertible (invalid); they keep running under the legacy manager and are not retried. */
+  mcpServersSkipped?: string[];
   /** Connected platform accounts, keyed by connectorId. */
   connections?: Record<string, ConnectionRecord>;
   /** Loopback port for the OAuth redirect (http://127.0.0.1:<port>/oauth/callback). Default 47823. */
