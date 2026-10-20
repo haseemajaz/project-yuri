@@ -7,11 +7,13 @@ import { readFileSync } from 'fs'
 const APP_VERSION: string = JSON.parse(readFileSync(new URL('./package.json', import.meta.url), 'utf8')).version
 
 export default defineConfig({
+  // @yuri/agent-watch is bundled, not externalized: the packaged app does not ship the
+  // workspace's node_modules, so a runtime require of it would fail outside the repo.
   main: {
-    plugins: [externalizeDepsPlugin()]
+    plugins: [externalizeDepsPlugin({ exclude: ['@yuri/agent-watch'] })]
   },
   preload: {
-    plugins: [externalizeDepsPlugin()]
+    plugins: [externalizeDepsPlugin({ exclude: ['@yuri/agent-watch'] })]
   },
   // The renderer's styling is hand-written CSS with design tokens (see
   // src/renderer/styles/), ported from yuri-code. Tailwind was removed with the

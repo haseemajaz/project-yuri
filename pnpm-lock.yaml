@@ -78,6 +78,9 @@ importers:
       3d-force-graph:
         specifier: 1.80.1
         version: 1.80.1
+      '@yuri/agent-watch':
+        specifier: workspace:*
+        version: link:../../packages/agent-watch
       lucide-react:
         specifier: ^1.21.0
         version: 1.21.0(react@19.2.7)
@@ -149,6 +152,18 @@ importers:
       typescript:
         specifier: ^5.8.0
         version: 5.9.3
+
+  packages/agent-watch:
+    devDependencies:
+      '@types/node':
+        specifier: ^22.0.0
+        version: 22.20.0
+      typescript:
+        specifier: ^5.8.0
+        version: 5.9.3
+      vitest:
+        specifier: 3.2.6
+        version: 3.2.6(@types/debug@4.1.13)(@types/node@22.20.0)(jiti@2.7.0)(lightningcss@1.32.0)(tsx@4.22.4)
 
   packages/connectors:
     devDependencies:
