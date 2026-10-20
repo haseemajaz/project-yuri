@@ -5,5 +5,11 @@ declare module '*?worker&url' {
   export default src
 }
 
+/** Image imports resolve to a URL Vite emits (or inlines) at build time. */
+declare module '*.png' {
+  const src: string
+  export default src
+}
+
 /** The app's version (apps/desktop-ui/package.json), injected by electron.vite.config.ts. */
 declare const __APP_VERSION__: string

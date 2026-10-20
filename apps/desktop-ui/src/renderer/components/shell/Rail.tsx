@@ -1,6 +1,7 @@
 import { useUIStore, type ViewId } from '../../stores/ui'
 import { useToolsStore } from '../../stores/tools'
 import { useActivityStore } from '../../stores/activity'
+import yuriMark from '../../assets/yuri-mark.png'
 
 /**
  * The 56px icon rail: which places there are — Settings among them, styled like the rest. Labels live in each view's
@@ -101,7 +102,9 @@ export default function Rail() {
 
   return (
     <nav className="rail" aria-label="Views">
-      <button type="button" className="rail-mark" onClick={goHome} aria-label="Yuri — home">Y</button>
+      <button type="button" className="rail-mark" onClick={goHome} aria-label="Yuri — home">
+        <img src={yuriMark} alt="" draggable={false} />
+      </button>
       {ROUTES.map((r) => (
         <RailLink key={r.id} route={r} active={view === r.id} count={countFor(r.badge)} onPick={pick} />
       ))}

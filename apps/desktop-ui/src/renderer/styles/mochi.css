@@ -1,0 +1,483 @@
+/* ---- Mochi, the companion avatar ----
+   An alternative body for Yuri (Settings → Appearance); components/shell/Mochi.tsx.
+   The frame loop positions .mochi and writes three variables — --amp (loudness
+   0..1), --lx/--ly (where her face points, viewBox units) — plus --press. Every
+   expression below is keyed off data-mood, so a mood change cross-fades.
+
+   Her MATERIAL is her own — the white glossy body, grey features and pink blush
+   of the reference art — and lives in the --m-* tokens below, scoped to her so
+   they cannot leak into the chrome. Everything around her (aura, props) spends
+   the app's tokens, each mood in the hue the orb already uses for it (amber
+   listening, slate thinking, terracotta speaking). */
+
+.mochi {
+   --amp: 0;
+   --lx: 0;
+   --ly: 0;
+   --press: 0;
+   --hover: 0;
+   --hue: var(--warn);
+   --m-body-hi: #ffffff;
+   --m-body-mid: #fafbfc;
+   --m-body-low: #eceff3;
+   --m-body-rim: #dfe4ea;
+   --m-shade: #cfd7e2;
+   --m-feature: #676e79;
+   --m-blush: #f43f5e;
+   position: absolute;
+   left: 0;
+   top: 0;
+   transform-origin: 0 0;
+   pointer-events: none;
+   z-index: 3;
+}
+
+.mochi[data-hover="true"] {
+   --hover: 1;
+}
+
+.mochi-svg {
+   position: absolute;
+   inset: 0;
+   width: 100%;
+   height: 100%;
+   overflow: visible;
+   transition: filter .4s ease;
+}
+
+/* A soft wash of the mood's colour behind her, so the state reads from colour
+   in peripheral vision before the face has finished changing. */
+.mochi-aura {
+   position: absolute;
+   inset: 6%;
+   border-radius: 50%;
+   background: radial-gradient(closest-side,
+         color-mix(in srgb, var(--hue) 30%, transparent),
+         color-mix(in srgb, var(--hue) 8%, transparent) 60%,
+         transparent);
+   opacity: calc(.55 + var(--amp) * .45);
+   transition: background .6s ease, opacity .3s ease;
+}
+
+.mochi[data-mood="sleeping"] { --hue: var(--dim); }
+.mochi[data-mood="waking"] { --hue: var(--plan); }
+.mochi[data-mood="thinking"] { --hue: var(--plan); }
+.mochi[data-mood="speaking"] { --hue: var(--acc); }
+.mochi[data-mood="happy"] { --hue: var(--acc); }
+.mochi[data-mood="confused"] { --hue: var(--danger); }
+
+.mochi[data-mood="sleeping"] .mochi-aura { opacity: .35; }
+
+/* Muted: she keeps doing what she was doing, drained of colour — the same rule
+   as the orb, so muted never reads as merely idle. */
+.mochi[data-muted="true"] .mochi-svg { filter: saturate(.15); }
+.mochi[data-muted="true"] .mochi-aura { opacity: .25; }
+
+/* ---- body ---- */
+.m-stop-hi { stop-color: var(--m-body-hi); }
+.m-stop-mid { stop-color: var(--m-body-mid); }
+.m-stop-low { stop-color: var(--m-body-low); }
+.m-stop-rim { stop-color: var(--m-body-rim); }
+.m-stop-clear { stop-color: var(--m-body-hi); stop-opacity: 0; }
+.m-stop-shade { stop-color: var(--m-shade); stop-opacity: .45; }
+.m-stop-sheen { stop-color: var(--m-body-hi); stop-opacity: .85; }
+
+.m-body {
+   fill: url(#mochi-body);
+   pointer-events: visiblePainted;
+   cursor: pointer;
+   outline: none;
+}
+
+.mochi[data-engaged="true"] .m-body {
+   pointer-events: none;
+}
+
+.m-body:focus-visible {
+   stroke: var(--acc);
+   stroke-width: 6;
+}
+
+.m-belly { fill: url(#mochi-belly); pointer-events: none; }
+.m-sheen { fill: url(#mochi-sheen); opacity: .75; pointer-events: none; }
+
+.m-shadow {
+   fill: black;
+   opacity: .34;
+   transform-origin: 256px 458px;
+}
+
+/* ---- the transform stack (see Mochi.tsx) ---- */
+.m-hop,
+.m-breathe,
+.m-squash {
+   transform-origin: 256px 440px;
+}
+
+.m-breathe {
+   animation: m-breathe 4.2s ease-in-out infinite;
+}
+
+/* Loudness, hover and press in one transform. Speaking swells upward with her
+   voice; a press squashes her flat; a hover lifts her a touch. */
+.m-squash {
+   transform: scale(calc(1 + var(--hover) * .02 + var(--press) * .08 + var(--amp) * .025),
+         calc(1 + var(--hover) * .02 - var(--press) * .12 + var(--amp) * .05));
+   transition: transform .12s ease-out;
+}
+
+/* Listening leans IN where speaking swells — opposite gestures, so the two can
+   never be mistaken (the orb does the same with contract/expand). */
+.mochi[data-mood="listening"] .m-squash {
+   transform: translateY(calc(var(--amp) * 10px)) scale(calc(1 + var(--hover) * .02 + var(--press) * .08 + var(--amp) * .04),
+         calc(1 + var(--hover) * .02 - var(--press) * .12 - var(--amp) * .03));
+}
+
+.m-look {
+   transform: translate(calc(var(--lx) * 1px), calc(var(--ly) * 1px));
+}
+
+.m-gaze {
+   transition: transform .5s cubic-bezier(.3, .7, .3, 1);
+}
+
+/* ---- expressions ---- */
+.m-v {
+   opacity: 0;
+   transition: opacity .18s ease;
+}
+
+.m-line,
+.m-line path {
+   fill: none;
+   stroke: var(--m-feature);
+   stroke-width: 7;
+   stroke-linecap: round;
+   stroke-linejoin: round;
+}
+
+.m-line .m-lid { stroke-width: 7.5; }
+.m-line .m-crease { stroke-width: 6.6; }
+
+.m-mouth-grin,
+.m-mouth-hole { fill: var(--m-feature); }
+.m-tongue { fill: var(--m-blush); opacity: .7; }
+
+/* Her eyes are already a squint, so a blink is a quick squeeze rather than a
+   close: the lid presses down toward its own centre and springs back. */
+.m-eye {
+   transform-box: fill-box;
+   transform-origin: center;
+   transition: transform .08s ease;
+}
+
+.mochi[data-blink="true"] .m-eyes-squint .m-eye { transform: scale(1.04, .4); }
+
+.m-cheeks ellipse {
+   fill: var(--m-blush);
+   opacity: calc(.38 + var(--hover) * .17);
+   transition: opacity .3s ease;
+}
+
+.mochi[data-mood="happy"] .m-cheeks ellipse { opacity: .62; }
+.mochi[data-mood="sleeping"] .m-cheeks ellipse { opacity: .26; }
+
+.m-mouth-talk {
+   transform-origin: 256px 300px;
+   transform: scaleY(calc(.18 + var(--amp) * 1.25));
+}
+
+/* Which eyes and mouth each mood wears. */
+.mochi:is([data-mood="idle"], [data-mood="listening"], [data-mood="thinking"], [data-mood="speaking"]) .m-eyes-squint,
+.mochi[data-mood="happy"] .m-eyes-happy,
+.mochi[data-mood="sleeping"] .m-eyes-closed,
+.mochi[data-mood="waking"] .m-eyes-squeeze,
+.mochi[data-mood="confused"] .m-eyes-confused,
+.mochi[data-mood="thinking"] .m-mouth-hmm,
+.mochi[data-mood="sleeping"] .m-mouth-sleep,
+.mochi[data-mood="waking"] .m-mouth-o,
+.mochi[data-mood="confused"] .m-mouth-wavy,
+.mochi[data-mood="happy"] .m-mouth-grin,
+.mochi[data-mood="speaking"] .m-mouth-talk {
+   opacity: 1;
+}
+
+/* Thinking glances up toward her cloud. */
+.mochi[data-mood="thinking"] .m-gaze { transform: translate(10px, -10px); }
+.mochi[data-mood="sleeping"] .m-gaze { transform: translateY(6px); }
+
+/* ---- the mood's gesture, on .m-hop ---- */
+.mochi[data-mood="sleeping"] .m-breathe { animation: m-breathe-deep 6s ease-in-out infinite; }
+.mochi[data-mood="listening"] .m-breathe { animation-duration: 2.8s; }
+.mochi[data-mood="thinking"] .m-breathe { animation-duration: 3.4s; }
+.mochi[data-mood="speaking"] .m-breathe { animation-duration: 3s; }
+
+.mochi[data-mood="waking"] .m-hop { animation: m-wobble .9s ease-in-out infinite alternate; }
+.mochi[data-mood="thinking"] .m-hop { animation: m-think-squish 3.2s ease-in-out infinite; }
+.mochi[data-mood="speaking"] .m-hop { animation: m-bob 1.6s ease-in-out infinite; }
+.mochi[data-mood="confused"] .m-hop { animation: m-tilt 2.4s ease-in-out infinite; }
+.mochi[data-mood="happy"][data-poke="a"] .m-hop { animation: m-hop-a .9s cubic-bezier(.3, .7, .4, 1); }
+.mochi[data-mood="happy"][data-poke="b"] .m-hop { animation: m-hop-b .9s cubic-bezier(.3, .7, .4, 1); }
+.mochi[data-mood="happy"][data-poke="a"] .m-shadow { animation: m-shadow-a .9s cubic-bezier(.3, .7, .4, 1); }
+.mochi[data-mood="happy"][data-poke="b"] .m-shadow { animation: m-shadow-b .9s cubic-bezier(.3, .7, .4, 1); }
+
+/* ---- props ---- */
+.m-prop {
+   opacity: 0;
+   transition: opacity .3s ease;
+   pointer-events: none;
+}
+
+.mochi[data-mood="sleeping"] .m-prop-zzz,
+.mochi[data-mood="waking"] .m-prop-spinner,
+.mochi[data-mood="thinking"] .m-prop-cloud,
+.mochi[data-mood="confused"] .m-prop-marks,
+.mochi[data-mood="happy"] .m-prop-sparkles {
+   opacity: 1;
+}
+
+/* The waves follow the loudness, so silence between phrases quiets them. */
+.mochi:is([data-mood="listening"], [data-mood="speaking"]) .m-prop-waves {
+   opacity: calc(.25 + var(--amp) * 1.2);
+}
+
+.m-z {
+   font-family: var(--disp);
+   fill: var(--plan);
+   opacity: 0;
+   transform-box: fill-box;
+   transform-origin: center;
+}
+
+.m-z1 { font-size: 34px; }
+.m-z2 { font-size: 26px; }
+.m-z3 { font-size: 20px; }
+
+.mochi[data-mood="sleeping"] .m-z { animation: m-rise 3.6s ease-out infinite; }
+.mochi[data-mood="sleeping"] .m-z2 { animation-delay: 1.2s; }
+.mochi[data-mood="sleeping"] .m-z3 { animation-delay: 2.4s; }
+
+.m-spin-track { fill: none; stroke: var(--line2); stroke-width: 5; }
+
+.m-spin-arc {
+   fill: none;
+   stroke: var(--plan);
+   stroke-width: 5;
+   stroke-linecap: round;
+   stroke-dasharray: 34 92;
+   transform-origin: 256px 36px;
+   animation: m-spin 1.1s linear infinite;
+}
+
+/* The thinking cloud. On entering the mood the puffs pop in from her head
+   outward — small, larger, cloud — then the cloud floats and the dots inside
+   take turns, like someone mid-thought. */
+.m-puff,
+.m-cloud-body {
+   fill: var(--m-body-hi);
+   stroke: var(--m-shade);
+   stroke-width: 3;
+}
+
+.m-puff,
+.m-cloud {
+   transform-box: fill-box;
+   transform-origin: center;
+}
+
+.m-think-dot {
+   fill: var(--m-feature);
+   transform-box: fill-box;
+   transform-origin: center;
+}
+
+.mochi[data-mood="thinking"] .m-puff1 { animation: m-puff-in .4s cubic-bezier(.3, 1.6, .5, 1) backwards; }
+.mochi[data-mood="thinking"] .m-puff2 { animation: m-puff-in .4s cubic-bezier(.3, 1.6, .5, 1) .14s backwards; }
+.mochi[data-mood="thinking"] .m-cloud {
+   animation:
+      m-puff-in .5s cubic-bezier(.3, 1.6, .5, 1) .28s backwards,
+      m-cloud-float 2.8s ease-in-out .78s infinite;
+}
+.mochi[data-mood="thinking"] .m-think-dot { animation: m-think-dot 1.2s ease-in-out .6s infinite; }
+.mochi[data-mood="thinking"] .m-think-dot2 { animation-delay: .75s; }
+.mochi[data-mood="thinking"] .m-think-dot3 { animation-delay: .9s; }
+
+.m-wave {
+   fill: none;
+   stroke-width: 6;
+   stroke-linecap: round;
+   stroke: var(--warn);
+   transform-box: fill-box;
+}
+
+.mochi[data-mood="speaking"] .m-wave { stroke: var(--acc); }
+
+.m-waves-l .m-wave { transform-origin: right center; }
+.m-waves-r .m-wave { transform-origin: left center; }
+
+.mochi[data-mood="speaking"] .m-wave { animation: m-wave-out 1.3s ease-out infinite; }
+.mochi[data-mood="listening"] .m-wave { animation: m-wave-in 1.5s ease-in infinite; }
+.mochi:is([data-mood="speaking"], [data-mood="listening"]) .m-wave2 { animation-delay: .4s; }
+
+.m-mark circle { fill: var(--panel); stroke-width: 3; }
+.m-mark text { font-family: var(--disp); font-size: 28px; text-anchor: middle; }
+.m-mark-q circle { stroke: var(--warn); }
+.m-mark-q text { fill: var(--warn); }
+.m-mark-ex circle { stroke: var(--danger); }
+.m-mark-ex text { fill: var(--danger); font-size: 22px; }
+
+.m-mark {
+   transform-box: fill-box;
+   transform-origin: center;
+   animation: m-float 1.8s ease-in-out infinite;
+}
+
+.m-mark-ex { animation-delay: .6s; }
+
+.m-spark { fill: var(--warn); transform-box: fill-box; transform-origin: center; }
+.m-heart { fill: var(--acc); opacity: 0; transform-box: fill-box; transform-origin: center bottom; }
+
+.mochi[data-mood="happy"] .m-spark { animation: m-pop 1.1s ease-out infinite; }
+.mochi[data-mood="happy"] .m-spark2 { animation-delay: .25s; }
+.mochi[data-mood="happy"] .m-spark3 { animation-delay: .5s; }
+.mochi[data-mood="happy"] .m-heart { animation: m-heart 1.4s ease-out; }
+
+/* ---- keyframes ---- */
+@keyframes m-breathe {
+   0%, 100% { transform: scale(1, 1); }
+   50% { transform: scale(.99, 1.022); }
+}
+
+@keyframes m-breathe-deep {
+   0%, 100% { transform: scale(1.02, .95); }
+   50% { transform: scale(.99, 1); }
+}
+
+@keyframes m-wobble {
+   from { transform: rotate(-4deg); }
+   to { transform: rotate(4deg); }
+}
+
+/* The thinking head-tilt squish: she leans one way and settles down into
+   herself, rises, then leans the other — slow enough to read as thought. */
+@keyframes m-think-squish {
+   0%, 100% { transform: rotate(0deg) scale(1, 1); }
+   22% { transform: rotate(-6deg) scale(1.035, .965); }
+   48% { transform: rotate(-3deg) scale(.985, 1.025); }
+   74% { transform: rotate(5deg) scale(1.03, .97); }
+}
+
+@keyframes m-bob {
+   0%, 100% { transform: translateY(0); }
+   50% { transform: translateY(-5px); }
+}
+
+@keyframes m-tilt {
+   0%, 100% { transform: rotate(-7deg) translateX(-6px); }
+   50% { transform: rotate(5deg) translateX(4px); }
+}
+
+/* -a and -b are identical on purpose: see poke() in Mochi.tsx. */
+@keyframes m-hop-a {
+   0% { transform: translateY(0) scale(1, 1); }
+   15% { transform: translateY(0) scale(1.08, .9); }
+   40% { transform: translateY(-54px) scale(.95, 1.07); }
+   65% { transform: translateY(0) scale(1.1, .88); }
+   82% { transform: translateY(0) scale(.97, 1.03); }
+   100% { transform: translateY(0) scale(1, 1); }
+}
+
+@keyframes m-hop-b {
+   0% { transform: translateY(0) scale(1, 1); }
+   15% { transform: translateY(0) scale(1.08, .9); }
+   40% { transform: translateY(-54px) scale(.95, 1.07); }
+   65% { transform: translateY(0) scale(1.1, .88); }
+   82% { transform: translateY(0) scale(.97, 1.03); }
+   100% { transform: translateY(0) scale(1, 1); }
+}
+
+@keyframes m-shadow-a {
+   0%, 100% { transform: scale(1); opacity: .38; }
+   40% { transform: scale(.7); opacity: .2; }
+   65% { transform: scale(1.08); opacity: .42; }
+}
+
+@keyframes m-shadow-b {
+   0%, 100% { transform: scale(1); opacity: .38; }
+   40% { transform: scale(.7); opacity: .2; }
+   65% { transform: scale(1.08); opacity: .42; }
+}
+
+@keyframes m-rise {
+   0% { opacity: 0; transform: translate(0, 0) scale(.6); }
+   20% { opacity: 1; }
+   100% { opacity: 0; transform: translate(40px, -96px) scale(1.1); }
+}
+
+@keyframes m-spin { to { transform: rotate(360deg); } }
+@keyframes m-puff-in {
+   from { opacity: 0; transform: scale(0); }
+   to { opacity: 1; transform: scale(1); }
+}
+
+@keyframes m-cloud-float {
+   0%, 100% { transform: translateY(0) scale(1); }
+   50% { transform: translateY(-5px) scale(1.02); }
+}
+
+@keyframes m-think-dot {
+   0%, 60%, 100% { transform: translateY(0); opacity: .45; }
+   30% { transform: translateY(-6px); opacity: 1; }
+}
+
+@keyframes m-wave-out {
+   0% { opacity: 1; transform: scale(.85); }
+   100% { opacity: 0; transform: scale(1.25); }
+}
+
+@keyframes m-wave-in {
+   0% { opacity: 0; transform: scale(1.3); }
+   60% { opacity: 1; }
+   100% { opacity: 0; transform: scale(.85); }
+}
+
+@keyframes m-float {
+   0%, 100% { transform: translateY(0) rotate(-4deg); }
+   50% { transform: translateY(-8px) rotate(4deg); }
+}
+
+@keyframes m-pop {
+   0% { opacity: 0; transform: scale(0) rotate(0); }
+   30% { opacity: 1; transform: scale(1.2) rotate(30deg); }
+   100% { opacity: 0; transform: scale(.4) rotate(90deg); }
+}
+
+@keyframes m-heart {
+   0% { opacity: 0; transform: translateY(20px) scale(.4); }
+   30% { opacity: 1; transform: translateY(0) scale(1.1); }
+   70% { opacity: 1; transform: translateY(-14px) scale(1); }
+   100% { opacity: 0; transform: translateY(-36px) scale(.9); }
+}
+
+/* Hidden window: everything holds still (Mochi.tsx also stops its loop). */
+.mochi[data-paused="true"],
+.mochi[data-paused="true"] * {
+   animation-play-state: paused !important;
+}
+
+/* Someone who asked for less motion gets her expressions and props, without
+   the loops — a held breath, not a frozen image. */
+@media (prefers-reduced-motion: reduce) {
+
+   .mochi,
+   .mochi * {
+      animation: none !important;
+      transition: none !important;
+   }
+}
+
+/* The tray window: she is small there, and the side props would crowd her. */
+.mochi-mini .m-prop-waves,
+.mochi-mini .m-spark {
+   display: none;
+}

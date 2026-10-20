@@ -4,10 +4,8 @@ import {
   FRAME_MS, ORB_FPS, ORB_FPS_DISCONNECTED, ORB_MAX_DPR, type Target,
 } from '../../lib/orb'
 import { createOrbRenderer } from '../../lib/orb-render'
+import { publishPresence, readPresence } from '../../lib/presence'
 import { isWindowVisible, onWindowVisibilityChange } from '../../lib/visibility'
-import { useConnectionStore, type DisplayState } from '../../stores/connection'
-import { useAudioStore } from '../../stores/audio'
-import { useToolsStore } from '../../stores/tools'
 
 /**
  * Yuri herself: a particle cloud on a full-stage canvas that morphs between a
@@ -111,43 +109,11 @@ export default function Orb({ engaged = false, mode = 'stage', className = '' }:
       const to = home()
       pos = pos ? step(pos, to, easeFor(dtFrames)) : to
 
-      const conn = useConnectionStore.getState()
-      const audio = useAudioStore.getState()
-      // The daemon's own "thinking" counts as work in flight, so she shows the
-      // ribbons for it exactly as she does for a running tool.
-      const busy = useToolsStore.getState().logs.filter((l) => l.status === 'pending').length
-        + (conn.daemonState === 'thinking' ? 1 : 0)
+      const { display, busy, hasError, muted, level } = readPresence()
 
-      let display: DisplayState
-      if (conn.status === 'disconnected') display = 'disconnected'
-      else if (conn.status === 'connecting') display = 'connecting'
-      else if (conn.daemonState === 'speaking') display = 'speaking'
-      else display = 'listening'
+      if (mode === 'stage') publishPresence(cv.parentElement?.style, pos, w, h, engagedRef.current)
 
-      // Publish her HOME centre as CSS variables so the naming block and the
-      // mute ring can be positioned from it. Both used to hard-code the same
-      // proportion and drifted apart the moment target() started clamping for
-      // the dock. This is the one link that cannot go stale. `engaged` is
-      // excluded on purpose — those blocks fade out then, and following her to
-      // the corner would drag them along as they went.
-      if (mode === 'stage') {
-        const st = cv.parentElement?.style
-        // Her LIVE position, published every frame — the mute ring is drawn in
-        // CSS and has to sit on her while she is still gliding, not where she
-        // is about to end up.
-        st?.setProperty('--orb-live-x', `${Math.round(pos.x)}px`)
-        st?.setProperty('--orb-live-y', `${Math.round(pos.y)}px`)
-        st?.setProperty('--orb-live-r', `${Math.round(pos.r)}px`)
-        if (!engagedRef.current) {
-          const hm = target(w, h, false)
-          st?.setProperty('--orb-x', `${Math.round(hm.x)}px`)
-          st?.setProperty('--orb-y', `${Math.round(hm.y)}px`)
-          st?.setProperty('--orb-r', `${Math.round(hm.r)}px`)
-          st?.setProperty('--orb-bottom', `${Math.round(hm.y + hm.r)}px`)
-        }
-      }
-
-      const st = orbState(display, busy, !!conn.error)
+      const st = orbState(display, busy, hasError)
 
       // Fade, don't clear: the previous frame decays instead of vanishing, so
       // the glide to the corner draws a comet and her breathing has a soft
@@ -162,16 +128,6 @@ export default function Orb({ engaged = false, mode = 'stage', className = '' }:
         cx.globalAlpha = 1
       }
 
-      // Live loudness off the analyser the socket already feeds. Muted means
-      // the mic is not reaching Yuri, so her cloud must not react to it — but
-      // her OWN voice still should, which is what the speaking check preserves.
-      const raw = audio.analyserData
-      let level = 0
-      if (raw.length > 0 && (!audio.micMuted || display === 'speaking')) {
-        let peak = 0
-        for (let i = 0; i < raw.length; i++) if (raw[i] > peak) peak = raw[i]
-        level = Math.min(1, peak / 190)
-      }
       // dt-corrected like the glide: an envelope applied 30 times a second
       // instead of 60 would attack and release at half speed, which is audible
       // as her reacting late to her own voice.
@@ -183,7 +139,7 @@ export default function Orb({ engaged = false, mode = 'stage', className = '' }:
       const dr = reduced ? { dx: 0, dy: 0 } : drift(t, pos.r)
       orb.draw(cx, {
         x: pos.x + dr.dx, y: pos.y + dr.dy, r: pos.r,
-        state: st, amp, t, dtFrames, muted: audio.micMuted,
+        state: st, amp, t, dtFrames, muted,
       })
 
       fps = display === 'disconnected' ? ORB_FPS_DISCONNECTED : ORB_FPS

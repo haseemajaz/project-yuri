@@ -1,6 +1,6 @@
 import { useUIStore } from '../../stores/ui'
 import type { DisplayState } from '../../stores/connection'
-import Orb from './Orb'
+import Avatar from './Avatar'
 import TopBar from './TopBar'
 import Home from './Home'
 import Dock from './Dock'
@@ -15,10 +15,9 @@ import {
  * appears BESIDE Yuri rather than replacing the space she occupies, so she is
  * never hidden and never has to be re-introduced.
  *
- * "Engaged" is derived, not stored twice: a view is open iff `view !== 'home'`,
- * and `touched` covers the one thing that is not a view — the composer taking
- * focus. Anything that changes the view clears `touched` (see the ui store), so
- * a stale flag can never leave her stuck in the corner.
+ * "Engaged" is derived, not stored twice: she yields the stage iff a view is
+ * open (`view !== 'home'`). Focusing the composer deliberately does NOT move
+ * her — typing to her is talking to her, and she should stay where you look.
  */
 export interface StageProps {
   displayState: DisplayState
@@ -54,18 +53,17 @@ export interface StageProps {
 
 export default function Stage(props: StageProps) {
   const view = useUIStore((s) => s.view)
-  const touched = useUIStore((s) => s.touched)
   const goHome = useUIStore((s) => s.goHome)
 
   const panelOpen = view !== 'home'
-  const engaged = panelOpen || touched
+  const engaged = panelOpen
 
   const toggleScreenShare = () =>
     props.screenSharingActive ? props.onStopScreenShare() : props.onStartScreenShare()
 
   return (
     <main className="stage">
-      <Orb engaged={engaged} />
+      <Avatar engaged={engaged} />
 
       <TopBar
         displayState={props.displayState}

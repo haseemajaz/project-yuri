@@ -10,6 +10,7 @@
 @import './styles/base.css';
 @import './styles/shell.css';
 @import './styles/orb.css';
+@import './styles/mochi.css';
 @import './styles/dock.css';
 @import './styles/views.css';
 @import './styles/integrations.css';
