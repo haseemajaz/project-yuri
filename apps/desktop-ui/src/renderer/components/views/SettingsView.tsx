@@ -78,11 +78,14 @@ export default function SettingsView({
             <button type="button" aria-pressed={avatar === 'mochi'} onClick={() => setAvatar('mochi')}>
               Mochi
             </button>
+            <button type="button" aria-pressed={avatar === 'peach'} onClick={() => setAvatar('peach')}>
+              Mochi Peach
+            </button>
           </div>
           <p className="fhint">
-            {avatar === 'orb'
-              ? 'A particle cloud that changes form and colour with what she is doing.'
-              : 'A soft companion with a face: she sleeps, listens, thinks and talks, follows your pointer, and hops when you poke her.'}
+            {avatar === 'orb' && 'A particle cloud that changes form and colour with what she is doing.'}
+            {avatar === 'mochi' && 'A soft companion with a face: she sleeps, listens, thinks and talks, follows your pointer, and hops when you poke her.'}
+            {avatar === 'peach' && 'Mochi in peach, with a scene for each thing she does: a chat bubble while you talk, a thought cloud, a magnifier while a tool runs, an equaliser while she speaks, an hourglass when something needs you, and a check when a task is done.'}
           </p>
         </div>
       </Section>

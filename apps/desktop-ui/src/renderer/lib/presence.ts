@@ -2,6 +2,8 @@ import { target, type Target } from './orb'
 import { useConnectionStore, type DisplayState } from '../stores/connection'
 import { useAudioStore } from '../stores/audio'
 import { useToolsStore } from '../stores/tools'
+import { usePermissionsStore } from '../stores/permissions'
+import { useRoutinesStore } from '../stores/routines'
 
 /**
  * What Yuri's on-screen body — the orb or Mochi (Settings → Appearance) — reads
@@ -15,6 +17,12 @@ export interface PresenceFrame {
   display: DisplayState
   /** Tools in flight, plus one while the daemon itself is thinking. */
   busy: number
+  /** Tools in flight alone. */
+  tools: number
+  /** Approvals waiting on the user (opencode's and Yuri's own). */
+  approvals: number
+  /** Routine result cards on screen. */
+  reminders: number
   hasError: boolean
   muted: boolean
   /** Instantaneous loudness 0..1 of whatever she should react to. */
@@ -26,8 +34,8 @@ export function readPresence(): PresenceFrame {
   const audio = useAudioStore.getState()
   // The daemon's own "thinking" counts as work in flight, so she shows it
   // exactly as she does a running tool.
-  const busy = useToolsStore.getState().logs.filter((l) => l.status === 'pending').length
-    + (conn.daemonState === 'thinking' ? 1 : 0)
+  const tools = useToolsStore.getState().logs.filter((l) => l.status === 'pending').length
+  const busy = tools + (conn.daemonState === 'thinking' ? 1 : 0)
 
   let display: DisplayState
   if (conn.status === 'disconnected') display = 'disconnected'
@@ -46,7 +54,13 @@ export function readPresence(): PresenceFrame {
     level = Math.min(1, peak / 190)
   }
 
-  return { display, busy, hasError: !!conn.error, muted: audio.micMuted, level }
+  return {
+    display, busy, tools, level,
+    hasError: !!conn.error,
+    muted: audio.micMuted,
+    approvals: Object.keys(usePermissionsStore.getState().requests).length,
+    reminders: useRoutinesStore.getState().cards?.length ?? 0,
+  }
 }
 
 /** Publish her position as CSS variables on the stage, so the naming block and

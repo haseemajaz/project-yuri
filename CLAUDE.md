@@ -83,6 +83,7 @@ Quick local typecheck of one app without turbo overhead:
 | Orb geometry + state derivation (pure) | `apps/desktop-ui/src/renderer/lib/orb.ts` |
 | Avatar choice (orb ⇄ Mochi; localStorage `yuri_avatar` + `yuri-appearance` bus) and what both bodies read/publish per frame | `stores/appearance.ts`, `components/shell/Avatar.tsx`, `lib/presence.ts` (renderer) |
 | Mochi companion avatar (SVG, moods, gaze, blink, poke) | `components/shell/Mochi.tsx`, `lib/mochi.ts` (pure), `styles/mochi.css` (renderer) |
+| Mochi Peach variant (showcase art, a scene per state via `peachScene`) | `components/shell/MochiPeachArt.tsx`, `styles/mochi-peach.css` (renderer); same loop as Mochi (`variant="peach"`) |
 | Renderer state / transport | `apps/desktop-ui/src/renderer/{hooks,stores,lib}` |
 | Mic → daemon socket | `apps/desktop-ui/src/renderer/hooks/useDaemonSocket.ts` |
 | Utterance segmentation / audio | `apps/desktop-ui/src/renderer/lib/audio.ts` |
