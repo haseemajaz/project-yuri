@@ -1,4 +1,5 @@
 import { useState } from 'react'
+import { useAppearanceStore } from '../../stores/appearance'
 import { useAudioStore } from '../../stores/audio'
 import { useConnectionStore } from '../../stores/connection'
 import { useEngagementStore, type EngagementConfig } from '../../stores/engagement'
@@ -29,6 +30,9 @@ export default function SettingsView({
   const setWakeWordEnabled = useAudioStore((s) => s.setWakeWordEnabled)
   const wakeWordStatus = useAudioStore((s) => s.wakeWordStatus)
   const wakeWordError = useAudioStore((s) => s.wakeWordError)
+
+  const avatar = useAppearanceStore((s) => s.avatar)
+  const setAvatar = useAppearanceStore((s) => s.setAvatar)
 
   const daemonError = useConnectionStore((s) => s.error)
   const engagement = useEngagementStore((s) => s.config)
@@ -63,6 +67,25 @@ export default function SettingsView({
             <p className="fhint" style={{ marginTop: 0 }}>Waiting for Yuri&apos;s daemon to send her settings…</p>
           </Section>
         )}
+
+      <Section title="Appearance" note="How Yuri looks on screen. Applies at once, in every window.">
+        <div className="field" style={{ marginBottom: 0 }}>
+          <span className="flabel">Her body</span>
+          <div className="seg" role="group" aria-label="Her body">
+            <button type="button" aria-pressed={avatar === 'orb'} onClick={() => setAvatar('orb')}>
+              Orb
+            </button>
+            <button type="button" aria-pressed={avatar === 'mochi'} onClick={() => setAvatar('mochi')}>
+              Mochi
+            </button>
+          </div>
+          <p className="fhint">
+            {avatar === 'orb'
+              ? 'A particle cloud that changes form and colour with what she is doing.'
+              : 'A soft companion with a face: she sleeps, listens, thinks and talks, follows your pointer, and hops when you poke her.'}
+          </p>
+        </div>
+      </Section>
 
       <Section title="Wake word">
         <div className="rows">

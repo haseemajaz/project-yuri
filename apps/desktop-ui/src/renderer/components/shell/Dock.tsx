@@ -3,7 +3,6 @@ import { useConversationStore } from '../../stores/conversation'
 import { useConnectionStore, type DisplayState } from '../../stores/connection'
 import { useAudioStore } from '../../stores/audio'
 import { useToolsStore } from '../../stores/tools'
-import { useUIStore } from '../../stores/ui'
 import { useJobsStore, visibleJobs } from '../../stores/jobs'
 import Waveform from '../Waveform'
 import JobPanel, { jobTone } from './JobPanel'
@@ -74,7 +73,6 @@ export default function Dock({ displayState, onSendText, onCancelJob, onOpenOpen
   const muted = useAudioStore((s) => s.micMuted)
   const error = useConnectionStore((s) => s.error)
   const logs = useToolsStore((s) => s.logs)
-  const setTouched = useUIStore((s) => s.setTouched)
 
   const [tab, setTab] = useState<Tab>('thread')
   const [draft, setDraft] = useState('')
@@ -256,7 +254,6 @@ export default function Dock({ displayState, onSendText, onCancelJob, onOpenOpen
         <textarea
           value={draft}
           onChange={(e) => setDraft(e.target.value)}
-          onFocus={() => setTouched(true)}
           onKeyDown={(e) => {
             if (e.key === 'Enter' && !e.shiftKey) {
               e.preventDefault()

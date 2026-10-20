@@ -22,7 +22,9 @@ module.exports = {
   "copyright": "Copyright © 2025 Yuri",
   "mac": {
     "target": "dmg",
-    "icon": "app-logo-512.png",
+    // macOS 26+ sets any icon not on Apple's grid on a grey plate, so the mac
+    // build uses the grid version made by scripts/make-mac-icon.swift.
+    "icon": "app-logo-mac.png",
     "category": "public.app-category.developer-tools",
     "hardenedRuntime": false,
     "identity": null,

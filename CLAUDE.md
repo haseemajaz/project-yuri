@@ -81,6 +81,8 @@ Quick local typecheck of one app without turbo overhead:
 | Memory graph | `apps/daemon/src/memory-graph/*`, renderer `components/views/{MemoryView,MemoryGraphCanvas}.tsx` |
 | Design system (tokens, all styling) | `apps/desktop-ui/src/renderer/styles/*.css` |
 | Orb geometry + state derivation (pure) | `apps/desktop-ui/src/renderer/lib/orb.ts` |
+| Avatar choice (orb ⇄ Mochi; localStorage `yuri_avatar` + `yuri-appearance` bus) and what both bodies read/publish per frame | `stores/appearance.ts`, `components/shell/Avatar.tsx`, `lib/presence.ts` (renderer) |
+| Mochi companion avatar (SVG, moods, gaze, blink, poke) | `components/shell/Mochi.tsx`, `lib/mochi.ts` (pure), `styles/mochi.css` (renderer) |
 | Renderer state / transport | `apps/desktop-ui/src/renderer/{hooks,stores,lib}` |
 | Mic → daemon socket | `apps/desktop-ui/src/renderer/hooks/useDaemonSocket.ts` |
 | Utterance segmentation / audio | `apps/desktop-ui/src/renderer/lib/audio.ts` |

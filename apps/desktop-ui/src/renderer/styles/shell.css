@@ -43,16 +43,34 @@
 }
 
 .rail-mark {
-   font-family: var(--disp);
-   color: var(--acc);
-   font-size: 20px;
-   line-height: 1;
+   display: grid;
+   place-items: center;
+   width: 32px;
+   height: 32px;
    margin-bottom: 16px;
-   letter-spacing: .02em;
-   text-decoration: none;
    background: none;
    border: 0;
    padding: 0;
+   border-radius: 8px;
+   transition: transform .15s ease;
+}
+
+/* Yuri's mochi mark (assets/yuri-mark.png is a 96px copy of app-logo.png, so
+   it stays sharp at 3x). Transparent, so it sits straight on the rail. */
+.rail-mark img {
+   width: 100%;
+   height: 100%;
+   display: block;
+   pointer-events: none;
+}
+
+.rail-mark:hover {
+   transform: scale(1.06);
+}
+
+.rail-mark:focus-visible {
+   outline: 2px solid var(--acc);
+   outline-offset: 2px;
 }
 
 /* Pushes Setup (and anything after it) to the bottom of the rail. */

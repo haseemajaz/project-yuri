@@ -19,29 +19,21 @@ interface UIStore {
    *  stage" is derived from this one value, so there is no second flag to keep
    *  in sync. */
   view: ViewId;
-  /** The composer or a control has taken focus with no view open. She yields
-   *  the stage for this too, and any view change clears it. */
-  touched: boolean;
   /** The one interrupting modal: Yuri PUSHING something at the user via the
    *  show_dashboard_modal tool. Rail views are not modals. */
   modal: ModalState;
   setView: (view: ViewId) => void;
   goHome: () => void;
-  setTouched: (touched: boolean) => void;
   openModal: (title: string, content: string, type: ModalState['type']) => void;
   closeModal: () => void;
 }
 
 export const useUIStore = create<UIStore>((set) => ({
   view: 'home',
-  touched: false,
   modal: { isOpen: false, title: '', content: '', type: 'text' },
 
-  // A view change re-derives engagement, so a stale `touched` must not keep her
-  // in the corner after the user goes home.
-  setView: (view) => set({ view, touched: false }),
-  goHome: () => set({ view: 'home', touched: false }),
-  setTouched: (touched) => set({ touched }),
+  setView: (view) => set({ view }),
+  goHome: () => set({ view: 'home' }),
 
   openModal: (title, content, type) => set({ modal: { isOpen: true, title, content, type } }),
   closeModal: () => set((s) => ({ modal: { ...s.modal, isOpen: false } })),

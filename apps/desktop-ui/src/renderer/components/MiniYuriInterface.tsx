@@ -3,7 +3,7 @@ import { useConnectionStore, type DisplayState } from '../stores/connection'
 import { useToolsStore } from '../stores/tools'
 import { useConversationStore } from '../stores/conversation'
 import { useAudioStore } from '../stores/audio'
-import Orb from './shell/Orb'
+import Avatar from './shell/Avatar'
 import Waveform from './Waveform'
 import { Icon } from './ui'
 import { useDaemonSocket } from '../hooks/useDaemonSocket'
@@ -87,7 +87,7 @@ export default function MiniYuriInterface() {
       </header>
 
       <div className="mini-orb">
-        <Orb mode="mini" />
+        <Avatar mode="mini" />
       </div>
 
       <div className="mini-state">

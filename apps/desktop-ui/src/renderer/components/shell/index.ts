@@ -1,4 +1,6 @@
 export { default as Orb } from './Orb'
+export { default as Mochi } from './Mochi'
+export { default as Avatar } from './Avatar'
 export { default as Rail } from './Rail'
 export { default as Stage } from './Stage'
 export { default as TopBar } from './TopBar'
