@@ -1,0 +1,354 @@
+/* ---- Mochi Peach ----
+   The mascot-showcase art (components/shell/MochiPeachArt.tsx), driven by the
+   same loop as classic Mochi: .mochi carries --amp, --lx/--ly, --press,
+   --hover, data-mood and, for this variant, data-scene (lib/mochi.ts
+   `peachScene`). Everything below is keyed off data-scene, so a scene change
+   cross-fades and its animations restart from the top. The keyframes and
+   timings are the showcase's own, renamed with a p- prefix. Transform origins
+   are in the art's 300-unit viewBox. */
+
+/* The showcase's backdrop glow (.bg-mesh-glow, dark): a soft peach light
+   centred a little above her middle, fading out by 70%. Brighter with her
+   voice, dimmer asleep. Showcase palette, like the art. */
+.mochi.mochi-peach .mochi-aura {
+   inset: 0;
+   background: radial-gradient(circle at 50% 42%, rgba(249, 132, 74, .25) 0%, rgba(249, 132, 74, 0) 70%);
+   opacity: calc(.85 + var(--amp) * .15);
+}
+
+.mochi.mochi-peach[data-mood="sleeping"] .mochi-aura { opacity: .55; }
+
+/* ---- her body ---- */
+.p-body {
+   pointer-events: visiblePainted;
+   cursor: pointer;
+   outline: none;
+}
+
+.mochi[data-engaged="true"] .p-body { pointer-events: none; }
+
+.p-body:focus-visible {
+   stroke: var(--acc);
+   stroke-width: 3;
+}
+
+/* Badge scenes draw her 15 units left so the badge has room; she slides there
+   rather than jumping. */
+.p-shift { transition: transform .5s cubic-bezier(.3, .7, .3, 1); }
+
+.mochi-peach:is([data-scene="reminder"], [data-scene="talking"], [data-scene="complete"],
+   [data-scene="waiting"], [data-scene="waking"]) .p-shift { transform: translateX(-15px); }
+.mochi-peach[data-scene="search"] .p-shift { transform: translateX(-10px); }
+.mochi-peach[data-scene="focus"] .p-shift { transform: translateY(-10px); }
+
+.p-act,
+.p-squash { transform-origin: 150px 220px; }
+
+/* Loudness, hover and press — the same stack as classic Mochi's .m-squash. */
+.p-squash {
+   transform: scale(calc(1 + var(--hover) * .02 + var(--press) * .08 + var(--amp) * .025),
+         calc(1 + var(--hover) * .02 - var(--press) * .12 + var(--amp) * .04));
+   transition: transform .12s ease-out;
+}
+
+/* Gaze: LOOK_MAX is in classic viewBox units; this art is ~0.45 that scale. */
+.p-look { transform: translate(calc(var(--lx) * .45px), calc(var(--ly) * .45px)); }
+
+.p-eyes-closed {
+   opacity: 0;
+   transition: opacity .2s ease;
+}
+
+/* A blink is a quick squeeze of the slanted lines. */
+.p-eyes-open {
+   transform-box: fill-box;
+   transform-origin: center;
+   transition: opacity .2s ease, transform .08s ease;
+}
+
+.mochi-peach[data-blink="true"] .p-eyes-open { transform: scaleY(.15); }
+.mochi-peach[data-scene="focus"] .p-eyes-open { opacity: 0; }
+.mochi-peach[data-scene="focus"] .p-eyes-closed { opacity: 1; }
+
+/* ---- which props show ---- */
+.p-scene {
+   opacity: 0;
+   transition: opacity .3s ease;
+   pointer-events: none;
+}
+
+.mochi-peach[data-scene="idle"] .p-s-idle,
+.mochi-peach[data-scene="chat"] .p-s-chat,
+.mochi-peach[data-scene="thinking"] .p-s-thinking,
+.mochi-peach[data-scene="search"] .p-s-search,
+.mochi-peach[data-scene="talking"] .p-s-talking,
+.mochi-peach[data-scene="focus"] .p-s-focus,
+.mochi-peach[data-scene="complete"] .p-s-complete,
+.mochi-peach[data-scene="joy"] .p-s-joy,
+.mochi-peach[data-scene="reminder"] .p-s-reminder,
+.mochi-peach[data-scene="waiting"] .p-s-waiting,
+.mochi-peach[data-scene="waking"] .p-s-waking {
+   opacity: 1;
+}
+
+/* ---- her motion, per scene ---- */
+.mochi-peach:is([data-scene="idle"], [data-scene="chat"]) .p-act { animation: p-chat-squash 3.6s cubic-bezier(.45, 0, .55, 1) infinite; }
+.mochi-peach[data-scene="thinking"] .p-act { animation: p-ponder 4s ease-in-out infinite; }
+.mochi-peach[data-scene="search"] .p-act { animation: p-follow 4s ease-in-out infinite; }
+.mochi-peach[data-scene="talking"] .p-act { animation: p-talk .8s ease-in-out infinite alternate; }
+.mochi-peach[data-scene="focus"] .p-act { animation: p-zen 4s ease-in-out infinite; }
+.mochi-peach[data-scene="complete"] .p-act { animation: p-joy 2s cubic-bezier(.175, .885, .32, 1.275) infinite; }
+.mochi-peach:is([data-scene="waiting"], [data-scene="waking"]) .p-act { animation: p-wait-tap 1.2s cubic-bezier(.45, 0, .55, 1) infinite; }
+.mochi-peach[data-scene="reminder"] .p-act { animation: p-alert-hop 2.5s ease-in-out infinite; }
+/* A poke hops once; -a/-b restart it on a second poke (see poke() in Mochi.tsx). */
+.mochi-peach[data-scene="joy"][data-poke="a"] .p-act { animation: p-joy-a 1s cubic-bezier(.175, .885, .32, 1.275); }
+.mochi-peach[data-scene="joy"][data-poke="b"] .p-act { animation: p-joy-b 1s cubic-bezier(.175, .885, .32, 1.275); }
+
+/* ---- props, per scene ---- */
+.p-sparks { transform-origin: 88px 92px; }
+.mochi-peach:is([data-scene="idle"], [data-scene="chat"]) .p-sparks { animation: p-spark-pulse 3s ease-in-out infinite; }
+
+/* Chat */
+.p-chat-amp {
+   transform-origin: 205px 95px;
+   transform: scale(calc(1 + var(--amp) * .08));
+   transition: transform .1s ease-out;
+}
+
+.p-chat-bubble { transform-origin: 215px 120px; }
+.p-type-dot { transform-box: fill-box; transform-origin: center; }
+.mochi-peach[data-scene="chat"] .p-chat-bubble { animation: p-bubble-float 3.6s cubic-bezier(.45, 0, .55, 1) infinite; }
+.mochi-peach[data-scene="chat"] .p-type-dot { animation: p-dot-seq 2.4s cubic-bezier(.4, 0, .2, 1) infinite; }
+.mochi-peach[data-scene="chat"] .p-type-dot2 { animation-delay: .3s; }
+.mochi-peach[data-scene="chat"] .p-type-dot3 { animation-delay: .6s; }
+
+/* Thinking */
+.p-think1 { transform-origin: 165px 125px; }
+.p-think2 { transform-origin: 182px 104px; }
+.p-think3 { transform-origin: 205px 75px; }
+.mochi-peach[data-scene="thinking"] .p-think1 { animation: p-think-seq1 3.2s cubic-bezier(.4, 0, .2, 1) infinite; }
+.mochi-peach[data-scene="thinking"] .p-think2 { animation: p-think-seq2 3.2s cubic-bezier(.4, 0, .2, 1) infinite; }
+.mochi-peach[data-scene="thinking"] .p-think3 { animation: p-think-seq3 3.2s cubic-bezier(.4, 0, .2, 1) infinite; }
+
+/* Search */
+.mochi-peach[data-scene="search"] .p-magnifier { animation: p-scan 4s ease-in-out infinite; }
+.mochi-peach[data-scene="search"] .p-eyes { animation: p-eye-scan 4s ease-in-out infinite; }
+
+/* Talking: the bars' own bounce, scaled as a whole by her voice. */
+.p-eq-amp {
+   transform-box: fill-box;
+   transform-origin: center;
+   transform: scaleY(calc(.45 + var(--amp) * .9));
+   transition: transform .08s ease-out;
+}
+
+.p-bar { transform-box: fill-box; transform-origin: center; }
+.mochi-peach[data-scene="talking"] .p-bar { animation: p-eq .6s ease-in-out infinite alternate; }
+.mochi-peach[data-scene="talking"] .p-bar1 { animation-delay: .1s; }
+.mochi-peach[data-scene="talking"] .p-bar2 { animation-delay: .3s; }
+.mochi-peach[data-scene="talking"] .p-bar4 { animation-delay: .4s; }
+
+/* Focus */
+.p-aura-pulse,
+.p-aura-spin { transform-origin: 150px 170px; }
+.mochi-peach[data-scene="focus"] .p-aura-pulse { animation: p-aura-pulse 3s ease-in-out infinite alternate; }
+.mochi-peach[data-scene="focus"] .p-aura-spin { animation: p-spin 12s linear infinite; }
+.mochi-peach[data-scene="focus"] .p-zen-orb1 { animation: p-zen-orb1 3s ease-in-out infinite alternate; }
+.mochi-peach[data-scene="focus"] .p-zen-orb2 { animation: p-zen-orb2 4s ease-in-out infinite alternate; }
+
+/* Reminder */
+.p-calendar { transform-origin: 190px 110px; }
+.p-clock,
+.p-clock-hand { transform-origin: 210px 180px; }
+.mochi-peach[data-scene="reminder"] .p-calendar { animation: p-float-cal 3s ease-in-out infinite; }
+.mochi-peach[data-scene="reminder"] .p-clock { animation: p-clock-pulse 1.5s ease-in-out infinite alternate; }
+.mochi-peach[data-scene="reminder"] .p-clock-hand { animation: p-spin 8s linear infinite; }
+
+/* Complete and joy */
+.p-check { transform-origin: 215px 155px; }
+.p-star { transform-box: fill-box; transform-origin: center; }
+.mochi-peach[data-scene="complete"] .p-check { animation: p-check-pop 2s ease-in-out infinite; }
+.mochi-peach:is([data-scene="complete"], [data-scene="joy"]) .p-star1 { animation: p-star-pop 1.5s ease-in-out .1s infinite alternate; }
+.mochi-peach:is([data-scene="complete"], [data-scene="joy"]) .p-star2 { animation: p-star-pop 1.5s ease-in-out .4s infinite alternate; }
+
+/* Waiting and waking */
+.p-hourglass { transform-origin: 215px 165px; }
+.p-sand { transform-box: fill-box; transform-origin: center; }
+.p-wait-dot { transform-box: fill-box; transform-origin: center; }
+.mochi-peach:is([data-scene="waiting"], [data-scene="waking"]) .p-hourglass { animation: p-flip 3.5s cubic-bezier(.68, -.55, .27, 1.55) infinite; }
+.mochi-peach:is([data-scene="waiting"], [data-scene="waking"]) .p-sand { animation: p-sand 1.5s ease-in-out infinite; }
+.mochi-peach[data-scene="waiting"] .p-wait-dot { animation: p-wait-dot 1.5s ease-in-out infinite; }
+.mochi-peach[data-scene="waiting"] .p-wait-dot2 { animation-delay: .2s; }
+.mochi-peach[data-scene="waiting"] .p-wait-dot3 { animation-delay: .4s; }
+
+/* ---- keyframes (the showcase's, prefixed) ---- */
+@keyframes p-chat-squash {
+   0%, 100% { transform: scale(1, 1) translateY(0); }
+   35% { transform: scale(1.03, .96) translateY(4px); }
+   70% { transform: scale(.98, 1.02) translateY(-4px); }
+}
+
+@keyframes p-bubble-float {
+   0%, 100% { transform: translateY(0) rotate(0deg); }
+   50% { transform: translateY(-8px) rotate(1.5deg); }
+}
+
+@keyframes p-dot-seq {
+   0%, 15% { opacity: 0; transform: scale(.2); }
+   30%, 70% { opacity: 1; transform: scale(1); }
+   85%, 100% { opacity: 0; transform: scale(.2); }
+}
+
+@keyframes p-spark-pulse {
+   0%, 100% { opacity: .4; transform: scale(.9) rotate(0deg); }
+   50% { opacity: 1; transform: scale(1.1) rotate(10deg); }
+}
+
+@keyframes p-ponder {
+   0%, 100% { transform: scale(1, 1) rotate(0deg); }
+   50% { transform: scale(1.02, .98) rotate(-2deg); }
+}
+
+@keyframes p-think-seq1 {
+   0%, 10% { opacity: 0; transform: scale(0); }
+   20%, 75% { opacity: 1; transform: scale(1); }
+   88%, 100% { opacity: 0; transform: scale(0); }
+}
+
+@keyframes p-think-seq2 {
+   0%, 25% { opacity: 0; transform: scale(0); }
+   35%, 75% { opacity: 1; transform: scale(1); }
+   88%, 100% { opacity: 0; transform: scale(0); }
+}
+
+@keyframes p-think-seq3 {
+   0%, 40% { opacity: 0; transform: scale(0); }
+   52%, 75% { opacity: 1; transform: scale(1); }
+   88%, 100% { opacity: 0; transform: scale(0); }
+}
+
+@keyframes p-scan {
+   0%, 100% { transform: translate(0, 0) rotate(0deg); }
+   25% { transform: translate(-25px, -10px) rotate(-8deg); }
+   75% { transform: translate(15px, 8px) rotate(6deg); }
+}
+
+@keyframes p-follow {
+   0%, 100% { transform: rotate(0deg); }
+   25% { transform: rotate(-3deg); }
+   75% { transform: rotate(2deg); }
+}
+
+@keyframes p-eye-scan {
+   0%, 100% { transform: translateX(0); }
+   25% { transform: translateX(-6px); }
+   75% { transform: translateX(5px); }
+}
+
+@keyframes p-talk {
+   0% { transform: scale(1, 1) translateY(0); }
+   100% { transform: scale(1.03, .97) translateY(3px); }
+}
+
+@keyframes p-eq {
+   0% { transform: scaleY(.3); }
+   100% { transform: scaleY(1.1); }
+}
+
+@keyframes p-zen {
+   0%, 100% { transform: translateY(0); }
+   50% { transform: translateY(-10px); }
+}
+
+@keyframes p-aura-pulse {
+   0% { transform: scale(.92); opacity: .5; }
+   100% { transform: scale(1.12); opacity: .9; }
+}
+
+@keyframes p-spin {
+   from { transform: rotate(0deg); }
+   to { transform: rotate(360deg); }
+}
+
+@keyframes p-zen-orb1 {
+   0% { transform: translate(0, 0); }
+   100% { transform: translate(-10px, -15px); }
+}
+
+@keyframes p-zen-orb2 {
+   0% { transform: translate(0, 0); }
+   100% { transform: translate(12px, -18px); }
+}
+
+@keyframes p-joy {
+   0%, 100% { transform: translateY(0) scale(1, 1); }
+   30% { transform: translateY(-18px) scale(.95, 1.06); }
+   50% { transform: translateY(0) scale(1.06, .92); }
+   70% { transform: translateY(-6px) scale(.98, 1.02); }
+}
+
+/* -a and -b are identical on purpose: see poke() in Mochi.tsx. */
+@keyframes p-joy-a {
+   0%, 100% { transform: translateY(0) scale(1, 1); }
+   30% { transform: translateY(-18px) scale(.95, 1.06); }
+   50% { transform: translateY(0) scale(1.06, .92); }
+   70% { transform: translateY(-6px) scale(.98, 1.02); }
+}
+
+@keyframes p-joy-b {
+   0%, 100% { transform: translateY(0) scale(1, 1); }
+   30% { transform: translateY(-18px) scale(.95, 1.06); }
+   50% { transform: translateY(0) scale(1.06, .92); }
+   70% { transform: translateY(-6px) scale(.98, 1.02); }
+}
+
+@keyframes p-check-pop {
+   0%, 100% { transform: scale(1) rotate(0deg); }
+   50% { transform: scale(1.12) rotate(6deg); }
+}
+
+@keyframes p-star-pop {
+   0% { transform: scale(.6) rotate(0deg); opacity: .4; }
+   100% { transform: scale(1.2) rotate(25deg); opacity: 1; }
+}
+
+@keyframes p-alert-hop {
+   0%, 100% { transform: translateY(0) scale(1); }
+   15% { transform: translateY(-12px) scale(.96, 1.05); }
+   30% { transform: translateY(0) scale(1.04, .95); }
+   40% { transform: translateY(-4px) scale(.99, 1.01); }
+   50% { transform: translateY(0) scale(1); }
+}
+
+@keyframes p-float-cal {
+   0%, 100% { transform: translateY(0) rotate(-3deg); }
+   50% { transform: translateY(-6px) rotate(1deg); }
+}
+
+/* The showcase also animated a drop-shadow here; scale alone keeps it cheap. */
+@keyframes p-clock-pulse {
+   0% { transform: scale(1); }
+   100% { transform: scale(1.08); }
+}
+
+@keyframes p-wait-tap {
+   0%, 100% { transform: translateY(0) rotate(0deg) scale(1, 1); }
+   25% { transform: translateY(2px) rotate(1.5deg) scale(1.02, .98); }
+   50% { transform: translateY(-4px) rotate(-1deg) scale(.98, 1.02); }
+   75% { transform: translateY(1px) rotate(1deg) scale(1.01, .99); }
+}
+
+@keyframes p-flip {
+   0%, 75% { transform: rotate(0deg); }
+   90%, 100% { transform: rotate(180deg); }
+}
+
+@keyframes p-sand {
+   0%, 100% { opacity: .3; transform: scaleY(.7); }
+   50% { opacity: 1; transform: scaleY(1.1); }
+}
+
+@keyframes p-wait-dot {
+   0%, 100% { opacity: .5; transform: scale(.85); }
+   50% { opacity: 1; transform: scale(1.15); }
+}

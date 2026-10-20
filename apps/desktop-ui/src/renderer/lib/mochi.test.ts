@@ -1,6 +1,6 @@
 import { describe, expect, it } from 'vitest'
 import {
-  HEAR_OFF, HEAR_ON, LOOK_MAX, MOCHI_FILL, canBlink, doubleBlink, hearing, lookAt, mochiMood,
+  HEAR_OFF, HEAR_ON, LOOK_MAX, MOCHI_FILL, PEACH_FRAME, peachScene, type PeachSignals, canBlink, doubleBlink, hearing, lookAt, mochiMood,
   mochiSize, nextBlinkMs, tracksPointer, wander, type MochiInputs,
 } from './mochi'
 
@@ -118,3 +118,46 @@ describe('tracksPointer', () => {
     expect(tracksPointer('listening')).toBe(true)
   })
 })
+
+describe('mochiSize per frame', () => {
+  it('gives each art set the same body width for the same radius', () => {
+    // Body width on screen = edge * (2 * bodyHalf / viewBox), whichever art.
+    const classic = mochiSize(100) * (448 / 512)
+    const peach = mochiSize(100, PEACH_FRAME) * ((2 * PEACH_FRAME.bodyHalf) / PEACH_FRAME.viewBox)
+    expect(peach).toBeCloseTo(classic)
+  })
+})
+
+describe('peachScene', () => {
+  const calm: PeachSignals = { tools: 0, approvals: 0, reminders: 0, justDone: false }
+
+  it('maps each mood to its scene', () => {
+    expect(peachScene('sleeping', calm)).toBe('focus')
+    expect(peachScene('waking', calm)).toBe('waking')
+    expect(peachScene('idle', calm)).toBe('idle')
+    expect(peachScene('listening', calm)).toBe('chat')
+    expect(peachScene('thinking', calm)).toBe('thinking')
+    expect(peachScene('speaking', calm)).toBe('talking')
+    expect(peachScene('confused', calm)).toBe('waiting')
+    expect(peachScene('happy', calm)).toBe('joy')
+  })
+
+  it('shows a running tool as searching, plain thought as the cloud', () => {
+    expect(peachScene('thinking', { ...calm, tools: 1 })).toBe('search')
+  })
+
+  it('puts an approval above everything but a poke', () => {
+    const asking = { ...calm, approvals: 1 }
+    expect(peachScene('speaking', asking)).toBe('waiting')
+    expect(peachScene('sleeping', asking)).toBe('waiting')
+    expect(peachScene('happy', asking)).toBe('joy')
+  })
+
+  it('shows Complete and Reminder only at rest, Complete first', () => {
+    expect(peachScene('idle', { ...calm, justDone: true, reminders: 1 })).toBe('complete')
+    expect(peachScene('idle', { ...calm, reminders: 2 })).toBe('reminder')
+    expect(peachScene('speaking', { ...calm, justDone: true })).toBe('talking')
+    expect(peachScene('listening', { ...calm, reminders: 1 })).toBe('chat')
+  })
+})
+

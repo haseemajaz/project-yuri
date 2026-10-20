@@ -73,17 +73,23 @@ export function hearing(was: boolean, amp: number): boolean {
 /** How long a poke's happy face lasts, in ms. */
 export const POKE_MS = 1400
 
-/** Her body's half-width in viewBox units (the silhouette spans x 32..480). */
-const BODY_HALF = 224
-const VIEWBOX = 512
+/** An avatar's drawing frame: the viewBox edge, her body's half-width in it,
+ *  and where her body's centre sits as a fraction of the box. Each art set is
+ *  drawn at its own scale and position; this is what lets both sit at the
+ *  orb's size, centred on the orb's spot. */
+export interface MochiFrame { viewBox: number; bodyHalf: number; cx: number; cy: number }
+/** Classic Mochi: a 512 viewBox, the silhouette spanning x 32..480, y 70..440. */
+export const CLASSIC_FRAME: MochiFrame = { viewBox: 512, bodyHalf: 224, cx: 0.5, cy: 0.5 }
+/** Mochi Peach: a 300 viewBox, the body spanning roughly x 52..250, y 102..232. */
+export const PEACH_FRAME: MochiFrame = { viewBox: 300, bodyHalf: 100, cx: 151 / 300, cy: 167 / 300 }
 /** How much of the orb's radius her body fills. Under 1, because a solid body
  *  reads much heavier than a translucent particle cloud of the same size. */
 export const MOCHI_FILL = 0.86
 
 /** The SVG's edge length in px for an orb radius of `r`. The viewBox is centred
  *  on her body, so centring the box on the orb's target centres her. */
-export function mochiSize(r: number): number {
-  return Math.max(1, (VIEWBOX / BODY_HALF) * r * MOCHI_FILL)
+export function mochiSize(r: number, frame: MochiFrame = CLASSIC_FRAME): number {
+  return Math.max(1, (frame.viewBox / frame.bodyHalf) * r * MOCHI_FILL)
 }
 
 /** How far her face may travel from rest, in viewBox units. Enough to read as
@@ -135,3 +141,53 @@ export function canBlink(mood: MochiMood): boolean {
 export function tracksPointer(mood: MochiMood): boolean {
   return mood !== 'sleeping' && mood !== 'thinking'
 }
+
+/** Mochi Peach's scenes — the art set from the mascot showcase, one per thing
+ *  she can be doing. Several carry more meaning than her mood alone, so they
+ *  also read what the app is actually doing (see `peachScene`). */
+export type PeachScene =
+  | 'focus'     // voice off: eyes closed, zen float, slow aura
+  | 'waking'    // connecting: the hourglass turning
+  | 'idle'      // connected and quiet
+  | 'chat'      // the user is talking: a speech bubble, dots arriving
+  | 'thinking'  // her own thinking: dots, then a cloud
+  | 'search'    // a tool is running: the magnifier scans, her eyes follow
+  | 'talking'   // she is speaking: an equaliser bubble
+  | 'waiting'   // something needs the user: an approval, or an error
+  | 'complete'  // a task just finished: a check badge pops
+  | 'reminder'  // a routine's result is on screen: calendar and clock
+  | 'joy'       // she was poked
+
+export interface PeachSignals {
+  /** Tool calls in flight. */
+  tools: number
+  /** Approvals waiting on the user. */
+  approvals: number
+  /** Routine result cards on screen. */
+  reminders: number
+  /** A tool run finished within the last `DONE_MS`. */
+  justDone: boolean
+}
+
+/** How long the Complete scene holds after the last tool finishes, in ms. */
+export const DONE_MS = 2500
+
+/** Her scene, in priority order. A poke still answers first. Then anything
+ *  that needs the user — an approval or an error — because those are the only
+ *  states that cost them time by going unnoticed. Then her own speech, then
+ *  work in flight (a running tool reads as searching, plain thought as the
+ *  cloud), then the user talking. Complete and Reminder only show at rest, so
+ *  they never cover something live. */
+export function peachScene(mood: MochiMood, s: PeachSignals): PeachScene {
+  if (mood === 'happy') return 'joy'
+  if (s.approvals > 0 || mood === 'confused') return 'waiting'
+  if (mood === 'sleeping') return 'focus'
+  if (mood === 'waking') return 'waking'
+  if (mood === 'speaking') return 'talking'
+  if (mood === 'thinking') return s.tools > 0 ? 'search' : 'thinking'
+  if (mood === 'listening') return 'chat'
+  if (s.justDone) return 'complete'
+  if (s.reminders > 0) return 'reminder'
+  return 'idle'
+}
+

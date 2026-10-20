@@ -2,7 +2,8 @@ import { create } from 'zustand'
 import { post, subscribe } from '../lib/bus'
 
 /**
- * How Yuri looks on screen: the particle orb, or Mochi, the companion avatar.
+ * How Yuri looks on screen: the particle orb, Mochi (the companion avatar), or
+ * Mochi Peach (Mochi drawn as the mascot-showcase art, with a scene per state).
  * Changed on Settings → Appearance.
  *
  * A renderer-only preference, like the wake-word toggle: it has nothing to do
@@ -10,13 +11,13 @@ import { post, subscribe } from '../lib/bus'
  * windows seed from that on load, and the `yuri-appearance` bus carries live
  * changes so the tray follows the dashboard without a reload.
  */
-export type AvatarKind = 'orb' | 'mochi'
+export type AvatarKind = 'orb' | 'mochi' | 'peach'
 
 export const AVATAR_KEY = 'yuri_avatar'
 
 /** Anything unrecognised — an old value, a hand-edited one — is the orb. */
 export function parseAvatar(v: unknown): AvatarKind {
-  return v === 'mochi' ? 'mochi' : 'orb'
+  return v === 'mochi' || v === 'peach' ? v : 'orb'
 }
 
 interface AppearanceState {
