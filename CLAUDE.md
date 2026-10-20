@@ -57,6 +57,9 @@ Quick local typecheck of one app without turbo overhead:
 | Live system prompt assembly | `apps/daemon/src/system-instruction.ts` |
 | Voice-callable tools | `apps/daemon/src/agents/tool-agent.ts` |
 | The "thinker" brain | `apps/daemon/src/brain/opencode-brain.ts` |
+| Shared opencode server (start/reuse/stop, state + password files, attach command) | `apps/daemon/src/brain/opencode-server.ts` |
+| Leaked opencode server sweep (old per-run servers, orphaned shared-server instances) | `apps/daemon/src/brain/opencode-leaks.ts` |
+| Yuri's own opencode session ids, persisted across restarts | `apps/daemon/src/brain/own-sessions.ts` |
 | Memory extraction (post-conversation) | `apps/daemon/src/brain/extract-memory.ts` |
 | SQLite stores + schema | `packages/memory-engine/src/{db,conversation-store,person-store,…}.ts` |
 | The one continuous thread (day rows, summaries, kv watermark, one-time migration) | `packages/memory-engine/src/{thread-store,thread-migration,day-key}.ts` |
@@ -67,7 +70,7 @@ Quick local typecheck of one app without turbo overhead:
 | MCP lifecycle in daemon | `apps/daemon/src/mcp/server-manager.ts` |
 | Connector hub (Integrations: platform servers, Keychain secrets, OAuth, write approvals) | `apps/daemon/src/connectors/{hub,secret-store,oauth-flow,local-process,sign-in,tool-index}.ts`; wired in `server.ts startConnectors()` |
 | Pure connector logic (catalog, manifests, write policy, OAuth/PKCE, summaries) | `packages/connectors/src/*` (`@yuri/connectors`) |
-| Agent MCP endpoint + consumers (loopback `find_connected_tools`/`use_connected_tool`; per-run configs for opencode, Claude Code, Gemini CLI) | `apps/daemon/src/connectors/{endpoint,consumers}.ts` |
+| Agent MCP endpoint + consumers (loopback `find_connected_tools`/`use_connected_tool`; per-run configs for opencode and Claude Code; none for the Antigravity CLI (agy), whose headless mode denies MCP) | `apps/daemon/src/connectors/{endpoint,consumers}.ts` |
 | Voice connector tools | `apps/daemon/src/connectors/voice-tools.ts` |
 | Integrations view | `apps/desktop-ui/src/renderer/components/views/{IntegrationsView,ConnectorPanel,AddConnectorForm,connector-ui}.tsx`, `stores/integrations.ts` |
 | Background tasks | `apps/daemon/src/tasks/task-scheduler.ts` |
@@ -138,7 +141,7 @@ UI → daemon: `connector_connect`, `connector_disconnect`, `connector_add_custo
 `parseConnectorMessage`). Connector writes ask on screen through a SECOND `ApprovalBroker`
 (`connectorApprovals`, ids prefixed `yuri-conn-`) that rides the same `permission_*` messages;
 `handlePermissionReply` routes it by the `yuri-` prefix. It is deliberately NOT reset in
-`closeSession()` — background agents (opencode, Claude Code, Gemini CLI) hit connectors with no
+`closeSession()` — background agents (opencode, Claude Code) hit connectors with no
 voice session up — only on daemon shutdown.
 
 **Routines messages** (`routines/ws-contract.ts`, handled by `handleRoutineMessage`). UI → daemon:
@@ -258,21 +261,44 @@ opencode is a **third-party CLI the user installs and owns** — Yuri drives *th
 `@opencode-ai/sdk`, so their providers, models, agents and MCP config all apply. She never bundles
 or auto-installs it.
 
-- **opencode >= 1.18 refuses to serve without a password.** It warns "server is unsecured" and
-  exits 1 with `ServeError`. `ensureServer()` generates a fresh random `OPENCODE_SERVER_PASSWORD`
-  per run and sets it on `process.env` — the SDK spawns `opencode serve` with `...process.env`,
-  so that is what reaches it.
+- **One shared, long-lived server.** Yuri does not spawn a private server per run. `ensureSharedServer()`
+  (`brain/opencode-server.ts`) starts (or reuses) one `opencode serve` on port **4196** (4096 is the
+  user's own default; `opencode.port` overrides), detached so it outlives the daemon, and records it in
+  `~/.yuri/opencode-server.json` (0600; password in `opencode-server.password`; the recorded pid is the
+  LISTENING one, in case `opencode` is a wrapper). A daemon restart reuses it only when it is proven ours
+  (instance env marker + listening on the recorded port) and healthy on a matching version — health alone
+  is not proof (unauthenticated opencode answers any password). Ours but wedged, upgraded, or with its
+  password file gone → stopped and restarted on the same port, never a second server beside it; a port
+  held by anything that is not ours moves Yuri to a free port (logged). It is never stopped on daemon
+  shutdown — only the event stream is. Users attach with `OPENCODE_SERVER_PASSWORD="$(cat
+  ~/.yuri/opencode-server.password)" opencode attach <url> --dir "$PWD"` (`attachCommand`; the env keeps
+  the password out of argv). A one-off sweep per daemon process stops servers leaked by the old per-run
+  design and orphaned shared servers of another Yuri instance (`brain/opencode-leaks.ts`).
+- **Auth.** opencode 1.18.34 only *warns* without a password (older 1.18.x exited with `ServeError`), but
+  Yuri always sets one: a persistent random `OPENCODE_SERVER_PASSWORD`, given to the spawned server's env
+  ONLY — never to `process.env`. The brain keeps it in a private field (`webAccess()` hands it to the
+  opencode window).
 - **Don't use `createOpencode()`.** It builds its client with a `baseUrl` and nothing else, so it
-  cannot authenticate and every call comes back a bare 401. Use `createOpencodeServer()` +
-  `createOpencodeClient()` with HTTP Basic, username **`opencode`**, and that password. This is
-  NOT a version-skew workaround — it was re-checked with the SDK pinned to exactly the CLI's
-  version (1.18.29) and `createOpencode()` is byte-for-byte the same there. Don't "simplify" it
-  back on a future bump without re-testing an actual `session.create`.
+  cannot authenticate and every call comes back a bare 401. Use `createOpencodeClient()` with HTTP Basic,
+  username **`opencode`**, and that password. This is NOT a version-skew workaround — it was re-checked
+  with the SDK pinned to exactly the CLI's version (1.18.29) and `createOpencode()` is byte-for-byte the
+  same there. Don't "simplify" it back on a future bump without re-testing an actual `session.create`.
+- **The server is shared with the user, so Yuri only handles her own sessions.** `ownSessions` holds every
+  session she created (thinks, jobs). A permission or session event for any other session (the user's
+  `opencode attach`) never reaches `onPermission`, a toast, or routine auto-approval — it goes to
+  `onForeignPermission` / `onForeignEvent` (unwired until Notch Phase 2). Own session ids persist in
+  `~/.yuri/opencode-own-sessions.json` (0600, capped, 7 days) so a job from before a daemon restart is
+  still hers. The `yuri` connector MCP is added per directory with `client.mcp.add` (`ensureYuriMcp`, in
+  memory only, re-sent when its status is `failed` or it is absent), not through server config.
+- **The event stream is supervised.** `superviseEvents()` resubscribes after a stream error or clean end
+  (re-ensuring the server, 2 s → 30 s backoff) and then reconciles pending own-session permissions
+  (`GET /permission`) asked while it was not listening. A job polls through the CURRENT client; if the
+  server was replaced mid-job it fails ("opencode was upgraded or restarted…"), and a failed status poll
+  is unknown, not idle.
 - **PATH.** A Finder-launched app inherits `/usr/bin:/bin:/usr/sbin:/sbin`, so `opencode` ENOENTs
   even though it works in your terminal. `installSystemPath()` (src/system-path.ts) widens the
-  daemon's OWN `process.env.PATH` at startup — passing an env to our own spawns is not enough,
-  because the SDK spawns opencode itself. That module is the single source for this; it had drifted
-  into three copies.
+  daemon's OWN `process.env.PATH` at startup (the shared server is spawned from it too). That module
+  is the single source for this; it had drifted into three copies.
 - **"Not installed" is its own state, not a failure.** `findExecutable('opencode')` is checked
   before each start attempt (so installing it mid-session needs no restart), and the UI offers the
   download instead of showing a stack trace — see `ThinkerStatus` and the Tools view.

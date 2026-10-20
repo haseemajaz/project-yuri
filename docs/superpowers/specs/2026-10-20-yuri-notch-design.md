@@ -508,3 +508,36 @@ Decided by the user after Phase 1:
     a cwd under the repo, the app or a temp dir. It never stops a server the user started.
   - **Correction to CLAUDE.md:** OpenCode 1.18.34 does not refuse to serve without a password
     (it only warns). A password is kept because the server is shared.
+
+## 13. Addendum (2026-10-20): agy shell commands go through Yuri's approval
+
+Decided by the user during the supervised run, after an agy job was blocked (`find` is a
+shell command) and gave up. A throwaway test on agy 1.4.3 verified:
+- a `PreToolUse` hook (matcher `run_command`) fires in headless `agy -p`;
+- `{"decision":"auto_approve"}` makes a blocked command run, while `{"decision":"allow"}`
+  only defers to the default policy, which still blocks it;
+- `{"decision":"deny","reason":…}` blocks the command and agy is told the reason;
+- the hook receives `conversationId` and `toolCall{name,args.CommandLine}`, inherits env
+  vars set at launch, and agy waits for it (20 s tested).
+
+Design:
+- **Folder.** Agent jobs with no explicit folder are resolved to the project the task names
+  (a known project dir, or a path in the task). The fallback stays `~/.yuri/workspace`.
+- **The hook entry.** One named entry, `"yuri-approvals"`, in agy's global
+  `~/.gemini/config/hooks.json`.
+  - Install and Remove happen in Settings → Agents, with a backup and an install record; it
+    removes exactly what it added.
+  - Its command is a small `sh` bridge that exits at once unless `YURI_AGY_JOB` is set, so
+    the user's own agy sessions are unaffected.
+- **The ask.** Yuri's agy runs get `YURI_AGY_JOB`, plus the daemon's loopback endpoint URL
+  and bearer, in their env. The bridge POSTs the hook payload to the endpoint's
+  `/agy/approve` route, and the daemon raises a normal Yuri approval ("Antigravity wants to
+  run `<command>`"), which is click-only (never voice).
+- **The answer:**
+  - `once` → `auto_approve`;
+  - `always` → `auto_approve`, and the same exact command is auto-approved for the rest of
+    that job;
+  - `reject`, timeout, or the daemon unreachable → `deny` with a reason.
+- **Not installed:** agy jobs behave as before (shell soft-denied). When a job ends after a
+  denied shell command, it fails with a clear message that names the setting, or suggests
+  Claude Code or opencode.

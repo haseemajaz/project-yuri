@@ -16,6 +16,11 @@ function approval(over: Partial<ApprovalRequest> = {}): ApprovalRequest {
 const none = { jobs: [] as JobView[], tasks: [] as TaskViewUI[], approvals: [] as ApprovalRequest[], now: NOW }
 
 describe('toYuriSessions', () => {
+  it('maps an antigravity job to the antigravity agent', () => {
+    const [s] = toYuriSessions({ ...none, jobs: [job({ agent: 'antigravity' })] })
+    expect(s.agent).toBe('antigravity')
+  })
+
   it('shows a running job as a working session of Yuri', () => {
     const [s] = toYuriSessions({ ...none, jobs: [job()] })
     expect(s).toMatchObject({ id: 'job:j1', source: 'yuri', agent: 'opencode', state: 'working', name: 'Refactor the routine runner', pending: [] })

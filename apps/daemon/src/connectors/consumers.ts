@@ -1,11 +1,10 @@
 // apps/daemon/src/connectors/consumers.ts
 //
-// Points the coding agents (opencode, Claude Code, Gemini CLI) at the daemon's loopback
+// Points the coding agents (opencode, Claude Code) at the daemon's loopback
 // connector endpoint WITHOUT touching the user's own configs (~/.claude.json,
-// ~/.gemini/settings.json, opencode config). Each agent takes a per-run override:
-//   - opencode:    `config` option of createOpencodeServer (in-memory)
+// opencode config). Each agent takes a per-run override:
+//   - opencode:    `POST /mcp` (client.mcp.add) per directory on the shared server (in-memory)
 //   - Claude Code: `--mcp-config <file>` (additive; the user's servers still load)
-//   - Gemini CLI:  env GEMINI_CLI_SYSTEM_DEFAULTS_PATH=<file> (lowest-precedence scope)
 // The files live in a private temp dir (0700, files 0600) that holds only the endpoint
 // bearer — never a platform token — and is removed when the daemon exits.
 
@@ -16,7 +15,7 @@ import type { ConnectorEndpoint } from './endpoint';
 
 const SERVER_NAME = 'yuri';
 
-function headers(ep: ConnectorEndpoint, consumer: 'opencode' | 'Claude Code' | 'Gemini CLI'): Record<string, string> {
+function headers(ep: ConnectorEndpoint, consumer: 'opencode' | 'Claude Code'): Record<string, string> {
   return { Authorization: `Bearer ${ep.token}`, 'X-Yuri-Consumer': consumer };
 }
 
@@ -34,18 +33,12 @@ function writePrivate(file: string, body: unknown): void {
   fs.chmodSync(file, 0o600); // writeFileSync's mode is masked by umask and ignored on overwrite
 }
 
-export function writeAgentMcpFiles(ep: ConnectorEndpoint, dir: string): { claudeConfig: string; geminiSettings: string } {
+export function writeAgentMcpFiles(ep: ConnectorEndpoint, dir: string): { claudeConfig: string } {
   const claudeConfig = path.join(dir, 'claude-mcp.json');
-  const geminiSettings = path.join(dir, 'gemini-settings.json');
   writePrivate(claudeConfig, {
     mcpServers: { [SERVER_NAME]: { type: 'http', url: ep.url, headers: headers(ep, 'Claude Code') } },
   });
-  // trust: true — the hub enforces approvals, and a headless Gemini would otherwise
-  // withhold every MCP tool that needs confirmation.
-  writePrivate(geminiSettings, {
-    mcpServers: { [SERVER_NAME]: { httpUrl: ep.url, headers: headers(ep, 'Gemini CLI'), trust: true } },
-  });
-  return { claudeConfig, geminiSettings };
+  return { claudeConfig };
 }
 
 /** `--allowedTools mcp__yuri` allows every tool of the server: headless runs cannot answer prompts. */
@@ -53,21 +46,7 @@ export function claudeMcpArgs(claudeConfigPath: string): string[] {
   return ['--mcp-config', claudeConfigPath, '--allowedTools', `mcp__${SERVER_NAME}`];
 }
 
-// Checked against the installed Gemini CLI (0.64.0 bundle, loadSettings/mergeSettings):
-// GEMINI_CLI_SYSTEM_DEFAULTS_PATH replaces the system-DEFAULTS file, the lowest-precedence
-// scope (schema defaults < system defaults < user < workspace < system), so it can never
-// override the user's settings or an admin's system policy. `mcpServers` merges with
-// shallow_merge across scopes, so the user's servers survive and `yuri` is added; `trust`
-// is read from the merged entry, so `trust: true` still applies.
-// CAVEAT, same CLI: both system files are skipped ("Security Warning") unless the file and
-// every parent directory are owned by root and not group/other-writable — a per-user temp
-// file never is, so on 0.64.0 Gemini does not see the endpoint (SETTINGS_PATH had the
-// same check). Making that work needs a different mechanism; see the final-fix report.
-export function geminiMcpEnv(geminiSettingsPath: string): Record<string, string> {
-  return { GEMINI_CLI_SYSTEM_DEFAULTS_PATH: geminiSettingsPath };
-}
-
-interface AgentMcp { endpoint: ConnectorEndpoint; claudeConfig: string; geminiSettings: string }
+interface AgentMcp { endpoint: ConnectorEndpoint; claudeConfig: string }
 let current: AgentMcp | null = null;
 let ownedDir: string | null = null;
 let exitHooked = false;

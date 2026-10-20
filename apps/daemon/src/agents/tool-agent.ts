@@ -1,5 +1,8 @@
 import { PermissionTier } from '@yuri/shared-types';
 import type { ToolResult, AgentsConfig } from '@yuri/shared-types';
+import fs from 'fs';
+import os from 'os';
+import { resolveJobCwd } from './job-cwd';
 import { checkDispatch, dispatchToolText, resolveContinuation, type PastJob } from './agent-policy';
 
 import { jobManager } from '../job-manager';
@@ -56,6 +59,8 @@ export interface ToolAgent {
   setPastJobLookup(fn: (id: string) => (PastJob & { status?: string }) | undefined): void;
   /** Wire per-project context: note work in a folder, and edit a project's notes. */
   setProjectHooks(hooks: ProjectHooks): void;
+  /** Wire the user's project folders, so a job that names a project (and gets no folder) runs in it. */
+  setProjectDirsFn(fn: () => string[]): void;
   /** Wire the voice switch between conversation modes. Returns a status line. */
   setConversationMode(fn: (mode: string, bargeIn: string | undefined) => string): void;
   /** Wire the on-screen approval check run before every tool call. Resolves to null
@@ -159,6 +164,8 @@ const TOOL_CATEGORIES: Record<string, string> = {
   switch_model: 'system',
 };
 
+const isDirectory = (p: string): boolean => { try { return fs.statSync(p).isDirectory(); } catch { return false; } };
+
 export class ToolAgentImpl implements ToolAgent {
   readonly name = 'tool-agent';
   private registry: ToolRegistry;
@@ -171,6 +178,7 @@ export class ToolAgentImpl implements ToolAgent {
   private connectorsContextFn: (() => string) | null = null;
   private pastJobFn: ((id: string) => (PastJob & { status?: string }) | undefined) | null = null;
   private projectHooks: ProjectHooks | null = null;
+  private projectDirsFn: (() => string[]) | null = null;
   private approvalGate: ((name: string, args: Record<string, unknown>) => Promise<string | null>) | null = null;
   private conversationModeFn: ((mode: string, bargeIn: string | undefined) => string) | null = null;
   private routineService: RoutineService | null = null;
@@ -226,6 +234,10 @@ export class ToolAgentImpl implements ToolAgent {
 
   setProjectHooks(hooks: ProjectHooks): void {
     this.projectHooks = hooks;
+  }
+
+  setProjectDirsFn(fn: () => string[]): void {
+    this.projectDirsFn = fn;
   }
 
   setApprovalGate(fn: (name: string, args: Record<string, unknown>) => Promise<string | null>): void {
@@ -336,9 +348,9 @@ export class ToolAgentImpl implements ToolAgent {
 
     this.registry.register({
       name: 'dispatch_subagent',
-      description: 'Dispatch a LARGE, long-running coding/build task to a background sub-agent (opencode, claude or gemini) that runs asynchronously while you keep talking. Use ONLY for heavy multi-file builds or jobs that take minutes. For quick reasoning/answers, use the `think` tool instead (it returns immediately).',
+      description: 'Dispatch a LARGE, long-running coding/build task to a background sub-agent (opencode, claude or antigravity) that runs asynchronously while you keep talking. Use ONLY for heavy multi-file builds or jobs that take minutes. For quick reasoning/answers, use the `think` tool instead (it returns immediately).',
       parameters: {
-        agent: param('string', 'The agent to use: "opencode", "claude" or "gemini"'),
+        agent: param('string', 'The agent to use: "opencode", "claude" or "antigravity"'),
         task: param('string', 'The detailed prompt/task for the agent to execute'),
         workingDir: param('string', 'Optional absolute path to the directory where the agent should run', false),
         continueJob: param('string', 'Optional: the id of a PAST job (from RECENT AGENT WORK) to continue in that job\'s own session, so the agent keeps everything it already knew and did. Use when the user says "continue/pick up/finish that job". Its agent and folder are reused; workingDir is ignored.', false),
@@ -352,6 +364,7 @@ export class ToolAgentImpl implements ToolAgent {
         let model: string | undefined;
         let cwd = args.workingDir as string | undefined;
         let resume: { sessionId: string; fromJob: string } | undefined;
+        let cwdReason = '';
         if (args.continueJob) {
           const past = this.pastJobFn?.(String(args.continueJob).trim());
           if (past?.status === 'running') {
@@ -371,6 +384,14 @@ export class ToolAgentImpl implements ToolAgent {
           }
           agent = check.agent;
           model = check.model;
+          // No (valid) folder given: find it from the task, or keep the default workspace.
+          const found = resolveJobCwd({
+            cwd, task: String(args.task ?? ''), projectDirs: this.projectDirsFn?.() ?? [],
+            home: os.homedir(), exists: isDirectory,
+            listDir: (d) => fs.readdirSync(d, { withFileTypes: true }).filter((e) => e.isDirectory()).map((e) => e.name),
+          });
+          cwd = found.cwd ?? undefined;
+          cwdReason = found.reason;
         }
         try {
           // Touch first so a brand-new folder has a project record (and so a brief) for this very job.
@@ -392,7 +413,7 @@ export class ToolAgentImpl implements ToolAgent {
             refId: job.id, detail: String(args.task).slice(0, 120),
             // The log path from the start, so a job that hangs can be inspected
             // while it is still running.
-            debug: { logFile: job.logFile, facts: { job: job.id, agent: job.agent, model: job.model ?? '', cwd: job.cwd ?? '', 'continues': job.continuedFrom ?? '', session: job.sessionId ?? '', task: String(args.task), brief: job.brief ? 'yes' : '' } },
+            debug: { logFile: job.logFile, facts: { job: job.id, agent: job.agent, model: job.model ?? '', cwd: job.cwd ?? '', 'cwd from': cwdReason, 'continues': job.continuedFrom ?? '', session: job.sessionId ?? '', task: String(args.task), brief: job.brief ? 'yes' : '' } },
           });
           return {
             id: crypto.randomUUID(), name: 'dispatch_subagent', success: true,

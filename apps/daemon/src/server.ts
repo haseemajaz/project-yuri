@@ -28,19 +28,23 @@ import { UsageMeter } from './usage-meter';
 import type { TextProvider, StructuredRequest, StructuredResult } from './providers/text-provider';
 import { findExecutable } from './system-path';
 import { opencodeBrain, type ThinkerStatus } from './brain/opencode-brain';
+import { readState as readOpencodeServerState } from './brain/opencode-server';
+import { thinkerStatusMessage } from './brain/thinker-status';
 import { resolveThinkerModels } from './brain/thinker-model';
 import { duplicateThink } from './brain/think-guard';
 import { jobManager, type Job } from './job-manager';
 import { agentsPromptBlock, applyAgentsUpdate } from './agents/agent-policy';
 import { jobAnnouncement, opencodeWebPath } from './job-progress';
 import { echoTailMs, isSelfEcho } from './barge-in';
-import { APPROVAL_TIMEOUT_MS, ApprovalBroker, approvalNeeded, connectorApprovalNeed, noWindowReply } from './approvals';
+import { APPROVAL_TIMEOUT_MS, ApprovalBroker, type ApprovalNeed, approvalNeeded, connectorApprovalNeed, noWindowReply } from './approvals';
 import { ConnectorHub, type ConnectorApproval } from './connectors/hub';
 import { KeychainSecretStore } from './connectors/secret-store';
 import { appendBackup, listCustomManifests, runMcpMigration } from './connectors/migrate-mcp';
 import { createLogoCache } from './connectors/logo-cache';
 import { builtinClients } from './connectors/builtin-clients';
 import { startConnectorEndpoint, type ConnectorEndpoint } from './connectors/endpoint';
+import { agyHookStatusMessage, parseAgyHookMessage, runAgyHookAction } from './agy/agy-hook-messages';
+import { AgyAlways, createAgyApproveHandler, withAgyJob, type AgyReply } from './agy/agy-approvals';
 import { setConnectorEndpoint } from './connectors/consumers';
 import {
   ErrorDeduper, connectorCallActivity, isOpenableUrl, loggableToolArgs, parseConnectorMessage, parseCustomManifest, type ConnectorMessage,
@@ -263,6 +267,10 @@ export class DaemonServer {
   private readonly projectStore = new ProjectStore();
   /** On-screen approvals for her own risky tool calls (approvals.ts). */
   private readonly approvals = new ApprovalBroker();
+  /** Per-job "Always" (and whether the user denied) for Antigravity commands; cleared when the job ends. */
+  private readonly agyAlwaysSet = new AgyAlways();
+  /** Pending agy card id -> job id, so a window joining mid-wait still gets the job on the card. */
+  private readonly agyCardJobs = new Map<string, string>();
   /** On-screen approvals for connector writes. Not reset in closeSession(): background
    *  agents outlive the voice session and may still be waiting on one. */
   private readonly connectorApprovals = new ApprovalBroker(APPROVAL_TIMEOUT_MS, 'yuri-conn-');
@@ -409,6 +417,7 @@ export class DaemonServer {
     // then the work log, which survives restarts.
     this.toolAgent.setApprovalGate((name, args) => this.approveToolCall(name, args));
     this.toolAgent.setConversationMode((mode, bargeIn) => this.switchConversationMode(mode, bargeIn));
+    this.toolAgent.setProjectDirsFn(() => this.config.projectDirs ?? []);
     this.toolAgent.setProjectHooks({
       touch: (dir) => this.noteProject(dir),
       editNotes: (dir, note, text, action) => this.editProjectNotes(dir, note, text, action),
@@ -475,6 +484,13 @@ export class DaemonServer {
     // is doing as it does it. Broadcast — both windows show the same jobs.
     jobManager.onUpdate = (job) => this.broadcast({ type: 'job_update', job });
     jobManager.onOutput = (id, text, mode) => this.broadcast({ type: 'job_output', id, text, mode });
+    // An Antigravity job's "Always" approvals end with the job.
+    jobManager.agyUserDenied = (jobId) => this.agyAlwaysSet.userDenied(jobId);
+    jobManager.onAgyJobEnd = (jobId) => this.agyAlwaysSet.endJob(jobId);
+    jobManager.onAgyApprovalsUnavailable = (jobId) => activityLog.record({
+      kind: 'error', status: 'failed', title: 'Antigravity approvals unavailable',
+      detail: `Antigravity job ${jobId.replace(/^job_/, '').slice(0, 4)} runs without asking before commands: integrations failed to start, so approvals are unavailable.`,
+    });
     // opencode approvals: a session stops and waits until someone answers, so
     // each one becomes a toast in every window (and a word from Yuri).
     opencodeBrain.onPermission = (req) => this.handlePermissionAsked(req);
@@ -1200,7 +1216,7 @@ export class DaemonServer {
         this.memoryStatsMessage(),
         { type: 'activity_snapshot', events: activityLog.list() },
         { type: 'jobs_snapshot', jobs: jobManager.list() },
-        { type: 'permission_snapshot', requests: [...opencodeBrain.listPermissions().filter((r) => !this.autoApprovingPerms.has(r.id)).map((r) => this.withJob(r)), ...this.approvals.list(), ...this.connectorApprovals.list()] },
+        { type: 'permission_snapshot', requests: [...opencodeBrain.listPermissions().filter((r) => !this.autoApprovingPerms.has(r.id)).map((r) => this.withJob(r)), ...this.approvals.list(), ...this.connectorApprovals.list().map((r) => { const jid = this.agyCardJobs.get(r.id); return jid ? withAgyJob(r, jobManager.list().find((j) => j.id === jid)) : r; })] },
         this.connectorsStateMessage(),
         this.routinesStateMessage(),
         this.tasksStateMessage(),
@@ -1212,7 +1228,8 @@ export class DaemonServer {
         { type: 'usage_snapshot', snapshot: this.buildUsageSnapshot() },
         { type: 'models_config', config: this.currentModelsConfig() },
         this.agentsConfigMessage(),
-        { type: 'thinker_status', status: opencodeBrain.status },
+        agyHookStatusMessage(os.homedir()),
+        this.thinkerStatusMsg(opencodeBrain.status),
         { type: 'setup_status', status: this.setupStatus() },
         // Deliberately no `session` state here: a window that pressed Connect
         // while its link was opening sends start_session from onopen, and a
@@ -1511,7 +1528,7 @@ export class DaemonServer {
         started.then(() => undefined, () => undefined),
         new Promise<void>((r) => { setTimeout(r, CONNECTORS_SETTLE_MS).unref?.(); }),
       ]);
-      const endpoint = await startConnectorEndpoint(hub);
+      const endpoint = await startConnectorEndpoint(hub, createAgyApproveHandler({ always: this.agyAlwaysSet, ask: (job, cmd) => this.askAgyApproval(job, cmd) }));
       setConnectorEndpoint(endpoint);
       this.connectorHub = hub;
       this.toolAgent.setConnectorHub(hub);
@@ -1673,6 +1690,36 @@ export class DaemonServer {
     this.broadcast({ type: 'permission_resolved', id: requestId, reply });
     const approved = reply !== 'reject';
     activityLog.update(`perm-${requestId}`, { status: approved ? 'ok' : 'failed', detail: `${approved ? 'Approved' : 'Not approved'}: ${a.summary.slice(0, 120)}` });
+    return reply;
+  }
+
+  /**
+   * Antigravity wants to run a command: a click-only card, same steps as connectorApprove. It uses the
+   * connector broker because background agents run with no voice session and closeSession() resets
+   * `approvals`. The broker cannot say why it rejected, so a reject that arrives after the full wait is
+   * reported as a timeout. "Always" is per job (AgyAlways), never the broker's global set (need.once).
+   */
+  private async askAgyApproval(job: string, commandLine: string): Promise<AgyReply> {
+    if (noWindowReply(this.clients.size)) return 'no_window';
+    const need: ApprovalNeed = { kind: 'agent_shell', action: 'wants to run a command', target: commandLine, always: 'this exact command, for this task', once: true };
+    const startedAt = Date.now();
+    let requestId = '';
+    const reply = await this.connectorApprovals.request(need, (req) => {
+      requestId = req.id;
+      this.agyCardJobs.set(req.id, job);
+      this.broadcast({ type: 'permission_request', request: withAgyJob(req, jobManager.list().find((j) => j.id === job)) });
+      this.sendToPrimary({ type: 'notify', title: 'Yuri — approval needed', body: `Antigravity ${need.action}` });
+      activityLog.record({
+        kind: 'system', status: 'running', title: 'approval needed', refId: `perm-${req.id}`,
+        detail: `Antigravity wants to run: ${commandLine.slice(0, 120)}`,
+        debug: { facts: { kind: need.kind, job } },
+      });
+    }, 'Antigravity');
+    this.agyCardJobs.delete(requestId);
+    this.broadcast({ type: 'permission_resolved', id: requestId, reply });
+    const approved = reply !== 'reject';
+    activityLog.update(`perm-${requestId}`, { status: approved ? 'ok' : 'failed', detail: `${approved ? 'Approved' : 'Not approved'}: ${commandLine.slice(0, 120)}` });
+    if (reply === 'reject' && Date.now() - startedAt >= APPROVAL_TIMEOUT_MS - 1000) return 'timeout';
     return reply;
   }
 
@@ -2749,6 +2796,18 @@ ${agentsPromptBlock(agents)}` }] }],
         this.handleUpdateAgents(payload.agents, session);
         break;
 
+      // Settings → Antigravity: ask-before-commands hook. get answers the asker; install/remove tell every window.
+      case 'agy_hook_get':
+      case 'agy_hook_install':
+      case 'agy_hook_remove': {
+        const action = parseAgyHookMessage(payload.type)!;
+        const { message, error } = runAgyHookAction(action, os.homedir());
+        if (error) activityLog.record({ kind: 'error', status: 'failed', title: 'Antigravity approvals · install failed', detail: `${action}: ${error}` });
+        if (action === 'get') replyTo(message);
+        else this.broadcast(message);
+        break;
+      }
+
       // The Cancel button on a job's tab. The same path as Yuri's cancel_agent_task,
       // so a cancel from either side lands identically (status, log, tab).
       case 'cancel_job':
@@ -3050,6 +3109,11 @@ ${agentsPromptBlock(agents)}` }] }],
     }
   }
 
+  /** The status plus, while Yuri's shared opencode server is up, the command to join it. */
+  private thinkerStatusMsg(status: ThinkerStatus) {
+    return thinkerStatusMessage(status, readOpencodeServerState(os.homedir()), os.homedir());
+  }
+
   /**
    * Broadcast state to ALL connected windows so main + tray stay in sync. (The `ws` arg is
    * retained for call-site clarity but ignored — there is one shared session, mirrored everywhere.)
@@ -3064,7 +3128,7 @@ ${agentsPromptBlock(agents)}` }] }],
    * call would bury everything else.
    */
   private announceThinkerStatus(status: ThinkerStatus): void {
-    this.broadcast({ type: 'thinker_status', status });
+    this.broadcast(this.thinkerStatusMsg(status));
     if (status.state === 'not-installed') {
       activityLog.record({
         kind: 'error', status: 'failed', title: 'opencode is not installed',

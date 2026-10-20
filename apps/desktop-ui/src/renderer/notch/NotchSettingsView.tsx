@@ -57,7 +57,7 @@ export function NotchSettingsView({ host }: { host: NotchHost }) {
       <div className="notch-sec">Yuri</div>
       <Switch id="notch-enabled" title="Live in the notch" sub="Replaces the menu-bar tray. Turning it off brings the tray back."
         checked={s.enabled} onChange={(v) => set({ enabled: v })} />
-      <Switch id="notch-jobs" title="Show Yuri's jobs and routines" sub="Her opencode, Claude Code and Gemini runs, and the tasks she is running"
+      <Switch id="notch-jobs" title="Show Yuri's jobs and routines" sub="Her opencode, Claude Code and Antigravity runs, and the tasks she is running"
         checked={s.showYuriJobs} onChange={(v) => set({ showYuriJobs: v })} />
 
       <div className="notch-sec">Behaviour</div>

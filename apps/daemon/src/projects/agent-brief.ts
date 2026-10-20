@@ -1,7 +1,7 @@
 // apps/daemon/src/projects/agent-brief.ts
 //
 // The compact project context prepended to every coding agent's task, so opencode,
-// Claude Code and Gemini CLI start a job knowing what Yuri knows about the repo.
+// Claude Code and Antigravity CLI start a job knowing what Yuri knows about the repo.
 
 export interface BriefInput {
   name: string;

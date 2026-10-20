@@ -1,7 +1,7 @@
 // apps/daemon/src/connectors/endpoint.ts
 //
 // Loopback Streamable-HTTP MCP server (JSON responses only) that exposes the connector
-// hub to coding agents (opencode, Claude Code, Gemini CLI). Bound to 127.0.0.1 on a free
+// hub to coding agents (opencode, Claude Code). Bound to 127.0.0.1 on a free
 // port, guarded by a random bearer. The agent's identity comes from X-Yuri-Consumer.
 
 import { createServer, type IncomingMessage, type Server, type ServerResponse } from 'node:http';
@@ -9,11 +9,14 @@ import type { Socket } from 'node:net';
 import { randomBytes, timingSafeEqual } from 'node:crypto';
 import type { ConnectorHub, Consumer, HubTool } from './hub';
 import { ROUTINE_GRANT_ARG } from '../routines/grants';
+import type { AgyApproveHandler } from '../agy/agy-approvals';
 
 type HubLike = Pick<ConnectorHub, 'tools' | 'searchTools' | 'callTool'>;
 
 export interface ConnectorEndpoint {
   url: string;
+  /** `http://127.0.0.1:<port>` — what the agy approval bridge posts to (`/agy/approve`). */
+  baseUrl: string;
   token: string;
   close(): Promise<void>;
 }
@@ -21,7 +24,7 @@ export interface ConnectorEndpoint {
 const SERVER_VERSION = '1.0.0';
 const DEFAULT_PROTOCOL = '2025-03-26';
 const MAX_BODY = 1024 * 1024;
-const CONSUMERS: readonly Consumer[] = ['Yuri', 'opencode', 'Claude Code', 'Gemini CLI'];
+const CONSUMERS: readonly Consumer[] = ['Yuri', 'opencode', 'Claude Code'];
 
 const FIND_TOOL = 'find_connected_tools';
 const USE_TOOL = 'use_connected_tool';
@@ -168,13 +171,28 @@ function readBody(req: IncomingMessage, res: ServerResponse): Promise<string | n
   });
 }
 
-export function startConnectorEndpoint(hub: HubLike): Promise<ConnectorEndpoint> {
+/**
+ * `agyApprove` (optional) serves POST /agy/approve?job=<id> for Antigravity's PreToolUse hook. The decision
+ * logic is injected so this file stays free of approval state; the same bearer guards it.
+ */
+export function startConnectorEndpoint(hub: HubLike, agyApprove?: AgyApproveHandler): Promise<ConnectorEndpoint> {
   const token = randomBytes(32).toString('hex');
   const sockets = new Set<Socket>();
 
   const server: Server = createServer((req, res) => {
     void (async () => {
-      if ((req.url ?? '').split('?')[0] !== '/mcp') return send(res, 404);
+      const [pathname = '', query = ''] = (req.url ?? '').split('?');
+      if (pathname === '/agy/approve' && agyApprove) {
+        if (!bearerOk(req.headers.authorization, token)) return send(res, 401, rpcError(null, -32001, 'Unauthorized'));
+        if (req.method !== 'POST') return send(res, 405, undefined, { allow: 'POST' });
+        const raw = await readBody(req, res);
+        if (raw === null) return;
+        let parsed: unknown = null;
+        try { parsed = JSON.parse(raw); } catch { /* not JSON: no decision */ }
+        const job = new URLSearchParams(query).get('job') ?? '';
+        return send(res, 200, await agyApprove(job, parsed));
+      }
+      if (pathname !== '/mcp') return send(res, 404);
       if (!bearerOk(req.headers.authorization, token)) return send(res, 401, rpcError(null, -32001, 'Unauthorized'));
       if (req.method !== 'POST') return send(res, 405, undefined, { allow: 'POST' });
       const raw = await readBody(req, res);
@@ -197,6 +215,7 @@ export function startConnectorEndpoint(hub: HubLike): Promise<ConnectorEndpoint>
       const port = (server.address() as { port: number }).port;
       resolve({
         url: `http://127.0.0.1:${port}/mcp`,
+        baseUrl: `http://127.0.0.1:${port}`,
         token,
         close: () => new Promise<void>((done) => {
           server.close(() => done());

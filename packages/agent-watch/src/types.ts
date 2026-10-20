@@ -1,7 +1,7 @@
 // The one shape every agent session takes in the notch, whoever started it: Yuri's own
 // jobs and the user's terminal sessions alike, so the UI never branches on the source.
 
-export type AgentKind = 'yuri' | 'opencode' | 'claude' | 'gemini'
+export type AgentKind = 'yuri' | 'opencode' | 'claude' | 'antigravity'
 
 export type SessionState = 'working' | 'waiting' | 'asks' | 'idle' | 'done' | 'error' | 'not_responding'
 

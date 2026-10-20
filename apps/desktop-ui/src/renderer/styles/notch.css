@@ -358,7 +358,7 @@
 
 .notch-agent.claude { color: var(--acc); }
 .notch-agent.opencode { color: var(--good); }
-.notch-agent.gemini { color: var(--plan); }
+.notch-agent.antigravity { color: var(--plan); }
 
 .notch-row-main { flex: 1; min-width: 0; }
 .notch-row-l1 { display: flex; align-items: center; gap: 6px; }

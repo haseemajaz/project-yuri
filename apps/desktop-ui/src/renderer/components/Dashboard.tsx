@@ -226,6 +226,7 @@ export default function Dashboard() {
         onSendText={daemon.sendTextMessage}
         onCancelJob={(id: string) => daemon.sendRawJSON({ type: 'cancel_job', id })}
         onUpdateAgents={(agents) => daemon.sendRawJSON({ type: 'update_agents', agents })}
+        onAgyHook={(action) => daemon.sendRawJSON({ type: `agy_hook_${action}` })}
         onOpenOpencode={(sessionId?: string, directory?: string) => daemon.sendRawJSON({ type: 'open_opencode', sessionId, directory })}
         onUpdateProjectDirs={handleUpdateProjectDirs}
         onUpdateEngagement={handleUpdateEngagement}

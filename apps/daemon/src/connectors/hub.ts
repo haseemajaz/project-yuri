@@ -33,7 +33,7 @@ export type { SpawnedProcess } from './local-process';
 export type { OAuthOps } from './sign-in';
 
 export type ConnectionStatus = 'disconnected' | 'connecting' | 'connected' | 'needs_auth' | 'error' | 'not_installed';
-export type Consumer = 'Yuri' | 'opencode' | 'Claude Code' | 'Gemini CLI';
+export type Consumer = 'Yuri' | 'opencode' | 'Claude Code';
 
 export interface HubTool {
   name: string; // `${connectorId}__${tool}`
@@ -181,7 +181,7 @@ function maskHeaders(m: ConnectorManifest): ConnectorManifest {
 
 /**
  * The environment a local server starts with: an allowlist, never all of ours — the
- * daemon's env holds OPENCODE_SERVER_PASSWORD and API keys.
+ * daemon's env holds API keys and other secrets.
  */
 const BASE_ENV_KEYS = [
   'HOME', 'USER', 'LOGNAME', 'LANG', 'LC_ALL', 'TMPDIR', 'SHELL',

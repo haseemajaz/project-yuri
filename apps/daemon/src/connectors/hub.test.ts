@@ -971,13 +971,13 @@ describe('fix round 1', () => {
     answer = 'reject';
     await s.hub.callTool('github__create_issue', { title: 'SECRET-TITLE' }, 'opencode');
     await s.hub.callTool('github__get_issue', { n: 1 }, 'Yuri');
-    await s.hub.callTool('github__nope', {}, 'Gemini CLI');
+    await s.hub.callTool('github__nope', {}, 'Claude Code');
     await s.hub.callTool('slack__post', {}, 'Yuri');
     expect(s.calls).toEqual([
       { connectorId: 'github', tool: 'create_issue', who: 'Claude Code', ok: true, outcome: 'ok' },
       { connectorId: 'github', tool: 'create_issue', who: 'opencode', ok: false, outcome: 'not_approved' },
       { connectorId: 'github', tool: 'get_issue', who: 'Yuri', ok: false, outcome: 'failed' },
-      { connectorId: 'github', tool: 'nope', who: 'Gemini CLI', ok: false, outcome: 'unknown_tool' },
+      { connectorId: 'github', tool: 'nope', who: 'Claude Code', ok: false, outcome: 'unknown_tool' },
       { connectorId: 'slack', tool: 'post', who: 'Yuri', ok: false, outcome: 'unavailable' },
     ]);
     expect(JSON.stringify(s.calls)).not.toContain('SECRET');

@@ -4,8 +4,8 @@ import type { NotchHost } from './host'
 import { defaultSelection, enterAnswers, type NotchTab } from './notch-ui-state'
 import { headerLine } from './yuri-sessions'
 
-const AGENT_LETTER: Record<NotchSession['agent'], string> = { claude: 'C', opencode: 'O', gemini: 'G', yuri: 'Y' }
-const AGENT_NAME: Record<NotchSession['agent'], string> = { claude: 'Claude Code', opencode: 'OpenCode', gemini: 'Gemini CLI', yuri: 'Yuri' }
+const AGENT_LETTER: Record<NotchSession['agent'], string> = { claude: 'C', opencode: 'O', antigravity: 'A', yuri: 'Y' }
+const AGENT_NAME: Record<NotchSession['agent'], string> = { claude: 'Claude Code', opencode: 'OpenCode', antigravity: 'Antigravity', yuri: 'Yuri' }
 
 function SessionRow({ s, selected, onSelect }: { s: NotchSession; selected: boolean; onSelect(): void }) {
   const where = [s.where, s.source === 'yuri' ? (s.agent === 'yuri' ? 'Yuri' : `${AGENT_NAME[s.agent]} job`) : AGENT_NAME[s.agent]]

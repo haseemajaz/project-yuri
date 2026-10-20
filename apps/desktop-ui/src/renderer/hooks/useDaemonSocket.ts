@@ -536,6 +536,10 @@ export function useDaemonSocket(port = 9600, onProjectDirs?: ProjectDirsCallback
           case 'agents_config':
             if (Array.isArray(payload.known)) useAgentsStore.getState().set(payload.known, payload.agents ?? {});
             break;
+          // Antigravity approvals hook state (Tools → Background agents → Antigravity).
+          case 'agy_hook_status':
+            useAgentsStore.getState().setAgyHook(payload);
+            break;
           // Background agent jobs — each gets a live tab in the dock.
           case 'jobs_snapshot':
             if (Array.isArray(payload.jobs)) useJobsStore.getState().snapshot(payload.jobs);
@@ -577,7 +581,7 @@ export function useDaemonSocket(port = 9600, onProjectDirs?: ProjectDirsCallback
             break;
           }
           case 'thinker_status':
-            if (payload.status) useThinkerStore.getState().setStatus(payload.status);
+            if (payload.status) useThinkerStore.getState().setStatus(payload.status, typeof payload.attach === 'string' ? payload.attach : undefined);
             break;
           case 'models_config':
             if (payload.config) useModelsStore.getState().setConfig(payload.config);

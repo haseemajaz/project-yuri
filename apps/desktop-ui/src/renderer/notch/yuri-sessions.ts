@@ -7,7 +7,7 @@ import type { LinkState, VoiceState } from './host'
 /** How long a finished job stays in the notch before it is history. */
 export const DONE_WINDOW_MS = 30 * 60_000
 
-const AGENTS: readonly AgentKind[] = ['opencode', 'claude', 'gemini']
+const AGENTS: readonly AgentKind[] = ['opencode', 'claude', 'antigravity']
 
 export function approvalToRequest(r: ApprovalRequest): PendingRequest {
   return {

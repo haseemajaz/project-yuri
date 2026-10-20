@@ -4,9 +4,10 @@ import * as path from 'path';
 import * as os from 'os';
 import { opencodeBrain } from './brain/opencode-brain';
 import { expandedPath, findExecutable } from './system-path';
-import { formatClaudeEvent, GeminiEventFormatter, LineSplitter, quotaError } from './job-progress';
+import { AgyEventFormatter, agyArgs, agyBlockedMessage, agyEndedBlocked, agyEnv, agyCloseMessage, agyDeniedTools, agyFailureMessage, agyRunFailed, formatClaudeEvent, LineSplitter, quotaError } from './job-progress';
 import { composeAgentPrompt } from './projects/agent-brief';
-import { claudeMcpArgs, currentAgentMcp, geminiMcpEnv } from './connectors/consumers';
+import { claudeMcpArgs, currentAgentMcp } from './connectors/consumers';
+import { isInstalled as agyHookInstalled } from './agy/approval-hook';
 import { changedSince, gitStatusEntries } from './tools/git-tools';
 
 export interface Job {
@@ -20,7 +21,7 @@ export interface Job {
   logFile: string;
   startTime: number;
   /** The agent's own session: opencode's (for "Open in opencode"), or Claude
-   *  Code's / Gemini CLI's (from its stream). What lets a later job continue this one. */
+   *  Code's / agy's conversation id (from its stream). What lets a later job continue this one. */
   sessionId?: string;
   /** The past job this one continues, in that job's session. */
   continuedFrom?: string;
@@ -63,6 +64,15 @@ export class JobManager {
   private settlers = new Map<string, (job: Job, text: string) => void>();
   /** Called when a dispatched job finishes (success/fail), with a short tail of its output. */
   public onComplete: ((job: Job, tail: string) => void) | null = null;
+  /** Called when an Antigravity job ends (completed / failed / cancelled), so its per-job "Always" is dropped. */
+  public onAgyJobEnd: ((jobId: string) => void) | null = null;
+  /** Whether the user answered a raised approval card with a no for this agy job (read before onAgyJobEnd clears it). */
+  public agyUserDenied: ((jobId: string) => boolean) | null = null;
+  /** An agy job started with the approval hook installed but no connector endpoint to ask through. */
+  public onAgyApprovalsUnavailable: ((jobId: string) => void) | null = null;
+  private agyEnded(id: string): void {
+    try { this.onAgyJobEnd?.(id); } catch (e) { console.error('[YURI:jobs] onAgyJobEnd failed:', e); }
+  }
   /** Called on dispatch and on every status change — drives the job's tab in the UI. */
   public onUpdate: ((job: Job) => void) | null = null;
   /** Called with new readable progress: `append` adds lines, `replace` is the whole transcript so far. */
@@ -124,7 +134,7 @@ export class JobManager {
   }
 
   public dispatch(
-    agent: 'opencode' | 'claude' | 'gemini',
+    agent: 'opencode' | 'claude' | 'antigravity',
     task: string,
     cwd?: string,
     opts: DispatchOpts = {},
@@ -151,12 +161,12 @@ export class JobManager {
       return this.dispatchViaSdk(id, task, prompt, cwd || defaultWorkspace, logFile, opts);
     }
 
-    // Command construction (CLI-based agents: claude, gemini)
+    // Command construction (CLI-based agents: claude, antigravity)
     let cmd = '';
     let args: string[] = [];
     const agentMcp = currentAgentMcp();
-    /** Gemini streams text as deltas, so its events need a stateful formatter. */
-    const gemini = agent === 'gemini' ? new GeminiEventFormatter() : null;
+    /** agy streams text as deltas, so its events need a stateful formatter. */
+    const agy = agent === 'antigravity' ? new AgyEventFormatter() : null;
 
     if (agent === 'claude') {
       cmd = 'claude';
@@ -172,41 +182,35 @@ export class JobManager {
       // directory, since Claude Code keeps sessions per project.
       if (opts.resume) args.push('--resume', opts.resume.sessionId);
       if (agentMcp) args.push(...claudeMcpArgs(agentMcp.claudeConfig));
-    } else if (agent === 'gemini') {
-      cmd = 'gemini';
-      // Refuse up front, so Yuri can say "Gemini CLI isn't installed" instead of
-      // announcing a job that dies on spawn a moment later.
-      if (!findExecutable(cmd)) {
-        throw new Error('The Gemini CLI is not installed (no `gemini` on PATH). Install it with `npm install -g @google/gemini-cli`, or use another agent.');
-      }
-      // `--prompt=` keeps a task that happens to start with "-" from being read as a flag.
-      // auto_edit: headless runs cannot answer approval prompts, and in the default mode
-      // the CLI simply withholds every tool that needs one — the job could read but never
-      // change anything. auto_edit lets it edit files; shell commands stay withheld.
-      // --skip-trust: headless runs refuse any folder not trusted interactively first,
-      // which is every fresh project and ~/.yuri/workspace. The folder is the one the
-      // user asked her to work in, which is the trust decision.
-      args = [`--prompt=${prompt}`, '--output-format', 'stream-json', '--approval-mode', 'auto_edit', '--skip-trust'];
-      if (opts.model) args.push('--model', opts.model);
-      // Gemini CLI keeps sessions per project too, and resolves --resume by session id.
-      if (opts.resume) args.push('--resume', opts.resume.sessionId);
+    } else if (agent === 'antigravity') {
+      // No MCP for agy: headless mode soft-denies MCP calls anyway (spike). It runs in the
+      // job's own directory with its built-in tools; shell goes through the approval bridge
+      // (env below) when the user installed that hook.
+      cmd = 'agy';
+      // Checked up front (PATH is re-resolved on every spawn): otherwise Yuri announces a
+      // job that then dies with ENOENT a moment later.
+      if (!findExecutable(cmd)) throw new Error("agy isn't installed (or not on PATH).");
+      args = agyArgs(prompt, { model: opts.model, resume: opts.resume?.sessionId });
     } else {
       throw new Error(`Unknown agent: ${agent}`);
     }
 
+    if (agy && !agentMcp?.endpoint) {
+      let hookOn = false;
+      try { hookOn = agyHookInstalled(os.homedir()); } catch { /* not installed */ }
+      if (hookOn) {
+        try { this.onAgyApprovalsUnavailable?.(id); } catch (e) { console.error('[YURI:jobs] onAgyApprovalsUnavailable failed:', e); }
+      }
+    }
+
     const child = spawn(cmd, args, {
       cwd: cwd || defaultWorkspace,
-      // Gemini is pointed at the connector endpoint through a per-run system-defaults file:
-      // the lowest-precedence scope, so the user's own settings still win. The installed CLI
-      // only loads that file when it is root-owned, so this may have no effect (consumers.ts).
-      env: {
-        ...process.env, PATH: expandedPath(), FORCE_COLOR: '0', // force raw text
-        ...(agent === 'gemini' && agentMcp ? geminiMcpEnv(agentMcp.geminiSettings) : {}),
-      },
+      env: { ...process.env, PATH: expandedPath(), FORCE_COLOR: '0', ...(agy ? agyEnv(id, agentMcp?.endpoint) : {}) }, // force raw text
       detached: true,
       stdio: ['ignore', 'pipe', 'pipe']
     });
 
+    let stdoutTail = '';
     const lines = new LineSplitter();
     const write = (text: string) => {
       fs.appendFileSync(logFile, `${text}\n`);
@@ -216,10 +220,10 @@ export class JobManager {
       let text: string | null = line;
       try {
         const evt = JSON.parse(line);
-        if (gemini) {
-          for (const t of gemini.push(evt)) write(t);
+        if (agy) {
+          for (const t of agy.push(evt)) write(t);
           const j = this.jobs.get(id);
-          if (j && gemini.sessionId && j.sessionId !== gemini.sessionId) { j.sessionId = gemini.sessionId; this.changed(j); }
+          if (j && agy.sessionId && j.sessionId !== agy.sessionId) { j.sessionId = agy.sessionId; this.changed(j); }
           return;
         }
         // Claude Code names its session in the first event; keep it so this
@@ -229,7 +233,10 @@ export class JobManager {
           if (j && j.sessionId !== evt.session_id) { j.sessionId = evt.session_id; this.changed(j); }
         }
         text = formatClaudeEvent(evt);
-      } catch { /* not JSON — keep the raw line */ }
+      } catch {
+        /* not JSON — keep the raw line (and remember it: agy may report sign-in etc. in plain text) */
+        if (agy) stdoutTail = (stdoutTail + '\n' + line).slice(-2000);
+      }
       if (!text) return;
       write(text);
     };
@@ -237,10 +244,23 @@ export class JobManager {
       for (const line of lines.push(data.toString())) onLine(line);
     });
 
+    let stderrAll = '';
+    /** agy said "authentication required" — a failure even if it then exits 0. */
+    let agySignIn = false;
     child.stderr.on('data', (data) => {
       const text = data.toString();
+      stderrAll = (stderrAll + text).slice(-4000);
       fs.appendFileSync(logFile, text);
       this.emit(id, text.trimEnd(), 'append');
+      if (agy) {
+        // A tool agy auto-denied is said once and is not a failure; "not signed in" is.
+        for (const tool of agyDeniedTools(text)) for (const t of agy.noteDenied(tool)) write(t);
+        // Only the sign-in case here: a stray ENOENT line in stderr is not "not installed".
+        const why = /authentication required/i.test(text) ? agyFailureMessage(text, null) : null;
+        if (why) agySignIn = true;
+        const jj = this.jobs.get(id);
+        if (jj && why && !jj.error) { jj.error = why; this.changed(jj); }
+      }
       // A quota failure arrives as a raw stack trace; name it, so the toast and her
       // spoken update say "out of quota" rather than "exited with code 1".
       const j = this.jobs.get(id);
@@ -253,11 +273,14 @@ export class JobManager {
     // DAEMON. Catch it, fail the job, and let onComplete announce it to the user.
     child.on('error', (err: NodeJS.ErrnoException) => {
       const j = this.jobs.get(id);
+      if (agy) this.agyEnded(id);
       if (!j || j.status !== 'running') return;
       j.status = 'failed';
       j.endTime = Date.now();
       j.error = `${err.code ? `${err.code}: ` : ''}${err.message}`;
-      const hint = err.code === 'ENOENT'
+      const hint = agy && err.code === 'ENOENT'
+        ? "agy isn't installed (or not on PATH). Install it, then ask again."
+        : err.code === 'ENOENT'
         ? `The '${cmd}' command was not found on the daemon's PATH. Install it (or check \`which ${cmd}\` in your terminal) and restart Yuri.`
         : err.message;
       try { fs.appendFileSync(logFile, `\n--- Failed to start: ${err.message} ---\n${hint}\n`); } catch { /* ok */ }
@@ -287,15 +310,40 @@ export class JobManager {
 
     child.on('close', (code, signal) => {
       for (const line of lines.flush()) onLine(line);
-      for (const t of gemini?.flush() ?? []) write(t);
+      for (const t of agy?.flush() ?? []) write(t);
+      let agyUserDenied = false;
+      if (agy) {
+        try { agyUserDenied = this.agyUserDenied?.(id) ?? false; } catch { /* unknown */ }
+        this.agyEnded(id);
+      }
       const finishedJob = this.jobs.get(id);
       if (finishedJob && finishedJob.status === 'running') {
-        finishedJob.status = code === 0 ? 'completed' : 'failed';
+        // agy can exit 0 with a non-SUCCESS result, so its stream's verdict counts too.
+        const failed = agy
+          ? agyRunFailed({
+            code, failure: agy.failure, sawResult: agy.sawResult,
+            signInError: agySignIn || /authentication required/i.test(stdoutTail),
+          })
+          : code !== 0;
+        // Ended after a denied shell command with nothing to show: say how to unblock it.
+        const otherCause = !!agy && (agySignIn || !!finishedJob.error || !!agy.failure || !!agyCloseMessage({ stderr: stderrAll, stdoutTail, failure: agy.failure, code }));
+        const blocked = !!agy && !otherCause && agyEndedBlocked({ denied: agy.deniedTools, sawResult: agy.sawResult, noOutput: agy.noOutput });
+        finishedJob.status = failed || blocked ? 'failed' : 'completed';
+        if (blocked) {
+          let installed = false;
+          try { installed = agyHookInstalled(os.homedir()); } catch { /* not installed */ }
+          finishedJob.error = agyBlockedMessage(installed, agyUserDenied);
+        } else if (agy && finishedJob.status === 'failed') {
+          // The plain message wins over a raw one set earlier (e.g. a quota-less stderr echo).
+          const plain = agyCloseMessage({ stderr: stderrAll, stdoutTail, failure: agy.failure, code });
+          finishedJob.error = plain ?? finishedJob.error ?? agy.failure ?? undefined;
+        }
         finishedJob.endTime = Date.now();
         finishedJob.exitCode = code;
         finishedJob.signal = signal;
         fs.appendFileSync(logFile, `\n--- Process exited with code ${code} ---`);
         if (code !== 0) this.emit(id, `✗ exited with code ${code}${signal ? ` (${signal})` : ''}`, 'append');
+        if (finishedJob.status === 'failed' && agy && finishedJob.error) this.emit(id, `✗ ${finishedJob.error}`, 'append');
         this.changed(finishedJob);
         // Notify listeners (daemon → proactive spoken update + desktop notification) with a log tail.
         let tail = '';
@@ -427,6 +475,7 @@ export class JobManager {
         job.status = 'cancelled';
         job.endTime = Date.now();
         fs.appendFileSync(job.logFile, `\n--- Cancelled by Yuri ---`);
+        if (job.agent === 'antigravity') this.agyEnded(id);
         this.emit(id, '■ cancelled', 'append');
         this.changed(job);
         return true;
@@ -435,6 +484,7 @@ export class JobManager {
           process.kill(job.pid);
           job.status = 'cancelled';
           job.endTime = Date.now();
+          if (job.agent === 'antigravity') this.agyEnded(id);
           this.emit(id, '■ cancelled', 'append');
           this.changed(job);
           return true;
