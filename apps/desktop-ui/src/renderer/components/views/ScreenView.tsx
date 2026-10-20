@@ -54,11 +54,13 @@ export default function ScreenView({
 
   return (
     <>
-      <h2 className="viewtitle">Screen sight</h2>
-      <p className="viewsub">
-        What she can see. Frames are only sent when the picture actually changes, so an idle
-        screen costs nothing.
-      </p>
+      <header className="viewhead">
+        <h2 className="viewtitle">Screen sight</h2>
+        <p className="viewsub">
+          What she can see. Frames are only sent when the picture actually changes, so an idle
+          screen costs nothing.
+        </p>
+      </header>
 
       <Section
         title="Her eyes"

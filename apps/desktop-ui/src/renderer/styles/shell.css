@@ -422,8 +422,11 @@
    background: rgba(26, 25, 23, .93);
    border: 1px solid var(--line2);
    border-radius: 14px;
-   padding: 20px 22px;
-   overflow-y: auto;
+   /* The panel itself never scrolls — .vpanel-body does — so the ✕ and each
+      view's .viewhead stay in place while the content moves under them. */
+   display: flex;
+   flex-direction: column;
+   overflow: hidden;
    opacity: 0;
    transform: translateX(-16px);
    pointer-events: none;
@@ -440,7 +443,15 @@
 /* Memory needs room for its graph, but like every view it stops short of the
    right-hand 500px where her orb and the conversation dock live — the dock sits
    above the stage (z-index 7) and would otherwise cover the note reader. */
-.vpanel[data-view="memory"] { width: max(min(620px, calc(100% - 52px)), calc(100% - 500px)); padding: 0; overflow: hidden; }
+.vpanel[data-view="memory"] { width: max(min(620px, calc(100% - 52px)), calc(100% - 500px)); }
+.vpanel[data-view="memory"] .vpanel-body { padding: 0; overflow: hidden; }
+
+.vpanel-body {
+   flex: 1;
+   min-height: 0;
+   overflow-y: auto;
+   padding: 0 22px 20px;
+}
 
 .vpanel-close {
    position: absolute;

@@ -73,12 +73,14 @@ export default function UsageView() {
 
   return (
     <>
-      <h2 className="viewtitle">Usage</h2>
-      <p className="viewsub">
-        Quota day {snapshot?.day || '—'}
-        {snapshot?.timeZone ? ` (${snapshot.timeZone})` : ''}
-        {coolingMs > 0 ? ` · cheap models cooling down ~${Math.ceil(coolingMs / 1000)}s` : ''}
-      </p>
+      <header className="viewhead">
+        <h2 className="viewtitle">Usage</h2>
+        <p className="viewsub">
+          Quota day {snapshot?.day || '—'}
+          {snapshot?.timeZone ? ` (${snapshot.timeZone})` : ''}
+          {coolingMs > 0 ? ` · cheap models cooling down ~${Math.ceil(coolingMs / 1000)}s` : ''}
+        </p>
+      </header>
 
       <Section title="Per model" count={models.length > 0 ? `${models.length} used today` : undefined}>
         {models.length === 0 ? (

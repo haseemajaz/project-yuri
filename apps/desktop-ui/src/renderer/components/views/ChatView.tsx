@@ -76,7 +76,7 @@ export default function ChatView({ send }: { send: (msg: Record<string, unknown>
   )
 
   const oldest = days[0]?.day
-  const panel = () => rootRef.current?.closest<HTMLElement>('.vpanel') ?? null
+  const panel = () => rootRef.current?.closest<HTMLElement>('.vpanel-body') ?? null
 
   // Older days are prepended above the reader: restore the scroll offset so the
   // content they were looking at stays put. The first load goes to the newest.
@@ -138,8 +138,10 @@ export default function ChatView({ send }: { send: (msg: Record<string, unknown>
 
   return (
     <div ref={rootRef}>
-      <h2 className="viewtitle">Conversations</h2>
-      <p className="viewsub">One conversation with Yuri, kept locally.</p>
+      <header className="viewhead">
+        <h2 className="viewtitle">Conversations</h2>
+        <p className="viewsub">One conversation with Yuri, kept locally.</p>
+      </header>
 
       {!loaded && linkDown && (
         <div className="empty">

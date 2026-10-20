@@ -1,6 +1,24 @@
 /* ---- what every rail view is made of ----
    Each view renders inside .vpanel. The heading sits beside the ✕, so the
    padding-right keeps a long title off it. */
+/* Pinned while the view's body scrolls under it. Opaque (the panel is not
+   quite) so scrolled content never shows through; the top padding is the
+   panel's, moved in here so nothing peeks above the header. */
+.viewhead {
+   position: sticky;
+   top: 0;
+   z-index: 3;
+   background: rgb(26, 25, 23);
+   padding-top: 20px;
+   margin-bottom: 18px;
+   border-bottom: 1px solid var(--line);
+}
+
+.viewhead .viewsub {
+   margin-bottom: 0;
+   padding-bottom: 14px;
+}
+
 .viewtitle {
    font-family: var(--disp);
    text-transform: uppercase;

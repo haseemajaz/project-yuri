@@ -60,8 +60,10 @@ export default function IntegrationsView({ onSend }: IntegrationsViewProps) {
 
   return (
     <>
-      <h2 className="viewtitle">Integrations</h2>
-      <p className="viewsub">Connect your platforms — Yuri and her agents can use them.</p>
+      <header className="viewhead">
+        <h2 className="viewtitle">Integrations</h2>
+        <p className="viewsub">Connect your platforms — Yuri and her agents can use them.</p>
+      </header>
 
       <div className="intg-bar">
         <label className="intg-search">

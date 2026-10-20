@@ -51,8 +51,10 @@ export default function SettingsView({
 
   return (
     <>
-      <h2 className="viewtitle">Settings</h2>
-      <p className="viewsub">Everything here saves as you change it.</p>
+      <header className="viewhead">
+        <h2 className="viewtitle">Settings</h2>
+        <p className="viewsub">Everything here saves as you change it.</p>
+      </header>
 
       {settings
         ? <VoiceSettings settings={settings} onSave={onUpdateSettings} />

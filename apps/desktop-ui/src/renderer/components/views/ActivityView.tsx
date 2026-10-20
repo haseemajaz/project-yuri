@@ -113,8 +113,10 @@ export default function ActivityView() {
 
   return (
     <>
-      <h2 className="viewtitle">Activity</h2>
-      <p className="viewsub">Everything she has done, newest first.</p>
+      <header className="viewhead">
+        <h2 className="viewtitle">Activity</h2>
+        <p className="viewsub">Everything she has done, newest first.</p>
+      </header>
 
       <div className="frow split" style={{ marginTop: 0, marginBottom: 14 }}>
         <div className="seg" role="group" aria-label="Filter activity">

@@ -183,8 +183,10 @@ export default function ToolsView({ onUpdateAgents, onOpenOpencode, onReload, on
 
   return (
     <>
-      <h2 className="viewtitle">Tools</h2>
-      <p className="viewsub">What she can reach, and what she has actually reached for.</p>
+      <header className="viewhead">
+        <h2 className="viewtitle">Tools</h2>
+        <p className="viewsub">What she can reach, and what she has actually reached for.</p>
+      </header>
 
       <Section
         title="Thinker"

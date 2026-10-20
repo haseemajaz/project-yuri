@@ -48,10 +48,12 @@ export default function ModelsView({
 
   return (
     <>
-      <h2 className="viewtitle">Models</h2>
-      <p className="viewsub">
-        Saved instantly to <code>~/.yuri/config.json</code> — there is nothing to confirm.
-      </p>
+      <header className="viewhead">
+        <h2 className="viewtitle">Models</h2>
+        <p className="viewsub">
+          Saved instantly to <code>~/.yuri/config.json</code> — there is nothing to confirm.
+        </p>
+      </header>
 
       <Section title="Primary model" note="Gemini free tier — about 20 requests a day per model. Used for memory extraction and person profiles; the rest of the text pool stays behind it as quota fallbacks.">
         <div className="selwrap">

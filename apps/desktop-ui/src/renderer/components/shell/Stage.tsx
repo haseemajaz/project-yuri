@@ -79,7 +79,7 @@ export default function Stage(props: StageProps) {
       {/* The panel stays mounted so its open/close transition can run. Rendering
           it only when open would make a view appear with no transition and
           vanish with none. */}
-      <section className="vpanel scrollarea" data-view={view} data-open={panelOpen} aria-hidden={!panelOpen}>
+      <section className="vpanel" data-view={view} data-open={panelOpen} aria-hidden={!panelOpen}>
         <button
           type="button" className="vpanel-close" onClick={goHome}
           aria-label="Close and return to Yuri"
@@ -87,50 +87,53 @@ export default function Stage(props: StageProps) {
           ✕
         </button>
 
-        {view === 'chat' && <ChatView send={props.onSend} />}
-        {view === 'screen' && (
-          <ScreenView
-            screenSharingActive={props.screenSharingActive}
-            screenAnalysisPaused={props.screenAnalysisPaused}
-            visionProcessing={props.visionProcessing}
-            screenShareError={props.screenShareError}
-            daemonState={props.daemonState}
-            onStartShare={props.onStartScreenShare}
-            onStopShare={props.onStopScreenShare}
-            onTogglePause={props.onToggleScreenPause}
-          />
-        )}
-        {view === 'memory' && <MemoryView onSend={props.onSend} onRetry={props.onRetryLink} />}
-        {view === 'tools' && (
-          <ToolsView
-            onUpdateAgents={props.onUpdateAgents}
-            onOpenOpencode={() => props.onOpenOpencode()}
-            onReload={props.onMcpReload}
-            onRestartServer={props.onMcpRestartServer}
-            onRemoveServer={props.onMcpRemoveServer}
-          />
-        )}
-        {view === 'integrations' && <IntegrationsView onSend={props.onSend} />}
-        {view === 'routines' && <RoutinesView onSend={props.onSend} />}
-        {view === 'activity' && <ActivityView />}
-        {view === 'usage' && <UsageView />}
-        {view === 'models' && (
-          <ModelsView
-            onUpdate={props.onUpdateModels}
-            onRequestAvailable={props.onRequestAvailableModels}
-            onAddKey={props.onAddGeminiKey}
-            onRemoveKey={props.onRemoveGeminiKey}
-          />
-        )}
-        {view === 'settings' && (
-          <SettingsView
-            projectDirs={props.projectDirs}
-            onUpdateProjectDirs={props.onUpdateProjectDirs}
-            onUpdateEngagement={props.onUpdateEngagement}
-            onUpdateSettings={props.onUpdateSettings}
-            onSend={props.onSend}
-          />
-        )}
+        {/* Only the body scrolls, so the ✕ and each view's header stay put. */}
+        <div className="vpanel-body scrollarea">
+          {view === 'chat' && <ChatView send={props.onSend} />}
+          {view === 'screen' && (
+            <ScreenView
+              screenSharingActive={props.screenSharingActive}
+              screenAnalysisPaused={props.screenAnalysisPaused}
+              visionProcessing={props.visionProcessing}
+              screenShareError={props.screenShareError}
+              daemonState={props.daemonState}
+              onStartShare={props.onStartScreenShare}
+              onStopShare={props.onStopScreenShare}
+              onTogglePause={props.onToggleScreenPause}
+            />
+          )}
+          {view === 'memory' && <MemoryView onSend={props.onSend} onRetry={props.onRetryLink} />}
+          {view === 'tools' && (
+            <ToolsView
+              onUpdateAgents={props.onUpdateAgents}
+              onOpenOpencode={() => props.onOpenOpencode()}
+              onReload={props.onMcpReload}
+              onRestartServer={props.onMcpRestartServer}
+              onRemoveServer={props.onMcpRemoveServer}
+            />
+          )}
+          {view === 'integrations' && <IntegrationsView onSend={props.onSend} />}
+          {view === 'routines' && <RoutinesView onSend={props.onSend} />}
+          {view === 'activity' && <ActivityView />}
+          {view === 'usage' && <UsageView />}
+          {view === 'models' && (
+            <ModelsView
+              onUpdate={props.onUpdateModels}
+              onRequestAvailable={props.onRequestAvailableModels}
+              onAddKey={props.onAddGeminiKey}
+              onRemoveKey={props.onRemoveGeminiKey}
+            />
+          )}
+          {view === 'settings' && (
+            <SettingsView
+              projectDirs={props.projectDirs}
+              onUpdateProjectDirs={props.onUpdateProjectDirs}
+              onUpdateEngagement={props.onUpdateEngagement}
+              onUpdateSettings={props.onUpdateSettings}
+              onSend={props.onSend}
+            />
+          )}
+        </div>
       </section>
 
       <Home

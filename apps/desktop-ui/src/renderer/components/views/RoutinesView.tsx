@@ -147,8 +147,10 @@ export default function RoutinesView({ onSend }: { onSend: (msg: Record<string, 
 
   return (
     <>
-      <h2 className="viewtitle">Routines</h2>
-      <p className="viewsub">Things Yuri does on a schedule — she works on them in the background and tells you how it went.</p>
+      <header className="viewhead">
+        <h2 className="viewtitle">Routines</h2>
+        <p className="viewsub">Things Yuri does on a schedule — she works on them in the background and tells you how it went.</p>
+      </header>
 
       <Section
         title="Routines"
