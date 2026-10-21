@@ -9,6 +9,8 @@ import { pendingApprovals, usePermissionsStore } from '../stores/permissions'
 import { useUsageStore } from '../stores/usage'
 import { useRoutinesStore } from '../stores/routines'
 import { pendingActionList, pendingQuestions, useAgentWatchStore } from '../stores/agent-watch'
+import type { MochiMood } from '../lib/mochi'
+import { mainFocusedFor } from './companion-state'
 import { toggleMicMutedShared } from '../lib/mute'
 import type { AgentAction, NotchHost, NotchHostActions, VoiceState } from './host'
 import { sendTextProblem } from './session-panel'
@@ -28,11 +30,13 @@ interface Bridge {
   onNotchSettings?: (cb: (s: unknown) => void) => () => void
   getNotchShortcutError?: () => Promise<string | null>
   openFullDashboard?: () => void
+  getMainWindowFocused?: () => Promise<boolean>
+  onMainWindowFocus?: (cb: (focused: boolean) => void) => () => void
 }
 const bridge = (): Bridge => (window as unknown as { yuri?: Bridge }).yuri ?? {}
 
-function YuriAvatar({ size }: { size: 'ear' | 'header' }) {
-  return <div className={`notch-avatar notch-avatar-${size}`}><Avatar mode="mini" /></div>
+function YuriAvatar({ size, mood }: { size: 'ear' | 'header' | 'stage'; mood?: MochiMood | null }) {
+  return <div className={`notch-avatar notch-avatar-${size}`}><Avatar mode="mini" mood={mood} /></div>
 }
 
 /** Yuri's implementation of NotchHost: her stores and voice, in the notch's terms. */
@@ -49,6 +53,18 @@ export function useYuriNotchHost(daemon: YuriDaemonHandle): NotchHost {
     })
   }, [])
 
+  // Whether the dashboard is the focused window. Pulled once (main also pushes on every
+  // change); until known it counts as focused (mainFocusedFor), so nothing flashes.
+  const [mainFocusedKnown, setMainFocused] = useState<boolean | null>(null)
+  useEffect(() => {
+    const b = bridge()
+    let live = true
+    void b.getMainWindowFocused?.().then((f) => { if (live) setMainFocused(!!f) })
+    const off = b.onMainWindowFocus?.((f) => { live = false; setMainFocused(!!f) })
+    return () => { live = false; off?.() }
+  }, [])
+
+  const mainFocused = mainFocusedFor(mainFocusedKnown)
   const jobs = useJobsStore((s) => s.jobs)
   const dismissed = useJobsStore((s) => s.dismissed)
   const tasks = useRoutinesStore((s) => s.tasks)
@@ -192,6 +208,7 @@ export function useYuriNotchHost(daemon: YuriDaemonHandle): NotchHost {
     },
     actions,
     usage,
+    mainFocused,
     yuri: {
       state: voice,
       body,
@@ -200,5 +217,5 @@ export function useYuriNotchHost(daemon: YuriDaemonHandle): NotchHost {
       toggleMute: () => { toggleMicMutedShared() },
       Avatar: YuriAvatar,
     },
-  }), [allSessions, link, settings, shortcutProblem, watchStatus, plans, owner, iterm, reachPlans, reachResult, requestReachPlan, installReach, removeReach, actions, usage, refresh, voice, body, muted, sendRawJSON, connect, disconnect])
+  }), [allSessions, link, settings, mainFocused, shortcutProblem, watchStatus, plans, owner, iterm, reachPlans, reachResult, requestReachPlan, installReach, removeReach, actions, usage, refresh, voice, body, muted, sendRawJSON, connect, disconnect])
 }

@@ -68,6 +68,14 @@ What only a person at the keyboard can prove. Work top to bottom; each check say
 - **Expect:** her voice continues once, from the same window — never two overlapping voices. After her
   turn ends, the notch (now focused) carries her next reply.
 
+### A12. Drag the notch along the top edge
+- **Do:** press on the folded notch and drag left / right. **Expect:** it slides along the top
+  edge only (never down); a plain click still opens it; open it near an edge → the panel stays
+  fully on screen. Restart `pnpm dev` → it comes back where you left it. Double-click → back to centre.
+
+### A13. Not in Mission Control
+- **Do:** open Mission Control / the window switcher. **Expect:** no empty "Yuri" notch window.
+
 ---
 
 ## B. Agent plugins — talk to your agents (built overnight)
@@ -107,8 +115,9 @@ The open notch is now wider (two panes: your sessions left, the chosen one right
 - **Do:** say "send anyway" after a typing refusal. **Expect:** sent.
 - **Expect:** the voice strip ("… (asked by voice)") shows in **every** notch window and a click on
   its Send confirms too. It does not take keyboard focus.
-- **Do:** ask for a hand-off by voice. **Expect:** Yuri reads a short version ending "the full text
-  is in the notch"; the strip shows the whole text.
+- **Do:** say "run an OpenCode agent to create a file in <folder>". **Expect:** Yuri runs it as her
+  OWN job (it shows under Yuri's jobs; nothing opens in iTerm2, no Start strip). By voice she only
+  sends to or resumes your sessions; starting one or handing off is done from the notch.
 - **Expect:** Yuri never sends in the same breath as the read-back: if she tries, she says "Say yes
   after I read it back." Only a "yes" you speak after the read-back counts (same for answering an
   agent's question: "Answer after I have asked the question.").
@@ -206,3 +215,35 @@ The open notch is now wider (two panes: your sessions left, the chosen one right
 - **Crews** (several agents on one task — what should it mean for Yuri?).
 - **Hermes Reach Yuri** (its MCP add stores the token as a secret; needs your OK for how).
 - **Claude limits** (only reachable by installing a status line — want an opt-in?).
+
+---
+
+## F. Companion in the notch (spec `docs/superpowers/specs/2026-10-21-yuri-notch-companion-design.md`)
+
+### F1. Listening cue
+- **Do:** turn voice on, then click into another app (Yuri's main window NOT focused).
+- **Expect:** the folded notch shows a soft breathing cue. Focus Yuri's main window → the cue goes.
+  Voice off → no cue.
+
+### F2. Mini companion bubble
+- **Do:** with another app focused, talk to Yuri (an addressed turn).
+- **Expect:** the notch grows into a small bubble with her avatar reacting (listening → thinking →
+  speaking) and one faded line of what she says; it folds back ~4 s after quiet. Keep typing in
+  your app while it's open → your keystrokes stay in your app. Overheard / unaddressed talk → no bubble.
+- **Do:** focus Yuri's main window mid-bubble → it folds. Turn voice off mid-bubble → it folds.
+- **Do:** tap the bubble → the full notch opens.
+
+### F3. Header companion stage
+- **Expect:** the open notch header shows your chosen avatar (Mochi / Peach / orb) with name + status;
+  her eyes follow your cursor; she reacts to listening / thinking / speaking; bounces when an agent
+  session finishes; perks up when an approval arrives; dozes after ~3 min of nothing.
+- **Do:** tap her → a poke reaction. Press and hold (~½ s) → voice turns on (or off).
+  Hold-then-release does NOT also open/close anything. Holding Enter/Space doesn't toggle repeatedly.
+- With the **orb** avatar, moods/pokes have no visible change (known: the orb has no moods).
+
+### F4. Usage in settings
+- **Expect:** the Gemini / Claude usage chips are gone from the header and appear in notch settings;
+  the voice chip shows no "/20".
+
+### F5. Keyboard still works
+- **Do:** Alt+Space to open the notch, then Esc / arrows / Enter. **Expect:** they work (the panel has focus).

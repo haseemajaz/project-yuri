@@ -138,6 +138,11 @@ function startNotch(settings: NotchSettings) {
         preload: join(__dirname, '../preload/index.js'),
         rendererDevURL,
         rendererFile: join(__dirname, '../renderer/index.html'),
+        savePosition: (position) => {
+            notchSettings = mergeNotchSettings(notchSettings, { position })
+            saveNotchSettings(notchSettings)
+            for (const w of BrowserWindow.getAllWindows()) w.webContents.send('notch-settings-changed', notchSettings)
+        },
         prepare: (win) => {
             trackVisibility(win)
             attachContextMenu(win)
@@ -438,6 +443,18 @@ function watchForFrozenWindows() {
     app.on('browser-window-focus', (_e, w) => wake(w))
 }
 
+/** The dashboard is what the user is looking at: visible, not minimized, and the focused window. */
+function dashboardFocused(): boolean {
+    const w = mainWindow
+    return !!w && !w.isDestroyed() && w.isVisible() && !w.isMinimized() && w.isFocused()
+}
+
+/** Tell the notch (it shows no cue or bubble over the dashboard). Sent on every state edge. */
+function sendMainFocus(): void {
+    const w = notchWindow()
+    if (w) w.webContents.send('main-window-focus', { focused: dashboardFocused() })
+}
+
 /**
  * Minimizing the dashboard sends it to where Yuri lives — the notch, or the tray when the
  * notch is off — not into the Dock: the window hides and the Dock icon goes with it, until
@@ -446,6 +463,7 @@ function watchForFrozenWindows() {
 function sendDashboardAway(): void {
     mainWindow?.hide()
     if (process.platform === 'darwin') app.dock?.hide()
+    sendMainFocus()
 }
 
 /** Bring the dashboard back (creating it if needed), and the Dock icon with it. */
@@ -628,6 +646,14 @@ function createWindow(): void {
     // macOS gives no "will minimize": the window takes the Dock animation, then leaves the Dock.
     mainWindow.on('minimize', () => sendDashboardAway())
 
+    // Every edge that can change "is the dashboard in front": the notch follows it.
+    mainWindow.on('focus', sendMainFocus)
+    mainWindow.on('blur', sendMainFocus)
+    mainWindow.on('show', sendMainFocus)
+    mainWindow.on('hide', sendMainFocus)
+    mainWindow.on('restore', sendMainFocus)
+    mainWindow.on('closed', sendMainFocus)
+
     if (process.platform === 'darwin') {
         mainWindow.on('enter-full-screen', () => {
             console.log('[YURI:main] Main window entered full-screen')
@@ -747,6 +773,7 @@ app.whenReady().then(async () => {
      * launch. The file is the same source the daemon loads from.
      */
     ipcMain.handle('setup-state', () => readSetupState())
+    ipcMain.handle('main-window-focus-get', () => dashboardFocused())
     ipcMain.handle('notch-settings-get', () => notchSettings)
     ipcMain.handle('notch-settings-set', (_e, patch: unknown) => {
         const prev = notchSettings

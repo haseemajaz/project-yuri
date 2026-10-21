@@ -1,5 +1,5 @@
 import { describe, expect, it } from 'vitest'
-import { bannerReducer, defaultSelection, EMPTY_BANNER, enterAnswers, focusEffect, INITIAL_NOTCH_UI, notchUiReducer, type NotchUiEvent, type NotchUiState } from './notch-ui-state'
+import { causeAfter, bannerReducer, defaultSelection, EMPTY_BANNER, enterAnswers, focusEffect, INITIAL_NOTCH_UI, notchUiReducer, type NotchUiEvent, type NotchUiState } from './notch-ui-state'
 
 const run = (s: NotchUiState, ...events: NotchUiEvent[]) => events.reduce(notchUiReducer, s)
 const open: NotchUiState = { ...INITIAL_NOTCH_UI, view: 'open', pointerInside: true }
@@ -119,5 +119,47 @@ describe('shapeSize (open animation)', () => {
     // Not measured yet: start from the folded height rather than jumping to zero.
     expect(shapeSize(true, folded, 0)).toEqual({ width: OPEN_WIDTH, height: 30 })
     expect([OPEN_WIDTH, OPEN_MAX_HEIGHT]).toEqual([880, 640])
+  })
+})
+
+describe('companion view', () => {
+  const companion: NotchUiState = { ...INITIAL_NOTCH_UI, view: 'companion' }
+  it('folded -> companion -> folded as the companion appears and goes', () => {
+    expect(run(INITIAL_NOTCH_UI, { type: 'companion', show: true }).view).toBe('companion')
+    expect(run(companion, { type: 'companion', show: false }).view).toBe('folded')
+    expect(run(INITIAL_NOTCH_UI, { type: 'companion', show: false }).view).toBe('folded')
+  })
+  it('a tap opens the panel from the bubble', () => {
+    expect(run(companion, { type: 'command', command: 'open' })).toMatchObject({ view: 'open', pending: null })
+    expect(run(companion, { type: 'command', command: 'toggle' }).view).toBe('open')
+  })
+  it('never replaces the open panel, and hover does not fold or arm a timer', () => {
+    expect(run(open, { type: 'companion', show: true }).view).toBe('open')
+    expect(run(open, { type: 'companion', show: false }).view).toBe('open')
+    expect(run(companion, { type: 'pointer', inside: false })).toMatchObject({ view: 'companion', pending: null })
+    expect(run(companion, { type: 'timer' }).view).toBe('companion')
+  })
+  it('Escape and a fold command fold it', () => {
+    expect(run(companion, { type: 'escape' }).view).toBe('folded')
+    expect(run(companion, { type: 'command', command: 'fold' }).view).toBe('folded')
+  })
+  it('the bubble never takes or gives keyboard focus', () => {
+    expect(focusEffect('folded', 'companion', 'command')).toBeNull()
+    expect(focusEffect('folded', 'companion', 'other')).toBeNull()
+    expect(focusEffect('companion', 'folded', 'other')).toBeNull()
+    expect(focusEffect('companion', 'open', 'command')).toBe('focus')
+    expect(focusEffect('open', 'folded', 'other')).toBe('blur')
+  })
+})
+
+describe('causeAfter (a companion sync never clobbers why the view last changed)', () => {
+  it('keeps a pending command cause through a companion event, so a shortcut open still focuses', () => {
+    const cause = causeAfter('command', { type: 'companion', show: false }, 'other')
+    expect(cause).toBe('command')
+    expect(focusEffect('folded', 'open', cause)).toBe('focus')
+  })
+  it('every other event sets its own cause', () => {
+    expect(causeAfter('other', { type: 'command', command: 'open' }, 'command')).toBe('command')
+    expect(causeAfter('command', { type: 'pointer', inside: true }, 'pointer')).toBe('pointer')
   })
 })

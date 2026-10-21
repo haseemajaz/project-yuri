@@ -139,6 +139,7 @@ export default function StandaloneNotchApp() {
         size={shapeSize(open, size, panelHeight)}
         open={open}
         asks={asks}
+        offsetX={(open ? layout.openPanelOffsetX : layout.shapeOffsetX) ?? 0}
         onActivate={() => dispatch({ type: 'command', command: 'open' }, 'pointer')}
       >
         <Folded sessions={host.sessions} yuri={host.yuri} />

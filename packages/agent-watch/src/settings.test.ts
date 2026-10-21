@@ -47,6 +47,27 @@ describe('parseNotchSettings', () => {
   })
 })
 
+describe('position', () => {
+  it('is absent by default', () => {
+    expect(parseNotchSettings({}).position).toBeUndefined()
+  })
+  it('keeps valid fractions per display and drops invalid ones', () => {
+    const s = parseNotchSettings({ position: { '1': 0.25, '2': 1.5, '3': -0.1, '4': 'x', '5': NaN, '6': 0, '7': 1 } })
+    expect(s.position).toEqual({ '1': 0.25, '6': 0, '7': 1 })
+  })
+  it('is absent when nothing valid remains, or when not an object', () => {
+    expect(parseNotchSettings({ position: { a: 'b' } }).position).toBeUndefined()
+    expect(parseNotchSettings({ position: [0.5] }).position).toBeUndefined()
+    expect(parseNotchSettings({ position: 0.5 }).position).toBeUndefined()
+  })
+  it('merges a replacement record and clears with an empty one', () => {
+    const a = mergeNotchSettings(DEFAULT_NOTCH_SETTINGS, { position: { '1': 0.3 } })
+    expect(a.position).toEqual({ '1': 0.3 })
+    expect(mergeNotchSettings(a, { position: {} }).position).toBeUndefined()
+    expect(mergeNotchSettings(a, { enabled: true }).position).toEqual({ '1': 0.3 })
+  })
+})
+
 describe('mergeNotchSettings', () => {
   it('applies a patch and re-validates it', () => {
     const s = mergeNotchSettings(DEFAULT_NOTCH_SETTINGS, { enabled: true, holdSeconds: 0 })

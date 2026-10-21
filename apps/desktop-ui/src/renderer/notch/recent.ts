@@ -66,7 +66,8 @@ export function usageStripModel(snapshot: UsageSnapshotLike | null, sessions: No
     // Several models can share one role (the gate pool): say which one this chip is.
     label: !m.role ? m.model : (perRole.get(m.role) ?? 0) > 1 ? `${m.role} · ${m.model}` : m.role,
     used: m.requests,
-    limit: m.limit,
+    // The Live voice model has no 20/day cap, so its chip never shows a limit.
+    limit: m.role === 'voice' ? null : m.limit,
     coolingDown: keys.length > 0 && keys.every((k) => k.coolingModels.includes(m.model)),
   }))
   const contexts = sessions

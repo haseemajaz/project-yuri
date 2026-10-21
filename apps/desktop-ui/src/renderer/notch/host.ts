@@ -1,4 +1,5 @@
 import type { ComponentType } from 'react'
+import type { MochiMood } from '../lib/mochi'
 import type { UsageSnapshotLike } from './recent'
 import type { AgentCapabilities, NotchSession, NotchSettings } from '@yuri/agent-watch'
 
@@ -22,7 +23,7 @@ export interface NotchHostYuri {
   toggleVoice(): void
   toggleMute(): void
   /** Her animated body, for the open panel's header only (the folded notch stays still). */
-  Avatar: ComponentType<{ size: 'ear' | 'header' }>
+  Avatar: ComponentType<{ size: 'ear' | 'header' | 'stage'; mood?: MochiMood | null }>
 }
 
 /** What the install confirm card needs from a plan; `blocked` means Install would refuse (the lines are for the user to paste). */
@@ -136,6 +137,8 @@ export interface NotchHost {
   usage?: { snapshot: UsageSnapshotLike | null; request(): void }
   /** Present when Yuri is the host: her voice and her body. */
   yuri?: NotchHostYuri
+  /** Whether Yuri's main window is the focused, visible window (then the notch shows no cue or bubble). False on a host with no main window. */
+  mainFocused: boolean
 }
 
 /** Confirm-first actions on the user's own sessions, plus what they need to be shown. */

@@ -5,7 +5,7 @@ import { defaultSelection, enterAnswers, type NotchTab } from './notch-ui-state'
 import { headerLine } from './yuri-sessions'
 import { AskCards, NewSessionPane, SessionPane, VoiceStrips, useOwnedActions } from './NotchSessionPane'
 import { sessionPanelModel } from './session-panel'
-import { RecentDetail, RecentList, UsageStrip, recentKey, useRecentList } from './NotchRecent'
+import { RecentDetail, RecentList, recentKey, useRecentList } from './NotchRecent'
 import type { RecentSession } from './host'
 import { formatTokens } from './recent'
 
@@ -113,13 +113,15 @@ function QuestionCard({ r, disabled, onAnswer, onRelease }: {
 }
 
 /** The open notch: Yuri on top, every session below, approvals under the session asking. */
-export function OpenPanel({ host, tab, onTab, top, settingsView }: {
+export function OpenPanel({ host, tab, onTab, top, settingsView, stage }: {
   host: NotchHost
   tab: NotchTab
   onTab(t: NotchTab): void
   /** Extra content above the list (the first-run card). */
   top?: ReactNode
   settingsView: ReactNode
+  /** The companion header (replaces the plain avatar + name when given). */
+  stage?: ReactNode
 }) {
   const groups = useMemo(() => groupSessions(host.sessions), [host.sessions])
   const flat = useMemo(() => groups.flatMap((g) => g.sessions), [groups])
@@ -164,7 +166,7 @@ export function OpenPanel({ host, tab, onTab, top, settingsView }: {
   return (
     <div className="notch-open">
       <header className="notch-head">
-        <div className="notch-who">
+        {stage ?? <div className="notch-who">
           {yuri && (
             <button type="button" className="notch-yuri" onClick={yuri.toggleVoice} title={yuri.state === 'disconnected' ? 'Talk to Yuri' : 'Stop voice'}>
               <yuri.Avatar size="header" />
@@ -174,7 +176,7 @@ export function OpenPanel({ host, tab, onTab, top, settingsView }: {
             <div className="notch-who-name">Yuri</div>
             <div className="notch-who-line">{headerLine(host.link, yuri?.state)}</div>
           </div>
-        </div>
+        </div>}
         <div className="notch-counts">
           {host.openApp && <button type="button" className="notch-app-btn" onClick={host.openApp} title="Open the full Yuri window">Open Yuri ↗</button>}
           {counts.asks > 0 && <span><i className="notch-dot notch-dot-asks" />{counts.asks} asks</span>}
@@ -182,7 +184,6 @@ export function OpenPanel({ host, tab, onTab, top, settingsView }: {
           {counts.done > 0 && <span><i className="notch-dot notch-dot-done" />{counts.done} done</span>}
         </div>
       </header>
-      <UsageStrip host={host} sessions={host.sessions} />
       <div className="notch-body">
         <nav className="notch-rail" aria-label="Notch">
           <button type="button" aria-pressed={tab === 'sessions'} onClick={() => onTab('sessions')} title="Sessions">☰</button>

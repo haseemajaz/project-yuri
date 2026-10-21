@@ -78,6 +78,10 @@ describe('usageStripModel', () => {
     ])
     expect(m.gemini[0]).toMatchObject({ id: 'gemini/flash-lite', used: 7, limit: 20 })
   })
+  it('the voice chip never shows a limit (the Live model has no 20/day cap), even if the snapshot carries one', () => {
+    const snap = { day: '', timeZone: '', cooldownUntil: 0, models: [model({ model: 'live', role: 'voice', requests: 2, limit: 20 })] } as never
+    expect(usageStripModel(snap, [], 1).gemini[0]).toMatchObject({ label: 'voice', used: 2, limit: null })
+  })
   it('a global cooldown with no per-key detail marks nothing', () => {
     const snap = { day: '', timeZone: '', cooldownUntil: 9999, models: [model({ model: 'live', role: 'voice' })] } as never
     expect(usageStripModel(snap, [], 1).gemini[0]!.coolingDown).toBe(false)

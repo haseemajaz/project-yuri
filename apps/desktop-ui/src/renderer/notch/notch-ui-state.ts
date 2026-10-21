@@ -4,7 +4,8 @@ import type { BannerItem } from '@yuri/agent-watch'
 // after a short delay (so a pointer that slips off the edge for a moment does not close
 // it). The caller runs the timer for whatever is `pending` and sends `timer` when it fires.
 
-export type NotchView = 'folded' | 'open'
+/** `companion`: the small bubble under the folded notch while she talks (it never takes focus). */
+export type NotchView = 'folded' | 'companion' | 'open'
 export type NotchTab = 'sessions' | 'settings'
 
 export interface NotchUiState {
@@ -20,6 +21,8 @@ export type NotchUiEvent =
   | { type: 'command'; command: 'toggle' | 'open' | 'fold' }
   | { type: 'escape' }
   | { type: 'tab'; tab: NotchTab }
+  /** The bubble should be showing (or not): companionView said so. Ignored while open. */
+  | { type: 'companion'; show: boolean }
 
 export const FOLD_DELAY_MS = 250
 
@@ -32,7 +35,7 @@ export function notchUiReducer(s: NotchUiState, e: NotchUiEvent): NotchUiState {
   switch (e.type) {
     case 'pointer': {
       const next = { ...s, pointerInside: e.inside }
-      if (s.view === 'folded') return { ...next, pending: null }
+      if (s.view !== 'open') return { ...next, pending: null }
       return { ...next, pending: e.inside ? null : 'fold' }
     }
     case 'timer':
@@ -46,7 +49,18 @@ export function notchUiReducer(s: NotchUiState, e: NotchUiEvent): NotchUiState {
       return folded(s)
     case 'tab':
       return { ...s, tab: e.tab }
+    case 'companion':
+      if (e.show) return s.view === 'folded' ? { ...s, view: 'companion' } : s
+      return s.view === 'companion' ? folded(s) : s
   }
+}
+
+/**
+ * Why the view last changed, kept for focusEffect. The companion sync is automatic (not a
+ * user action), so it must leave a pending cause alone: a shortcut open still focuses.
+ */
+export function causeAfter(prev: 'command' | 'pointer' | 'other', e: NotchUiEvent, why: 'command' | 'pointer' | 'other'): 'command' | 'pointer' | 'other' {
+  return e.type === 'companion' ? prev : why
 }
 
 // ── keyboard ──────────────────────────────────────────────
@@ -78,6 +92,8 @@ export function defaultSelection(sessions: Array<{ id: string; pending: unknown[
  */
 export function focusEffect(prev: NotchView, next: NotchView, cause: 'command' | 'pointer' | 'other'): 'focus' | 'blur' | null {
   if (prev === next) return null
+  // The bubble neither takes the keyboard nor has anything to give back.
+  if (next === 'companion' || (prev === 'companion' && next === 'folded')) return null
   if (next === 'folded') return 'blur'
   return cause === 'command' ? 'focus' : null
 }

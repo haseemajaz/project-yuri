@@ -4,6 +4,7 @@ import { Switch } from '../components/ui'
 import type { NotchHost, WatchAgentId } from './host'
 import { installConfirmModel } from './session-panel'
 import { itermStatusText, reachLine } from './session-view'
+import { UsageStrip } from './NotchRecent'
 
 const ALERTS: Array<{ id: AlertStyle; label: string }> = [
   { id: 'off', label: 'Off' },
@@ -213,6 +214,11 @@ export function NotchSettingsView({ host }: { host: NotchHost }) {
         checked={s.enabled} onChange={(v) => set({ enabled: v })} />
       <Switch id="notch-jobs" title="Show Yuri's jobs and routines" sub="Her opencode, Claude Code and Antigravity runs, and the tasks she is running"
         checked={s.showYuriJobs} onChange={(v) => set({ showYuriJobs: v })} />
+
+      {host.usage && (<>
+        <div className="notch-sec">Usage</div>
+        <UsageStrip host={host} sessions={host.sessions} />
+      </>)}
 
       {host.agents && <WatchSection host={host} />}
 

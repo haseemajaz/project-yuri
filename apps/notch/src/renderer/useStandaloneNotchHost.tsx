@@ -64,5 +64,6 @@ export function useStandaloneNotchHost(): NotchHost {
     answer: (requestId, choiceId) => api.answer(requestId, choiceId),
     answerQuestion: (requestId, answers) => api.answerQuestion(requestId, answers),
     agents,
+    mainFocused: false, // no Yuri window here
   }), [api, sessions, link, settings, shortcutProblem, agents])
 }

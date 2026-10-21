@@ -20,6 +20,8 @@ export interface NotchSettings {
   pillWithoutNotch: boolean
   showOverFullScreen: boolean
   setupDone: boolean
+  /** Where the folded notch was dropped, per display id: centre x / display width (0..1). Absent = centred. */
+  position?: Record<string, number>
 }
 
 export const HOLD_SECONDS_MIN = 10
@@ -72,6 +74,13 @@ export function parseNotchSettings(raw: unknown): NotchSettings {
   }
   if (ALERTS.includes(raw.alerts as AlertStyle)) out.alerts = raw.alerts as AlertStyle
   if (typeof raw.shortcut === 'string' && raw.shortcut.trim()) out.shortcut = raw.shortcut.trim()
+  if (isRecord(raw.position)) {
+    const pos: Record<string, number> = {}
+    for (const [id, f] of Object.entries(raw.position)) {
+      if (typeof f === 'number' && Number.isFinite(f) && f >= 0 && f <= 1) pos[id] = f
+    }
+    if (Object.keys(pos).length > 0) out.position = pos
+  }
   return out
 }
 

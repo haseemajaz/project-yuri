@@ -3,13 +3,16 @@ import {
   applyShortcut,
   chooseNotchDisplay,
   computeNotchLayout,
+  foldedWidth,
+  notchPlacement,
+  type DisplayLike,
   type NotchLayout,
   type NotchSettings,
 } from '@yuri/agent-watch'
 
 /**
- * The notch: one fixed-size, transparent, always-on-top panel over the top of the
- * built-in display. It never resizes — the renderer draws the folded strip or the open
+ * The notch: one fixed-size, transparent, always-on-top panel spanning the full width of the
+ * built-in display, at its top edge. It never resizes or moves — the renderer draws the folded strip or the open
  * panel inside it — and it ignores the mouse except over what it draws (the renderer
  * says when, from forwarded mouse moves). It is shown inactive and takes focus only
  * when asked to (the shortcut, or a click into it), so it never steals the active app.
@@ -24,12 +27,16 @@ export interface NotchWindowDeps {
   rendererFile: string
   /** The shared per-window setup in main (visibility tracking, context menu, link rules). */
   prepare(win: BrowserWindow): void
+  /** Persist the dragged-to positions (display id → fraction); absent when the host cannot save. */
+  savePosition?(position: Record<string, number>): void
 }
 
 let win: BrowserWindow | null = null
 let layout: NotchLayout | null = null
 let activeShortcut: string | null = null
 let current: NotchSettings | null = null
+let savePositionDep: NotchWindowDeps['savePosition']
+let chosenDisplay: DisplayLike | null = null
 /** Set when no shortcut could be registered at all (taken at launch, say); shown in settings. */
 let shortcutError: string | null = null
 
@@ -39,15 +46,31 @@ export function notchWindow(): BrowserWindow | null {
 
 function currentLayout(): NotchLayout {
   const displays = screen.getAllDisplays().map((d) => ({ id: d.id, internal: d.internal, bounds: d.bounds, workArea: d.workArea }))
-  return computeNotchLayout(chooseNotchDisplay(displays, screen.getPrimaryDisplay().id))
+  const d = chooseNotchDisplay(displays, screen.getPrimaryDisplay().id)
+  chosenDisplay = d
+  return computeNotchLayout(d, current?.position?.[String(d.id)])
+}
+
+/** Set the window to span its display and tell the renderer where the shapes sit inside it. */
+function apply(l: NotchLayout): void {
+  const w = notchWindow()
+  if (!w) return
+  layout = l
+  w.setBounds(l.window)
+  w.webContents.send('notch-layout', l)
+}
+
+function savePosition(next: Record<string, number> | undefined): void {
+  if (!current) return
+  current = { ...current, position: next }
+  savePositionDep?.(next ?? {})
 }
 
 function place(): void {
   const w = notchWindow()
   if (!w || !current) return
-  layout = currentLayout()
-  w.setBounds(layout.window)
-  w.webContents.send('notch-layout', layout)
+  apply(currentLayout())
+  if (!layout) return
   if (!layout.hasNotch && !current.pillWithoutNotch) w.hide()
   else if (!w.isVisible()) w.showInactive()
 }
@@ -71,6 +94,7 @@ const shortcutApi = {
 /** Returns the shortcut actually in force, and why the requested one is not (if so). */
 export function createNotchWindow(settings: NotchSettings, deps: NotchWindowDeps): { activeShortcut: string | null; shortcutError?: string } {
   current = settings
+  savePositionDep = deps.savePosition
   win = new BrowserWindow({
     type: 'panel',
     show: false,
@@ -97,6 +121,9 @@ export function createNotchWindow(settings: NotchSettings, deps: NotchWindowDeps
   win.webContents.on('render-process-gone', () => { notchWindow()?.reload() })
   win.setAlwaysOnTop(true, 'screen-saver')
   win.setVisibleOnAllWorkspaces(true, { visibleOnFullScreen: settings.showOverFullScreen })
+  // An overlay, not a window the user switches to: keep it out of Mission Control / Exposé,
+  // where its transparent 960×660 frame showed as an empty "Yuri" window.
+  win.setHiddenInMissionControl(true)
   win.setIgnoreMouseEvents(true, { forward: true })
 
   if (deps.rendererDevURL) void win.loadURL(`${deps.rendererDevURL}/#/notch`)
@@ -123,6 +150,7 @@ export function destroyNotchWindow(): void {
   win = null
   layout = null
   current = null
+  chosenDisplay = null
 }
 
 /** A settings change while the notch is up. */
@@ -145,6 +173,26 @@ export function registerNotchIpc(): void {
     const w = notchWindow()
     if (!w || e.sender !== w.webContents) return
     w.setIgnoreMouseEvents(interactive !== true, { forward: true })
+  })
+  // A dragged notch was dropped: the renderer moved the shape itself (the window never
+  // moves, or macOS reads it as a window dragged to the top edge and opens Mission
+  // Control) and sends the final fraction once. Re-clamped here: the renderer is not trusted.
+  ipcMain.on('notch-position-set', (e, payload: unknown) => {
+    const w = notchWindow()
+    const raw = (payload as { fraction?: unknown } | null)?.fraction
+    if (!w || e.sender !== w.webContents || !chosenDisplay || !layout || typeof raw !== 'number' || !Number.isFinite(raw)) return
+    const p = notchPlacement(chosenDisplay, raw, { foldedWidth: foldedWidth(layout.hasNotch, layout.notchWidth) })
+    savePosition({ ...current?.position, [String(chosenDisplay.id)]: p.fraction })
+    apply(computeNotchLayout(chosenDisplay, p.fraction))
+  })
+  // Double-click the folded notch: back to centre.
+  ipcMain.on('notch-position-reset', (e) => {
+    const w = notchWindow()
+    if (!w || e.sender !== w.webContents || !chosenDisplay) return
+    const rest = { ...current?.position }
+    delete rest[String(chosenDisplay.id)]
+    savePosition(Object.keys(rest).length ? rest : undefined)
+    place()
   })
   ipcMain.on('notch-focus', (e) => {
     const w = notchWindow()

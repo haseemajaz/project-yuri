@@ -69,8 +69,18 @@ contextBridge.exposeInMainWorld('yuri', {
   },
   /** Take the mouse (pointer over what the notch draws) or let it through. */
   setNotchInteractive: (interactive: boolean) => { ipcRenderer.send('notch-interactive', interactive) },
+  /** A dragged notch was dropped: the final fraction of the display width (sent once; the window never moves). */
+  setNotchPosition: (fraction: number) => { ipcRenderer.send('notch-position-set', { fraction }) },
+  resetNotchPosition: () => { ipcRenderer.send('notch-position-reset') },
   focusNotch: () => { ipcRenderer.send('notch-focus') },
   blurNotch: () => { ipcRenderer.send('notch-blur') },
+  /** Notch window only: whether the dashboard window is focused and visible (pull once, then pushed on every change). */
+  getMainWindowFocused: (): Promise<boolean> => ipcRenderer.invoke('main-window-focus-get'),
+  onMainWindowFocus: (cb: (focused: boolean) => void): (() => void) => {
+    const handler = (_e: unknown, p: { focused: boolean }) => cb(!!p?.focused)
+    ipcRenderer.on('main-window-focus', handler)
+    return () => { ipcRenderer.off('main-window-focus', handler) }
+  },
   /** Why no notch shortcut is registered (taken at launch), or null. */
   getNotchShortcutError: (): Promise<string | null> => ipcRenderer.invoke('notch-shortcut-error-get'),
   onWindowVisibility: (cb: (visible: boolean) => void): (() => void) => {
