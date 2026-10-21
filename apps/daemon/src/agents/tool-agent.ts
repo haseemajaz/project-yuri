@@ -556,13 +556,11 @@ export class ToolAgentImpl implements ToolAgent {
     this.registry.register({
       name: 'agent_action',
       description:
-        "Act on one of the user's OWN coding-agent sessions (Claude Code, OpenCode, Antigravity or Hermes in their terminal): send a one-line message to it, start a new one in a folder, resume a past one, or hand one off to another agent. It only PROPOSES: it returns a read-back sentence, which you say aloud and then wait for the user's yes. Nothing happens until they confirm with confirm_agent_action.",
+        "Manage one of the user's OWN coding-agent sessions that is already open or recent (Claude Code, OpenCode, Antigravity or Hermes, started by the user in their terminal or from the notch): send it a one-line message, or resume a past one. NEVER use this to get work done for the user — when they ask you to run an agent, have an agent do something, or start a coding task, use dispatch_subagent (your own agents). You never open new sessions in their terminal; they do that from the notch. It only PROPOSES: it returns a read-back sentence, which you say aloud and then wait for the user's yes. Nothing happens until they confirm with confirm_agent_action.",
       parameters: {
-        action: { type: 'string', description: 'send, start, resume or handoff', required: true, enum: ['send', 'start', 'resume', 'handoff'] },
-        session: param('string', 'The session as the user said it: its name or its folder (send, resume, handoff)'),
-        agent: { type: 'string', description: 'start: which agent to launch. handoff: which agent takes over.', enum: ['claude', 'opencode', 'antigravity', 'hermes'] },
+        action: { type: 'string', description: 'send or resume', required: true, enum: ['send', 'resume'] },
+        session: param('string', 'The session as the user said it: its name or its folder'),
         message: param('string', 'send: the one-line text to type into the session'),
-        folder: param('string', 'start: the project folder (name or full path). handoff: optional target folder.'),
       },
       permissionTier: PermissionTier.Safe,
       handler: async (args) => {

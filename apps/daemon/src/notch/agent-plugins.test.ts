@@ -1,4 +1,5 @@
 import { afterEach, describe, expect, it, vi } from 'vitest'
+import { NO_VOICE_LAUNCH } from './voice-actions'
 import { mkdirSync, mkdtempSync, rmSync, writeFileSync } from 'node:fs'
 import { tmpdir } from 'node:os'
 import path from 'node:path'
@@ -240,11 +241,12 @@ describe('asks', () => {
 })
 
 describe('voice tools', () => {
-  it('agentAction proposes and the floor holds it; start resolves a configured project dir', async () => {
+  it('agentAction proposes a send and the floor holds it; a voice start is refused', async () => {
     const s = mk()
     await s.p.statusMessage() // detection
-    const say = await s.p.agentAction({ action: 'start', agent: 'claude', folder: 'side-project' })
-    expect(say).toMatch(/Start Claude Code in side-project/)
+    expect(await s.p.agentAction({ action: 'start', agent: 'claude', folder: 'side-project' })).toBe(NO_VOICE_LAUNCH)
+    expect(s.p.floor.current()).toBeNull()
+    expect(await s.p.agentAction({ action: 'send', session: 'api', message: 'hello' })).toMatch(/okay\?/i)
     expect(s.p.floor.current()?.kind).toBe('action')
   })
   it('a spoken yes confirms through the same broker (owner voice)', async () => {
@@ -321,16 +323,6 @@ describe('status', () => {
     const s = mk({ reach: { reachStatus: vi.fn(async () => 'not_installed') } })
     s.tokens.set('claude', true)
     expect(((await s.p.statusMessage()).status as any).claude.reachYuri).toBe('not_installed')
-  })
-  it('detection is refreshed before a start, so a just-installed agent is not refused (cached 10 s)', async () => {
-    detect.claude = false
-    const s = mk()
-    expect(await s.p.agentAction({ action: 'start', agent: 'claude', folder: '/work/x' })).toMatch(/isn't installed/)
-    detect.claude = true
-    nowMs += 5_000 // inside the cache: still the old answer
-    expect(await s.p.agentAction({ action: 'start', agent: 'claude', folder: '/work/x' })).toMatch(/isn't installed/)
-    nowMs += 6_000
-    expect(await s.p.agentAction({ action: 'start', agent: 'claude', folder: '/work/x' })).toMatch(/Start Claude Code/)
   })
   it('a notch start proposal refreshes detection too', async () => {
     detect.claude = false

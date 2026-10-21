@@ -90,8 +90,6 @@ export function resolveSession(
 export interface VoiceActionDeps {
   broker: Pick<ActionBroker, 'propose' | 'confirm' | 'cancel' | 'pending'>
   sessions(): NotchSession[]
-  /** Extra folders a spoken name may resolve to (Yuri's configured project dirs). */
-  folders?(): string[]
   floor: VoiceFloor
   /** Same inputs as the approval owner rule (spec §6.1); `voiceApprovals` off also disables voice confirms. */
   voiceApprovals(): boolean
@@ -112,11 +110,11 @@ export interface VoiceActionDeps {
   now?: () => number
 }
 
-const AGENTS = ['claude', 'opencode', 'antigravity', 'hermes'] as const
-type Agent = (typeof AGENTS)[number]
 const ANYWAY_WINDOW_MS = 60_000
 const VERB: Record<AgentAction['type'], string> = { send: 'Send', start: 'Start', resume: 'Resume', handoff: 'Hand off' }
 const NOTHING = 'Nothing is waiting for a yes.'
+export const NO_VOICE_LAUNCH =
+  "I don't open sessions in the user's terminal. To get work done, use dispatch_subagent with my own agent; the user can start a terminal session themselves from the notch."
 export const NOT_AFTER_READBACK = 'Say yes after I read it back.'
 const SPOKEN_MAX = 240
 const IN_NOTCH = ' — the full text is in the notch. Okay?'
@@ -143,55 +141,24 @@ function readBack(summary: string): string {
 }
 const str = (v: unknown): string => (typeof v === 'string' ? v.trim() : '')
 
-function resolveFolder(spoken: string, sessions: NotchSession[], extra: string[] = []): { ok: true; cwd: string } | { ok: false; speech: string } {
-  if (spoken.startsWith('/')) return { ok: true, cwd: spoken }
-  const q = spoken.toLowerCase()
-  const dirs = [...new Set([...sessions.map((s) => s.cwd), ...extra].filter((c): c is string => !!c && c.startsWith('/')))]
-  const exact = dirs.filter((d) => basename(d).toLowerCase() === q)
-  const hits = exact.length ? exact : dirs.filter((d) => basename(d).toLowerCase().startsWith(q))
-  if (hits.length === 1) return { ok: true, cwd: hits[0]! }
-  if (hits.length > 1) return { ok: false, speech: `Which folder — ${hits.map((h) => basename(h)).join(' or ')}?` }
-  return { ok: false, speech: `I don't know a folder called ${spoken} — give me the full path.` }
-}
-
 export function agentActionTool(deps: VoiceActionDeps, args: Record<string, unknown>): string {
   const action = str(args.action)
-  if (!['send', 'start', 'resume', 'handoff'].includes(action)) return 'I can send, start, resume or hand off a session.'
-  const sessions = deps.sessions()
-  const agent = str(args.agent)
-  const agentOk = (AGENTS as readonly string[]).includes(agent)
+  // By voice she only MANAGES sessions the user already has. Opening new ones in the user's
+  // terminal (start, hand-off) is theirs to do from the notch: asked to get work done, she uses her
+  // own agents, or "run an agent to…" would land in the user's iTerm instead of her job queue.
+  if (action === 'start' || action === 'handoff') return NO_VOICE_LAUNCH
+  if (action !== 'send' && action !== 'resume') return 'I can send to or resume one of your sessions.'
+  const spoken = str(args.session)
+  if (!spoken) return 'Which session?'
+  const r = resolveSession(spoken, deps.sessions())
+  if (!r.ok) return r.speech
   let proposal: AgentAction
-
-  if (action === 'start') {
-    if (!agentOk) return 'Which agent — Claude, OpenCode, Antigravity or Hermes?'
-    const folder = str(args.folder)
-    if (!folder) return 'Which folder?'
-    const f = resolveFolder(folder, sessions, deps.folders?.() ?? [])
-    if (!f.ok) return f.speech
-    proposal = { type: 'start', agent: agent as Agent, cwd: f.cwd }
+  if (action === 'send') {
+    const text = str(args.message)
+    if (!text) return 'What should I send?'
+    proposal = { type: 'send', sessionKey: r.session.id, text }
   } else {
-    const spoken = str(args.session)
-    if (!spoken) return 'Which session?'
-    const r = resolveSession(spoken, sessions)
-    if (!r.ok) return r.speech
-    if (action === 'send') {
-      const text = str(args.message)
-      if (!text) return 'What should I send?'
-      proposal = { type: 'send', sessionKey: r.session.id, text }
-    } else if (action === 'resume') {
-      proposal = { type: 'resume', sessionKey: r.session.id }
-    } else {
-      if (!agentOk) return 'Which agent should take it — Claude, OpenCode or Antigravity?'
-      if (agent === 'hermes') return "Hermes can't take a hand-off. Claude, OpenCode or Antigravity can."
-      const folder = str(args.folder)
-      let cwd: string | undefined
-      if (folder) {
-        const f = resolveFolder(folder, sessions, deps.folders?.() ?? [])
-        if (!f.ok) return f.speech
-        cwd = f.cwd
-      }
-      proposal = { type: 'handoff', fromKey: r.session.id, toAgent: agent as Agent, ...(cwd ? { cwd } : {}) }
-    }
+    proposal = { type: 'resume', sessionKey: r.session.id }
   }
 
   deps.broker.pending() // sweep: an expired action must not keep the floor

@@ -255,7 +255,6 @@ export class AgentPlugins {
     return {
       broker: this.broker,
       sessions: () => this.userSessions(),
-      folders: this.d.projectDirs,
       floor: this.floor,
       ...this.d.voice,
       memo: this.memo,
@@ -264,7 +263,7 @@ export class AgentPlugins {
   }
 
   readonly agentAction = async (args: Record<string, unknown>): Promise<string> => {
-    if (args.action === 'start' || args.action === 'resume' || args.action === 'handoff') await this.refreshDetection()
+    if (args.action === 'resume') await this.refreshDetection()
     return agentActionTool(this.voiceDeps(), args)
   }
 

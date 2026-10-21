@@ -314,6 +314,9 @@ Gemini key and microphone permission; everything else is offered and never gates
   action's `createdAt`; likewise "send anyway" and `answer_agent_question` vs `spokenAt`). Same-turn
   self-confirm is refused ("Say yes after I read it back"); a click always works. Voice proposals show a
   strip in every window; long readbacks speak only the first line and say the rest is in the notch.
+- **By voice Yuri only MANAGES the user's sessions** (`agent_action`: `send`, `resume`). `start` and
+  `handoff` are notch-only and refused by voice (`NO_VOICE_LAUNCH`): "run an agent to…" is her own
+  work → `dispatch_subagent`, never a new tab in the user's terminal.
 - **`typeIntoITerm` (off by default) gates sends and launches**, never focus. Targeting is by the
   `ITERM_SESSION_ID` UUID, never "frontmost". `promptState` is `empty|typing|not_agent`: Send anyway
   bypasses only `typing`; `not_agent` (shell, another agent, a permission menu) is refused even with it.

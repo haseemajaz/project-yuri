@@ -1,8 +1,7 @@
 import { describe, it, expect, vi } from 'vitest'
 import type { NotchSession } from '@yuri/agent-watch'
 import {
-  VoiceFloor, resolveSession, agentActionTool, confirmAgentActionTool, type VoiceActionDeps,
-} from './voice-actions'
+  VoiceFloor, resolveSession, agentActionTool, confirmAgentActionTool, type VoiceActionDeps, NO_VOICE_LAUNCH } from './voice-actions'
 import type { AgentAction, PendingAction, ActionResult } from './actions'
 
 const sess = (o: Partial<NotchSession> & { id: string; name: string }): NotchSession => ({
@@ -140,33 +139,21 @@ describe('agentActionTool', () => {
     expect(agentActionTool(deps, { action: 'resume', session: 'zzz' })).toBe("I can't find a session called zzz.")
     expect(broker.propose).not.toHaveBeenCalled()
   })
-  it('start needs agent and a folder (absolute or a known one)', () => {
-    const { deps, broker } = makeDeps()
-    expect(agentActionTool(deps, { action: 'start', agent: 'claude' })).toBe('Which folder?')
-    agentActionTool(deps, { action: 'start', agent: 'opencode', folder: 'project-yuri' })
-    expect(broker.propose).toHaveBeenLastCalledWith({ type: 'start', agent: 'opencode', cwd: '/Users/a/project-yuri' }, 'voice')
-    agentActionTool(makeDeps().deps, { action: 'start', agent: 'claude', folder: '/tmp/x' })
-  })
-  it('start resolves a configured project dir that has no live session', () => {
-    const { deps, broker } = makeDeps({ folders: () => ['/Users/a/side-project', '/Users/a/notes'] })
-    agentActionTool(deps, { action: 'start', agent: 'claude', folder: 'side-project' })
-    expect(broker.propose).toHaveBeenLastCalledWith({ type: 'start', agent: 'claude', cwd: '/Users/a/side-project' }, 'voice')
-  })
-  it('resume and handoff map to broker actions', () => {
+  it('start and handoff are refused by voice: Yuri runs work on her own agents, terminal sessions are the user\'s', () => {
     const { deps, broker, floor } = makeDeps()
+    for (const args of [
+      { action: 'start', agent: 'opencode', folder: '/tmp/x' },
+      { action: 'handoff', session: 'fix login', agent: 'antigravity' },
+    ]) {
+      expect(agentActionTool(deps, args)).toBe(NO_VOICE_LAUNCH)
+    }
+    expect(broker.propose).not.toHaveBeenCalled()
+    expect(floor.current()).toBeNull()
+  })
+  it('resume maps to a broker action', () => {
+    const { deps, broker } = makeDeps()
     agentActionTool(deps, { action: 'resume', session: 'fix login' })
     expect(broker.propose).toHaveBeenLastCalledWith({ type: 'resume', sessionKey: 's1' }, 'voice')
-    floor.close('act-1')
-    agentActionTool(deps, { action: 'handoff', session: 'fix login', agent: 'antigravity' })
-    expect(broker.propose).toHaveBeenLastCalledWith({ type: 'handoff', fromKey: 's1', toAgent: 'antigravity' }, 'voice')
-  })
-  it('Hermes can be started by voice but cannot take a hand-off', () => {
-    const { deps, broker } = makeDeps()
-    agentActionTool(deps, { action: 'start', agent: 'hermes', folder: '/tmp/x' })
-    expect(broker.propose).toHaveBeenLastCalledWith({ type: 'start', agent: 'hermes', cwd: '/tmp/x' }, 'voice')
-    broker.propose.mockClear()
-    expect(agentActionTool(deps, { action: 'handoff', session: 'fix login', agent: 'hermes' })).toMatch(/Hermes can't take a hand-off/)
-    expect(broker.propose).not.toHaveBeenCalled()
   })
   it('a broker refusal is spoken and does not take the floor', () => {
     const { deps, broker, floor } = makeDeps()
@@ -190,7 +177,7 @@ describe('agentActionTool', () => {
     expect(floor.current()).toEqual({ kind: 'action', id: 'act-1' })
   })
   it('rejects an unknown action', () => {
-    expect(agentActionTool(makeDeps().deps, { action: 'wipe' })).toMatch(/send, start, resume or hand off/i)
+    expect(agentActionTool(makeDeps().deps, { action: 'wipe' })).toMatch(/send to or resume/i)
   })
 })
 
@@ -428,10 +415,10 @@ describe('I1: voice proposals are tagged and read back in full or pointed at the
   })
   it('a long summary is shortened aloud and says the full text is in the notch', () => {
     const h = makeDeps()
-    const long = `Hand off Claude Code "Fix login" to OpenCode:\nHanded off from Claude Code (x):\n\n${'word '.repeat(100)}`
+    const long = `Resume Claude Code "Fix login":\n${'word '.repeat(100)}`
     h.broker.propose.mockImplementationOnce((a: AgentAction) => ({ ok: true as const, pending: { id: 'act-9', action: a, summary: long, origin: 'voice' as const, createdAt: 0, expiresAt: 1 } }))
-    const out = agentActionTool(h.deps, { action: 'handoff', session: 'fix login', agent: 'opencode' })
-    expect(out).toBe('Hand off Claude Code "Fix login" to OpenCode — the full text is in the notch. Okay?')
+    const out = agentActionTool(h.deps, { action: 'resume', session: 'fix login' })
+    expect(out).toBe('Resume Claude Code "Fix login" — the full text is in the notch. Okay?')
   })
   it('a long single-line send is cut at a word and points at the notch', () => {
     const h = makeDeps()

@@ -11,8 +11,9 @@ describe('agent voice tools', () => {
       expect(t.category).toBe('developer')
     }
     const decl = (n: string) => (agent.getToolDeclarations() as any[]).find((x) => x.name === n)
-    expect(decl('agent_action').parameters.properties.action.enum).toEqual(['send', 'start', 'resume', 'handoff'])
-    expect(decl('agent_action').parameters.properties.agent.enum).toEqual(['claude', 'opencode', 'antigravity', 'hermes'])
+    expect(decl('agent_action').parameters.properties.action.enum).toEqual(['send', 'resume'])
+    expect(decl('agent_action').parameters.properties.agent).toBeUndefined()
+    expect(decl('agent_action').description).toMatch(/dispatch_subagent/)
     expect(decl('agent_action').parameters.required).toEqual(['action'])
     expect(decl('confirm_agent_action').parameters.properties.decision.enum).toEqual(['yes', 'no', 'send anyway'])
     expect(decl('answer_agent_question').parameters.required).toEqual(['answer'])
