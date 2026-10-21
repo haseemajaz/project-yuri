@@ -127,7 +127,7 @@ export function createNotchWindow(settings: NotchSettings, deps: NotchWindowDeps
   win.setIgnoreMouseEvents(true, { forward: true })
 
   if (deps.rendererDevURL) void win.loadURL(`${deps.rendererDevURL}/#/notch`)
-  else void win.loadFile(deps.rendererFile, { hash: 'notch' })
+  else void win.loadFile(deps.rendererFile, { hash: '/notch' })
   win.webContents.once('did-finish-load', place)
 
   screen.on('display-added', place)

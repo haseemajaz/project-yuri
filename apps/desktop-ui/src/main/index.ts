@@ -557,7 +557,7 @@ function createMiniWindow() {
     if (rendererDevURL) {
         miniWindow.loadURL(`${rendererDevURL}/#/mini`)
     } else {
-        miniWindow.loadFile(join(__dirname, '../renderer/index.html'), { hash: 'mini' })
+        miniWindow.loadFile(join(__dirname, '../renderer/index.html'), { hash: '/mini' })
     }
 }
 
