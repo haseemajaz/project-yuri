@@ -1,5 +1,5 @@
 import { describe, expect, it } from 'vitest'
-import { applyShortcut, SHORTCUT_TAKEN, type ShortcutApi } from './notch-shortcut'
+import { applyShortcut, SHORTCUT_TAKEN, type ShortcutApi } from './shortcut'
 
 function fakeApi(taken: string[] = []) {
   const calls: string[] = []

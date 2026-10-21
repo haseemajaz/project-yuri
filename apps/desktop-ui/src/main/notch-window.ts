@@ -1,7 +1,11 @@
 import { BrowserWindow, globalShortcut, ipcMain, screen } from 'electron'
-import type { NotchSettings } from '@yuri/agent-watch'
-import { chooseNotchDisplay, computeNotchLayout, type NotchLayout } from './notch-geometry'
-import { applyShortcut } from './notch-shortcut'
+import {
+  applyShortcut,
+  chooseNotchDisplay,
+  computeNotchLayout,
+  type NotchLayout,
+  type NotchSettings,
+} from '@yuri/agent-watch'
 
 /**
  * The notch: one fixed-size, transparent, always-on-top panel over the top of the

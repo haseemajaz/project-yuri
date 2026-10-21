@@ -420,6 +420,56 @@ describe('ConnectorHub', () => {
     expect(s.hub.tools()[0]!.mode).toBe('ask');
   });
 
+  describe('the user\'s own agents ("(yours)")', () => {
+    for (const who of ['Claude Code (yours)', 'OpenCode (yours)'] as const) {
+      it(`${who}: a free tool still asks, once-only, even with a grant`, async () => {
+        const approvals: ConnectorApproval[] = [];
+        const autoApprove = vi.fn(() => true);
+        const s = setup({
+          tools: [tool('list_issues', 'List', true)],
+          approve: async (a) => { approvals.push(a); return 'once'; },
+          autoApprove,
+        });
+        await s.hub.start();
+        await s.hub.connect('github', { token: 'ghp_SECRET' });
+        const r = await s.hub.callTool('github__list_issues', {}, who, 'rg_valid');
+        expect(r.ok).toBe(true);
+        expect(approvals).toHaveLength(1);
+        expect(approvals[0]).toMatchObject({ who, once: true });
+        expect(autoApprove).not.toHaveBeenCalled();
+      });
+
+      it(`${who}: a returned always is treated as once`, async () => {
+        const s = setup({ tools: [tool('create_issue')], approve: async () => 'always' });
+        await s.hub.start();
+        await s.hub.connect('github', { token: 'ghp_SECRET' });
+        await s.hub.callTool('github__create_issue', { title: 'x' }, who);
+        expect(s.hub.tools()[0]!.mode).toBe('ask');
+      });
+
+      it(`${who}: reject stops the call`, async () => {
+        const s = setup({ tools: [tool('list_issues', 'List', true)], approve: async () => 'reject' });
+        await s.hub.start();
+        await s.hub.connect('github', { token: 'ghp_SECRET' });
+        expect((await s.hub.callTool('github__list_issues', {}, who)).ok).toBe(false);
+      });
+    }
+
+    it('other consumers keep today\'s behaviour: free tools skip approve, ask tools carry no once', async () => {
+      const approvals: ConnectorApproval[] = [];
+      const s = setup({
+        tools: [tool('create_issue'), tool('list_issues', 'List', true)],
+        approve: async (a) => { approvals.push(a); return 'once'; },
+      });
+      await s.hub.start();
+      await s.hub.connect('github', { token: 'ghp_SECRET' });
+      await s.hub.callTool('github__list_issues', {}, 'opencode');
+      await s.hub.callTool('github__create_issue', { title: 'x' }, 'opencode');
+      expect(approvals).toHaveLength(1);
+      expect(approvals[0]!.once).toBeUndefined();
+    });
+  });
+
   describe('run-scoped grants', () => {
     const VALID = 'rg_valid';
     const grantSetup = () => {

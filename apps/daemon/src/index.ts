@@ -4,6 +4,12 @@ import { DaemonServer } from './server';
 import { installSystemPath } from './system-path';
 import { builtinClients } from './connectors/builtin-clients';
 
+// Yuri's own agents must not show up in the user's notch plugin as the user's sessions. Every
+// child inherits this: job-manager's spawned agents (claude, opencode, antigravity/agy),
+// consultViaCli, and the shared opencode server spawned by opencode-server.ts spawnServer
+// (which also passes it explicitly, since that server outlives the daemon).
+process.env.AGENT_WATCH_SKIP = '1';
+
 async function main(): Promise<void> {
   console.log('[YURI:daemon] Starting...');
 
@@ -29,6 +35,8 @@ async function main(): Promise<void> {
   await server.startConnectors();
   await orchestrator.restoreTasks();
   server.start(config.server.port);
+  // Before the thinker warms: its foreign-session callbacks must be set when the first event lands.
+  await server.startAgentWatch();
   // Warm once saved connections are up (bounded), so opencode's first tool list has them.
   void server.whenConnectorsSettled().then(() => orchestrator.warmThinker());
   // Routines likewise: a run caught up at launch must see the connectors (mail, calendar).
@@ -39,7 +47,7 @@ async function main(): Promise<void> {
     server.stop();
     await orchestrator.shutdown();
     // After opencode is down: stop the platforms' local servers and the endpoint.
-    await Promise.race([server.stopConnectors(), new Promise((r) => setTimeout(r, 5_000))]);
+    await Promise.race([Promise.all([server.stopConnectors(), server.stopAgentWatch()]), new Promise((r) => setTimeout(r, 5_000))]);
     process.exit(0);
   };
 

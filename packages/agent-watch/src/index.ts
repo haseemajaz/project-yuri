@@ -3,3 +3,5 @@
 export * from './types.js'
 export * from './settings.js'
 export * from './sessions.js'
+export * from './geometry.js'
+export * from './shortcut.js'

@@ -541,3 +541,44 @@ Design:
 - **Not installed:** agy jobs behave as before (shell soft-denied). When a job ends after a
   denied shell command, it fails with a clear message that names the setting, or suggests
   Claude Code or opencode.
+
+## 14. Direction after Phase 2 (2026-10-20): agent plugins
+
+Requested by the user. This is a direction to design after Phase 2 lands, not a Phase 2
+requirement. It needs its own design pass (brainstorm, then a spec addendum and a plan)
+before any code.
+
+**Idea.** Each coding agent (Claude Code, OpenCode, agy, and later others such as Hermes)
+gets a Yuri **agent plugin**. Yuri and the notch connect to the agent through it, and can use
+the agent's actions and tools, not only watch it.
+
+**Why it fits.** Phase 2's `AgentAdapter` already has this shape: detect,
+install/remove/status, `parse` (agent → Yuri) and `encode` (Yuri → agent). A plugin grows
+that one-way, watch-and-approve adapter into a contract that works both ways.
+
+**Capabilities.** Each plugin declares which of these it supports, and the notch shows only
+those:
+- **watch**: session state, model, activity (Phase 2: all three agents);
+- **approve**: answer permission prompts and questions (Phase 2: Claude Code and OpenCode;
+  agy only for Yuri's own jobs, §13);
+- **act**: send a message, start, stop or resume a session, read the transcript. This goes
+  through the agent's own API where one exists (OpenCode's server), else Phase 3's iTerm
+  typer. Phase 3's typing becomes this contract's first `act` capability instead of a
+  one-off;
+- **tools, both ways**:
+  - the agent can call Yuri (notify, ask the user, save to memory, use connected tools)
+    through Yuri's loopback MCP endpoint where the agent supports MCP;
+  - Yuri and the notch can call the agent's own actions and tools.
+
+**Constraints to carry in.**
+- **Agents differ, so capabilities are optional and honest.** Claude Code has hooks, MCP
+  and plugins; OpenCode has JS plugins and a server API; agy has hooks only and refuses MCP
+  when headless. A plugin never fakes a capability its agent lacks.
+- **`act` is more powerful than `approve`.** Anything that sends input or runs a tool inside
+  an agent follows the same owner-only voice rules (§5.2) and on-screen approval as
+  approvals, and never `always` by voice.
+- **It is the standalone app's extension point.** The contract and its packaging stay
+  neutral (no Yuri imports in the package, as §5.1), so a future standalone notch and
+  third-party plugins can use it.
+- **New agents are verified first.** Hermes's extension points are not yet known; check
+  them against its own docs and a spike before promising capabilities.

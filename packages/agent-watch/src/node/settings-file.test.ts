@@ -2,8 +2,8 @@ import { describe, expect, it } from 'vitest'
 import { mkdirSync, mkdtempSync, readdirSync, writeFileSync } from 'fs'
 import { tmpdir } from 'os'
 import { join } from 'path'
-import { DEFAULT_NOTCH_SETTINGS } from '@yuri/agent-watch'
-import { loadNotchSettings, saveNotchSettings } from './notch-settings'
+import { DEFAULT_NOTCH_SETTINGS } from '../index.js'
+import { loadNotchSettings, saveNotchSettings, watchNotchSettings } from './settings-file.js'
 
 const tmp = () => mkdtempSync(join(tmpdir(), 'yuri-notch-'))
 
@@ -37,4 +37,26 @@ describe('saveNotchSettings', () => {
     saveNotchSettings(DEFAULT_NOTCH_SETTINGS, p)
     expect(loadNotchSettings(p)).toEqual(DEFAULT_NOTCH_SETTINGS)
   })
+})
+
+describe('watchNotchSettings', () => {
+  const wait = (ms: number) => new Promise((r) => setTimeout(r, ms))
+
+  it('calls once per change, not for identical rewrites, and not after stop', async () => {
+    const p = join(tmp(), 'notch.json')
+    saveNotchSettings(DEFAULT_NOTCH_SETTINGS, p)
+    const seen: boolean[] = []
+    const stop = watchNotchSettings((s) => seen.push(s.enabled), p, 50)
+    await wait(100)
+    saveNotchSettings({ ...DEFAULT_NOTCH_SETTINGS, enabled: true }, p)
+    await wait(300)
+    expect(seen).toEqual([true])
+    saveNotchSettings({ ...DEFAULT_NOTCH_SETTINGS, enabled: true }, p)
+    await wait(300)
+    expect(seen).toEqual([true])
+    stop()
+    saveNotchSettings(DEFAULT_NOTCH_SETTINGS, p)
+    await wait(300)
+    expect(seen).toEqual([true])
+  }, 15000)
 })

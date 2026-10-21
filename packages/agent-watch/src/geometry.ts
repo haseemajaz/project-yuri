@@ -12,7 +12,7 @@ export interface DisplayLike { id: number; internal: boolean; bounds: Rect; work
 export interface NotchLayout { displayId: number; hasNotch: boolean; notchWidth: number; notchHeight: number; window: Rect }
 
 /** Fixed size: the panel opens inside it, so the window never resizes (no resize jank). */
-export const NOTCH_WINDOW = { width: 720, height: 660 }
+export const NOTCH_WINDOW = { width: 960, height: 660 }
 /** Real notches are ~180–200 pt wide; the ears are drawn outside this. */
 export const NOTCH_WIDTH_ESTIMATE = 200
 /** Below 16:10 (1.6) with room for rounding; notched panels are ~1.54. */

@@ -17,10 +17,13 @@ import { useActivityStore } from '../stores/activity'
 import { useJobsStore } from '../stores/jobs'
 import { useAgentsStore } from '../stores/agents'
 import { usePermissionsStore } from '../stores/permissions'
+import { useAgentWatchStore } from '../stores/agent-watch'
+import { applyAgentMessage } from '../lib/agent-watch-messages'
 import { useChatHistoryStore } from '../stores/chat-history'
 import { useUsageStore } from '../stores/usage'
 import { useModelsStore } from '../stores/models'
 import { useThinkerStore } from '../stores/thinker'
+import { lostPrimary } from '../lib/session-role'
 import { useSetupStore } from '../stores/setup'
 import { useSettingsStore } from '../stores/settings'
 import { useVaultStore } from '../stores/vault'
@@ -309,6 +312,11 @@ export function useDaemonSocket(port = 9600, onProjectDirs?: ProjectDirsCallback
       linkAttemptRef.current = 0
       firstFailureAtRef.current = 0
       useConnectionStore.getState().setLink('up')
+      // The join snapshot re-sends every question still pending; one answered while we were
+      // away would otherwise linger (there is no resolved message for it).
+      useAgentWatchStore.getState().clearQuestions()
+      // Same for pending actions and agent asks (the snapshot re-sends the live ones).
+      useAgentWatchStore.getState().clearActionsAndAsks()
       useChatHistoryStore.getState().resumeOlder()
       for (const queued of outboxRef.current.splice(0)) ws.send(queued)
       ws.send(JSON.stringify({ type: 'mcp_get_servers' }))
@@ -330,7 +338,13 @@ export function useDaemonSocket(port = 9600, onProjectDirs?: ProjectDirsCallback
           case 'session_role':
             // Who owns audio I/O. The daemon follows window focus, so this
             // changes as the user moves between the tray and the dashboard.
-            useConnectionStore.getState().setPrimary(!!payload.primary)
+            {
+              const was = useConnectionStore.getState().isPrimary
+              // Safety net: audio already queued here must not keep playing once
+              // another window owns her voice (two windows speaking in parallel).
+              if (lostPrimary(was, !!payload.primary)) pbQueueRef.current?.stopAll()
+              useConnectionStore.getState().setPrimary(!!payload.primary)
+            }
             break
           case 'audio':
             // Still in flight from the turn the user just talked over — or voice
@@ -523,6 +537,35 @@ export function useDaemonSocket(port = 9600, onProjectDirs?: ProjectDirsCallback
             break;
           case 'permission_resolved':
             if (typeof payload.id === 'string') usePermissionsStore.getState().resolve(payload.id);
+            break;
+          // The notch's watching of the user's own agent sessions (daemon notch/agent-watch.ts).
+          case 'agent_sessions_state':
+            if (Array.isArray(payload.sessions)) useAgentWatchStore.getState().setSessions(payload.sessions);
+            break;
+          // The agent-plugins messages (pure handling in lib/agent-watch-messages.ts, tested there).
+          case 'agent_watch_status':
+          case 'agent_action_pending':
+          case 'agent_action_resolved':
+          case 'agent_action_result':
+          case 'agent_ask':
+          case 'agent_ask_resolved':
+          case 'agent_transcript':
+          case 'agent_recent':
+          case 'agent_reach_plan':
+          case 'agent_reach_result':
+            applyAgentMessage(payload);
+            break;
+          case 'agent_watch_plan':
+            if (typeof payload.agent === 'string' && payload.plan) useAgentWatchStore.getState().setPlan(payload.agent, payload.plan);
+            break;
+          case 'agent_question':
+            if (payload.request?.id) useAgentWatchStore.getState().addQuestion(payload.request);
+            break;
+          case 'agent_question_resolved':
+            if (typeof payload.id === 'string') useAgentWatchStore.getState().resolveQuestion(payload.id);
+            break;
+          case 'voice_owner':
+            if (Array.isArray(payload.people)) useAgentWatchStore.getState().setOwner({ ownerId: payload.ownerId ?? null, people: payload.people });
             break;
           // Answer to an "Open in opencode" click (sent only to this window).
           case 'opencode_web':

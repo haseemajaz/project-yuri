@@ -269,6 +269,7 @@ function migrate(db: DB): void {
   addColumnIfMissing(db, 'messages', 'archived', 'INTEGER NOT NULL DEFAULT 0');
   addColumnIfMissing(db, 'messages', 'origin_conversation_id', 'TEXT');
   addColumnIfMissing(db, 'conversation_projects', 'day', 'TEXT');
+  addColumnIfMissing(db, 'persons', 'is_owner', 'INTEGER NOT NULL DEFAULT 0');
   addColumnIfMissing(db, 'day_summaries', 'recompact', 'INTEGER NOT NULL DEFAULT 0');
   // Indexes on the new columns can only be created once the columns exist.
   db.exec(`

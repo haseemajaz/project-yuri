@@ -47,6 +47,10 @@ describe('toYuriSessions', () => {
     expect(s).toMatchObject({ id: 'approval:p1', agent: 'yuri', name: 'Yuri', state: 'asks' })
   })
 
+  it("ignores a watched (aw-) approval — those belong to the user's own sessions", () => {
+    expect(toYuriSessions({ ...none, approvals: [approval({ id: 'aw-1', who: 'Claude Code' })] })).toEqual([])
+  })
+
   it('shows a running task', () => {
     const task: TaskViewUI = { id: 't1', label: 'Check the build', kind: 'interval', check: 'x', cadence: 'every 5 min', startedAt: NOW - MIN }
     expect(toYuriSessions({ ...none, tasks: [task] })[0]).toMatchObject({ id: 'task:t1', agent: 'yuri', state: 'working', activity: 'every 5 min' })

@@ -1,5 +1,5 @@
 import { describe, expect, it } from 'vitest'
-import { chooseNotchDisplay, computeNotchLayout, type DisplayLike } from './notch-geometry'
+import { chooseNotchDisplay, computeNotchLayout, type DisplayLike } from './geometry'
 
 const pro14: DisplayLike = { id: 1, internal: true, bounds: { x: 0, y: 0, width: 1512, height: 982 }, workArea: { x: 0, y: 38, width: 1512, height: 944 } }
 const air: DisplayLike = { id: 2, internal: true, bounds: { x: 0, y: 0, width: 1440, height: 900 }, workArea: { x: 0, y: 25, width: 1440, height: 875 } }
@@ -9,7 +9,7 @@ describe('computeNotchLayout', () => {
   it('finds the notch on a 14" MacBook Pro and centres the window over it', () => {
     expect(computeNotchLayout(pro14)).toEqual({
       displayId: 1, hasNotch: true, notchWidth: 200, notchHeight: 38,
-      window: { x: 396, y: 0, width: 720, height: 660 },
+      window: { x: 276, y: 0, width: 960, height: 660 },
     })
   })
 
@@ -27,7 +27,7 @@ describe('computeNotchLayout', () => {
   it('uses the pill on an external display, centred on that display', () => {
     const l = computeNotchLayout(external)
     expect(l.hasNotch).toBe(false)
-    expect(l.window.x).toBe(1512 + 920)
+    expect(l.window.x).toBe(1512 + 800)
   })
 })
 

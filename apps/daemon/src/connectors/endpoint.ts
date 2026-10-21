@@ -7,9 +7,10 @@
 import { createServer, type IncomingMessage, type Server, type ServerResponse } from 'node:http';
 import type { Socket } from 'node:net';
 import { randomBytes, timingSafeEqual } from 'node:crypto';
-import type { ConnectorHub, Consumer, HubTool } from './hub';
+import type { ConnectorHub, Consumer, HubTool, YoursConsumer } from './hub';
 import { ROUTINE_GRANT_ARG } from '../routines/grants';
 import type { AgyApproveHandler } from '../agy/agy-approvals';
+import { REACH_TOOLS, callReachTool, isReachTool, type ReachDeps } from './reach-tools';
 
 type HubLike = Pick<ConnectorHub, 'tools' | 'searchTools' | 'callTool'>;
 
@@ -18,8 +19,21 @@ export interface ConnectorEndpoint {
   /** `http://127.0.0.1:<port>` — what the agy approval bridge posts to (`/agy/approve`). */
   baseUrl: string;
   token: string;
+  /** True when the requested port was busy and a free one was bound instead. */
+  fallback?: boolean;
   close(): Promise<void>;
 }
+
+export interface EndpointOptions {
+  /** Port to bind; default 0 (any free port). Busy → falls back to 0 and sets `fallback`. */
+  port?: number;
+  /** Per-agent tokens: a match authenticates AND fixes the consumer to the agent's "(yours)" label. */
+  agentTokens?: { agentForToken(token: string): 'claude' | 'opencode' | null };
+  /** The notify / ask / remember tools; offered to "(yours)" consumers only. */
+  reach?: ReachDeps;
+}
+
+const YOURS: Record<'claude' | 'opencode', YoursConsumer> = { claude: 'Claude Code (yours)', opencode: 'OpenCode (yours)' };
 
 const SERVER_VERSION = '1.0.0';
 const DEFAULT_PROTOCOL = '2025-03-26';
@@ -77,7 +91,9 @@ function takeGrant(args: Record<string, unknown>): { args: Record<string, unknow
   return typeof g === 'string' && g ? { args: rest, grant: g } : { args: rest };
 }
 
-export async function handleRpc(msg: unknown, hub: HubLike, who: Consumer): Promise<object | null> {
+const isYours = (who: Consumer): boolean => who.endsWith(' (yours)');
+
+export async function handleRpc(msg: unknown, hub: HubLike, who: Consumer, reach?: ReachDeps, signal?: AbortSignal): Promise<object | null> {
   if (!isObject(msg) || typeof msg.method !== 'string') return rpcError(isObject(msg) ? msg.id : null, -32600, 'Invalid request');
   const { method, id } = msg;
   const params = isObject(msg.params) ? msg.params : {};
@@ -103,12 +119,19 @@ export async function handleRpc(msg: unknown, hub: HubLike, who: Consumer): Prom
             annotations: { readOnlyHint: t.mode === 'free' },
           })),
           ...META_TOOLS,
+          ...(reach && isYours(who) ? REACH_TOOLS : []),
         ],
       });
     case 'tools/call': {
       const name = params.name;
       if (typeof name !== 'string') return rpcError(id, -32602, 'tools/call needs a tool name');
       const args = isObject(params.arguments) ? params.arguments : {};
+      // Agent-only tools: for any other caller they simply do not exist (and never fall through to the hub).
+      if (isReachTool(name)) {
+        if (!reach || !isYours(who)) return rpcResult(id, textResult(`Unknown tool "${name}".`, true));
+        const r = await callReachTool(name, args, who, reach, signal);
+        return rpcResult(id, textResult(r.text, r.isError));
+      }
       if (name === FIND_TOOL) {
         const q = typeof args.query === 'string' ? args.query : '';
         return rpcResult(id, textResult(formatToolHits(hub.searchTools(q)), false));
@@ -129,10 +152,14 @@ export async function handleRpc(msg: unknown, hub: HubLike, who: Consumer): Prom
   }
 }
 
+function bearerOf(header: string | undefined): string | null {
+  return /^Bearer (.+)$/.exec(header ?? '')?.[1] ?? null;
+}
+
 function bearerOk(header: string | undefined, token: string): boolean {
-  const m = /^Bearer (.+)$/.exec(header ?? '');
-  if (!m) return false;
-  const got = Buffer.from(m[1]!);
+  const presented = bearerOf(header);
+  if (presented === null) return false;
+  const got = Buffer.from(presented);
   const want = Buffer.from(token);
   return got.length === want.length && timingSafeEqual(got, want);
 }
@@ -175,7 +202,7 @@ function readBody(req: IncomingMessage, res: ServerResponse): Promise<string | n
  * `agyApprove` (optional) serves POST /agy/approve?job=<id> for Antigravity's PreToolUse hook. The decision
  * logic is injected so this file stays free of approval state; the same bearer guards it.
  */
-export function startConnectorEndpoint(hub: HubLike, agyApprove?: AgyApproveHandler): Promise<ConnectorEndpoint> {
+export function startConnectorEndpoint(hub: HubLike, agyApprove?: AgyApproveHandler, opts: EndpointOptions = {}): Promise<ConnectorEndpoint> {
   const token = randomBytes(32).toString('hex');
   const sockets = new Set<Socket>();
 
@@ -193,13 +220,24 @@ export function startConnectorEndpoint(hub: HubLike, agyApprove?: AgyApproveHand
         return send(res, 200, await agyApprove(job, parsed));
       }
       if (pathname !== '/mcp') return send(res, 404);
-      if (!bearerOk(req.headers.authorization, token)) return send(res, 401, rpcError(null, -32001, 'Unauthorized'));
+      // The shared bearer (Yuri's own jobs) keeps the header-chosen consumer; an agent token fixes it.
+      let who: Consumer | null = null;
+      if (bearerOk(req.headers.authorization, token)) who = consumerOf(req);
+      else {
+        const t = bearerOf(req.headers.authorization);
+        const agent = t && opts.agentTokens ? opts.agentTokens.agentForToken(t) : null;
+        if (agent) who = YOURS[agent];
+      }
+      if (!who) return send(res, 401, rpcError(null, -32001, 'Unauthorized'));
       if (req.method !== 'POST') return send(res, 405, undefined, { allow: 'POST' });
       const raw = await readBody(req, res);
       if (raw === null) return;
       let msg: unknown;
       try { msg = JSON.parse(raw); } catch { return send(res, 200, rpcError(null, -32700, 'Parse error')); }
-      const out = await handleRpc(msg, hub, consumerOf(req));
+      // A client that hangs up (agent cancelled) aborts its pending ask.
+      const ac = new AbortController();
+      res.on('close', () => { if (!res.writableFinished) ac.abort(); });
+      const out = await handleRpc(msg, hub, who, opts.reach, ac.signal);
       if (out === null) return send(res, 202);
       send(res, 200, out);
     })().catch(() => {
@@ -209,19 +247,33 @@ export function startConnectorEndpoint(hub: HubLike, agyApprove?: AgyApproveHand
   });
   server.on('connection', (s) => { sockets.add(s); s.on('close', () => sockets.delete(s)); });
 
-  return new Promise((resolve, reject) => {
-    server.once('error', reject);
-    server.listen(0, '127.0.0.1', () => {
-      const port = (server.address() as { port: number }).port;
-      resolve({
-        url: `http://127.0.0.1:${port}/mcp`,
-        baseUrl: `http://127.0.0.1:${port}`,
-        token,
-        close: () => new Promise<void>((done) => {
-          server.close(() => done());
-          for (const s of sockets) s.destroy();
-        }),
-      });
-    });
+  const listen = (port: number) => new Promise<void>((ok, fail) => {
+    const onError = (e: Error) => { server.off('listening', onListening); fail(e); };
+    const onListening = () => { server.off('error', onError); ok(); };
+    server.once('error', onError);
+    server.once('listening', onListening);
+    server.listen(port, '127.0.0.1');
   });
+
+  return (async () => {
+    let fallback = false;
+    try {
+      await listen(opts.port ?? 0);
+    } catch (e) {
+      if (!opts.port || (e as NodeJS.ErrnoException).code !== 'EADDRINUSE') throw e;
+      fallback = true;
+      await listen(0);
+    }
+    const port = (server.address() as { port: number }).port;
+    return {
+      url: `http://127.0.0.1:${port}/mcp`,
+      baseUrl: `http://127.0.0.1:${port}`,
+      token,
+      ...(fallback ? { fallback: true } : {}),
+      close: () => new Promise<void>((done) => {
+        server.close(() => done());
+        for (const s of sockets) s.destroy();
+      }),
+    };
+  })();
 }

@@ -1,4 +1,7 @@
 import { describe, it, expect, beforeEach } from 'vitest';
+import fs from 'node:fs';
+import os from 'node:os';
+import path from 'node:path';
 import { openDb, type DB } from './db';
 import { PersonStore } from './person-store';
 
@@ -124,5 +127,37 @@ describe('PersonStore', () => {
     const after = store.get(person.id)!;
     expect(after.summary).toBe('Prefers terse answers.');
     expect(after.lastSeen).toBeGreaterThanOrEqual(before);
+  });
+});
+
+describe('PersonStore owner', () => {
+  it('keeps at most one owner', () => {
+    const store = new PersonStore(openDb(':memory:'));
+    const a = store.create({ displayName: 'A' });
+    const b = store.create({ displayName: 'B' });
+    expect(store.getOwner()).toBeNull();
+    expect(a.isOwner).toBe(false);
+    store.setOwner(a.id);
+    expect(store.getOwner()?.id).toBe(a.id);
+    store.setOwner(b.id);
+    expect(store.getOwner()?.id).toBe(b.id);
+    expect(store.get(a.id)?.isOwner).toBe(false);
+    store.setOwner(null);
+    expect(store.getOwner()).toBeNull();
+  });
+
+  it('migrates a database created without the column', async () => {
+    const Database = (await import('better-sqlite3')).default;
+    const dir = fs.mkdtempSync(path.join(os.tmpdir(), 'yuri-owner-'));
+    const file = path.join(dir, 'old.db');
+    const raw = new Database(file);
+    raw.exec(`CREATE TABLE persons (id TEXT PRIMARY KEY, display_name TEXT, voice_vector BLOB, dims INTEGER,
+      utterances INTEGER NOT NULL DEFAULT 0, created_at INTEGER NOT NULL, last_seen INTEGER NOT NULL, summary TEXT);
+      INSERT INTO persons (id, created_at, last_seen) VALUES ('old', 1, 1);`);
+    raw.close();
+    const store = new PersonStore(openDb(file));
+    expect(store.get('old')?.isOwner).toBe(false);
+    store.setOwner('old');
+    expect(store.getOwner()?.id).toBe('old');
   });
 });

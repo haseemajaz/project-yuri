@@ -9,7 +9,7 @@ import { readDaemonPort, readSetupState } from './setup-state'
 import { shouldCycle } from './unfreeze'
 import { existsSync, readFileSync } from 'fs'
 import { allowedMemoryRoots, canOpenMemoryPath, isSafeExternalUrl } from './memory-paths'
-import { loadNotchSettings, saveNotchSettings } from './notch-settings'
+import { loadNotchSettings, saveNotchSettings } from '@yuri/agent-watch/node'
 import { createNotchWindow, destroyNotchWindow, notchWindow, registerNotchIpc, sendNotchCommand, updateNotchWindow } from './notch-window'
 import { mergeNotchSettings, type NotchSettings } from '@yuri/agent-watch'
 

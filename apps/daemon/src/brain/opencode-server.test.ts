@@ -86,6 +86,39 @@ describe('ensureSharedServer', () => {
     expect(fs.readdirSync(path.join(home, '.yuri')).filter((f) => f.includes('.tmp'))).toEqual([]);
   });
 
+  it('passes AGENT_WATCH_SKIP explicitly and records agentWatchSkip in the state file', async () => {
+    const saved = process.env.AGENT_WATCH_SKIP;
+    delete process.env.AGENT_WATCH_SKIP; // not inherited: it must be explicit
+    try {
+      const { deps, calls } = makeDeps(home);
+      await ensureSharedServer(deps, undefined, FAST);
+      expect(calls.spawn[0].env.AGENT_WATCH_SKIP).toBe('1');
+      expect(readState(home)!.agentWatchSkip).toBe(true);
+    } finally {
+      if (saved !== undefined) process.env.AGENT_WATCH_SKIP = saved;
+    }
+  });
+
+  it('restarts a healthy, current server recorded without agentWatchSkip, once, on the same port', async () => {
+    const { deps, calls } = makeDeps(home);
+    await ensureSharedServer(deps, undefined, FAST);
+    const statePath = path.join(home, '.yuri', 'opencode-server.json');
+    const old = JSON.parse(fs.readFileSync(statePath, 'utf8'));
+    delete old.agentWatchSkip; // what a pre-Phase-2 daemon wrote
+    fs.writeFileSync(statePath, JSON.stringify(old));
+
+    const r = await ensureSharedServer(deps, undefined, FAST);
+    expect(r.reused).toBe(false);
+    expect(calls.stop).toEqual([old.pid]);
+    expect(calls.spawn).toHaveLength(2);
+    expect(calls.spawn[1].port).toBe(old.port);
+    expect(readState(home)!.agentWatchSkip).toBe(true);
+
+    const third = await ensureSharedServer(deps, undefined, FAST); // now recorded: reused
+    expect(third.reused).toBe(true);
+    expect(calls.spawn).toHaveLength(2);
+  });
+
   it('reuses a healthy server with a matching version without spawning', async () => {
     const { deps, calls } = makeDeps(home);
     const first = await ensureSharedServer(deps, undefined, FAST);

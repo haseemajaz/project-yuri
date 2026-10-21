@@ -33,7 +33,10 @@ export type { SpawnedProcess } from './local-process';
 export type { OAuthOps } from './sign-in';
 
 export type ConnectionStatus = 'disconnected' | 'connecting' | 'connected' | 'needs_auth' | 'error' | 'not_installed';
-export type Consumer = 'Yuri' | 'opencode' | 'Claude Code';
+export type Consumer = 'Yuri' | 'opencode' | 'Claude Code' | YoursConsumer;
+/** The user's own agents, identified only by their per-agent token (never by header). Every call asks, once-only. */
+export type YoursConsumer = 'Claude Code (yours)' | 'OpenCode (yours)';
+export const isYours = (c: Consumer): c is YoursConsumer => c === 'Claude Code (yours)' || c === 'OpenCode (yours)';
 
 export interface HubTool {
   name: string; // `${connectorId}__${tool}`
@@ -66,6 +69,8 @@ export interface ConnectorApproval {
   tool: string;
   who: Consumer;
   summary: string;
+  /** The reply is for this call only: a returned `always` is not applied. Set for the user's own agents. */
+  once?: true;
 }
 
 /** One tool call through the hub, for the activity log. Never carries args or results. */
@@ -813,15 +818,18 @@ export class ConnectorHub {
     const m = this.manifests.get(t.connectorId)!;
     const account = m.account;
 
-    if (t.mode === 'ask') {
+    // The user's own agents ask for every use, reads included, whatever the tool's mode.
+    const yours = isYours(who);
+    if (t.mode === 'ask' || yours) {
       const approval: ConnectorApproval = {
         connectorId: t.connectorId, connector: m.name, tool: t.tool, who, summary: describeAction(m.name, t.tool, args),
+        ...(yours ? { once: true as const } : {}),
       };
-      // A live routine grant stands in for the click — as `once`, never `always`.
-      const granted = !!grant && this.autoApproved(grant, approval);
+      // A live routine grant stands in for the click — as `once`, never `always`. Never for "(yours)".
+      const granted = !yours && !!grant && this.autoApproved(grant, approval);
       const reply = granted ? 'once' : await this.deps.approve(approval);
       if (reply === 'reject') return { ok: false, outcome: 'not_approved', text: NOT_APPROVED };
-      if (reply === 'always') this.setToolMode(t.connectorId, t.tool, 'free');
+      if (reply === 'always' && !yours) this.setToolMode(t.connectorId, t.tool, 'free');
     }
 
     const unavailable = (text: string): CallResult => ({ ok: false, outcome: 'unavailable', text });

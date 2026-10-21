@@ -350,6 +350,8 @@ export interface YuriConfig {
   connections?: Record<string, ConnectionRecord>;
   /** Loopback port for the OAuth redirect (http://127.0.0.1:<port>/oauth/callback). Default 47823. */
   connectorRedirectPort?: number;
+  /** Loopback port of the connector endpoint the user's own agents reach Yuri on (stable across restarts). Default 4198; busy → a free port. */
+  connectorAgentPort?: number;
   /** Absolute paths to project directories Yuri can access and assist with. */
   projectDirs?: string[];
   /** Which background agents Yuri may use, and their models. */

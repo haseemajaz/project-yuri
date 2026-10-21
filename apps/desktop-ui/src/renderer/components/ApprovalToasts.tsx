@@ -1,4 +1,4 @@
-import { approvalWho, pendingApprovals, usePermissionsStore, type ApprovalReply, type ApprovalRequest } from '../stores/permissions'
+import { approvalWho, pendingApprovals, toastOptions, usePermissionsStore, type ApprovalReply, type ApprovalRequest } from '../stores/permissions'
 import { Icon } from './ui'
 
 interface Props {
@@ -38,15 +38,17 @@ export default function ApprovalToasts({ onReply, onOpen }: Props) {
               {r.job?.task && <div className="approval-task" title={r.job.task}>{r.job.task}</div>}
               <div className="approval-actions">
                 <button type="button" className="btn primary" disabled={busy} onClick={() => answer(r, 'once')}>Allow once</button>
-                <button
-                  type="button" className="btn" disabled={busy} onClick={() => answer(r, 'always')}
-                  title={r.always.length ? `From now on, allow: ${r.always.join(', ')}` : 'Allow this kind of request from now on'}
-                >
-                  Always
-                </button>
+                {toastOptions(r).always && (
+                  <button
+                    type="button" className="btn" disabled={busy} onClick={() => answer(r, 'always')}
+                    title={r.always.length ? `From now on, allow: ${r.always.join(', ')}` : 'Allow this kind of request from now on'}
+                  >
+                    Always
+                  </button>
+                )}
                 <button type="button" className="btn danger" disabled={busy} onClick={() => answer(r, 'reject')}>Deny</button>
-                {/* Yuri's own requests have no opencode session to open. */}
-                {r.sessionId && (
+                {/* Yuri's own requests and the user's own agents have no opencode session to open. */}
+                {toastOptions(r).openSession && (
                   <button type="button" className="btn" onClick={() => onOpen(r.sessionId, r.directory)} title="See the session in opencode" aria-label="Open the session in opencode">
                     <Icon name="external" size={12} />
                   </button>

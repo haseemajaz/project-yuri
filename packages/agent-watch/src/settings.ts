@@ -10,7 +10,7 @@ export interface NotchSettings {
   enabled: boolean
   showYuriJobs: boolean
   voiceApprovals: boolean
-  watch: { claude: boolean; opencode: boolean; gemini: boolean }
+  watch: { claude: boolean; opencode: boolean; antigravity: boolean; hermes: boolean }
   typeIntoITerm: boolean
   /** How long a hook-held prompt waits for the notch before going back to the terminal. */
   holdSeconds: number
@@ -30,7 +30,7 @@ export const DEFAULT_NOTCH_SETTINGS: NotchSettings = Object.freeze({
   enabled: false,
   showYuriJobs: true,
   voiceApprovals: true,
-  watch: Object.freeze({ claude: false, opencode: false, gemini: false }),
+  watch: Object.freeze({ claude: false, opencode: false, antigravity: false, hermes: false }),
   typeIntoITerm: false,
   holdSeconds: 30,
   alerts: 'banner',
@@ -59,8 +59,12 @@ export function parseNotchSettings(raw: unknown): NotchSettings {
     if (typeof raw[k] === 'boolean') out[k] = raw[k] as boolean
   }
   if (isRecord(raw.watch)) {
-    for (const k of ['claude', 'opencode', 'gemini'] as const) {
+    for (const k of ['claude', 'opencode', 'antigravity', 'hermes'] as const) {
       if (typeof raw.watch[k] === 'boolean') out.watch[k] = raw.watch[k] as boolean
+    }
+    // Legacy files (before the Gemini CLI was replaced by Antigravity) used `gemini`.
+    if (typeof raw.watch.antigravity !== 'boolean' && typeof raw.watch.gemini === 'boolean') {
+      out.watch.antigravity = raw.watch.gemini
     }
   }
   if (typeof raw.holdSeconds === 'number' && Number.isFinite(raw.holdSeconds)) {

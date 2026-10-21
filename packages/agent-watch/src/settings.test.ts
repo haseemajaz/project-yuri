@@ -24,7 +24,22 @@ describe('parseNotchSettings', () => {
 
   it('merges watch flags key by key', () => {
     expect(parseNotchSettings({ watch: { claude: true } }).watch)
-      .toEqual({ claude: true, opencode: false, gemini: false })
+      .toEqual({ claude: true, opencode: false, antigravity: false, hermes: false })
+  })
+
+  it('reads a legacy watch.gemini as watch.antigravity unless antigravity is set', () => {
+    expect(parseNotchSettings({ watch: { gemini: true } }).watch.antigravity).toBe(true)
+    expect(parseNotchSettings({ watch: { gemini: true, antigravity: false } }).watch.antigravity).toBe(false)
+  })
+
+  it('parses watch.hermes (default false, wrong type ignored, merge keeps it)', () => {
+    expect(DEFAULT_NOTCH_SETTINGS.watch.hermes).toBe(false)
+    expect(parseNotchSettings({ watch: { hermes: true } }).watch.hermes).toBe(true)
+    expect(parseNotchSettings({ watch: { hermes: 'yes' } }).watch.hermes).toBe(false)
+    expect(parseNotchSettings({ watch: { claude: true } }).watch.hermes).toBe(false)
+    const on = mergeNotchSettings(DEFAULT_NOTCH_SETTINGS, { watch: { hermes: true } as never })
+    expect(on.watch).toEqual({ claude: false, opencode: false, antigravity: false, hermes: true })
+    expect(mergeNotchSettings(on, { enabled: true }).watch.hermes).toBe(true)
   })
 
   it('ignores an empty shortcut', () => {
@@ -47,7 +62,7 @@ describe('DEFAULT_NOTCH_SETTINGS', () => {
       enabled: false,
       showYuriJobs: true,
       voiceApprovals: true,
-      watch: { claude: false, opencode: false, gemini: false },
+      watch: { claude: false, opencode: false, antigravity: false, hermes: false },
       typeIntoITerm: false,
       holdSeconds: 30,
       alerts: 'banner',

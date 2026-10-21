@@ -26,6 +26,9 @@ importers:
       '@yuri/agent-core':
         specifier: workspace:*
         version: link:../../packages/agent-core
+      '@yuri/agent-watch':
+        specifier: workspace:*
+        version: link:../../packages/agent-watch
       '@yuri/connectors':
         specifier: workspace:*
         version: link:../../packages/connectors
@@ -138,6 +141,46 @@ importers:
         version: 5.9.3
       vitest:
         specifier: ^3.2.6
+        version: 3.2.6(@types/debug@4.1.13)(@types/node@22.20.0)(jiti@2.7.0)(lightningcss@1.32.0)(tsx@4.22.4)
+
+  apps/notch:
+    dependencies:
+      '@yuri/agent-watch':
+        specifier: workspace:*
+        version: link:../../packages/agent-watch
+      react:
+        specifier: 19.2.7
+        version: 19.2.7
+      react-dom:
+        specifier: 19.2.7
+        version: 19.2.7(react@19.2.7)
+    devDependencies:
+      '@types/node':
+        specifier: 22.20.0
+        version: 22.20.0
+      '@types/react':
+        specifier: 19.2.17
+        version: 19.2.17
+      '@types/react-dom':
+        specifier: 19.2.3
+        version: 19.2.3(@types/react@19.2.17)
+      '@vitejs/plugin-react':
+        specifier: 4.7.0
+        version: 4.7.0(vite@6.4.3(@types/node@22.20.0)(jiti@2.7.0)(lightningcss@1.32.0)(tsx@4.22.4))
+      electron:
+        specifier: 35.7.5
+        version: 35.7.5
+      electron-vite:
+        specifier: 3.1.0
+        version: 3.1.0(vite@6.4.3(@types/node@22.20.0)(jiti@2.7.0)(lightningcss@1.32.0)(tsx@4.22.4))
+      typescript:
+        specifier: 5.9.3
+        version: 5.9.3
+      vite:
+        specifier: 6.4.3
+        version: 6.4.3(@types/node@22.20.0)(jiti@2.7.0)(lightningcss@1.32.0)(tsx@4.22.4)
+      vitest:
+        specifier: 3.2.6
         version: 3.2.6(@types/debug@4.1.13)(@types/node@22.20.0)(jiti@2.7.0)(lightningcss@1.32.0)(tsx@4.22.4)
 
   packages/agent-core:

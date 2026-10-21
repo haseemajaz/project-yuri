@@ -16,6 +16,7 @@
     "@google/genai": "^2.9.0",
     "@opencode-ai/sdk": "1.18.29",
     "@yuri/agent-core": "workspace:*",
+    "@yuri/agent-watch": "workspace:*",
     "@yuri/connectors": "workspace:*",
     "@yuri/mcp-client": "workspace:*",
     "@yuri/memory-engine": "workspace:*",

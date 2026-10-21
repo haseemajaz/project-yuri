@@ -118,6 +118,6 @@ describe('shapeSize (open animation)', () => {
     expect(shapeSize(true, folded, 5000)).toEqual({ width: OPEN_WIDTH, height: OPEN_MAX_HEIGHT })
     // Not measured yet: start from the folded height rather than jumping to zero.
     expect(shapeSize(true, folded, 0)).toEqual({ width: OPEN_WIDTH, height: 30 })
-    expect([OPEN_WIDTH, OPEN_MAX_HEIGHT]).toEqual([640, 640])
+    expect([OPEN_WIDTH, OPEN_MAX_HEIGHT]).toEqual([880, 640])
   })
 })

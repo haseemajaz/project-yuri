@@ -59,6 +59,8 @@ export function toYuriSessions(input: { jobs: JobView[]; tasks: TaskViewUI[]; ap
     })
   }
   for (const a of input.approvals) {
+    // The user's own agents' approvals (aw-) are attached to their sessions by user-sessions.ts.
+    if (a.id.startsWith('aw-')) continue
     const req = approvalToRequest(a)
     const owner = a.job ? byJob.get(a.job.id) : undefined
     if (owner) {

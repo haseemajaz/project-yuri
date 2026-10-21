@@ -77,7 +77,9 @@ function routineApprovalNeeded(toolName: string, args: Record<string, unknown>, 
  * tool free for EVERY consumer, permanently (until changed in Integrations), so the label
  * says exactly that. Pure.
  */
-export function connectorApprovalNeed(a: { connector: string; tool: string; summary: string }): ApprovalNeed {
+export function connectorApprovalNeed(a: { connector: string; tool: string; summary: string; once?: boolean }): ApprovalNeed {
+  // The user's own agents ("(yours)") ask every time: no Always, so a click can never free a tool.
+  if (a.once) return { kind: 'connector_write', action: `wants to use ${a.summary}`, target: a.summary, once: true };
   return {
     kind: 'connector_write',
     action: `wants to use ${a.summary}`,
@@ -188,7 +190,7 @@ export class ApprovalBroker {
     const id = `${this.prefix}${crypto.randomUUID()}`;
     const key = need.once ? null : `${need.kind}\u0000${need.target}`;
     const request: YuriApprovalRequest = {
-      id, sessionId: '', directory: '', kind: need.kind, patterns: [need.target], always: [need.always ?? need.target],
+      id, sessionId: '', directory: '', kind: need.kind, patterns: [need.target], always: need.once ? [] : [need.always ?? need.target],
       target: need.target, action: need.action, askedAt: Date.now(), who,
     };
     return new Promise((resolve) => {

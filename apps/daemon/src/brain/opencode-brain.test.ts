@@ -47,6 +47,7 @@ function makeBrain(client: ReturnType<typeof fakeClient>, over: Partial<BrainDep
     sweep: null, // skipped: never run the real sweep in tests
     home: null, // no own-session file unless a test asks for one
     listPermissions: async () => [],
+    replyQuestion: async () => true,
     ...over,
   };
   return { brain: new OpencodeBrain(deps), ensure };
@@ -115,6 +116,149 @@ describe('event handling', () => {
     expect(foreignEvent.mock.calls.map((c) => c[0].type)).toEqual(['session.status', 'session.idle', 'permission.replied']);
     expect(foreignEvent.mock.calls[0][0].sessionId).toBe('ses_x');
     expect(resolved).not.toHaveBeenCalled();
+  });
+});
+
+describe('foreign sessions (notch)', () => {
+  const d = (b: OpencodeBrain, type: string, properties: Record<string, unknown>, directory = '/p') =>
+    (b as any).dispatchEvent({ directory, payload: { type, properties } });
+
+  it('onForeignEvent carries directory and forwards foreign question events', async () => {
+    ({ brain } = makeBrain(fakeClient()));
+    const ev = vi.fn();
+    brain.onForeignEvent = ev;
+    await brain.ensureServer();
+    d(brain, 'question.asked', { id: 'q1', sessionID: 'ses_x', questions: [] }, '/work');
+    d(brain, 'question.replied', { sessionID: 'ses_x', requestID: 'q1', answers: [['a']] }, '/work');
+    d(brain, 'question.rejected', { sessionID: 'ses_x', requestID: 'q2' }, '/work');
+    d(brain, 'session.idle', { sessionID: 'ses_x' }, '/work');
+    expect(ev.mock.calls.map((c) => c[0].type)).toEqual(['question.asked', 'question.replied', 'question.rejected', 'session.idle']);
+    expect(ev.mock.calls.every((c) => c[0].directory === '/work' && c[0].sessionId === 'ses_x')).toBe(true);
+  });
+
+  it('own-session question events are not foreign', async () => {
+    const client = fakeClient();
+    ({ brain } = makeBrain(client));
+    const ev = vi.fn();
+    brain.onForeignEvent = ev;
+    await brain.ensureServer();
+    await (brain as any).createSession(client, '/proj'); // ses_1
+    d(brain, 'question.asked', { id: 'q1', sessionID: 'ses_1', questions: [] });
+    expect(ev).not.toHaveBeenCalled();
+  });
+
+  it('callbacks set before the server is up survive warm/connect', async () => {
+    ({ brain } = makeBrain(fakeClient([asked('p_f', 'ses_users')])));
+    const foreign = vi.fn();
+    brain.onForeignPermission = foreign;
+    await brain.ensureServer();
+    await waitFor(() => foreign.mock.calls.length > 0);
+    expect(brain.onForeignPermission).toBe(foreign);
+  });
+
+  it('isOwnSession reflects ownSessions', async () => {
+    const client = fakeClient();
+    ({ brain } = makeBrain(client));
+    await brain.ensureServer();
+    await (brain as any).createSession(client, '/proj');
+    expect(brain.isOwnSession('ses_1')).toBe(true);
+    expect(brain.isOwnSession('ses_users')).toBe(false);
+  });
+
+  it('replyForeignPermission posts with the foreign session and directory; false on error or not-found', async () => {
+    const client: any = fakeClient();
+    client.postSessionIdPermissionsPermissionId = vi.fn(async () => ({ data: true }));
+    ({ brain } = makeBrain(client));
+    expect(await brain.replyForeignPermission({ id: 'p1', sessionId: 'ses_u', directory: '/w' }, 'once')).toBe(true);
+    expect(client.postSessionIdPermissionsPermissionId).toHaveBeenCalledWith({
+      path: { id: 'ses_u', permissionID: 'p1' }, query: { directory: '/w' }, body: { response: 'once' },
+    });
+    client.postSessionIdPermissionsPermissionId.mockResolvedValueOnce({ error: { name: 'NotFound' } });
+    expect(await brain.replyForeignPermission({ id: 'p1', sessionId: 'ses_u', directory: '/w' }, 'reject')).toBe(false);
+    client.postSessionIdPermissionsPermissionId.mockRejectedValueOnce(new Error('boom'));
+    expect(await brain.replyForeignPermission({ id: 'p1', sessionId: 'ses_u', directory: '/w' }, 'always')).toBe(false);
+  });
+
+  it('foreign replies refuse an own session without calling anything', async () => {
+    const client: any = fakeClient();
+    client.postSessionIdPermissionsPermissionId = vi.fn(async () => ({ data: true }));
+    const replyQuestion = vi.fn(async () => true);
+    ({ brain } = makeBrain(client, { replyQuestion }));
+    await brain.ensureServer();
+    await (brain as any).createSession(client, '/proj'); // ses_1 is ours
+    expect(await brain.replyForeignPermission({ id: 'p1', sessionId: 'ses_1', directory: '/proj' }, 'once')).toBe(false);
+    expect(await brain.replyForeignQuestion({ id: 'q1', sessionId: 'ses_1', directory: '/proj' }, [['a']])).toBe(false);
+    expect(client.postSessionIdPermissionsPermissionId).not.toHaveBeenCalled();
+    expect(replyQuestion).not.toHaveBeenCalled();
+  });
+
+  it('promptForeignSession sends text via promptAsync with session and directory', async () => {
+    const client: any = fakeClient();
+    client.session.promptAsync = vi.fn(async () => ({ data: {} }));
+    ({ brain } = makeBrain(client));
+    expect(await brain.promptForeignSession('ses_u', '/w', 'hello there')).toBe(true);
+    expect(client.session.promptAsync).toHaveBeenCalledWith({
+      path: { id: 'ses_u' }, query: { directory: '/w' }, body: { parts: [{ type: 'text', text: 'hello there' }] },
+    });
+  });
+
+  it('promptForeignSession refuses an own session or blank text without calling', async () => {
+    const client: any = fakeClient();
+    client.session.promptAsync = vi.fn(async () => ({ data: {} }));
+    ({ brain } = makeBrain(client));
+    await brain.ensureServer();
+    await (brain as any).createSession(client, '/proj'); // ses_1 is ours
+    expect(await brain.promptForeignSession('ses_1', '/proj', 'hi')).toBe(false);
+    expect(await brain.promptForeignSession('ses_u', '/w', '  \n ')).toBe(false);
+    expect(client.session.promptAsync).not.toHaveBeenCalled();
+  });
+
+  it('promptForeignSession is false on a rejected call or an error result', async () => {
+    const client: any = fakeClient();
+    client.session.promptAsync = vi.fn(async () => ({ data: {} }));
+    ({ brain } = makeBrain(client));
+    client.session.promptAsync.mockRejectedValueOnce(new Error('boom'));
+    expect(await brain.promptForeignSession('ses_u', '/w', 'hi')).toBe(false);
+    client.session.promptAsync.mockResolvedValueOnce({ error: { name: 'NotFound' } });
+    expect(await brain.promptForeignSession('ses_u', '/w', 'hi')).toBe(false);
+  });
+
+  it('replyPermission stays own-only', async () => {
+    const client: any = fakeClient();
+    client.postSessionIdPermissionsPermissionId = vi.fn(async () => ({ data: true }));
+    ({ brain } = makeBrain(client));
+    await brain.ensureServer();
+    expect((await brain.replyPermission('p_foreign', 'once')).ok).toBe(false);
+    expect(client.postSessionIdPermissionsPermissionId).not.toHaveBeenCalled();
+  });
+
+  it('replyForeignQuestion calls the question endpoint with the answers; false on failure', async () => {
+    const replyQuestion = vi.fn(async () => true);
+    ({ brain } = makeBrain(fakeClient(), { replyQuestion }));
+    expect(await brain.replyForeignQuestion({ id: 'q1', sessionId: 'ses_u', directory: '/w' }, [['yes']])).toBe(true);
+    expect(replyQuestion).toHaveBeenCalledWith('http://127.0.0.1:4196', 'pw', 'q1', '/w', [['yes']]);
+    replyQuestion.mockResolvedValueOnce(false);
+    expect(await brain.replyForeignQuestion({ id: 'q1', sessionId: 'ses_u', directory: '/w' }, [['yes']])).toBe(false);
+    replyQuestion.mockRejectedValueOnce(new Error('x'));
+    expect(await brain.replyForeignQuestion({ id: 'q1', sessionId: 'ses_u', directory: '/w' }, [['yes']])).toBe(false);
+  });
+
+  it('reconcile emits foreign pending permissions once, even overlapping the stream', async () => {
+    const client = fakeClient();
+    const listPermissions = vi.fn(async () => [{ id: 'p_user', sessionID: 'ses_users', permission: 'bash', patterns: ['ls'] }]);
+    ({ brain } = makeBrain(client, { listPermissions }));
+    const foreign = vi.fn();
+    brain.onForeignPermission = foreign;
+    await brain.ensureServer();
+    await (brain as any).createSession(client, '/proj');
+    await (brain as any).reconcilePermissions(client);
+    await (brain as any).reconcilePermissions(client);
+    expect(foreign).toHaveBeenCalledTimes(1);
+    expect(foreign.mock.calls[0][0]).toMatchObject({ id: 'p_user', sessionId: 'ses_users', directory: '/proj' });
+    // once replied, a re-ask with the same id (new request) is delivered again
+    d(brain, 'permission.replied', { sessionID: 'ses_users', requestID: 'p_user', reply: 'once' }, '/proj');
+    await (brain as any).reconcilePermissions(client);
+    expect(foreign).toHaveBeenCalledTimes(2);
   });
 });
 
@@ -326,7 +470,7 @@ describe('shared server lifecycle', () => {
     }
   });
 
-  it('on resubscribe, delivers an own pending permission once (not if already pending)', async () => {
+  it('on resubscribe, delivers own and foreign pending permissions once each', async () => {
     const client = fakeClient();
     const listPermissions = vi.fn(async () => [
       { id: 'p_own', sessionID: 'ses_1', permission: 'bash', patterns: ['ls'] },
@@ -344,7 +488,9 @@ describe('shared server lifecycle', () => {
     await (b as any).reconcilePermissions(client); // overlap with the stream / a second resubscribe
     expect(own).toHaveBeenCalledTimes(1);
     expect(own.mock.calls[0][0].id).toBe('p_own');
-    expect(foreign).not.toHaveBeenCalled();
+    // The user's pending permission is reconciled too (Task 9a H7), once.
+    expect(foreign).toHaveBeenCalledTimes(1);
+    expect(foreign.mock.calls[0][0].id).toBe('p_user');
   });
 
   it('replyPermission still works while the client is dropped', async () => {

@@ -130,7 +130,7 @@ describe('ApprovalBroker', () => {
     const once = approvalNeeded('create_routine', { name: 'X', instruction: 'Send it', allowChanges: true }, ctx)!;
     let id = '';
     const p = b.request(once, (r) => { id = r.id; });
-    expect(b.list()[0]!.always[0]).toMatch(/not remembered/);
+    expect(b.list()[0]!.always).toEqual([]); // the toast offers no Always for a once-only need
     b.reply(id, 'always');
     expect(await p).toBe('always');
     expect(b.isAllowed(once)).toBe(false);
@@ -178,6 +178,18 @@ describe('connector approvals', () => {
     expect(yuri.reply(connId, 'once')).toBe(false);
     expect(conn.reply(connId, 'once')).toBe(true);
     await expect(p).resolves.toBe('once');
+  });
+
+  it('a connector request from the user\'s own agent is once-only and offers no Always', async () => {
+    const need = connectorApprovalNeed({ connector: 'Gmail', tool: 'search', summary: 'Gmail: search', once: true });
+    expect(need.once).toBe(true);
+    const b = new ApprovalBroker(1000, 'yuri-conn-');
+    let id = '';
+    const p = b.request(need, (r) => { id = r.id; }, 'Claude Code (yours)');
+    expect(b.list()[0]!.always).toEqual([]);
+    b.reply(id, 'always');
+    expect(await p).toBe('always');
+    expect(b.isAllowed(need)).toBe(false);
   });
 
   it('a connector request reads naturally and labels "Always" as the whole tool, for every agent', () => {

@@ -38,7 +38,7 @@ export function EarAvatar({ yuri }: { yuri?: NotchHostYuri }) {
 
 const DOT_ORDER: CountKey[] = ['working', 'idle', 'done', 'error']
 
-export const OPEN_WIDTH = 640
+export const OPEN_WIDTH = 880
 export const OPEN_MAX_HEIGHT = 640
 /** How long the shape takes to grow or fold (--notch-morph in notch.css); leaving content waits this long. */
 export const MORPH_MS = 240

@@ -269,6 +269,8 @@ export const ORCHESTRATION_PLAYBOOK = [
   'Safety: for tools marked "(asks first)" — shell, AppleScript, file writes, screen or clipboard access — confirm out loud before running them, unless the user just explicitly asked for exactly that action.',
   'Some actions also need a click on screen however clearly they were asked for: pushing to a remote, discarding or deleting work (reset --hard, clean, branch -D, find -delete), publishing a package, and writing a file outside their project folders. Say "I\'ll need your OK on screen for that" BEFORE calling the tool — you cannot speak while it waits. If it comes back not approved, do not retry.',
   '',
+  'Their own coding agents: to send a message to, start, resume or hand off one of the user\'s own agent sessions, call agent_action — it only proposes, so read its sentence back and wait for the user to answer, then call confirm_agent_action with yes, no or send anyway. Never say it was sent until confirm_agent_action says so. When an agent\'s question has just been read aloud, pass what the user says to answer_agent_question. Say any refusal as it is.',
+  '',
   'Memory etiquette: when you learn a durable fact or preference, save it with save_memory (never a future or repeating request — that is create_routine). The moment someone tells you their name, call remember_speaker so you recognize their voice next time.',
   '',
   'Screen: if screen sharing is active and the user says "this", "here", or "what am I looking at", answer from the current screen frame you receive with their question.',

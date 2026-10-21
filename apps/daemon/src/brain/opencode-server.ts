@@ -23,6 +23,12 @@ export interface SharedServerState {
   version: string;
   instanceId: string;
   startedAt: number;
+  /**
+   * The server was started with AGENT_WATCH_SKIP=1 (so the user's notch plugin stays silent
+   * inside it). A server that outlives the daemon cannot inherit it later, so one recorded
+   * without this is restarted once.
+   */
+  agentWatchSkip?: boolean;
 }
 
 export interface SharedServerDeps {
@@ -67,7 +73,8 @@ export function readState(home: string): SharedServerState | null {
       typeof s.pid === 'number' && typeof s.port === 'number' && typeof s.url === 'string' &&
       typeof s.version === 'string' && typeof s.instanceId === 'string' && typeof s.startedAt === 'number'
     ) {
-      return s as SharedServerState;
+      const { agentWatchSkip, ...rest } = s as SharedServerState;
+      return agentWatchSkip === true ? { ...rest, agentWatchSkip: true } : rest;
     }
   } catch { /* missing or corrupt: no server on record */ }
   return null;
@@ -145,8 +152,13 @@ export async function ensureSharedServer(
       if (h.ok) {
         const cli = await deps.opencodeVersion();
         // An undeterminable CLI version can't prove a mismatch, so keep the live server.
-        if (cli === null || h.version === cli) {
+        if ((cli === null || h.version === cli) && existing.agentWatchSkip === true) {
           return { url: existing.url, password, reused: true };
+        }
+        if (h.version === cli || cli === null) {
+          // Healthy and current, but started before AGENT_WATCH_SKIP: the notch plugin would
+          // report Yuri's own jobs as the user's agents. One restart, once.
+          console.warn("[YURI:brain] restarting Yuri's opencode server once so it stays silent to the notch plugin (AGENT_WATCH_SKIP)");
         }
       }
     }
@@ -182,6 +194,9 @@ export async function ensureSharedServer(
       OPENCODE_SERVER_PASSWORD: password,
       YURI_OPENCODE_OWNER: 'yuri',
       YURI_OPENCODE_INSTANCE: instanceId,
+      // Explicit, not just inherited: this server outlives the daemon, so the notch plugin
+      // inside it must be told to stay silent whatever env a later daemon has.
+      AGENT_WATCH_SKIP: '1',
     },
     logFile,
   );
@@ -214,7 +229,7 @@ export async function ensureSharedServer(
   const serverPid = listener !== null && listener !== pid && deps.isOurs(listener, instanceId) ? listener : pid;
 
   const state: SharedServerState = {
-    pid: serverPid, port, url, version: version ?? (await deps.opencodeVersion()) ?? 'unknown', instanceId, startedAt: deps.now(),
+    pid: serverPid, port, url, version: version ?? (await deps.opencodeVersion()) ?? 'unknown', instanceId, startedAt: deps.now(), agentWatchSkip: true,
   };
   writeSecretFile(statePath(home), JSON.stringify(state, null, 2));
   return { url, password, reused: false, ...(note ? { note } : {}) };

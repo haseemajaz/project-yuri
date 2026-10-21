@@ -123,6 +123,8 @@ export interface BrainDeps {
   home: string | null;
   /** The server's pending permissions for one directory (GET /permission), to catch up after a gap. */
   listPermissions: (url: string, password: string, directory: string) => Promise<unknown[]>;
+  /** POST /question/{requestID}/reply — the v1 SDK client has no question API. True on success. */
+  replyQuestion: (url: string, password: string, requestId: string, directory: string, answers: string[][]) => Promise<boolean>;
 }
 
 function realDeps(): BrainDeps {
@@ -146,6 +148,18 @@ function realDeps(): BrainDeps {
       if (!res.ok) return [];
       const body = await res.json().catch(() => []);
       return Array.isArray(body) ? body : [];
+    },
+    replyQuestion: async (url, password, requestId, directory, answers) => {
+      const res = await fetch(`${url}/question/${encodeURIComponent(requestId)}/reply?directory=${encodeURIComponent(directory)}`, {
+        method: 'POST',
+        headers: {
+          Authorization: `Basic ${Buffer.from(`opencode:${password}`).toString('base64')}`,
+          'Content-Type': 'application/json',
+        },
+        body: JSON.stringify({ answers }),
+        signal: AbortSignal.timeout(5000),
+      });
+      return res.ok;
     },
     sweep: () => {
       // Read at sweep time (after ensure recorded the live server): its pid and instance are spared.
@@ -208,10 +222,20 @@ export class OpencodeBrain {
   /** Directories whose opencode instance already has the `yuri` MCP, with the endpoint it was sent. */
   private mcpSent = new Map<string, string>();
   private sweepStarted = false;
-  /** A permission asked by a session Yuri does not own (e.g. the user's `opencode attach`). */
+  /** Directories where a session Yuri does not own was seen — also searched when catching up. */
+  private foreignDirectories = new Set<string>();
+  /** Foreign permission ids already handed to onForeignPermission (stream and catch-up overlap). */
+  private foreignPending = new Set<string>();
+  /**
+   * A permission asked by a session Yuri does not own (e.g. the user's `opencode attach`).
+   * Plain public fields: they may be set before warm() (nothing here resets them).
+   */
   public onForeignPermission: ((req: PermissionRequest) => void) | null = null;
-  /** session.status / session.idle / permission.replied for a session Yuri does not own. */
-  public onForeignEvent: ((e: { type: string; sessionId: string; properties: unknown }) => void) | null = null;
+  /**
+   * session.status / session.idle / permission.replied / question.asked|replied|rejected for a
+   * session Yuri does not own.
+   */
+  public onForeignEvent: ((e: { type: string; sessionId: string; directory: string; properties: unknown }) => void) | null = null;
   /** Approvals opencode is waiting on, by request id (see permissions.ts). */
   private pending = new Map<string, PermissionRequest>();
   /** When each session last produced ANY event — what tells a slow turn from a hung one. */
@@ -580,11 +604,12 @@ export class OpencodeBrain {
   /** After (re)subscribing: pick up own-session permissions asked while we were not listening. */
   private async reconcilePermissions(client: OpencodeClient): Promise<void> {
     if (!this.serverUrl || !this.serverPassword) return;
-    for (const dir of [...this.directories]) {
+    for (const dir of new Set([...this.directories, ...this.foreignDirectories])) {
       try {
         for (const item of await this.deps.listPermissions(this.serverUrl, this.serverPassword, dir)) {
           const p: any = item;
-          if (this.client !== client || !isOwnPermission(String(p?.sessionID ?? ''), this.ownSessions)) continue;
+          // Own ones go to onPermission, the rest to onForeignPermission — both deduped.
+          if (this.client !== client || typeof p?.sessionID !== 'string' || !p.sessionID) continue;
           this.dispatchEvent({ directory: dir, payload: { type: 'permission.asked', properties: p } });
         }
       } catch { /* best effort: the live stream still delivers new ones */ }
@@ -621,6 +646,9 @@ export class OpencodeBrain {
     const req = toPermissionRequest(payload, directory);
     if (req) {
       if (!isOwnPermission(req.sessionId, this.ownSessions)) {
+        if (this.foreignPending.has(req.id)) return; // the catch-up list overlaps the stream
+        this.foreignPending.add(req.id);
+        if (directory) this.foreignDirectories.add(directory);
         try { this.onForeignPermission?.(req); } catch (e) { console.error('[YURI:brain] onForeignPermission failed:', e); }
         return;
       }
@@ -631,21 +659,25 @@ export class OpencodeBrain {
     }
     const done = toPermissionReplied(payload);
     if (done) {
+      this.foreignPending.delete(done.id);
       if (this.pending.delete(done.id)) {
         try { this.onPermissionResolved?.(done.id, done.reply); } catch (e) { console.error('[YURI:brain] onPermissionResolved failed:', e); }
         return;
       }
-      if (sid && !isOwnPermission(sid, this.ownSessions)) this.emitForeign(payload, sid);
+      if (sid && !isOwnPermission(sid, this.ownSessions)) this.emitForeign(payload, sid, directory);
       return;
     }
     const type = payload?.type;
-    if ((type === 'session.status' || type === 'session.idle') && sid && !isOwnPermission(sid, this.ownSessions)) {
-      this.emitForeign(payload, sid);
+    if (sid && !isOwnPermission(sid, this.ownSessions)
+        && (type === 'session.status' || type === 'session.idle'
+          || type === 'question.asked' || type === 'question.replied' || type === 'question.rejected')) {
+      this.emitForeign(payload, sid, directory);
     }
   }
 
-  private emitForeign(payload: any, sessionId: string): void {
-    try { this.onForeignEvent?.({ type: String(payload.type), sessionId, properties: payload.properties }); }
+  private emitForeign(payload: any, sessionId: string, directory: string): void {
+    if (directory) this.foreignDirectories.add(directory);
+    try { this.onForeignEvent?.({ type: String(payload.type), sessionId, directory, properties: payload.properties }); }
     catch (e) { console.error('[YURI:brain] onForeignEvent failed:', e); }
   }
 
@@ -683,6 +715,71 @@ export class OpencodeBrain {
       return { ok: true };
     } catch (err) {
       return { ok: false, error: (err as Error)?.message ?? String(err) };
+    }
+  }
+
+  /** Whether Yuri created this session (or it is a sub-agent child of one of hers). */
+  isOwnSession(id: string): boolean {
+    return isOwnPermission(id, this.ownSessions);
+  }
+
+  /**
+   * Answer a permission asked by a session Yuri does NOT own (the user's `opencode attach`).
+   * `replyPermission` stays own-only so nothing can answer a user session by accident. False
+   * when the answer did not land — the TUI answered first, the request is gone, or the server
+   * is down.
+   */
+  async replyForeignPermission(
+    req: { id: string; sessionId: string; directory: string },
+    reply: PermissionReply,
+  ): Promise<boolean> {
+    if (this.isOwnSession(req.sessionId)) return false; // hers: replyPermission's job
+    const client = await this.ensureServer();
+    if (!client) return false;
+    try {
+      const res: any = await client.postSessionIdPermissionsPermissionId({
+        path: { id: req.sessionId, permissionID: req.id },
+        query: { directory: req.directory },
+        body: { response: reply },
+      });
+      if (res?.error) return false;
+      this.foreignPending.delete(req.id);
+      return true;
+    } catch {
+      return false;
+    }
+  }
+
+  /**
+   * Send a (user-confirmed) message into a session Yuri does NOT own — the user's `opencode
+   * attach` — through the shared server. promptAsync returns at once; the TUI shows the turn.
+   * False for her own sessions, blank text, no server, or any error (nothing is thrown).
+   */
+  async promptForeignSession(sessionId: string, directory: string, text: string): Promise<boolean> {
+    if (!text.trim() || this.isOwnSession(sessionId)) return false;
+    const client = await this.ensureServer();
+    if (!client) return false;
+    try {
+      const res: any = await client.session.promptAsync({
+        path: { id: sessionId },
+        query: { directory },
+        body: { parts: [{ type: 'text', text }] },
+      });
+      return !res?.error;
+    } catch {
+      return false;
+    }
+  }
+
+  /** Answer a question asked by a session Yuri does not own. False when it did not land. */
+  async replyForeignQuestion(req: { id: string; sessionId: string; directory: string }, answers: string[][]): Promise<boolean> {
+    if (this.isOwnSession(req.sessionId)) return false;
+    const client = await this.ensureServer();
+    if (!client || !this.serverUrl || !this.serverPassword) return false;
+    try {
+      return await this.deps.replyQuestion(this.serverUrl, this.serverPassword, req.id, req.directory, answers);
+    } catch {
+      return false;
     }
   }
 

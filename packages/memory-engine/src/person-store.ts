@@ -13,6 +13,8 @@ export interface Person {
   createdAt: number;
   lastSeen: number;
   summary: string | null;
+  /** The one voice allowed to answer the user's coding-agent approvals by voice. */
+  isOwner: boolean;
 }
 
 export interface IdentifyResult {
@@ -33,6 +35,7 @@ function rowToPerson(r: any): Person {
     createdAt: r.created_at,
     lastSeen: r.last_seen,
     summary: r.summary ?? null,
+    isOwner: !!r.is_owner,
   };
 }
 
@@ -183,6 +186,19 @@ export class PersonStore {
     });
     tx();
     return moved;
+  }
+
+  getOwner(): Person | null {
+    const row = this.db.prepare('SELECT * FROM persons WHERE is_owner = 1 LIMIT 1').get() as any;
+    return row ? rowToPerson(row) : null;
+  }
+
+  /** At most one owner: clears everyone else in the same transaction; null clears all. */
+  setOwner(id: string | null): void {
+    this.db.transaction(() => {
+      this.db.prepare('UPDATE persons SET is_owner = 0 WHERE is_owner = 1').run();
+      if (id !== null) this.db.prepare('UPDATE persons SET is_owner = 1 WHERE id = ?').run(id);
+    })();
   }
 
   setName(id: string, displayName: string): void {

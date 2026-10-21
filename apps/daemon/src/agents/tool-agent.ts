@@ -9,7 +9,7 @@ import { jobManager } from '../job-manager';
 import { persistentMemory, type TaskAction } from '@yuri/memory-engine';
 import { activityLog } from '../activity-log';
 import { opencodeBrain } from '../brain/opencode-brain';
-import { gatherContext, embedText } from '../brain/recall';
+import { gatherContext } from '../brain/recall';
 import { trivialThinkReason } from '../brain/think-guard';
 import { ToolRegistry } from '@yuri/tool-system';
 import type { ToolParameter } from '@yuri/tool-system';
@@ -32,7 +32,7 @@ import { findConnectedTools, isConnectorToolName, useConnectedTool, type VoiceHu
 import { gitDiff, runProjectTests } from '../tools/git-tools';
 import type { RoutineService } from '../routines/service';
 import { describeDelivery } from '../routines/schedule';
-import { isScheduledRequest } from '../routines/memory-guard';
+import { saveMemoryFor } from './save-memory';
 
 export interface ToolAgent {
   readonly name: string;
@@ -43,6 +43,14 @@ export interface ToolAgent {
   getRegistry(): ToolRegistry;
   /** Wire the daemon's "save the current speaker's name" handler. Returns a status line. */
   setRememberSpeaker(fn: (name: string) => string): void;
+  /** Wire the daemon's owner-voice approval of the user's own coding agent. Returns what to say. */
+  setAnswerApproval(fn: (decision: string) => string): void;
+  /** Wire the daemon's propose-an-action-on-my-agent-session handler (voice). Returns the read-back to speak. */
+  setAgentAction(fn: (args: Record<string, unknown>) => string | Promise<string>): void;
+  /** Wire the daemon's owner-checked voice confirm of the pending agent action. Returns what to say. */
+  setConfirmAgentAction(fn: (decision: string) => string | Promise<string>): void;
+  /** Wire the daemon's answer to the one open agent question. Returns what to say. */
+  setAnswerAgentQuestion(fn: (answer: string) => string): void;
   /** Wire the daemon's do-not-disturb handler ("hold on, I'm on a call"). */
   setAvailability(fn: (busy: boolean, minutes: number | undefined) => string): void;
   /** Wire the daemon's in-flight `think` registry so Yuri can report what she's working on. */
@@ -123,6 +131,10 @@ const TOOL_CATEGORIES: Record<string, string> = {
   update_memory_status: 'memory',
   delete_memory: 'memory',
   remember_speaker: 'memory',
+  answer_approval: 'developer',
+  agent_action: 'developer',
+  confirm_agent_action: 'developer',
+  answer_agent_question: 'developer',
   find_connected_tools: 'integrations',
   use_connected_tool: 'integrations',
   set_availability: 'orchestration',
@@ -166,11 +178,17 @@ const TOOL_CATEGORIES: Record<string, string> = {
 
 const isDirectory = (p: string): boolean => { try { return fs.statSync(p).isDirectory(); } catch { return false; } };
 
+const UNAVAILABLE = "That isn't available right now.";
+
 export class ToolAgentImpl implements ToolAgent {
   readonly name = 'tool-agent';
   private registry: ToolRegistry;
   private connectorHub: VoiceHub | null = null;
   private rememberSpeakerFn: ((name: string) => string) | null = null;
+  private answerApprovalFn: ((decision: string) => string) | null = null;
+  private agentActionFn: ((args: Record<string, unknown>) => string | Promise<string>) | null = null;
+  private confirmAgentActionFn: ((decision: string) => string | Promise<string>) | null = null;
+  private answerAgentQuestionFn: ((answer: string) => string) | null = null;
   private availabilityFn: ((busy: boolean, minutes: number | undefined) => string) | null = null;
   private listThoughtsFn: (() => Array<{ topic: string; runningForSeconds: number }>) | null = null;
   private switchModelFn: ((model: string | undefined) => string) | null = null;
@@ -195,6 +213,22 @@ export class ToolAgentImpl implements ToolAgent {
 
   setRememberSpeaker(fn: (name: string) => string): void {
     this.rememberSpeakerFn = fn;
+  }
+
+  setAnswerApproval(fn: (decision: string) => string): void {
+    this.answerApprovalFn = fn;
+  }
+
+  setAgentAction(fn: (args: Record<string, unknown>) => string | Promise<string>): void {
+    this.agentActionFn = fn;
+  }
+
+  setConfirmAgentAction(fn: (decision: string) => string | Promise<string>): void {
+    this.confirmAgentActionFn = fn;
+  }
+
+  setAnswerAgentQuestion(fn: (answer: string) => string): void {
+    this.answerAgentQuestionFn = fn;
   }
 
   setConnectorHub(hub: VoiceHub | null): void {
@@ -478,13 +512,9 @@ export class ToolAgentImpl implements ToolAgent {
       },
       permissionTier: PermissionTier.Safe,
       handler: async (args) => {
-        // A future or repeating request saved as a note is a promise nothing keeps.
-        if ((args.type === 'preference' || args.type === 'task') && isScheduledRequest(String(args.content ?? ''))) {
-          return { id: crypto.randomUUID(), name: 'save_memory', success: false, error: 'This is a future or repeating request — use create_routine, not a memory note.' };
-        }
-        const emb = await embedText(args.content as string);
-        const mem = persistentMemory.addMemory(args.key as string, args.content as string, args.type as any, undefined, emb);
-        return { id: crypto.randomUUID(), name: 'save_memory', success: true, result: mem };
+        const r = await saveMemoryFor(args.content as string, args.key as string, args.type as string);
+        if (!r.ok) return { id: crypto.randomUUID(), name: 'save_memory', success: false, error: r.error };
+        return { id: crypto.randomUUID(), name: 'save_memory', success: true, result: r.memory };
       },
     });
 
@@ -505,6 +535,69 @@ export class ToolAgentImpl implements ToolAgent {
           ? this.rememberSpeakerFn(name)
           : 'Speaker memory is unavailable right now.';
         return { id: crypto.randomUUID(), name: 'remember_speaker', success: true, result };
+      },
+    });
+
+    this.registry.register({
+      name: 'answer_approval',
+      description:
+        "Answers the newest pending approval from the user's own coding agent (Claude Code or OpenCode in their terminal). It works only for the owner's voice and never grants \"always\". It never applies to Yuri's own approvals (those use her own approval cards). If it is refused, say the result aloud.",
+      parameters: {
+        decision: { type: 'string', description: 'approve or deny', required: true, enum: ['approve', 'deny'] },
+      },
+      permissionTier: PermissionTier.Safe,
+      handler: async (args) => {
+        const decision = String((args as { decision?: unknown })?.decision ?? '').trim();
+        const result = this.answerApprovalFn ? this.answerApprovalFn(decision) : 'Voice approval is unavailable right now.';
+        return { id: crypto.randomUUID(), name: 'answer_approval', success: true, result };
+      },
+    });
+
+    this.registry.register({
+      name: 'agent_action',
+      description:
+        "Act on one of the user's OWN coding-agent sessions (Claude Code, OpenCode, Antigravity or Hermes in their terminal): send a one-line message to it, start a new one in a folder, resume a past one, or hand one off to another agent. It only PROPOSES: it returns a read-back sentence, which you say aloud and then wait for the user's yes. Nothing happens until they confirm with confirm_agent_action.",
+      parameters: {
+        action: { type: 'string', description: 'send, start, resume or handoff', required: true, enum: ['send', 'start', 'resume', 'handoff'] },
+        session: param('string', 'The session as the user said it: its name or its folder (send, resume, handoff)'),
+        agent: { type: 'string', description: 'start: which agent to launch. handoff: which agent takes over.', enum: ['claude', 'opencode', 'antigravity', 'hermes'] },
+        message: param('string', 'send: the one-line text to type into the session'),
+        folder: param('string', 'start: the project folder (name or full path). handoff: optional target folder.'),
+      },
+      permissionTier: PermissionTier.Safe,
+      handler: async (args) => {
+        const result = this.agentActionFn ? await this.agentActionFn((args ?? {}) as Record<string, unknown>) : UNAVAILABLE;
+        return { id: crypto.randomUUID(), name: 'agent_action', success: true, result };
+      },
+    });
+
+    this.registry.register({
+      name: 'confirm_agent_action',
+      description:
+        "Answers the agent action Yuri just read back: yes, no, or 'send anyway' (after a send was held because the user seemed to be typing). Call it only once the user has replied after the read-back — never in the same turn as agent_action. Works only for the owner's own voice, and only for the action just read back. If it is refused, say the result aloud.",
+      parameters: {
+        decision: { type: 'string', description: 'yes, no or send anyway', required: true, enum: ['yes', 'no', 'send anyway'] },
+      },
+      permissionTier: PermissionTier.Safe,
+      handler: async (args) => {
+        const decision = String((args as { decision?: unknown })?.decision ?? '').trim();
+        const result = this.confirmAgentActionFn ? await this.confirmAgentActionFn(decision) : UNAVAILABLE;
+        return { id: crypto.randomUUID(), name: 'confirm_agent_action', success: true, result };
+      },
+    });
+
+    this.registry.register({
+      name: 'answer_agent_question',
+      description:
+        "Gives the user's spoken answer to the question one of their coding agents just asked through Yuri. Only for a question Yuri read aloud, once the user has replied; pass the answer in the user's own words.",
+      parameters: {
+        answer: param('string', "The user's answer", true),
+      },
+      permissionTier: PermissionTier.Safe,
+      handler: async (args) => {
+        const answer = String((args as { answer?: unknown })?.answer ?? '').trim();
+        const result = this.answerAgentQuestionFn ? this.answerAgentQuestionFn(answer) : UNAVAILABLE;
+        return { id: crypto.randomUUID(), name: 'answer_agent_question', success: true, result };
       },
     });
 
