@@ -89,6 +89,12 @@ export function headerLine(link: LinkState, state: VoiceState | undefined): stri
   }
 }
 
+/** The header's voice button. Connecting needs the daemon; a start in progress can be stopped. */
+export function voiceButton(link: LinkState, state: VoiceState | undefined): { label: string; on: boolean; disabled: boolean } {
+  if (!state || state === 'disconnected') return { label: 'Connect voice', on: false, disabled: link !== 'up' }
+  return { label: state === 'connecting' ? 'Connecting…' : 'Disconnect', on: true, disabled: false }
+}
+
 /**
  * Yuri's sessions as the notch may show them: none while the daemon link is not up. Her
  * stores keep their last snapshot through a drop, and a card answered then would be

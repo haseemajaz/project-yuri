@@ -2,7 +2,7 @@ import { describe, expect, it } from 'vitest'
 import type { JobView } from '../stores/jobs'
 import type { ApprovalRequest } from '../stores/permissions'
 import type { TaskViewUI } from '../stores/routines'
-import { approvalToRequest, headerLine, toYuriSessions, yuriSessionsFor } from './yuri-sessions'
+import { approvalToRequest, headerLine, toYuriSessions, voiceButton, yuriSessionsFor } from './yuri-sessions'
 
 const NOW = 10_000_000
 const MIN = 60_000
@@ -88,5 +88,19 @@ describe('yuriSessionsFor (review #5)', () => {
     expect(yuriSessionsFor('down', input)).toEqual([])
     expect(yuriSessionsFor('connecting', input)).toEqual([])
     expect(yuriSessionsFor('up', input)).toHaveLength(2)
+  })
+})
+
+describe('voiceButton', () => {
+  it('offers Connect voice while voice is off, and only with the daemon up', () => {
+    expect(voiceButton('up', 'disconnected')).toEqual({ label: 'Connect voice', on: false, disabled: false })
+    expect(voiceButton('down', 'disconnected')).toEqual({ label: 'Connect voice', on: false, disabled: true })
+    expect(voiceButton('connecting', undefined)).toEqual({ label: 'Connect voice', on: false, disabled: true })
+  })
+  it('says Connecting… while it starts (a click stops it) and Disconnect once on', () => {
+    expect(voiceButton('up', 'connecting')).toEqual({ label: 'Connecting…', on: true, disabled: false })
+    for (const s of ['listening', 'speaking', 'watching'] as const) {
+      expect(voiceButton('up', s)).toEqual({ label: 'Disconnect', on: true, disabled: false })
+    }
   })
 })

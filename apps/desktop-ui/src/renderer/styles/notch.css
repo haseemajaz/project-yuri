@@ -605,6 +605,18 @@
    cursor: pointer;
 }
 
+/* Voice and mute in the header: the main window's pill and mute, notch-sized. */
+.notch-vbtn { display: inline-flex; align-items: center; gap: 6px; }
+.notch-vbtn:disabled { opacity: 0.45; cursor: default; }
+.notch-vbtn svg { width: 12px; height: 12px; fill: none; stroke: currentColor; stroke-width: 1.8; stroke-linecap: round; }
+.notch-vdot { width: 6px; height: 6px; border-radius: 50%; background: var(--mut); }
+.notch-vbtn[data-on] { color: var(--ink); border-color: color-mix(in srgb, var(--acc) 45%, var(--line2)); }
+.notch-vbtn[data-on] .notch-vdot { background: var(--acc); }
+.notch-vbtn[data-state='connecting'] .notch-vdot { animation: notch-vdot-pulse 1s ease-in-out infinite; }
+.notch-vbtn[data-muted] { color: var(--acc); border-color: color-mix(in srgb, var(--acc) 55%, transparent); background: color-mix(in srgb, var(--acc) 12%, transparent); }
+@keyframes notch-vdot-pulse { 50% { opacity: 0.3; } }
+@media (prefers-reduced-motion: reduce) { .notch-vbtn[data-state='connecting'] .notch-vdot { animation: none; } }
+
 /* ── talking to the user's own sessions (layout B) ─────── */
 
 .notch-split { display: flex; flex: 1; min-width: 0; min-height: 0; }

@@ -2,7 +2,7 @@ import { useEffect, useMemo, useState, type ReactNode } from 'react'
 import { groupSessions, stateCounts, type NotchSession, type PendingRequest } from '@yuri/agent-watch'
 import type { NotchHost } from './host'
 import { defaultSelection, enterAnswers, type NotchTab } from './notch-ui-state'
-import { headerLine } from './yuri-sessions'
+import { headerLine, voiceButton } from './yuri-sessions'
 import { AskCards, NewSessionPane, SessionPane, VoiceStrips, useOwnedActions } from './NotchSessionPane'
 import { sessionPanelModel } from './session-panel'
 import { RecentDetail, RecentList, recentKey, useRecentList } from './NotchRecent'
@@ -178,6 +178,7 @@ export function OpenPanel({ host, tab, onTab, top, settingsView, stage }: {
           </div>
         </div>}
         <div className="notch-counts">
+          {yuri && <VoiceControls yuri={yuri} link={host.link} />}
           {host.openApp && <button type="button" className="notch-app-btn" onClick={host.openApp} title="Open the full Yuri window">Open Yuri ↗</button>}
           {counts.asks > 0 && <span><i className="notch-dot notch-dot-asks" />{counts.asks} asks</span>}
           {counts.working > 0 && <span><i className="notch-dot notch-dot-working" />{counts.working} working</span>}
@@ -255,5 +256,45 @@ export function OpenPanel({ host, tab, onTab, top, settingsView, stage }: {
         )}
       </div>
     </div>
+  )
+}
+
+/** Voice on/off and mute, as in the main window's top strip. Mute exists only while there is a session to mute. */
+function VoiceControls({ yuri, link }: { yuri: NonNullable<NotchHost['yuri']>; link: NotchHost['link'] }) {
+  const v = voiceButton(link, yuri.state)
+  return (
+    <>
+      <button
+        type="button"
+        className="notch-app-btn notch-vbtn"
+        data-on={v.on || undefined}
+        data-state={yuri.state}
+        disabled={v.disabled}
+        onClick={yuri.toggleVoice}
+        aria-label={v.on ? 'Disconnect voice' : 'Connect voice'}
+      >
+        <i className="notch-vdot" aria-hidden="true" />{v.label}
+      </button>
+      {v.on && (
+        <button
+          type="button"
+          className="notch-app-btn notch-vbtn"
+          data-muted={yuri.muted || undefined}
+          onClick={yuri.toggleMute}
+          aria-pressed={yuri.muted}
+          aria-label={yuri.muted ? 'Unmute microphone' : 'Mute microphone'}
+          title={yuri.muted ? 'Your mic is muted — Yuri cannot hear you. Click to unmute.' : 'Stop sending your microphone to Yuri'}
+        >
+          <svg viewBox="0 0 24 24" aria-hidden="true">
+            {yuri.muted ? (
+              <><path d="M3 3l18 18" /><path d="M9.5 5.5A2.5 2.5 0 0 1 14.5 6v4.3M9.5 9.6V12a2.5 2.5 0 0 0 3.8 2.1" /><path d="M5.5 11.5a6.5 6.5 0 0 0 9.6 5.7M18.5 11.5v.6a6.5 6.5 0 0 1-.5 2.4" /><path d="M12 18.5V21" /></>
+            ) : (
+              <><rect x="9.5" y="3" width="5" height="11" rx="2.5" /><path d="M5.5 11.5a6.5 6.5 0 0 0 13 0" /><path d="M12 18v3" /></>
+            )}
+          </svg>
+          {yuri.muted ? 'Unmute' : 'Mute'}
+        </button>
+      )}
+    </>
   )
 }
