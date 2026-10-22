@@ -35,13 +35,17 @@ interface MochiProps {
   /** Which art: classic Mochi, or Mochi Peach (the mascot-showcase set, with
    *  a scene per thing she is doing — see lib/mochi.ts `peachScene`). */
   variant?: 'classic' | 'peach'
+  /** A mood chosen by the caller (the notch companion) instead of the one derived from presence. */
+  mood?: MochiMood | null
 }
 
 /** The box's edge in CSS px before scaling. Larger than she usually is, so the
  *  scale is mostly a reduction and the vector re-rasters crisp. */
 const BOX = 640
 
-export default function Mochi({ engaged = false, mode = 'stage', variant = 'classic' }: MochiProps) {
+export default function Mochi({ engaged = false, mode = 'stage', variant = 'classic', mood: moodOverride = null }: MochiProps) {
+  const overrideRef = useRef<MochiMood | null>(moodOverride)
+  overrideRef.current = moodOverride
   const rootRef = useRef<HTMLDivElement>(null)
   const engagedRef = useRef(engaged)
   engagedRef.current = mode === 'mini' ? false : engaged
@@ -122,7 +126,7 @@ export default function Mochi({ engaged = false, mode = 'stage', variant = 'clas
       amp += (p.level - amp) * easeFor(dtFrames, p.level > amp ? 0.5 : 0.08)
       heard = p.display !== 'speaking' && hearing(heard, amp)
 
-      const mood = mochiMood({
+      const mood = overrideRef.current ?? mochiMood({
         display: p.display, busy: p.busy, hasError: p.hasError,
         hearing: heard, poked: now < pokedUntil.current,
       })

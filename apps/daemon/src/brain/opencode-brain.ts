@@ -2,9 +2,7 @@ import { spawn } from 'child_process';
 import * as fs from 'fs';
 import * as path from 'path';
 import * as os from 'os';
-import { createOpencodeClient, createOpencodeServer, type Config, type OpencodeClient } from '@opencode-ai/sdk';
-import { randomBytes } from 'crypto';
-import * as net from 'net';
+import { createOpencodeClient, type OpencodeClient } from '@opencode-ai/sdk';
 import { expandedPath, findExecutable } from '../system-path';
 import { listProviderModels, runnableModels, type ThinkerProviderModels } from './thinker-model';
 import { formatOpencodeMessages, jobSettled, sessionDigest } from '../job-progress';
@@ -12,6 +10,9 @@ import { activityLog, describeError } from '../activity-log';
 import { currentAgentMcp, opencodeMcpConfig } from '../connectors/consumers';
 import { toPermissionReplied, toPermissionRequest, type PermissionReply, type PermissionRequest } from './permissions';
 import { attemptVerdict, eventSessionId } from './session-activity';
+import { ensureSharedServer, readState, realSharedServerDeps } from './opencode-server';
+import { loadOwnSessions, saveOwnSessions, type OwnSessionEntry } from './own-sessions';
+import { realKill, realProcList, sweepLeakedServers } from './opencode-leaks';
 
 /**
  * Where to send someone who has not installed opencode.
@@ -78,33 +79,163 @@ export interface BrainModel {
  * The "thinker" brain. Yuri's fast voice model delegates any non-trivial
  * reasoning/research/analysis here; the result is spoken back.
  *
- * Backed by the opencode SDK: one persistent embedded server (started once) +
- * a reusable session, so there is no per-call process cold-start and opencode
- * keeps context across turns. The server reads the user's global opencode
+ * Backed by the opencode SDK against ONE shared, long-lived `opencode serve`
+ * (opencode-server.ts: port 4196, recorded in ~/.yuri/opencode-server.json) that
+ * outlives the daemon and that the user can `opencode attach` to — so Yuri only
+ * handles the sessions she created (`ownSessions`). The server reads the user's global opencode
  * config (~/.config/opencode), so all their providers/models/agents/MCP apply.
  * `think` uses opencode's default model unless an override is configured.
  *
  * If the SDK/server path fails at any point, we fall back to spawning the
  * `opencode run` CLI so `think` never hard-fails.
  */
-/** A port nothing is listening on right now (the OS picks it). */
-function freePort(): Promise<number> {
-  return new Promise((resolve, reject) => {
-    const srv = net.createServer();
-    srv.unref();
-    srv.on('error', reject);
-    srv.listen(0, '127.0.0.1', () => {
-      const { port } = srv.address() as net.AddressInfo;
-      srv.close(() => resolve(port));
-    });
-  });
+/** Whether a permission/session event belongs to a session Yuri created. */
+export function isOwnPermission(sessionId: string, own: ReadonlySet<string>): boolean {
+  return sessionId !== '' && own.has(sessionId);
 }
 
+/**
+ * Where a leaked-server sweep may look: the repo (or the packaged app's Resources dir)
+ * this daemon runs from, and the temp dirs. Derived from the daemon's own location so a
+ * server the USER started elsewhere is never a candidate.
+ */
+export function leakSweepRoots(daemonDir: string, tmp: string): string[] {
+  const roots: string[] = [];
+  let found: string | null = null;
+  for (let dir = daemonDir; ; dir = path.dirname(dir)) {
+    if (fs.existsSync(path.join(dir, 'apps'))) { found = dir; break; }
+    if (path.basename(dir) === 'Resources') { found = dir; break; }
+    if (path.dirname(dir) === dir) break;
+  }
+  if (found) roots.push(found);
+  roots.push(tmp, '/private/tmp');
+  return roots;
+}
+
+/** Everything the brain reaches out to, injectable so tests never touch a real opencode. */
+export interface BrainDeps {
+  ensure: (wantPort?: number) => Promise<{ url: string; password: string; reused: boolean; note?: string }>;
+  makeClient: (url: string, password: string) => OpencodeClient;
+  locateCli: () => string | null;
+  /** The one-off leaked-server sweep; null skips it. Returns how many it stopped. */
+  sweep: (() => Promise<number>) | null;
+  /** Home dir for ~/.yuri/opencode-own-sessions.json; null keeps ownership in memory only. */
+  home: string | null;
+  /** The server's pending permissions for one directory (GET /permission), to catch up after a gap. */
+  listPermissions: (url: string, password: string, directory: string) => Promise<unknown[]>;
+  /** POST /question/{requestID}/reply — the v1 SDK client has no question API. True on success. */
+  replyQuestion: (url: string, password: string, requestId: string, directory: string, answers: string[][]) => Promise<boolean>;
+}
+
+function realDeps(): BrainDeps {
+  return {
+    ensure: (wantPort) => ensureSharedServer(realSharedServerDeps(os.homedir()), wantPort),
+    // The server asks for HTTP Basic with the username `opencode`. createOpencode() cannot
+    // authenticate (bare baseUrl, every call a 401), so the client is built by hand.
+    makeClient: (url, password) =>
+      createOpencodeClient({
+        baseUrl: url,
+        headers: { Authorization: `Basic ${Buffer.from(`opencode:${password}`).toString('base64')}` },
+      }),
+    locateCli: () => findExecutable('opencode'),
+    home: os.homedir(),
+    // Not in the SDK's generated client for 1.18.x, but the server has GET /permission.
+    listPermissions: async (url, password, directory) => {
+      const res = await fetch(`${url}/permission?directory=${encodeURIComponent(directory)}`, {
+        headers: { Authorization: `Basic ${Buffer.from(`opencode:${password}`).toString('base64')}` },
+        signal: AbortSignal.timeout(5000),
+      });
+      if (!res.ok) return [];
+      const body = await res.json().catch(() => []);
+      return Array.isArray(body) ? body : [];
+    },
+    replyQuestion: async (url, password, requestId, directory, answers) => {
+      const res = await fetch(`${url}/question/${encodeURIComponent(requestId)}/reply?directory=${encodeURIComponent(directory)}`, {
+        method: 'POST',
+        headers: {
+          Authorization: `Basic ${Buffer.from(`opencode:${password}`).toString('base64')}`,
+          'Content-Type': 'application/json',
+        },
+        body: JSON.stringify({ answers }),
+        signal: AbortSignal.timeout(5000),
+      });
+      return res.ok;
+    },
+    sweep: () => {
+      // Read at sweep time (after ensure recorded the live server): its pid and instance are spared.
+      const live = readState(os.homedir());
+      return sweepLeakedServers(() => realProcList(live?.instanceId ?? null), realKill, leakSweepRoots(daemonDir(), os.tmpdir()), live?.pid ?? null);
+    },
+  };
+}
+
+/**
+ * The daemon's own folder, for the sweep's roots. `__dirname` exists only in the packaged
+ * CommonJS bundle; under `tsx watch` (ESM, dev) it is undefined, and the daemon's cwd is
+ * apps/daemon there — leakSweepRoots walks up from either to the repo or app root.
+ */
+function daemonDir(): string {
+  return typeof __dirname === 'string' ? __dirname : process.cwd();
+}
+
+/** What a job reports when the server it ran on was replaced under it. */
+const SERVER_REPLACED = 'opencode was upgraded or restarted, so this job was stopped — ask me to continue it';
+/** Consecutive failed status polls (2 s apart) before a job is given up: ~30 s. */
+const MAX_FAILED_POLLS = 15;
+
 export class OpencodeBrain {
-  private serverPromise: Promise<{ client: OpencodeClient; close: () => void }> | null = null;
+  constructor(private readonly deps: BrainDeps = realDeps()) {
+    // Sessions created before a daemon restart are still Yuri's (their jobs may be running).
+    if (deps.home) for (const e of loadOwnSessions(deps.home)) this.ownEntries.set(e.id, e.at);
+    this.ownSessions = new Set(this.ownEntries.keys());
+  }
+
+  private serverPromise: Promise<{ client: OpencodeClient; url: string; password: string }> | null = null;
   private client: OpencodeClient | null = null;
-  /** Where the embedded server listens — its web UI is served at this root. */
+  /** Where the shared server listens — its web UI is served at this root. */
   private serverUrl: string | null = null;
+  /** Its password, from the shared-server result — never put in process.env. */
+  private serverPassword: string | null = null;
+  /** Stops the event stream on shutdown; the shared server itself is left running. */
+  private eventAbort: AbortController | null = null;
+  /** Every session Yuri created (thinker, consults, jobs). Anything else is the user's. */
+  private ownSessions: Set<string>;
+  /** The same ids with when they were added — what is persisted. */
+  private ownEntries = new Map<string, number>();
+  private ownSaveTimer: NodeJS.Timeout | null = null;
+  /**
+   * Bumped when an ensure had to START a server after we were already connected to one:
+   * the server a running job lives on is gone, so the job can never finish there.
+   */
+  private serverGeneration = 0;
+  private connectedOnce = false;
+  /** One event watcher per connected client, however many callers raced to connect. */
+  private watching = false;
+  /** The stream broke and a re-ensure is pending — still "ready" to the UI, not idle. */
+  private reconnecting = false;
+  /** An 'unavailable' error is on screen for the current outage — record it once, then a recovery. */
+  private outageReported = false;
+  /** shutdown() ran: no new watcher may start (an ensure still in flight must not revive it). */
+  private stopped = false;
+  /** Directories Yuri has sessions in — where to look for permissions missed during a gap. */
+  private directories = new Set<string>();
+  /** Directories whose opencode instance already has the `yuri` MCP, with the endpoint it was sent. */
+  private mcpSent = new Map<string, string>();
+  private sweepStarted = false;
+  /** Directories where a session Yuri does not own was seen — also searched when catching up. */
+  private foreignDirectories = new Set<string>();
+  /** Foreign permission ids already handed to onForeignPermission (stream and catch-up overlap). */
+  private foreignPending = new Set<string>();
+  /**
+   * A permission asked by a session Yuri does not own (e.g. the user's `opencode attach`).
+   * Plain public fields: they may be set before warm() (nothing here resets them).
+   */
+  public onForeignPermission: ((req: PermissionRequest) => void) | null = null;
+  /**
+   * session.status / session.idle / permission.replied / question.asked|replied|rejected for a
+   * session Yuri does not own.
+   */
+  public onForeignEvent: ((e: { type: string; sessionId: string; directory: string; properties: unknown }) => void) | null = null;
   /** Approvals opencode is waiting on, by request id (see permissions.ts). */
   private pending = new Map<string, PermissionRequest>();
   /** When each session last produced ANY event — what tells a slow turn from a hung one. */
@@ -113,7 +244,6 @@ export class OpencodeBrain {
   public onPermission: ((req: PermissionRequest) => void) | null = null;
   /** It was answered — here, in the opencode window, or by the session ending. */
   public onPermissionResolved: ((id: string, reply: string) => void) | null = null;
-  private closeServer: (() => void) | null = null;
   private sessionId: string | null = null;
   private model: BrainModel | undefined;
   /** Ordered model candidates: primary first, then fallbacks. Empty → opencode default. */
@@ -123,6 +253,8 @@ export class OpencodeBrain {
   private sdkBroken = false;
   /** The user has not installed opencode — an install, not a failure. */
   private missingCli = false;
+  /** The not-installed status was already announced for the current gap — once per gap. */
+  private notInstalledReported = false;
   private failureDetail?: string;
   private onStatusChange?: (status: ThinkerStatus) => void;
 
@@ -185,7 +317,7 @@ export class OpencodeBrain {
    * are completely different things to put in front of someone.
    */
   private locateCli(): string | null {
-    return findExecutable('opencode');
+    return this.deps.locateCli();
   }
 
   /** Every provider/model the user's opencode can run, for the Settings dropdown.
@@ -203,90 +335,151 @@ export class OpencodeBrain {
 
   /** Why the thinker is unavailable, if it is. Surfaced in the UI. */
   get status(): ThinkerStatus {
-    if (this.client) return { state: 'ready', binary: this.locateCli() };
+    if (this.client || this.reconnecting) return { state: 'ready', binary: this.locateCli() };
     if (this.missingCli) return { state: 'not-installed', binary: null, installUrl: OPENCODE_INSTALL_URL };
     if (this.sdkBroken) return { state: 'failed', binary: this.locateCli(), detail: this.failureDetail };
     return { state: 'idle', binary: this.locateCli() };
   }
 
-  /** Start the embedded server once. Returns null if it can't start (→ CLI fallback). */
-  private async ensureServer(): Promise<OpencodeClient | null> {
-    if (this.sdkBroken || this.missingCli) return null;
+  /** Connect to the shared server once (starting it if needed). Null if it can't (→ CLI fallback). */
+  async ensureServer(): Promise<OpencodeClient | null> {
+    if (this.sdkBroken) return null;
     if (this.client) return this.client;
 
-    // Checked before every start attempt rather than cached: the user can install
-    // opencode while Yuri is running, and should not have to restart her.
+    // Checked before every start attempt rather than cached (missingCli never short-circuits
+    // it): the user can install opencode while Yuri is running, and should not have to
+    // restart her. Only the transition into "not installed" is announced, so the watcher
+    // retrying every backoff during the gap stays quiet.
     if (!this.locateCli()) {
       this.missingCli = true;
-      this.failureDetail =
-        `opencode is not installed. Yuri drives your own opencode CLI for deep thinking and background agents — install it from ${OPENCODE_INSTALL_URL}, then ask her again.`;
-      console.warn(`[YURI:brain] ${this.failureDetail}`);
-      this.onStatusChange?.(this.status);
+      this.reconnecting = false;
+      if (!this.notInstalledReported) {
+        this.notInstalledReported = true;
+        this.failureDetail =
+          `opencode is not installed. Yuri drives your own opencode CLI for deep thinking and background agents — install it from ${OPENCODE_INSTALL_URL}, then ask her again.`;
+        console.warn(`[YURI:brain] ${this.failureDetail}`);
+        this.onStatusChange?.(this.status);
+      }
       return null;
     }
+    if (this.missingCli) {
+      this.missingCli = false;
+      this.notInstalledReported = false;
+      this.failureDetail = undefined;
+    }
 
+    // Memoized so concurrent callers share one ensure (never a double spawn); a failure
+    // clears it so the next call retries.
     if (!this.serverPromise) {
       this.serverPromise = (async () => {
-        // The SDK spawns opencode itself, inheriting our environment — so PATH has
-        // to be right on US, not on a child we hand an env to.
-        process.env.PATH = expandedPath();
-
-        // opencode >= 1.18 REFUSES to serve without a password: it warns "server
-        // is unsecured" and exits 1 with `ServeError`, which is what made the
-        // thinker look broken. A fresh random one per run is better than a fixed
-        // value anyway — the server is loopback-only and nothing but this daemon
-        // ever talks to it, so the password never has to be remembered.
-        const password = randomBytes(24).toString('hex');
-        process.env.OPENCODE_SERVER_PASSWORD = password;
-
-        // The SDK's default port is fixed (4096) — the same as the user's own
-        // `opencode serve`, and a clash makes the server exit with ServeError. So
-        // unless Settings pins one, take whatever port the OS says is free.
-        const port = this.fixedPort ?? (await freePort());
-        // Connector hub: handed to opencode in memory — the user's own opencode config
-        // is never written. Null (hub failed to start) spawns exactly as before.
-        const mcp = currentAgentMcp();
-        const server = await createOpencodeServer(
-          mcp ? { port, config: opencodeMcpConfig(mcp.endpoint) as Config } : { port },
-        );
-        this.serverUrl = server.url;
-
-        // createOpencode() builds its client with a baseUrl and nothing else, so
-        // it cannot authenticate against a server that now demands it — every
-        // call came back a bare 401. The server asks for HTTP Basic with the
-        // username `opencode`.
-        const client = createOpencodeClient({
-          baseUrl: server.url,
-          headers: {
-            Authorization: `Basic ${Buffer.from(`opencode:${password}`).toString('base64')}`,
-          },
-        });
-
-        console.log(`[YURI:brain] opencode brain server ready at ${server.url}`);
-        return { client, close: server.close };
+        // The shared server is long-lived and recorded in ~/.yuri/opencode-server.json, so
+        // the next daemon reuses it and the user can `opencode attach` to it. Port 4196
+        // unless Settings pins one — 4096 is the user's own `opencode serve` default.
+        const { url, password, note, reused } = await this.deps.ensure(this.fixedPort);
+        if (!reused && this.connectedOnce) this.serverGeneration++;
+        this.connectedOnce = true;
+        if (note) {
+          activityLog.record({ kind: 'system', status: 'info', title: 'opencode · shared server moved', detail: note });
+        }
+        const client = this.deps.makeClient(url, password);
+        console.log(`[YURI:brain] opencode shared server ready at ${url}`);
+        return { client, url, password };
       })();
     }
     try {
-      const { client, close } = await this.serverPromise;
+      const { client, url, password } = await this.serverPromise;
       this.client = client;
-      this.closeServer = close;
+      this.serverUrl = url;
+      this.serverPassword = password;
       this.failureDetail = undefined;
-      void this.watchEvents(client);
+      this.reconnecting = false;
+      if (this.outageReported) {
+        this.outageReported = false;
+        activityLog.record({ kind: 'system', status: 'ok', title: 'opencode · reconnected' });
+      }
+      this.startWatcher();
+      this.startLeakSweep();
       this.onStatusChange?.(this.status);
       return client;
     } catch (err) {
       this.failureDetail = (err as Error).message;
       console.error('[YURI:brain] Failed to start opencode SDK server, falling back to CLI:', err);
+      // The watcher retries a lasting outage every backoff: one error per outage (CLAUDE.md §7).
+      const first = !this.outageReported;
+      if (first) {
+        this.outageReported = true;
+        activityLog.record({ kind: 'error', status: 'failed', title: 'opencode · unavailable', detail: this.failureDetail });
+      }
       this.sdkBroken = true;
+      this.reconnecting = false;
       this.serverPromise = null;
-      this.onStatusChange?.(this.status);
+      if (first) this.onStatusChange?.(this.status);
       return null;
+    }
+  }
+
+  /** Mark a session as Yuri's and persist it (debounced) so a restart keeps it. */
+  private claimSession(id: string): void {
+    this.ownSessions.add(id);
+    if (!this.deps.home) return;
+    this.ownEntries.set(id, Date.now());
+    if (this.ownSaveTimer) return;
+    this.ownSaveTimer = setTimeout(() => this.flushOwnSessions(), 1000);
+    this.ownSaveTimer.unref?.();
+  }
+
+  private flushOwnSessions(): void {
+    if (this.ownSaveTimer) { clearTimeout(this.ownSaveTimer); this.ownSaveTimer = null; }
+    if (!this.deps.home) return;
+    const entries: OwnSessionEntry[] = [...this.ownEntries].map(([id, at]) => ({ id, at }));
+    saveOwnSessions(this.deps.home, entries);
+  }
+
+  /** Once per daemon process, after the first good ensure; never awaited, never throws. */
+  private startLeakSweep(): void {
+    if (this.sweepStarted || !this.deps.sweep) return;
+    this.sweepStarted = true;
+    // Promise.resolve().then: a sweep that throws before returning its promise is still caught.
+    const sweep = this.deps.sweep;
+    void Promise.resolve().then(() => sweep()).then(
+      (n) => {
+        if (n > 0) activityLog.record({ kind: 'system', status: 'ok', title: `opencode · stopped ${n} leftover servers` });
+      },
+      (err) => console.warn('[YURI:brain] leaked-server sweep failed:', (err as Error)?.message ?? err),
+    );
+  }
+
+  /**
+   * Make sure this directory's opencode instance has the `yuri` connector MCP. The shared
+   * server was started without it (it is per directory and in memory only), so it is added
+   * once per directory per daemon run, and again if its status shows it failed. Best effort:
+   * a failure here must not stop the session that follows.
+   */
+  async ensureYuriMcp(directory: string): Promise<void> {
+    const client = this.client;
+    const mcp = currentAgentMcp();
+    if (!client || !mcp) return;
+    const sig = `${mcp.endpoint.url}\n${mcp.endpoint.token}`;
+    try {
+      if (this.mcpSent.get(directory) === sig) {
+        const st: any = await client.mcp.status({ query: { directory } }).catch(() => null);
+        // Failed, or absent (the directory's instance was disposed): add it again. An
+        // unreadable status says nothing, so leave it.
+        if (!st?.data || (st.data.yuri && st.data.yuri.status !== 'failed')) return;
+      }
+      const config = (opencodeMcpConfig(mcp.endpoint).mcp as Record<string, any>).yuri;
+      const res: any = await client.mcp.add({ query: { directory }, body: { name: 'yuri', config } });
+      if (res?.error) throw new Error(typeof res.error === 'string' ? res.error : JSON.stringify(res.error));
+      this.mcpSent.set(directory, sig);
+    } catch (err) {
+      console.warn(`[YURI:brain] could not add the yuri connector to opencode (${directory}):`, (err as Error)?.message ?? err);
     }
   }
 
   /** Retry a start that previously failed — e.g. after the user installs opencode. */
   reset(): void {
     this.missingCli = false;
+    this.notInstalledReported = false;
     this.sdkBroken = false;
     this.serverPromise = null;
     this.failureDetail = undefined;
@@ -299,12 +492,15 @@ export class OpencodeBrain {
 
   /** Create a fresh, isolated opencode session (one per consult / per job). */
   private async createSession(client: OpencodeClient, cwd: string): Promise<string | null> {
+    this.directories.add(cwd);
+    await this.ensureYuriMcp(cwd);
     const res: any = await client.session.create({ query: { directory: cwd } });
     const id = res?.data?.id;
     if (!id) {
       console.error('[YURI:brain] session.create returned no id:', res?.error ?? res);
       return null;
     }
+    this.claimSession(id);
     return id;
   }
 
@@ -319,13 +515,13 @@ export class OpencodeBrain {
   }
 
   /**
-   * How to reach the embedded server's web UI (served at its root), starting the
-   * server if it isn't up. The password is per-run (see ensureServer); null when
-   * opencode can't start, e.g. not installed.
+   * How to reach the shared server's web UI (served at its root), starting the
+   * server if it isn't up. The password lives in ~/.yuri/opencode-server.password;
+   * null when opencode can't start, e.g. not installed.
    */
   async webAccess(): Promise<{ url: string; username: string; password: string } | null> {
     const client = await this.ensureServer();
-    const password = process.env.OPENCODE_SERVER_PASSWORD;
+    const password = this.serverPassword;
     if (!client || !this.serverUrl || !password) return null;
     return { url: this.serverUrl, username: 'opencode', password };
   }
@@ -335,40 +531,154 @@ export class OpencodeBrain {
    * track the approvals it is waiting on. Reconnects while this client is live;
    * a stream that drops would otherwise leave every later approval unanswered.
    */
-  private async watchEvents(client: OpencodeClient): Promise<void> {
-    while (this.client === client) {
+  private startWatcher(): void {
+    if (this.watching || this.stopped) return;
+    this.watching = true;
+    void this.superviseEvents();
+  }
+
+  /** Sleep that a shutdown cuts short. */
+  private nap(ms: number, signal: AbortSignal): Promise<void> {
+    return new Promise((resolve) => {
+      if (signal.aborted) return resolve();
+      const t = setTimeout(done, ms);
+      function done() { clearTimeout(t); signal.removeEventListener('abort', done); resolve(); }
+      signal.addEventListener('abort', done);
+    });
+  }
+
+  /**
+   * The ONE supervised event watcher. The SDK's SSE client retries a failed connection
+   * silently and forever (a restarted server, a 401 from a new password), so it is told to
+   * give up after one failure (`sseMaxRetryAttempts: 1`, reported through `onSseError`) and
+   * this loop does the recovering: forget the client, re-run the ensure (which reuses the
+   * shared server or restarts it) and resubscribe, with 2 s → 30 s backoff. A clean end of
+   * the stream resubscribes the same client. Without this, a job's permission prompt that
+   * arrives while unsubscribed would never be seen and the job would stall to its timeout.
+   */
+  private async superviseEvents(): Promise<void> {
+    const abort = (this.eventAbort = new AbortController());
+    let backoff = 2000;
+    while (this.watching && !abort.signal.aborted) {
+      let client = this.client;
+      if (!client) {
+        // A failed ensure marks the SDK path broken; this loop is what retries it.
+        this.sdkBroken = false;
+        client = await this.ensureServer();
+        if (!client) {
+          await this.nap(backoff, abort.signal);
+          backoff = Math.min(backoff * 2, 30_000);
+          continue;
+        }
+      }
+      const started = Date.now();
+      let failed = false;
       try {
-        const res: any = await client.global.event();
+        const res: any = await client.global.event({
+          signal: abort.signal,
+          sseMaxRetryAttempts: 1,
+          onSseError: () => { failed = true; },
+        } as never);
+        void this.reconcilePermissions(client);
         for await (const ev of res.stream) {
-          if (this.client !== client) return;
-          const directory = typeof ev?.directory === 'string' ? ev.directory : '';
-          const payload = ev?.payload ?? ev;
-          const sid = eventSessionId(payload);
-          if (sid) {
-            const now = Date.now();
-            this.lastActivity.set(sid, now);
-            // Every think and job adds a session; forget the long-finished ones.
-            if (this.lastActivity.size > 200) {
-              for (const [k, t] of this.lastActivity) if (now - t > 60 * 60_000) this.lastActivity.delete(k);
-            }
-          }
-          const req = toPermissionRequest(payload, directory);
-          if (req) {
-            this.pending.set(req.id, req);
-            try { this.onPermission?.(req); } catch (e) { console.error('[YURI:brain] onPermission failed:', e); }
-            continue;
-          }
-          const done = toPermissionReplied(payload);
-          if (done && this.pending.delete(done.id)) {
-            try { this.onPermissionResolved?.(done.id, done.reply); } catch (e) { console.error('[YURI:brain] onPermissionResolved failed:', e); }
-          }
+          if (this.client !== client) break;
+          this.dispatchEvent(ev);
         }
       } catch (err) {
-        if (this.client !== client) return;
-        console.warn('[YURI:brain] opencode event stream dropped — reconnecting:', (err as Error)?.message ?? err);
+        failed = true;
+        if (!abort.signal.aborted) console.warn('[YURI:brain] opencode event stream failed:', (err as Error)?.message ?? err);
       }
-      await new Promise((r) => setTimeout(r, 2000));
+      if (abort.signal.aborted || !this.watching) return;
+      if (failed && this.client === client) {
+        console.warn('[YURI:brain] opencode event stream lost — reconnecting');
+        this.reconnecting = true;
+        this.client = null;
+        this.serverPromise = null;
+      }
+      if (Date.now() - started > 30_000) backoff = 2000; // it was healthy for a while
+      await this.nap(backoff, abort.signal);
+      backoff = Math.min(backoff * 2, 30_000);
     }
+  }
+
+  /** After (re)subscribing: pick up own-session permissions asked while we were not listening. */
+  private async reconcilePermissions(client: OpencodeClient): Promise<void> {
+    if (!this.serverUrl || !this.serverPassword) return;
+    for (const dir of new Set([...this.directories, ...this.foreignDirectories])) {
+      try {
+        for (const item of await this.deps.listPermissions(this.serverUrl, this.serverPassword, dir)) {
+          const p: any = item;
+          // Own ones go to onPermission, the rest to onForeignPermission — both deduped.
+          if (this.client !== client || typeof p?.sessionID !== 'string' || !p.sessionID) continue;
+          this.dispatchEvent({ directory: dir, payload: { type: 'permission.asked', properties: p } });
+        }
+      } catch { /* best effort: the live stream still delivers new ones */ }
+    }
+  }
+
+  /**
+   * One event off the stream. The server is shared with the user's own `opencode attach`
+   * sessions, so only sessions Yuri created get her toasts, announcements and routine
+   * auto-approval; the rest go to the foreign hooks (Notch Phase 2).
+   * @internal exposed for tests
+   */
+  dispatchEvent(ev: any): void {
+    const directory = typeof ev?.directory === 'string' ? ev.directory : '';
+    const payload = ev?.payload ?? ev;
+    const sid = eventSessionId(payload);
+    // opencode's `task` tool runs sub-agents in child sessions; their prompts carry the
+    // child's id, so a child of ours (transitively) is ours too.
+    if (payload?.type === 'session.created' || payload?.type === 'session.updated') {
+      const info = payload.properties?.info;
+      if (typeof info?.id === 'string' && typeof info?.parentID === 'string'
+          && isOwnPermission(info.parentID, this.ownSessions) && !this.ownSessions.has(info.id)) {
+        this.claimSession(info.id);
+      }
+    }
+    if (sid) {
+      const now = Date.now();
+      this.lastActivity.set(sid, now);
+      // Every think and job adds a session; forget the long-finished ones.
+      if (this.lastActivity.size > 200) {
+        for (const [k, t] of this.lastActivity) if (now - t > 60 * 60_000) this.lastActivity.delete(k);
+      }
+    }
+    const req = toPermissionRequest(payload, directory);
+    if (req) {
+      if (!isOwnPermission(req.sessionId, this.ownSessions)) {
+        if (this.foreignPending.has(req.id)) return; // the catch-up list overlaps the stream
+        this.foreignPending.add(req.id);
+        if (directory) this.foreignDirectories.add(directory);
+        try { this.onForeignPermission?.(req); } catch (e) { console.error('[YURI:brain] onForeignPermission failed:', e); }
+        return;
+      }
+      if (this.pending.has(req.id)) return; // already shown (the catch-up list overlaps the stream)
+      this.pending.set(req.id, req);
+      try { this.onPermission?.(req); } catch (e) { console.error('[YURI:brain] onPermission failed:', e); }
+      return;
+    }
+    const done = toPermissionReplied(payload);
+    if (done) {
+      this.foreignPending.delete(done.id);
+      if (this.pending.delete(done.id)) {
+        try { this.onPermissionResolved?.(done.id, done.reply); } catch (e) { console.error('[YURI:brain] onPermissionResolved failed:', e); }
+        return;
+      }
+      if (sid && !isOwnPermission(sid, this.ownSessions)) this.emitForeign(payload, sid, directory);
+      return;
+    }
+    const type = payload?.type;
+    if (sid && !isOwnPermission(sid, this.ownSessions)
+        && (type === 'session.status' || type === 'session.idle'
+          || type === 'question.asked' || type === 'question.replied' || type === 'question.rejected')) {
+      this.emitForeign(payload, sid, directory);
+    }
+  }
+
+  private emitForeign(payload: any, sessionId: string, directory: string): void {
+    if (directory) this.foreignDirectories.add(directory);
+    try { this.onForeignEvent?.({ type: String(payload.type), sessionId, directory, properties: payload.properties }); }
+    catch (e) { console.error('[YURI:brain] onForeignEvent failed:', e); }
   }
 
   /** What a finished session amounts to (sessionDigest), for Yuri's memory. */
@@ -392,7 +702,8 @@ export class OpencodeBrain {
   async replyPermission(id: string, reply: PermissionReply): Promise<{ ok: boolean; error?: string }> {
     const req = this.pending.get(id);
     if (!req) return { ok: false, error: 'That request was already answered or has expired.' };
-    const client = this.client;
+    // Not this.client: it is briefly null while the watcher reconnects, and the server is up.
+    const client = await this.ensureServer();
     if (!client) return { ok: false, error: "Yuri's opencode server is not running." };
     try {
       const res: any = await client.postSessionIdPermissionsPermissionId({
@@ -404,6 +715,71 @@ export class OpencodeBrain {
       return { ok: true };
     } catch (err) {
       return { ok: false, error: (err as Error)?.message ?? String(err) };
+    }
+  }
+
+  /** Whether Yuri created this session (or it is a sub-agent child of one of hers). */
+  isOwnSession(id: string): boolean {
+    return isOwnPermission(id, this.ownSessions);
+  }
+
+  /**
+   * Answer a permission asked by a session Yuri does NOT own (the user's `opencode attach`).
+   * `replyPermission` stays own-only so nothing can answer a user session by accident. False
+   * when the answer did not land — the TUI answered first, the request is gone, or the server
+   * is down.
+   */
+  async replyForeignPermission(
+    req: { id: string; sessionId: string; directory: string },
+    reply: PermissionReply,
+  ): Promise<boolean> {
+    if (this.isOwnSession(req.sessionId)) return false; // hers: replyPermission's job
+    const client = await this.ensureServer();
+    if (!client) return false;
+    try {
+      const res: any = await client.postSessionIdPermissionsPermissionId({
+        path: { id: req.sessionId, permissionID: req.id },
+        query: { directory: req.directory },
+        body: { response: reply },
+      });
+      if (res?.error) return false;
+      this.foreignPending.delete(req.id);
+      return true;
+    } catch {
+      return false;
+    }
+  }
+
+  /**
+   * Send a (user-confirmed) message into a session Yuri does NOT own — the user's `opencode
+   * attach` — through the shared server. promptAsync returns at once; the TUI shows the turn.
+   * False for her own sessions, blank text, no server, or any error (nothing is thrown).
+   */
+  async promptForeignSession(sessionId: string, directory: string, text: string): Promise<boolean> {
+    if (!text.trim() || this.isOwnSession(sessionId)) return false;
+    const client = await this.ensureServer();
+    if (!client) return false;
+    try {
+      const res: any = await client.session.promptAsync({
+        path: { id: sessionId },
+        query: { directory },
+        body: { parts: [{ type: 'text', text }] },
+      });
+      return !res?.error;
+    } catch {
+      return false;
+    }
+  }
+
+  /** Answer a question asked by a session Yuri does not own. False when it did not land. */
+  async replyForeignQuestion(req: { id: string; sessionId: string; directory: string }, answers: string[][]): Promise<boolean> {
+    if (this.isOwnSession(req.sessionId)) return false;
+    const client = await this.ensureServer();
+    if (!client || !this.serverUrl || !this.serverPassword) return false;
+    try {
+      return await this.deps.replyQuestion(this.serverUrl, this.serverPassword, req.id, req.directory, answers);
+    } catch {
+      return false;
     }
   }
 
@@ -690,14 +1066,17 @@ export class OpencodeBrain {
   ): Promise<string> {
     const timeoutMs = opts.timeoutMs ?? 15 * 60_000; // heavy builds get 15 min
     const client = await this.ensureServer();
-    if (!client) throw new Error('embedded opencode server is not available');
+    if (!client) throw new Error('the opencode server is not available');
 
     let sessionId: string | null;
     if (opts.resumeSessionId) {
       // Continuing a past job: same session, so the agent keeps all its context.
+      this.directories.add(cwd);
+      await this.ensureYuriMcp(cwd);
       const existing: any = await client.session.get({ path: { id: opts.resumeSessionId }, query: { directory: cwd } }).catch(() => null);
       if (!existing?.data?.id) throw new Error(`the session ${opts.resumeSessionId} no longer exists in opencode — start a new job instead`);
       sessionId = opts.resumeSessionId;
+      this.claimSession(sessionId);
       console.log(`[YURI:brain] job continuing session: ${sessionId} (cwd=${cwd})`);
     } else {
       sessionId = await this.createSession(client, cwd);
@@ -728,11 +1107,15 @@ export class OpencodeBrain {
     }
 
     const sid = sessionId;
+    // Always the CURRENT client: the event watcher replaces it on a reconnect, and the
+    // captured one may point at a connection that is gone.
     const abortSession = async () => {
-      try { await client.session.abort({ path: { id: sid }, query: { directory: cwd } }); } catch { /* already gone */ }
+      try { await (this.client ?? client).session.abort({ path: { id: sid }, query: { directory: cwd } }); } catch { /* already gone */ }
     };
+    const generation = this.serverGeneration;
     const t0 = Date.now();
     let sawBusy = false;
+    let failedPolls = 0;
     let lastTranscript = '';
     let messages: any[] = [];
     for (;;) {
@@ -745,13 +1128,26 @@ export class OpencodeBrain {
         throw new Error(`timed out after ${Math.round(timeoutMs / 60_000)} min`);
       }
       await new Promise((r) => setTimeout(r, 2000));
+      const live = this.client ?? (await this.ensureServer());
+      // The server this job ran on was replaced (upgrade, crash): its session is gone with
+      // it, so whatever text it had is partial — never report that as completed.
+      if (this.serverGeneration !== generation) throw new Error(SERVER_REPLACED);
       // Local HTTP to our own opencode server — no model calls.
-      const [st, ms]: any[] = await Promise.all([
-        client.session.status({ query: { directory: cwd } }).catch(() => null),
-        client.session.messages({ path: { id: sessionId }, query: { directory: cwd } }).catch(() => null),
-      ]);
+      const [st, ms]: any[] = live
+        ? await Promise.all([
+          live.session.status({ query: { directory: cwd } }).catch(() => null),
+          live.session.messages({ path: { id: sessionId }, query: { directory: cwd } }).catch(() => null),
+        ])
+        : [null, null];
+      // A failed poll is "unknown", not "idle": settling on it would call a busy job done
+      // with partial text. A short blip is ridden out; a long one fails the job.
+      const pollOk = !!st && !st.error && st.data != null;
+      if (pollOk) failedPolls = 0;
+      else if (++failedPolls >= MAX_FAILED_POLLS) {
+        throw new Error('lost contact with the opencode server for 30 seconds, so this job was stopped — ask me to continue it');
+      }
       if (Array.isArray(ms?.data)) messages = ms.data.slice(baseline);
-      const status = st?.data?.[sessionId]?.type as 'idle' | 'busy' | 'retry' | undefined;
+      const status = pollOk ? (st.data[sessionId]?.type as 'idle' | 'busy' | 'retry' | undefined) : 'unknown';
       if (status === 'busy' || status === 'retry') sawBusy = true;
       const transcript = formatOpencodeMessages(messages);
       if (opts.onProgress && transcript && transcript !== lastTranscript) {
@@ -762,7 +1158,7 @@ export class OpencodeBrain {
       if (jobSettled({ status, sawBusy, lastAssistantCompleted: !!lastAssistant?.info?.time?.completed, elapsedMs: Date.now() - t0 })) {
         const err = lastAssistant?.info?.error;
         if (err) throw new Error(err?.data?.message || err?.name || 'provider error');
-        const text = extractText(lastAssistant?.parts) || (await this.readLatestAssistantText(client, sessionId, cwd));
+        const text = extractText(lastAssistant?.parts) || (live ? await this.readLatestAssistantText(live, sessionId, cwd) : '');
         return text || '(job finished with no text output)';
       }
     }
@@ -851,10 +1247,16 @@ export class OpencodeBrain {
   }
 
   async shutdown(): Promise<void> {
-    try { this.closeServer?.(); } catch { /* ignore */ }
-    this.closeServer = null;
+    // The server is shared and outlives this daemon (the next one reuses it), so it is
+    // never stopped here — only our stream and timers.
+    this.eventAbort?.abort();
+    this.eventAbort = null;
+    this.stopped = true;
+    this.watching = false;
+    this.reconnecting = false;
+    this.flushOwnSessions();
     this.client = null;
-    // A stopped server can't take an answer — clear its toasts rather than
+    // We can no longer answer these — clear the toasts rather than
     // leave buttons that do nothing.
     for (const id of this.pending.keys()) {
       try { this.onPermissionResolved?.(id, 'expired'); } catch { /* ok */ }
@@ -862,6 +1264,7 @@ export class OpencodeBrain {
     this.pending.clear();
     this.serverPromise = null;
     this.sessionId = null;
+    this.mcpSent.clear();
   }
 }
 

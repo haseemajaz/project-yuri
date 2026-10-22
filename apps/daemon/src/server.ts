@@ -28,19 +28,24 @@ import { UsageMeter } from './usage-meter';
 import type { TextProvider, StructuredRequest, StructuredResult } from './providers/text-provider';
 import { findExecutable } from './system-path';
 import { opencodeBrain, type ThinkerStatus } from './brain/opencode-brain';
+import { readState as readOpencodeServerState } from './brain/opencode-server';
+import { thinkerStatusMessage } from './brain/thinker-status';
 import { resolveThinkerModels } from './brain/thinker-model';
 import { duplicateThink } from './brain/think-guard';
 import { jobManager, type Job } from './job-manager';
 import { agentsPromptBlock, applyAgentsUpdate } from './agents/agent-policy';
 import { jobAnnouncement, opencodeWebPath } from './job-progress';
 import { echoTailMs, isSelfEcho } from './barge-in';
-import { APPROVAL_TIMEOUT_MS, ApprovalBroker, approvalNeeded, connectorApprovalNeed, noWindowReply } from './approvals';
+import { APPROVAL_TIMEOUT_MS, ApprovalBroker, type ApprovalNeed, approvalNeeded, connectorApprovalNeed, noWindowReply } from './approvals';
 import { ConnectorHub, type ConnectorApproval } from './connectors/hub';
 import { KeychainSecretStore } from './connectors/secret-store';
 import { appendBackup, listCustomManifests, runMcpMigration } from './connectors/migrate-mcp';
 import { createLogoCache } from './connectors/logo-cache';
 import { builtinClients } from './connectors/builtin-clients';
 import { startConnectorEndpoint, type ConnectorEndpoint } from './connectors/endpoint';
+import { ReachLimiter } from './connectors/reach-tools';
+import { agyHookStatusMessage, parseAgyHookMessage, runAgyHookAction } from './agy/agy-hook-messages';
+import { AgyAlways, createAgyApproveHandler, withAgyJob, type AgyReply } from './agy/agy-approvals';
 import { setConnectorEndpoint } from './connectors/consumers';
 import {
   ErrorDeduper, connectorCallActivity, isOpenableUrl, loggableToolArgs, parseConnectorMessage, parseCustomManifest, type ConnectorMessage,
@@ -49,12 +54,18 @@ import { buildVoiceModeBlock, MODE_NAMES, parseModeChange } from './conversation
 import { applySettings, settingsDto, type SettingsUpdate } from './settings';
 import { formatRecall, selectRecall, worthRecalling } from './brain/proactive-recall';
 import { isPermissionReply, type PermissionReply, type PermissionRequest } from './brain/permissions';
+import { DaemonAgentWatch, isWatchedId, openReadonlyDb, watchMessageAgent } from './notch/agent-watch';
+import { AgentPlugins } from './notch/agent-plugins';
+import { agentForToken, hasAgentToken, mintAgentToken, restoreAgentToken, revokeAgentToken, snapshotAgentToken } from './notch/agent-tokens';
+import { createClaudeAdapter, createITerm, createOpencodeAdapter, discardTaskFile, writeTaskFile } from '@yuri/agent-watch/node';
+import { saveMemoryFor } from './agents/save-memory';
 import { KNOWN_AGENTS } from '@yuri/shared-types';
 import { SpeechGate } from './speech-gate';
-import { shouldStartSession, endSessionAction, primaryAfterVoiceChange, primaryAfterClaim, shouldRunHeldReconnect } from './session-owners';
+import { shouldStartSession, endSessionAction, primaryAfterVoiceChange, primaryAfterClaim, claimDecision, shouldRunHeldReconnect } from './session-owners';
 import { DroppedTurnBreaker, ThinkingState } from './thinking-state';
 import { connectorsPromptInput, connectorsSignature, connectorsThinkerContext, shouldNotify } from './connectors/prompt';
 import { buildActiveMemoryBlock, buildRecentWorkBlock, buildProjectDirsBlock, buildSystemInstruction, buildPersonBlock, buildModelsBlock, buildCapabilityBlock, connectorsPromptBlock, ORCHESTRATION_PLAYBOOK, type CurrentPerson } from './system-instruction';
+import { answerApproval, ownerChoice, ownerUtteranceAt, speakerIsFresh } from './notch/voice-approval';
 import { configureRecall, embedText } from './brain/recall';
 import { extractAndStoreMemories, extractPersonProfile } from './brain/extract-memory';
 import { isOverloaded, memoryRetryDelayMs } from './brain/transient';
@@ -160,6 +171,8 @@ export class DaemonServer {
   private clients = new Set<WebSocket>();
   /** The window that currently owns live audio I/O (mic in + Yuri's voice out) — the focused one. */
   private primaryClient: WebSocket | null = null;
+  /** A claim_session received mid-turn, applied when the turn ends (see claimDecision). */
+  private pendingClaimant: WebSocket | null = null;
   /** Guards against two windows racing to start the single shared Live session. */
   private sessionStarting = false;
   /**
@@ -253,6 +266,8 @@ export class DaemonServer {
   /** Whether the CURRENT Live session was opened with Gemini's own activity
    *  detection (continuous mode). Fixed at connect — see isContinuousGate. */
   private liveContinuous = false;
+  /** Who the MOST RECENT utterance matched (null: no embedding, or nobody known). Gates voice approvals. */
+  private lastUtteranceSpeaker: { personId: string | null; at: number } | undefined;
   /** The gap between the user's turn ending and her voice starting, surfaced as
    *  `status: thinking` so the UI shows her working out an answer instead of
    *  still listening. */
@@ -263,12 +278,66 @@ export class DaemonServer {
   private readonly projectStore = new ProjectStore();
   /** On-screen approvals for her own risky tool calls (approvals.ts). */
   private readonly approvals = new ApprovalBroker();
+  /** Per-job "Always" (and whether the user denied) for Antigravity commands; cleared when the job ends. */
+  private readonly agyAlwaysSet = new AgyAlways();
+  /** Pending agy card id -> job id, so a window joining mid-wait still gets the job on the card. */
+  private readonly agyCardJobs = new Map<string, string>();
   /** On-screen approvals for connector writes. Not reset in closeSession(): background
    *  agents outlive the voice session and may still be waiting on one. */
   private readonly connectorApprovals = new ApprovalBroker(APPROVAL_TIMEOUT_MS, 'yuri-conn-');
   /** The connector hub (Integrations). Null until startConnectors() succeeds, or when it failed. */
   private connectorHub: ConnectorHub | null = null;
+  /** The notch's agent watching (Claude Code / OpenCode / agy sessions the user runs). Like
+   *  connectorApprovals it is NOT reset in closeSession(): those agents have nothing to do with
+   *  the voice session. Started by startAgentWatch(), stopped at shutdown. */
+  private readonly agentWatch = new DaemonAgentWatch({
+    broadcast: (m) => this.broadcast(m),
+    record: (e) => activityLog.record(e),
+    update: (refId, patch) => activityLog.update(refId, patch),
+    openDb: openReadonlyDb,
+    brain: opencodeBrain,
+  });
   private connectorEndpoint: ConnectorEndpoint | null = null;
+  /** Per-agent caps on yuri_ask_user / yuri_notify; one per daemon so a restarted endpoint keeps them. */
+  private readonly reachLimits = new ReachLimiter();
+  /** Acting on the user's own agent sessions (ActionBroker + VoiceFloor + AgentAskQueue) and the
+   *  Reach Yuri lines, behind the agent_* messages. Like agentWatch it is NOT reset in closeSession():
+   *  pending cards and agents' questions outlive the voice session. Stopped at shutdown. */
+  private readonly agentPlugins = new AgentPlugins({
+    broadcast: (m) => this.broadcast(m),
+    record: (e) => activityLog.record(e),
+    sessions: () => this.agentWatch.current().sessions,
+    settings: () => this.agentWatch.currentSettings(),
+    watchStatus: () => this.agentWatch.status(),
+    iterm: createITerm(),
+    promptServer: (sessionId, directory, text) => opencodeBrain.promptForeignSession(sessionId, directory, text),
+    openDb: openReadonlyDb,
+    home: os.homedir(),
+    exists: (p) => fs.existsSync(p),
+    writeTaskFile: (text) => writeTaskFile(text),
+    discardTaskFile: (f) => discardTaskFile(f),
+    projectDirs: () => this.config.projectDirs ?? [],
+    voice: {
+      voiceApprovals: () => this.agentWatch.currentSettings()?.voiceApprovals === true,
+      ownerId: () => this.personStore.getOwner()?.id ?? null,
+      speakerAvailable: () => this.speakerId.available,
+      continuous: () => this.liveContinuous,
+      speakerFresh: () => speakerIsFresh(this.lastUtteranceSpeaker, this.currentPerson?.id, Date.now()),
+      currentPerson: () => this.currentPerson && { id: this.currentPerson.id, isNew: this.currentPerson.isNew },
+      // A voice yes / answer counts only when this is newer than what it answers (the readback).
+      lastOwnerUtteranceAt: () => ownerUtteranceAt(this.lastUtteranceSpeaker, this.personStore.getOwner()?.id ?? null),
+    },
+    asks: {
+      voiceUp: () => !!this.activeSession,
+      isResponding: () => !!this.speechGate?.isResponding,
+      speak: (t) => { this.speechGate?.submit(t); },
+    },
+    reach: {
+      adapters: { claude: createClaudeAdapter({ home: os.homedir() }), opencode: createOpencodeAdapter({ home: os.homedir() }) },
+      endpoint: () => this.connectorEndpoint,
+      tokens: { mint: (a) => mintAgentToken(a), revoke: (a) => revokeAgentToken(a), has: (a) => hasAgentToken(a), snapshot: (a) => snapshotAgentToken(a), restore: (a, s) => restoreAgentToken(a, s) },
+    },
+  });
   /** Resolves when saved connections have started (or CONNECTORS_SETTLE_MS passed). */
   private connectorsSettled: Promise<void> = Promise.resolve();
   private readonly connectorErrors = new ErrorDeduper(CONNECTOR_ERROR_WINDOW_MS);
@@ -364,7 +433,7 @@ export class DaemonServer {
       }
       try {
         this.personStore.setName(p.id, name);
-        this.currentPerson = { ...p, displayName: name };
+        this.currentPerson = { ...p, displayName: name, isNew: false };
         this.memoryGraphChanged();
         return `Saved — I'll remember your voice, ${name}.`;
       } catch (err) {
@@ -372,6 +441,22 @@ export class DaemonServer {
         return "Sorry, I couldn't save that just now.";
       }
     });
+
+    // Owner-voice approval of the user's own coding agent (notch). No model call.
+    // Voice side of acting on those sessions: propose / confirm / answer an agent's question.
+    this.toolAgent.setAgentAction((args) => this.agentPlugins.agentAction(args));
+    this.toolAgent.setConfirmAgentAction((decision) => this.agentPlugins.confirmAgentAction(decision));
+    this.toolAgent.setAnswerAgentQuestion((answer) => this.agentPlugins.answerAgentQuestion(answer));
+    this.toolAgent.setAnswerApproval((decision) => answerApproval({
+      voiceApprovals: () => this.agentWatch.currentSettings()?.voiceApprovals === true,
+      ownerId: () => this.personStore.getOwner()?.id ?? null,
+      speakerAvailable: () => this.speakerId.available,
+      continuous: () => this.liveContinuous,
+      speakerFresh: () => speakerIsFresh(this.lastUtteranceSpeaker, this.currentPerson?.id, Date.now()),
+      currentPerson: () => this.currentPerson && { id: this.currentPerson.id, isNew: this.currentPerson.isNew },
+      newestPending: () => this.agentWatch.newestPending('approval'),
+      reply: (id, reply) => this.agentWatch.reply(id, reply),
+    }, decision));
 
     // Let Yuri introspect her own parallel thinking ("what are you working on?").
     this.toolAgent.setListThoughts(() => this.currentThoughts());
@@ -409,6 +494,7 @@ export class DaemonServer {
     // then the work log, which survives restarts.
     this.toolAgent.setApprovalGate((name, args) => this.approveToolCall(name, args));
     this.toolAgent.setConversationMode((mode, bargeIn) => this.switchConversationMode(mode, bargeIn));
+    this.toolAgent.setProjectDirsFn(() => this.config.projectDirs ?? []);
     this.toolAgent.setProjectHooks({
       touch: (dir) => this.noteProject(dir),
       editNotes: (dir, note, text, action) => this.editProjectNotes(dir, note, text, action),
@@ -475,6 +561,13 @@ export class DaemonServer {
     // is doing as it does it. Broadcast — both windows show the same jobs.
     jobManager.onUpdate = (job) => this.broadcast({ type: 'job_update', job });
     jobManager.onOutput = (id, text, mode) => this.broadcast({ type: 'job_output', id, text, mode });
+    // An Antigravity job's "Always" approvals end with the job.
+    jobManager.agyUserDenied = (jobId) => this.agyAlwaysSet.userDenied(jobId);
+    jobManager.onAgyJobEnd = (jobId) => this.agyAlwaysSet.endJob(jobId);
+    jobManager.onAgyApprovalsUnavailable = (jobId) => activityLog.record({
+      kind: 'error', status: 'failed', title: 'Antigravity approvals unavailable',
+      detail: `Antigravity job ${jobId.replace(/^job_/, '').slice(0, 4)} runs without asking before commands: integrations failed to start, so approvals are unavailable.`,
+    });
     // opencode approvals: a session stops and waits until someone answers, so
     // each one becomes a toast in every window (and a word from Yuri).
     opencodeBrain.onPermission = (req) => this.handlePermissionAsked(req);
@@ -1200,7 +1293,7 @@ export class DaemonServer {
         this.memoryStatsMessage(),
         { type: 'activity_snapshot', events: activityLog.list() },
         { type: 'jobs_snapshot', jobs: jobManager.list() },
-        { type: 'permission_snapshot', requests: [...opencodeBrain.listPermissions().filter((r) => !this.autoApprovingPerms.has(r.id)).map((r) => this.withJob(r)), ...this.approvals.list(), ...this.connectorApprovals.list()] },
+        { type: 'permission_snapshot', requests: [...opencodeBrain.listPermissions().filter((r) => !this.autoApprovingPerms.has(r.id)).map((r) => this.withJob(r)), ...this.approvals.list(), ...this.agentWatch.current().requests, ...this.connectorApprovals.list().map((r) => { const jid = this.agyCardJobs.get(r.id); return jid ? withAgyJob(r, jobManager.list().find((j) => j.id === jid)) : r; })] },
         this.connectorsStateMessage(),
         this.routinesStateMessage(),
         this.tasksStateMessage(),
@@ -1212,7 +1305,8 @@ export class DaemonServer {
         { type: 'usage_snapshot', snapshot: this.buildUsageSnapshot() },
         { type: 'models_config', config: this.currentModelsConfig() },
         this.agentsConfigMessage(),
-        { type: 'thinker_status', status: opencodeBrain.status },
+        agyHookStatusMessage(os.homedir()),
+        this.thinkerStatusMsg(opencodeBrain.status),
         { type: 'setup_status', status: this.setupStatus() },
         // Deliberately no `session` state here: a window that pressed Connect
         // while its link was opening sends start_session from onopen, and a
@@ -1220,6 +1314,7 @@ export class DaemonServer {
       ]) {
         if (ws.readyState === WebSocket.OPEN) ws.send(JSON.stringify(m));
       }
+      this.sendAgentWatchJoin(ws);
       this.broadcastRoles();
 
       // Connecting deliberately does NOT start the Live session. Every window holds
@@ -1237,6 +1332,7 @@ export class DaemonServer {
       const cleanup = () => {
         this.clients.delete(ws);
         this.voiceClients.delete(ws);
+        if (this.pendingClaimant === ws) this.pendingClaimant = null;
         if (this.primaryClient === ws) {
           this.primaryClient = this.clients.values().next().value ?? null;
           // The survivor is now the executor and has to hear about it, or a
@@ -1450,6 +1546,12 @@ export class DaemonServer {
 
   private async handlePermissionReply(id: unknown, reply: unknown): Promise<void> {
     if (typeof id !== 'string' || !isPermissionReply(reply)) return;
+    // A watched agent's approval (Claude Code, OpenCode in the user's own terminal): the engine
+    // answers it. Checked first, or an `aw-` id would be sent to opencode and wait out its timeout.
+    if (isWatchedId(id)) {
+      this.agentWatch.reply(id, reply);
+      return;
+    }
     // One of Yuri's own approvals (her tool calls or a connector write), not opencode's.
     if (ApprovalBroker.owns(id)) {
       if (!this.approvals.reply(id, reply)) this.connectorApprovals.reply(id, reply);
@@ -1511,7 +1613,21 @@ export class DaemonServer {
         started.then(() => undefined, () => undefined),
         new Promise<void>((r) => { setTimeout(r, CONNECTORS_SETTLE_MS).unref?.(); }),
       ]);
-      const endpoint = await startConnectorEndpoint(hub);
+      // A stable port (the user's agents hold its URL in their own config); busy -> a free one, said once.
+      const endpoint = await startConnectorEndpoint(hub, createAgyApproveHandler({ always: this.agyAlwaysSet, ask: (job, cmd) => this.askAgyApproval(job, cmd) }), {
+        port: this.config.connectorAgentPort ?? 4198,
+        agentTokens: { agentForToken: (t) => agentForToken(t) },
+        reach: {
+          ask: (agent, question, signal) => this.agentPlugins.queue.ask(agent, question, signal),
+          remember: (content, key, type) => saveMemoryFor(content, key, type),
+          notify: (title, body) => this.sendToPrimary({ type: 'notify', title, body }),
+          record: (agent, message) => { activityLog.record({ kind: 'system', status: 'info', title: `${agent} · notification`, detail: message.slice(0, 200) }); },
+          limits: this.reachLimits,
+        },
+      });
+      if (endpoint.fallback) {
+        activityLog.record({ kind: 'error', status: 'failed', title: 'agent port busy', detail: "Yuri's agent port was busy — agents installed earlier need Reach Yuri reinstalled." });
+      }
       setConnectorEndpoint(endpoint);
       this.connectorHub = hub;
       this.toolAgent.setConnectorHub(hub);
@@ -1570,6 +1686,74 @@ export class DaemonServer {
     setConnectorEndpoint(null);
     this.connectorApprovals.reset();
     await Promise.allSettled([hub?.stop(), endpoint?.close()]);
+  }
+
+  // ── Agent watching (the notch) ───────────────────────────────────────────
+
+  /** Never throws. index.ts calls this before the thinker warms, so the first foreign events count. */
+  async startAgentWatch(): Promise<void> {
+    try { await this.agentWatch.start(); } catch (err) { console.error('[YURI:daemon] Agent watch failed to start:', err); }
+    this.agentPlugins.start();
+    // Prime agent detection (a start / resume is refused for an agent not known to be installed).
+    void this.agentPlugins.statusMessage().catch(() => {});
+  }
+
+  async stopAgentWatch(): Promise<void> {
+    this.agentPlugins.dispose();
+    await this.agentWatch.stop().catch(() => {});
+  }
+
+  /** Join snapshot: sessions, pending questions (the live message type), and install status. */
+  private sendAgentWatchJoin(ws: WebSocket): void {
+    const send = (m: Record<string, unknown>) => { if (ws.readyState === WebSocket.OPEN) ws.send(JSON.stringify(m)); };
+    const cur = this.agentWatch.current();
+    send({ type: 'agent_sessions_state', sessions: cur.sessions });
+    for (const q of cur.questions) send({ type: 'agent_question', request: q });
+    for (const m of this.agentPlugins.join()) send(m);
+    void this.agentPlugins.statusMessage().then(send).catch(() => {});
+  }
+
+  private voiceOwnerMessage(): Record<string, unknown> {
+    return {
+      type: 'voice_owner',
+      ownerId: this.personStore.getOwner()?.id ?? null,
+      people: this.personStore.list(20)
+        .filter((p) => !!p.displayName && p.displayName.trim() !== '')
+        .map((p) => ({ id: p.id, displayName: p.displayName, lastSeen: p.lastSeen })),
+    };
+  }
+
+  private handleAgentWatchMessage(ws: WebSocket, payload: any): void {
+    const agent = watchMessageAgent(payload);
+    switch (payload?.type) {
+      case 'agent_watch_install':
+      case 'agent_watch_remove':
+        if (!agent) return;
+        if (payload.type === 'agent_watch_install') this.agentWatch.install(agent); else this.agentWatch.remove(agent);
+        void this.agentPlugins.statusMessage().then((m) => this.broadcast(m)).catch(() => {});
+        break;
+      case 'agent_watch_status_get':
+        // Re-detect for the asker (the settings view), so a version or hook edited outside the app shows.
+        void this.agentPlugins.statusMessage().then((m) => { if (ws.readyState === WebSocket.OPEN) ws.send(JSON.stringify(m)); }).catch(() => {});
+        break;
+      case 'agent_watch_plan':
+        if (!agent) return;
+        try {
+          if (ws.readyState === WebSocket.OPEN) ws.send(JSON.stringify({ type: 'agent_watch_plan', agent, plan: this.agentWatch.plan(agent) }));
+        } catch (err) { console.error('[YURI:daemon] agent_watch_plan failed:', err); }
+        break;
+      case 'agent_question_reply': {
+        const a = payload.answers;
+        if (typeof payload.id !== 'string' || typeof a !== 'object' || a === null || Array.isArray(a)) return;
+        const answers: Record<string, string> = {};
+        for (const [k, v] of Object.entries(a)) if (typeof v === 'string') answers[k] = v;
+        this.agentWatch.answerQuestion(payload.id, answers);
+        break;
+      }
+      case 'agent_request_release':
+        if (typeof payload.id === 'string') this.agentWatch.release(payload.id);
+        break;
+    }
   }
 
   private connectorsStateMessage(): Record<string, unknown> {
@@ -1673,6 +1857,36 @@ export class DaemonServer {
     this.broadcast({ type: 'permission_resolved', id: requestId, reply });
     const approved = reply !== 'reject';
     activityLog.update(`perm-${requestId}`, { status: approved ? 'ok' : 'failed', detail: `${approved ? 'Approved' : 'Not approved'}: ${a.summary.slice(0, 120)}` });
+    return reply;
+  }
+
+  /**
+   * Antigravity wants to run a command: a click-only card, same steps as connectorApprove. It uses the
+   * connector broker because background agents run with no voice session and closeSession() resets
+   * `approvals`. The broker cannot say why it rejected, so a reject that arrives after the full wait is
+   * reported as a timeout. "Always" is per job (AgyAlways), never the broker's global set (need.once).
+   */
+  private async askAgyApproval(job: string, commandLine: string): Promise<AgyReply> {
+    if (noWindowReply(this.clients.size)) return 'no_window';
+    const need: ApprovalNeed = { kind: 'agent_shell', action: 'wants to run a command', target: commandLine, always: 'this exact command, for this task', once: true };
+    const startedAt = Date.now();
+    let requestId = '';
+    const reply = await this.connectorApprovals.request(need, (req) => {
+      requestId = req.id;
+      this.agyCardJobs.set(req.id, job);
+      this.broadcast({ type: 'permission_request', request: withAgyJob(req, jobManager.list().find((j) => j.id === job)) });
+      this.sendToPrimary({ type: 'notify', title: 'Yuri — approval needed', body: `Antigravity ${need.action}` });
+      activityLog.record({
+        kind: 'system', status: 'running', title: 'approval needed', refId: `perm-${req.id}`,
+        detail: `Antigravity wants to run: ${commandLine.slice(0, 120)}`,
+        debug: { facts: { kind: need.kind, job } },
+      });
+    }, 'Antigravity');
+    this.agyCardJobs.delete(requestId);
+    this.broadcast({ type: 'permission_resolved', id: requestId, reply });
+    const approved = reply !== 'reject';
+    activityLog.update(`perm-${requestId}`, { status: approved ? 'ok' : 'failed', detail: `${approved ? 'Approved' : 'Not approved'}: ${commandLine.slice(0, 120)}` });
+    if (reply === 'reject' && Date.now() - startedAt >= APPROVAL_TIMEOUT_MS - 1000) return 'timeout';
     return reply;
   }
 
@@ -1975,6 +2189,18 @@ ${agentsPromptBlock(agents)}` }] }],
    * (e.g. the hidden tray, which can win focus when both links open at launch)
    * would leave her deaf and mute.
    */
+  /** Apply a claim_session deferred during a turn, re-validated against the voice clients now. */
+  private applyPendingClaim(): void {
+    const c = this.pendingClaimant;
+    if (!c) return;
+    this.pendingClaimant = null;
+    if (!this.clients.has(c)) return;
+    const next = primaryAfterClaim(c, this.primaryClient, [...this.voiceClients]);
+    if (next === this.primaryClient) return;
+    this.primaryClient = next;
+    this.broadcastRoles();
+  }
+
   private rebindPrimaryToVoice(): void {
     const next = primaryAfterVoiceChange(this.primaryClient, [...this.voiceClients]);
     if (next === this.primaryClient) return;
@@ -2225,6 +2451,7 @@ ${agentsPromptBlock(agents)}` }] }],
               if (msg.serverContent?.interrupted) {
                 this.bargeInHold = false;
                 this.speechGate?.noteInterrupted();
+                this.applyPendingClaim();
                 this.thinking.cancel();
                 this.send(ws, { type: 'interrupted' });
               }
@@ -2247,6 +2474,8 @@ ${agentsPromptBlock(agents)}` }] }],
               if (msg.serverContent?.turnComplete) {
                 // Turn finished → release the next held injection (if any), in order.
                 this.speechGate?.noteTurnComplete();
+                this.applyPendingClaim();
+                this.agentPlugins.queue.pump();
                 // Continuous mode: a routine result armed by the user's last utterance goes now.
                 this.routineHandoff.onTurnComplete();
                 this.thinking.cancel();
@@ -2327,6 +2556,8 @@ ${agentsPromptBlock(agents)}` }] }],
           session.sendClientContent({ turns: [{ role: 'user', parts: [{ text }] }], turnComplete: true });
         } catch (e) { console.error('[YURI:daemon] speech inject failed:', e); }
       });
+      // Voice is up: an agent's waiting question can now be asked aloud instead of as a card.
+      this.agentPlugins.queue.pump();
       // Count each Live voice session as one request against its (separate) bucket.
       this.usageMeter.record('gemini', voiceModel, {}, 'voice');
       const { getTaskScheduler } = await import('./tasks/task-scheduler');
@@ -2438,6 +2669,8 @@ ${agentsPromptBlock(agents)}` }] }],
       // Drop the old session WITHOUT tripping its onclose→reconnect guard (null activeSession first).
       const old = this.activeSession;
       this.activeSession = null;
+      // A question read aloud to the old session is lost with it: back to a card until the new one asks again.
+      this.agentPlugins.queue.pump();
       if (this.speechGate) { this.speechGate.clear(); this.speechGate = null; }
       this.routineHandoff.reset();
       this.thinking.cancel();
@@ -2737,6 +2970,42 @@ ${agentsPromptBlock(agents)}` }] }],
         void this.handlePermissionReply(payload.id, payload.reply);
         break;
 
+      case 'voice_owner_get':
+        this.send(ws, this.voiceOwnerMessage());
+        break;
+      case 'voice_owner_set': {
+        // Only a named person (or null) changes it; either way every window gets the current state.
+        const choice = ownerChoice(payload.personId, (id) => this.personStore.get(id));
+        if (choice) this.personStore.setOwner(choice.set);
+        this.broadcast(this.voiceOwnerMessage());
+        break;
+      }
+
+      // The notch's agent watching (install / remove / plan, question answers, "answer in terminal").
+      case 'agent_watch_install':
+      case 'agent_watch_remove':
+      case 'agent_watch_plan':
+      case 'agent_watch_status_get':
+      case 'agent_question_reply':
+      case 'agent_request_release':
+        this.handleAgentWatchMessage(ws, payload);
+        break;
+
+      // Acting on those sessions (propose / confirm / cancel / open in iTerm / transcript), agents'
+      // questions, and Reach Yuri. Answers go to the asking window only.
+      case 'agent_action_propose':
+      case 'agent_action_confirm':
+      case 'agent_action_cancel':
+      case 'agent_focus':
+      case 'agent_transcript_get':
+      case 'agent_recent_get':
+      case 'agent_ask_reply':
+      case 'agent_reach_plan':
+      case 'agent_reach_install':
+      case 'agent_reach_remove':
+        this.agentPlugins.handle(payload, replyTo);
+        break;
+
       // "Open in opencode": where the embedded server's web UI is, and how to sign
       // in. Answered to the ASKING window only — never broadcast — because it
       // carries the server's password.
@@ -2748,6 +3017,18 @@ ${agentsPromptBlock(agents)}` }] }],
       case 'update_agents':
         this.handleUpdateAgents(payload.agents, session);
         break;
+
+      // Settings → Antigravity: ask-before-commands hook. get answers the asker; install/remove tell every window.
+      case 'agy_hook_get':
+      case 'agy_hook_install':
+      case 'agy_hook_remove': {
+        const action = parseAgyHookMessage(payload.type)!;
+        const { message, error } = runAgyHookAction(action, os.homedir());
+        if (error) activityLog.record({ kind: 'error', status: 'failed', title: 'Antigravity approvals · install failed', detail: `${action}: ${error}` });
+        if (action === 'get') replyTo(message);
+        else this.broadcast(message);
+        break;
+      }
 
       // The Cancel button on a job's tab. The same path as Yuri's cancel_agent_task,
       // so a cancel from either side lands identically (status, log, tab).
@@ -2775,8 +3056,17 @@ ${agentsPromptBlock(agents)}` }] }],
       // A voice-off window gaining focus does not take audio from one with voice
       // on (primaryAfterClaim); roles are re-sent either way so it knows.
       case 'claim_session':
-        this.primaryClient = primaryAfterClaim(ws, this.primaryClient, [...this.voiceClients]);
-        this.broadcastRoles();
+        {
+          const d = claimDecision({
+            responding: !!this.speechGate?.isResponding,
+            claimant: ws,
+            primary: this.primaryClient,
+            voiceClients: [...this.voiceClients],
+          });
+          this.pendingClaimant = d.defer;
+          if (d.apply) this.primaryClient = d.apply;
+          this.broadcastRoles();
+        }
         break;
 
       // Raw mic stream — continuous mode only. In the gated modes loose audio
@@ -3050,6 +3340,11 @@ ${agentsPromptBlock(agents)}` }] }],
     }
   }
 
+  /** The status plus, while Yuri's shared opencode server is up, the command to join it. */
+  private thinkerStatusMsg(status: ThinkerStatus) {
+    return thinkerStatusMessage(status, readOpencodeServerState(os.homedir()), os.homedir());
+  }
+
   /**
    * Broadcast state to ALL connected windows so main + tray stay in sync. (The `ws` arg is
    * retained for call-site clarity but ignored — there is one shared session, mirrored everywhere.)
@@ -3064,7 +3359,7 @@ ${agentsPromptBlock(agents)}` }] }],
    * call would bury everything else.
    */
   private announceThinkerStatus(status: ThinkerStatus): void {
-    this.broadcast({ type: 'thinker_status', status });
+    this.broadcast(this.thinkerStatusMsg(status));
     if (status.state === 'not-installed') {
       activityLog.record({
         kind: 'error', status: 'failed', title: 'opencode is not installed',
@@ -3196,6 +3491,7 @@ ${agentsPromptBlock(agents)}` }] }],
   }
 
   private closeSession(): void {
+    this.applyPendingClaim();
     this.thinking.cancel();
     // A voice-made mode switch still waiting to reconnect would otherwise fire
     // after this and open a session for nobody.
@@ -3221,6 +3517,9 @@ ${agentsPromptBlock(agents)}` }] }],
     if (old) {
       try { old.close(); } catch {}
     }
+    // Voice is down: a question that was being asked aloud goes to the notch as a card. Nothing else
+    // about the agent plugins is reset here.
+    this.agentPlugins.queue.pump();
   }
 
   /**
@@ -3432,7 +3731,10 @@ ${agentsPromptBlock(agents)}` }] }],
   private resolveSpeaker(ws: WebSocket, session: any, embedding: Float32Array | null): string | undefined {
     // No usable embedding (model unavailable, or the clip was too short to identify
     // from) → keep whoever we already believe is speaking rather than guessing.
-    if (!embedding) return this.currentPerson?.id;
+    if (!embedding) {
+      this.lastUtteranceSpeaker = { personId: null, at: Date.now() };
+      return this.currentPerson?.id;
+    }
 
     const cfg = this.engagementCfg;
     const { person, isNew, confidence } = this.personStore.identify(embedding, cfg.knownPersonThreshold);
@@ -3444,6 +3746,7 @@ ${agentsPromptBlock(agents)}` }] }],
     // centroid is kept only for legacy/display purposes.
     this.personStore.addVoiceprint(person.id, embedding);
     this.personStore.updateCentroid(person.id, embedding);
+    this.lastUtteranceSpeaker = { personId: isNew ? null : person.id, at: Date.now() };
     // A new voice is a new person node in the memory graph.
     if (isNew) this.memoryGraphChanged();
 

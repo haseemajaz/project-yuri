@@ -2,7 +2,7 @@ import { useEffect, useState } from 'react'
 import { useSettingsStore, type SettingsConfig, type SettingsUpdate } from '../../stores/settings'
 import { useVaultStore } from '../../stores/vault'
 import { useConnectionStore } from '../../stores/connection'
-import { Section } from '../ui'
+import { Section, Switch } from '../ui'
 import SearchSelect from '../ui/SearchSelect'
 
 /**
@@ -288,5 +288,44 @@ export function MemoryVaultSettings({ onSend }: { onSend: (msg: Record<string, u
         </div>
       )}
     </div>
+  )
+}
+
+interface NotchBridge {
+  getNotchSettings?: () => Promise<{ enabled?: boolean; shortcut?: string } | null>
+  setNotchSettings?: (patch: Record<string, unknown>) => Promise<unknown>
+  onNotchSettings?: (cb: (s: { enabled?: boolean; shortcut?: string }) => void) => () => void
+}
+
+/**
+ * The notch's master switch. The notch keeps its own settings file (~/.yuri/notch.json,
+ * owned by main, not the daemon); its other options live in the notch itself.
+ */
+export function NotchSettingsSection() {
+  const [state, setState] = useState<{ enabled: boolean; shortcut: string } | null>(null)
+  useEffect(() => {
+    const b = (window as unknown as { yuri?: NotchBridge }).yuri
+    const take = (s: { enabled?: boolean; shortcut?: string } | null | undefined) =>
+      setState({ enabled: s?.enabled === true, shortcut: s?.shortcut ?? 'Alt+Space' })
+    void b?.getNotchSettings?.().then(take)
+    return b?.onNotchSettings?.(take)
+  }, [])
+
+  const set = (enabled: boolean) => {
+    const b = (window as unknown as { yuri?: NotchBridge }).yuri
+    void b?.setNotchSettings?.({ enabled })
+  }
+
+  return (
+    <Section title="Notch" note="Yuri lives in the notch instead of the menu bar. Turning it off brings the tray back.">
+      <Switch
+        id="settings-notch"
+        title="Live in the notch"
+        sub={state ? `Open it with ${state.shortcut.replace('Alt', '⌥').replace('Cmd', '⌘').replace('+', ' ')} or by hovering the notch. Its other options are in the notch.` : 'Reading…'}
+        checked={state?.enabled ?? false}
+        disabled={!state}
+        onChange={set}
+      />
+    </Section>
   )
 }

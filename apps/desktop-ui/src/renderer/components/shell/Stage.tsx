@@ -35,6 +35,7 @@ export interface StageProps {
   onCancelJob: (id: string) => void
   onOpenOpencode: (sessionId?: string, directory?: string) => void
   onUpdateAgents: (agents: Record<string, { enabled?: boolean; model?: string }>) => void
+  onAgyHook: (action: 'get' | 'install' | 'remove') => void
   onUpdateProjectDirs: (dirs: string[]) => void
   onUpdateEngagement: Parameters<typeof SettingsView>[0]['onUpdateEngagement']
   onUpdateSettings: Parameters<typeof SettingsView>[0]['onUpdateSettings']
@@ -104,6 +105,7 @@ export default function Stage(props: StageProps) {
           {view === 'tools' && (
             <ToolsView
               onUpdateAgents={props.onUpdateAgents}
+              onAgyHook={props.onAgyHook}
               onOpenOpencode={() => props.onOpenOpencode()}
               onReload={props.onMcpReload}
               onRestartServer={props.onMcpRestartServer}

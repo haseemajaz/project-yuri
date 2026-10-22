@@ -1,6 +1,6 @@
 {
   "name": "@yuri/desktop-ui",
-  "version": "1.5.0",
+  "version": "1.6.0",
   "private": true,
   "main": "./out/main/index.js",
   "scripts": {
@@ -16,6 +16,7 @@
     "stage:daemon-deps": "node scripts/stage-daemon-deps.mjs"
   },
   "dependencies": {
+    "@yuri/agent-watch": "workspace:*",
     "3d-force-graph": "1.80.1",
     "lucide-react": "^1.21.0",
     "motion": "^12.40.0",

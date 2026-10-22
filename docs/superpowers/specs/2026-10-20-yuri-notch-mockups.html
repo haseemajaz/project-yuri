@@ -1,0 +1,211 @@
+<!DOCTYPE html>
+<html><head><meta charset="utf-8"><title>Yuri Notch — mockups</title>
+<style>
+:root{--bg:#1a1917;--panel:#211f1d;--panel2:#272421;--ink:#e9e3d8;--mut:#928c81;--dim:#6f6a61;--acc:#dd8a6a;--acc-ink:#241813;--line:#322f2b;--line2:#3c3833;--good:#9cc7a4;--warn:#d8b07a;--danger:#d98a8a;--plan:#93a6c9;--mono:ui-monospace,SFMono-Regular,"SF Mono",Menlo,monospace;--body:"Archivo",ui-sans-serif,system-ui,-apple-system,sans-serif}
+*{box-sizing:border-box}
+body{margin:0;background:#0f0e0d;color:var(--ink);font-family:var(--body);font-size:13px;padding:28px 24px 80px}
+h1{font-size:20px;margin:0 0 4px;letter-spacing:.2px}
+.sub{color:var(--mut);margin:0 0 28px;max-width:860px;line-height:1.5}
+.frame{margin:0 0 40px}
+.frame h2{font-size:13px;text-transform:uppercase;letter-spacing:1.2px;color:var(--acc);margin:0 0 6px}
+.frame p.note{color:var(--mut);margin:0 0 12px;max-width:860px;line-height:1.5}
+.desk{position:relative;border-radius:12px;overflow:hidden;border:1px solid var(--line);background:linear-gradient(160deg,#2b3340 0%,#3a2f2a 55%,#1d1c1b 100%);}
+.menubar{height:32px;background:rgba(20,20,20,.55);display:flex;align-items:center;justify-content:space-between;padding:0 14px;font-size:12px;color:#ddd}
+.menubar .l span,.menubar .l b{margin-right:16px}
+.menubar .r span{margin-left:14px;opacity:.85}
+.notch{position:absolute;top:0;left:50%;transform:translateX(-50%);background:#000;color:var(--ink);border-radius:0 0 14px 14px;box-shadow:0 8px 30px rgba(0,0,0,.45)}
+.folded{height:32px;width:300px;display:flex;align-items:center;justify-content:space-between;padding:0 10px}
+.cam{width:150px;height:32px}
+.fl{display:flex;align-items:center;gap:6px;width:70px}
+.fr{display:flex;align-items:center;gap:5px;width:70px;justify-content:flex-end;font-family:var(--mono);font-size:11px;color:var(--mut)}
+.orb{width:16px;height:16px;border-radius:50%;background:radial-gradient(circle at 35% 35%,#ffd2bd,var(--acc) 55%,#7a3f2a);box-shadow:0 0 8px rgba(221,138,106,.6);flex:none}
+.orb.lg{width:34px;height:34px}
+.wave{display:flex;gap:2px;align-items:center;height:14px}.wave i{display:block;width:2px;background:var(--acc);border-radius:2px}
+.dot{display:inline-block;width:7px;height:7px;border-radius:50%;flex:none}
+.g{background:var(--good)}.w{background:var(--warn)}.a{background:var(--acc)}.p{background:var(--plan)}.d{background:var(--danger)}
+.glow{box-shadow:0 0 0 1px rgba(221,138,106,.55),0 0 22px rgba(221,138,106,.55),0 8px 30px rgba(0,0,0,.45)}
+.pill{font-family:var(--mono);font-size:10.5px;padding:2px 7px;border-radius:8px;background:var(--panel2);color:var(--mut);white-space:nowrap}
+.pill.acc{background:var(--acc);color:var(--acc-ink)}
+.banner{position:absolute;top:40px;left:50%;transform:translateX(-50%);width:400px;background:#0b0b0b;border:1px solid var(--line2);border-radius:14px;padding:10px 12px;display:flex;gap:10px;align-items:flex-start}
+.banner .t{font-weight:600}.banner .m{color:var(--mut);margin-top:3px}
+.open{width:640px;border-radius:0 0 22px 22px;padding:38px 0 0;}
+.ohead{display:flex;align-items:center;justify-content:space-between;padding:0 16px 10px}
+.ohead .who{display:flex;gap:10px;align-items:center}
+.ohead .who .n{font-weight:600}.ohead .who .s{color:var(--mut);font-size:12px}
+.counts{display:flex;gap:10px;font-family:var(--mono);font-size:11px;color:var(--mut)}
+.counts span{display:flex;gap:5px;align-items:center}
+.body{display:flex;border-top:1px solid var(--line)}
+.rail{width:44px;border-right:1px solid var(--line);padding:10px 0;display:flex;flex-direction:column;gap:6px;align-items:center}
+.rail div{width:30px;height:30px;border-radius:8px;display:grid;place-items:center;color:var(--mut);font-size:14px}
+.rail .on{background:var(--panel2);color:var(--ink)}
+.list{flex:1;padding:8px 10px 10px;overflow:hidden}
+.grp{font-size:10.5px;text-transform:uppercase;letter-spacing:1px;color:var(--dim);margin:8px 6px 4px;display:flex;justify-content:space-between}
+.row{display:flex;gap:10px;padding:7px 8px;border-radius:10px;align-items:flex-start}
+.row.sel{background:var(--panel)}
+.ic{width:22px;height:22px;border-radius:6px;display:grid;place-items:center;font-size:11px;font-weight:700;flex:none}
+.cc{background:#3a2a22;color:#e9a07f}.oc{background:#24302a;color:var(--good)}.gm{background:#252c3a;color:var(--plan)}
+.row .main{flex:1;min-width:0}
+.row .l1{display:flex;gap:6px;align-items:center}
+.row .l1 .nm{font-weight:600}
+.where{color:var(--dim);font-size:11.5px}
+.row .l2{color:var(--mut);font-size:12px;margin-top:2px;white-space:nowrap;overflow:hidden;text-overflow:ellipsis}
+.row .meta{font-family:var(--mono);font-size:10.5px;color:var(--dim);text-align:right;white-space:nowrap;line-height:1.6}
+.ctx{display:inline-block;width:34px;height:4px;background:var(--line2);border-radius:3px;vertical-align:middle;margin-left:4px;overflow:hidden}.ctx b{display:block;height:100%;background:var(--mut)}
+.card{margin:2px 8px 8px 40px;background:var(--panel);border:1px solid var(--line2);border-left:2px solid var(--acc);border-radius:10px;padding:10px 12px}
+.card code{font-family:var(--mono);font-size:11.5px;background:#000;border:1px solid var(--line);padding:6px 8px;border-radius:7px;display:block;color:#e7dccb;margin:6px 0 8px}
+.btns{display:flex;gap:6px;flex-wrap:wrap;align-items:center}
+.b{padding:5px 10px;border-radius:8px;border:1px solid var(--line2);background:var(--panel2);color:var(--ink);font-size:12px;white-space:nowrap}
+.b.pri{background:var(--acc);color:var(--acc-ink);border-color:var(--acc);font-weight:600}
+.b.ghost{background:transparent;color:var(--mut);border-color:transparent}
+.k{font-family:var(--mono);font-size:10px;opacity:.7;margin-left:4px}
+.say{margin-left:auto;color:var(--mut);font-size:11.5px}
+.composer{display:flex;gap:8px;align-items:center;border-top:1px solid var(--line);padding:10px 14px 12px}
+.composer .in{flex:1;background:var(--panel);border:1px solid var(--line2);border-radius:10px;padding:8px 10px;color:var(--dim)}
+.composer .to{font-size:11.5px;color:var(--mut);white-space:nowrap}
+.sv{flex:1;display:flex;flex-direction:column;min-width:0}
+.svh{display:flex;align-items:center;gap:8px;padding:10px 14px;border-bottom:1px solid var(--line)}
+.svh .sp{flex:1}
+.conv{padding:10px 14px;display:flex;flex-direction:column;gap:8px}
+.msg{max-width:82%;padding:8px 10px;border-radius:10px;line-height:1.45}
+.msg.u{align-self:flex-end;background:var(--panel2)}
+.msg.a{border:1px solid var(--line);color:#ddd5c8}
+.msg.q{align-self:flex-end;border:1px dashed var(--line2);color:var(--mut)}
+.diff{font-family:var(--mono);font-size:11px;background:#000;border:1px solid var(--line);border-radius:8px;padding:6px 0}
+.diff div{padding:1px 10px}.diff .m{background:rgba(217,138,138,.12);color:#e6aaaa}.diff .pl{background:rgba(156,199,164,.12);color:#b6dcbc}
+.side{width:200px;border-left:1px solid var(--line);padding:10px}
+.side .tabs{display:flex;gap:4px;margin-bottom:8px}.side .tabs span{font-size:11px;padding:3px 7px;border-radius:9px;background:var(--panel2);color:var(--mut)}.side .tabs .on{background:var(--ink);color:#111}
+.side .f{font-family:var(--mono);font-size:11px;color:var(--mut);padding:3px 0;display:flex;justify-content:space-between}
+.set{flex:1;padding:6px 16px 14px}
+.sec{font-size:10.5px;text-transform:uppercase;letter-spacing:1px;color:var(--dim);margin:12px 0 4px}
+.opt{display:flex;align-items:center;gap:10px;padding:8px 0;border-bottom:1px solid var(--line)}
+.opt .tx{flex:1}.opt .tx div:last-child{color:var(--mut);font-size:11.5px;margin-top:2px}
+.tg{width:30px;height:18px;border-radius:9px;background:var(--line2);position:relative;flex:none}.tg::after{content:"";position:absolute;width:14px;height:14px;border-radius:50%;background:#bbb;top:2px;left:2px}
+.tg.on{background:var(--acc)}.tg.on::after{left:14px;background:#fff}
+.st{font-family:var(--mono);font-size:10.5px;color:var(--good)}.st.off{color:var(--dim)}
+.grid2{display:grid;grid-template-columns:1fr 1fr;gap:24px}
+.mochi{width:18px;height:15px;border-radius:50% 50% 45% 45%;background:#f4d9c9;position:relative;box-shadow:0 0 6px rgba(244,217,201,.4)}
+.mochi::before,.mochi::after{content:"";position:absolute;top:6px;width:2.5px;height:3px;border-radius:2px;background:#3a2a22}.mochi::before{left:5px}.mochi::after{right:5px}
+.legend{color:var(--dim);font-size:11.5px;margin-top:8px}
+</style></head><body>
+<h1>Yuri in the notch: mockups</h1>
+<p class="sub">These use Yuri's own colours and type, scaled down to the notch. The black shape is the notch: the middle stays empty for the camera, and Yuri uses the "ears" on either side of it. There are six states, from folded to settings. They're low-fidelity, meant to show layout and behaviour, not final pixels.</p>
+
+<div class="frame">
+<h2>1 · Folded, all quiet</h2>
+<p class="note">This is what you see all day. The left ear shows Yuri's orb (or Mochi, if you chose her), with a small waveform while she's listening or talking. The right ear shows a coloured dot for each session state and how many sessions are in it. It only grows when you hover, press the shortcut, or something needs you.</p>
+<div class="grid2">
+ <div class="desk" style="height:120px">
+  <div class="menubar"><div class="l"><b></b><b>iTerm2</b><span>Shell</span><span>Edit</span></div><div class="r"><span>Wi-Fi</span><span>Tue 14:32</span></div></div>
+  <div class="notch folded"><div class="fl"><div class="orb"></div><div class="wave"><i style="height:4px"></i><i style="height:9px"></i><i style="height:13px"></i><i style="height:7px"></i><i style="height:3px"></i></div></div><div class="cam"></div><div class="fr"><span class="dot g"></span>3<span class="dot w" style="margin-left:4px"></span>1</div></div>
+ </div>
+ <div class="desk" style="height:120px">
+  <div class="menubar"><div class="l"><b></b><b>Chrome</b><span>File</span></div><div class="r"><span>Wi-Fi</span><span>Tue 14:32</span></div></div>
+  <div class="notch folded"><div class="fl"><div class="mochi"></div></div><div class="cam"></div><div class="fr"><span class="dot g"></span>2</div></div>
+ </div>
+</div>
+<p class="legend">Left: the orb, with Yuri listening, 3 sessions working and 1 idle. Right: Mochi, with voice off and 2 sessions working.</p>
+</div>
+
+<div class="frame">
+<h2>2 · Folded, something needs you</h2>
+<p class="note">When a session asks for approval or has a question, the notch glows and a banner fades in below it for 20 s (longer while your pointer is on it). Click it, press the shortcut, or just say "Yuri, approve it". The alert style is a setting: off, banner, or a card that stays until you handle it.</p>
+<div class="desk" style="height:150px">
+ <div class="menubar"><div class="l"><b></b><b>Figma</b><span>File</span></div><div class="r"><span>Wi-Fi</span><span>Tue 14:33</span></div></div>
+ <div class="notch folded glow"><div class="fl"><div class="orb"></div></div><div class="cam"></div><div class="fr"><span class="pill acc">1 asks</span></div></div>
+ <div class="banner"><div class="ic cc">C</div><div style="flex:1"><div class="t">Claude Code · api-gateway <span style="color:var(--acc);font-weight:500">wants to run a command</span></div><div class="m" style="font-family:var(--mono);font-size:11.5px">pnpm prisma migrate reset --force</div></div><div style="color:var(--dim)">×</div></div>
+</div>
+</div>
+
+<div class="frame">
+<h2>3 · Open: every session in one list</h2>
+<p class="note">Hover or the shortcut opens it. Yuri is at the top. Below her are her own jobs, then your iTerm sessions grouped by folder. Each row shows the session's state, what it's doing, its model and how full its context is. An approval appears right under the session that's asking, with the same choices as the terminal. The message box sends to the selected session; if that agent is busy, your message waits until it's free.</p>
+<div class="desk" style="height:620px">
+ <div class="menubar"><div class="l"><b></b><b>iTerm2</b></div><div class="r"><span>Tue 14:33</span></div></div>
+ <div class="notch open">
+  <div class="ohead"><div class="who"><div class="orb lg"></div><div><div class="n">Yuri</div><div class="s">Listening · say "approve" or type below</div></div></div><div class="counts"><span><i class="dot a"></i>1 asks</span><span><i class="dot g"></i>3 working</span><span><i class="dot p"></i>1 done</span></div></div>
+  <div class="body">
+   <div class="rail"><div class="on">☰</div><div>⏱</div><div>◔</div><div>⚙</div></div>
+   <div class="list">
+    <div class="grp"><span>Yuri's jobs</span><span>2</span></div>
+    <div class="row"><div class="ic oc">O</div><div class="main"><div class="l1"><span class="dot g"></span><span class="nm">Morning inbox digest</span><span class="where">routine · opencode</span></div><div class="l2">Reading 14 unread threads in Gmail…</div></div><div class="meta">plan<br>ctx<span class="ctx"><b style="width:22%"></b></span></div></div>
+    <div class="row"><div class="ic oc">O</div><div class="main"><div class="l1"><span class="dot p"></span><span class="nm">Refactor routine runner</span><span class="where">project-yuri</span></div><div class="l2">Done ✓ · 4 files changed · open to review</div></div><div class="meta">build<br>ctx<span class="ctx"><b style="width:61%"></b></span></div></div>
+    <div class="grp"><span>iTerm › ~/work/api-gateway</span><span>2</span></div>
+    <div class="row sel"><div class="ic cc">C</div><div class="main"><div class="l1"><span class="dot a"></span><span class="nm">fix-login-timeout</span><span class="where">iTerm tab 2 · Claude Code</span></div><div class="l2">Waiting for you: run a command</div></div><div class="meta">opus · high<br>ctx<span class="ctx"><b style="width:48%;background:var(--warn)"></b></span></div></div>
+    <div class="card"><div>Allow <b>Bash</b>?</div><code>pnpm prisma migrate reset --force</code>
+     <div class="btns"><span class="b pri">Yes<span class="k">↩</span></span><span class="b">Yes, and don't ask again for prisma</span><span class="b">No, tell Claude…</span><span class="b ghost">Go to iTerm ↗</span><span class="say">🎙 or say "approve"</span></div></div>
+    <div class="row"><div class="ic gm">G</div><div class="main"><div class="l1"><span class="dot g"></span><span class="nm">write-integration-tests</span><span class="where">iTerm tab 3 · Gemini CLI</span></div><div class="l2">Editing tests/auth.spec.ts · 1 shell task</div></div><div class="meta">2.5-pro<br>ctx<span class="ctx"><b style="width:30%"></b></span></div></div>
+    <div class="grp"><span>iTerm › ~/Projects/project-yuri</span><span>1</span></div>
+    <div class="row"><div class="ic oc">O</div><div class="main"><div class="l1"><span class="dot g"></span><span class="nm">notch spike</span><span class="where">iTerm tab 1 · OpenCode</span></div><div class="l2">Running pnpm typecheck…</div></div><div class="meta">build<br>ctx<span class="ctx"><b style="width:12%"></b></span></div></div>
+   </div>
+  </div>
+  <div class="composer"><span class="to">To <b style="color:var(--ink)">fix-login-timeout</b> ▾</span><div class="in">Message, or drop files… (waits while Claude is busy)</div><span class="b">＋</span><span class="b">🎙</span></div>
+ </div>
+</div>
+</div>
+
+<div class="frame">
+<h2>4 · One session open</h2>
+<p class="note">Clicking a row opens that session. You see its conversation, any message of yours still waiting to go in (it sends once Claude is idle), and its edits as diffs. The header switches mode or model and jumps to its iTerm tab. Anything you send is typed into that iTerm tab for you. The Changes / Files / History panel on the right comes in a later phase; it's drawn here so the layout leaves room for it.</p>
+<div class="desk" style="height:470px">
+ <div class="menubar"><div class="l"><b></b></div><div class="r"><span>Tue 14:35</span></div></div>
+ <div class="notch open" style="width:720px">
+  <div class="body" style="border-top:none">
+   <div class="rail"><div>☰</div><div>⏱</div><div>◔</div><div>⚙</div></div>
+   <div class="sv">
+    <div class="svh"><span>‹</span><div class="ic cc">C</div><b>fix-login-timeout</b><span class="where">iTerm tab 2</span><span class="sp"></span><span class="pill">Accept edits ▾</span><span class="pill">opus · high ▾</span><span class="pill">48% ctx</span><span class="b ghost">↗</span></div>
+    <div class="conv">
+     <div class="msg u">The login request times out after 5s on staging. Find out why and fix it.</div>
+     <div class="msg a">The auth client uses the default 5s timeout, and the token service is slow on cold start. I'll make the timeout configurable and default it to 15s:</div>
+     <div class="diff"><div style="color:var(--dim)">src/auth/client.ts</div><div class="m">-  timeout: 5000,</div><div class="pl">+  timeout: config.auth.timeoutMs ?? 15000,</div></div>
+     <div class="msg q">Waiting · "also add a retry on 503" · sends when Claude is idle ×</div>
+    </div>
+    <div class="composer"><div class="in">Message fix-login-timeout…</div><span class="b">🎙</span></div>
+   </div>
+   <div class="side"><div class="tabs"><span class="on">Changes</span><span>Files</span><span>History</span></div>
+    <div class="f"><span>auth/client.ts</span><span style="color:var(--good)">+1 −1</span></div>
+    <div class="f"><span>config/schema.ts</span><span style="color:var(--good)">+3</span></div>
+    <div class="f"><span>auth/client.test.ts</span><span style="color:var(--good)">+18</span></div>
+    <div class="legend">Later phase.</div>
+   </div>
+  </div>
+ </div>
+</div>
+</div>
+
+<div class="frame">
+<h2>5 · Notch settings: every feature behind a switch</h2>
+<p class="note">The notch has its own settings section with its own file, so it can move to a standalone app later. "Live in the notch" is the master switch, and it also appears in Yuri's main settings. Each agent has Install / Remove, which shows exactly what it will add to that agent's config before writing anything.</p>
+<div class="desk" style="height:610px">
+ <div class="menubar"><div class="l"><b></b></div><div class="r"><span>Tue 14:36</span></div></div>
+ <div class="notch open">
+  <div class="body" style="border-top:none">
+   <div class="rail"><div>☰</div><div>⏱</div><div>◔</div><div class="on">⚙</div></div>
+   <div class="set">
+    <div class="sec">Yuri</div>
+    <div class="opt"><div class="tx"><div>Live in the notch</div><div>Replaces the menu-bar tray. Turning it off brings the tray back.</div></div><div class="tg on"></div></div>
+    <div class="opt"><div class="tx"><div>Show Yuri's jobs and routines</div><div>Her opencode, Claude Code and Gemini runs, and routine results</div></div><div class="tg on"></div></div>
+    <div class="opt"><div class="tx"><div>Answer approvals by voice</div><div>"approve", "deny", "always for this"</div></div><div class="tg on"></div></div>
+    <div class="sec">Watch my own sessions</div>
+    <div class="opt"><div class="ic cc">C</div><div class="tx"><div>Claude Code <span class="st">● hooks installed</span></div><div>~/.claude/settings.json · 4 hooks + a status line for usage limits</div></div><span class="b ghost">Remove</span><div class="tg on"></div></div>
+    <div class="opt"><div class="ic oc">O</div><div class="tx"><div>OpenCode <span class="st">● plugin installed</span></div><div>~/.config/opencode/plugins/ · 1 file</div></div><span class="b ghost">Remove</span><div class="tg on"></div></div>
+    <div class="opt"><div class="ic gm">G</div><div class="tx"><div>Gemini CLI <span class="st off">○ not installed</span></div><div>~/.gemini/settings.json · 3 hooks</div></div><span class="b">Install…</span><div class="tg"></div></div>
+    <div class="opt"><div class="tx"><div>Type into iTerm2 sessions</div><div>Needs macOS permission to control iTerm2 · granted</div></div><div class="tg on"></div></div>
+    <div class="sec">Behaviour</div>
+    <div class="opt"><div class="tx"><div>Alerts</div><div>Off · Banner · Card until handled</div></div><span class="pill acc">Banner</span></div>
+    <div class="opt"><div class="tx"><div>Shortcut to open</div><div>Inside the notch: ↑↓ ↩ Esc ⌘F</div></div><span class="pill">⌥ Space</span></div>
+    <div class="opt"><div class="tx"><div>On screens without a notch</div><div>Show a pill at the top centre</div></div><div class="tg on"></div></div>
+   </div>
+  </div>
+ </div>
+</div>
+</div>
+
+<div class="frame">
+<h2>6 · External display, no notch</h2>
+<p class="note">On a screen without a notch it becomes a floating pill at the top centre, so it works on any Mac or monitor. It stays visible over full-screen apps unless you turn that off.</p>
+<div class="desk" style="height:90px;background:linear-gradient(160deg,#1f2a24,#2a2622)">
+ <div class="menubar"><div class="l"><b></b><b>Slack</b></div><div class="r"><span>Tue 14:37</span></div></div>
+ <div class="notch folded" style="top:4px;border-radius:14px;width:150px"><div class="fl" style="width:auto"><div class="orb"></div></div><div style="flex:1"></div><div class="fr" style="width:auto"><span class="dot g"></span>3<span class="dot a" style="margin-left:4px"></span>1</div></div>
+</div>
+</div>
+</body></html>

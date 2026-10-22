@@ -6,7 +6,7 @@ import { useEngagementStore, type EngagementConfig } from '../../stores/engageme
 import { useSettingsStore, type SettingsUpdate } from '../../stores/settings'
 import { useUIStore } from '../../stores/ui'
 import { Icon, Section, Switch } from '../ui'
-import { AdvancedSettings, MemoryVaultSettings, ThinkerSettings, VoiceSettings } from './SettingsSections'
+import { AdvancedSettings, MemoryVaultSettings, NotchSettingsSection, ThinkerSettings, VoiceSettings } from './SettingsSections'
 
 interface SettingsViewProps {
   projectDirs: string[]
@@ -89,6 +89,8 @@ export default function SettingsView({
           </p>
         </div>
       </Section>
+
+      <NotchSettingsSection />
 
       <Section title="Wake word">
         <div className="rows">

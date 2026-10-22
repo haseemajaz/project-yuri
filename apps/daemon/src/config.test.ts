@@ -33,6 +33,13 @@ describe('loadConfig', () => {
     expect(config.connectorRedirectPort).toBe(47900);
   });
 
+  it('defaults the connector agent port to 4198 and keeps a configured one', () => {
+    expect(loadConfig().connectorAgentPort).toBe(4198);
+    fs.mkdirSync(path.join(home, '.yuri'), { recursive: true });
+    fs.writeFileSync(path.join(home, '.yuri', 'config.json'), JSON.stringify({ envImportedAt: 1, connectorAgentPort: 4300 }));
+    expect(loadConfig().connectorAgentPort).toBe(4300);
+  });
+
   it('keeps the MCP migration flag and remaining servers across a restart', () => {
     fs.mkdirSync(path.join(home, '.yuri'), { recursive: true });
     fs.writeFileSync(path.join(home, '.yuri', 'config.json'), JSON.stringify({

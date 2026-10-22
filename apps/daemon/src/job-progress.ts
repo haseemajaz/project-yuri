@@ -79,54 +79,88 @@ export function formatClaudeEvent(evt: any): string | null {
 }
 
 /**
- * `gemini --output-format stream-json` events as readable lines.
+ * `agy --output-format stream-json` events as readable lines.
  *
- * Stateful where formatClaudeEvent is not: Gemini CLI streams the assistant's
- * text as DELTAS (`message` with `delta: true`), a few words each, so printing
- * every event would shred sentences across lines. Text is held until something
- * else happens (a tool call, an error, the end) and then emitted as one block.
- * Event shapes are from gemini-cli 0.63's StreamJsonFormatter: init, message,
- * tool_use, tool_result, error, result.
+ * Shapes are from real agy 1.4.3 output: every line is `{event, <event>: {...}}` —
+ * `init`, `step_update` (tools carry `tool_name`/`tool_info`; an `agent_response` step may
+ * carry `text_delta`) and `result` (`status`, `response`, `denied_actions`). Like Gemini
+ * CLI's, text can arrive as deltas, so it is held and emitted as one block. Unknown events
+ * and fields are ignored: this must never throw on a CLI upgrade.
  */
-export class GeminiEventFormatter {
+export class AgyEventFormatter {
   private text = '';
-  /** The session id from `init` — what `gemini --resume <id>` continues. */
-  sessionId: string | undefined;
+  private streamed = false;
+  private denied = new Set<string>();
+  /** The conversation id — what `agy --conversation <id>` continues. */
+  sessionId: string | null = null;
+  /** A plain reason when the run failed (result status other than SUCCESS). */
+  failure: string | null = null;
+  /** Whether the run's `result` event arrived — exit 0 without one proves nothing. */
+  sawResult = false;
+  /** The result carried nothing to show: no streamed text and an empty / "no output" response. */
+  noOutput = false;
+  /** Tools agy was denied, in the order learnt. */
+  get deniedTools(): string[] { return [...this.denied]; }
 
-  push(evt: any): string[] {
+  push(evt: unknown): string[] {
     if (!evt || typeof evt !== 'object') return [];
-    if (evt.type === 'message') {
-      // The user's own prompt is the task, already shown above the transcript.
-      if (evt.role === 'assistant' && typeof evt.content === 'string') this.text += evt.content;
-      return [];
-    }
-    const out = this.flush();
-    switch (evt.type) {
-      case 'init':
-        if (typeof evt.session_id === 'string') this.sessionId = evt.session_id;
-        out.push(`▸ started${evt.model ? ` · ${evt.model}` : ''}`);
-        break;
-      case 'tool_use':
-        out.push(`→ ${evt.tool_name ?? 'tool'}${brief(evt.parameters) ? `  ${brief(evt.parameters)}` : ''}`);
-        break;
-      case 'tool_result': {
-        const failed = evt.status === 'error';
-        const text = clip(failed ? String(evt.error?.message ?? evt.output ?? '') : String(evt.output ?? ''), 200);
-        out.push(`${failed ? '✗' : '←'} ${text || (failed ? 'error' : 'done')}`);
-        break;
+    const e = evt as Record<string, any>;
+    const body = e[e.event] && typeof e[e.event] === 'object' ? e[e.event] : e;
+    const cid = body.conversation_id ?? e.conversation_id;
+    if (typeof cid === 'string' && cid) this.sessionId = cid;
+
+    switch (e.event) {
+      case 'init': {
+        const model = typeof body.model === 'string' ? body.model : '';
+        return [...this.flush(), `▸ started${model ? ` · ${model}` : ''}`];
       }
-      case 'error':
-        // Warnings (a loop detector, a quota nudge) are worth seeing, not alarming.
-        out.push(`${evt.severity === 'warning' ? '!' : '✗'} ${clip(String(evt.message ?? 'error'), 200)}`);
-        break;
+      case 'step_update': {
+        if (body.step_type === 'agent_response' && typeof body.text_delta === 'string') {
+          this.text += body.text_delta;
+          this.streamed = true;
+          return [];
+        }
+        // ACTIVE only: the same step comes round again as DONE/ERROR.
+        if (body.step_type === 'tool' && body.state === 'ACTIVE') {
+          const params = body.tool_info?.parameters;
+          const lower = params && typeof params === 'object'
+            ? Object.fromEntries(Object.entries(params).map(([k, v]) => [k.toLowerCase(), v]))
+            : null;
+          const detail = lower ? brief(lower) : '';
+          return [...this.flush(), `→ ${body.tool_name ?? 'tool'}${detail ? `  ${detail}` : ''}`];
+        }
+        return [];
+      }
       case 'result': {
-        const ms = evt.stats?.duration_ms;
-        const secs = typeof ms === 'number' ? ` in ${(ms / 1000).toFixed(1)}s` : '';
-        out.push(evt.status === 'success' ? `■ finished${secs}` : `■ failed${secs}`);
-        break;
+        this.sawResult = true;
+        const out = this.flush();
+        const ok = body.status === 'SUCCESS';
+        const response = typeof body.response === 'string' ? body.response.trim() : '';
+        this.noOutput = !this.streamed && (!response || (response.length < 1000 && /^(?:agent|jetski)?:?\s*no output produced\b/i.test(response)));
+        if (ok && response && !this.streamed) out.push(response);
+        if (Array.isArray(body.denied_actions)) {
+          for (const d of body.denied_actions) {
+            if (typeof d?.action === 'string') out.push(...this.noteDenied(d.action));
+          }
+        }
+        if (!ok) {
+          const err = typeof body.error === 'string' ? body.error : body.error?.message;
+          this.failure = clip(String(err || `agy ended with status ${body.status ?? 'unknown'}`), 200);
+        }
+        const secs = typeof body.duration_seconds === 'number' ? ` in ${body.duration_seconds.toFixed(1)}s` : '';
+        out.push(ok ? `■ finished${secs}` : `■ failed${secs}`);
+        return out;
       }
     }
-    return out;
+    return [];
+  }
+
+  /** A tool agy soft-denied (headless mode cannot prompt): said once, however it was learnt
+   *  (the result's `denied_actions` or a stderr line). Not a failure — the run goes on. */
+  noteDenied(tool: string): string[] {
+    if (this.denied.has(tool)) return [];
+    this.denied.add(tool);
+    return [`agy wasn't allowed to: ${tool}`];
   }
 
   /** Whatever text is still held — call once the stream ends. */
@@ -135,6 +169,79 @@ export class GeminiEventFormatter {
     this.text = '';
     return t ? [t] : [];
   }
+}
+
+/** The env that ties an agy run to Yuri's approval bridge. None without an endpoint, so the bridge no-ops. */
+export function agyEnv(jobId: string, endpoint: { baseUrl: string; token: string } | null | undefined): Record<string, string> {
+  if (!endpoint) return {};
+  return { YURI_AGY_JOB: jobId, YURI_AGY_URL: endpoint.baseUrl, YURI_AGY_TOKEN: endpoint.token };
+}
+
+/** Why a run that ended after a denied shell command failed. */
+export function agyBlockedMessage(installed: boolean, userDenied = false): string {
+  if (installed) {
+    return userDenied
+      ? "Antigravity needed to run a shell command and you denied (or didn't answer) its shell command."
+      : "Antigravity was blocked from running a command and Yuri couldn't ask you (no window open / approvals unavailable).";
+  }
+  return "Antigravity needed to run a shell command and wasn't allowed. Turn on 'Ask me before Antigravity runs commands' in Settings → Agents, or ask me to use Claude Code or opencode instead.";
+}
+
+/** A shell command was denied and the run produced nothing (no result, or an empty one). */
+export function agyEndedBlocked(o: { denied: string[]; sawResult: boolean; noOutput: boolean }): boolean {
+  return o.denied.includes('command') && (!o.sawResult || o.noOutput);
+}
+
+/** The tool names agy's stderr says it auto-denied: `a tool required the "mcp" permission…`. */
+export function agyDeniedTools(stderr: string): string[] {
+  return [...stderr.matchAll(/required the "([^"]+)" permission/g)].map((m) => m[1]);
+}
+
+/**
+ * The plain reason for a finished agy run's failure, whichever channel agy used: stderr, a plain
+ * stdout line, or a JSON `result` error. A `failure` that names sign-in / an unknown model is
+ * classified even when the process exited 0; otherwise the combined text is judged with the
+ * real exit code. Null = nothing recognised (caller falls back to the raw failure or exit code).
+ */
+export function agyCloseMessage(o: { stderr: string; stdoutTail: string; failure: string | null; code: number | null }): string | null {
+  if (o.failure) {
+    const fromResult = agyFailureMessage(o.failure, 1);
+    if (fromResult && !/ENOENT/.test(o.failure)) return fromResult;
+  }
+  return agyFailureMessage(`${o.stderr}\n${o.stdoutTail}\n${o.failure ?? ''}`, o.code);
+}
+
+/**
+ * The argv for a headless agy run. `--mode accept-edits` is deliberate: plain mode
+ * auto-denies file writes, accept-edits allows them in the workspace and still soft-denies
+ * shell and MCP. Never `--mode auto` or `--dangerously-skip-permissions`: nobody is there
+ * to approve, and an unattended agent must not get shell.
+ */
+export function agyArgs(prompt: string, opts: { model?: string; resume?: string; addDirs?: string[] }): string[] {
+  return [
+    '-p', prompt, '--output-format', 'stream-json', '--mode', 'accept-edits',
+    ...(opts.model ? ['--model', opts.model] : []),
+    ...(opts.resume ? ['--conversation', opts.resume] : []),
+    ...(opts.addDirs ?? []).flatMap((d) => ['--add-dir', d]),
+  ];
+}
+
+/**
+ * Whether an exited agy run failed. Exit 0 is not enough: agy can exit 0 with a
+ * non-SUCCESS result, or say "authentication required" and exit 0 with no result
+ * event at all — reporting either as completed would announce work that never ran.
+ */
+export function agyRunFailed(o: { code: number | null; failure: string | null; sawResult: boolean; signInError: boolean }): boolean {
+  if (o.code !== 0 || o.failure) return true;
+  return !o.sawResult && o.signInError;
+}
+
+/** A plain reason for a failed agy run, or null when stderr says nothing we recognise. */
+export function agyFailureMessage(stderr: string, exitCode: number | null): string | null {
+  if (/authentication required/i.test(stderr)) return "agy isn't signed in — run `agy` once in Terminal to log in.";
+  if (exitCode === 1 && /unknown model/i.test(stderr)) return "agy doesn't know that model — pick one from `agy models` in Settings → Agents.";
+  if (/ENOENT/.test(stderr)) return "agy isn't installed (or not on PATH).";
+  return null;
 }
 
 /**
@@ -193,12 +300,13 @@ export function formatOpencodeMessages(messages: any[]): string {
  * must already be over.
  */
 export function jobSettled(s: {
-  status: 'idle' | 'busy' | 'retry' | undefined;
+  /** 'unknown': the status poll itself failed — that says nothing about the job. */
+  status: 'idle' | 'busy' | 'retry' | 'unknown' | undefined;
   sawBusy: boolean;
   lastAssistantCompleted: boolean;
   elapsedMs: number;
 }): boolean {
-  if (s.status === 'busy' || s.status === 'retry') return false;
+  if (s.status === 'busy' || s.status === 'retry' || s.status === 'unknown') return false;
   return s.sawBusy || s.lastAssistantCompleted || s.elapsedMs > 15_000;
 }
 

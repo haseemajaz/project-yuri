@@ -5,6 +5,9 @@ import type { YuriConfig } from '@yuri/shared-types';
 import { DEFAULT_CONFIG, DEFAULT_ENGAGEMENT_CONFIG, DEFAULT_GEMINI_MODEL_GROUPS, resolveAgents } from '@yuri/shared-types';
 import { importEnvOnce } from './settings';
 
+/** Port the connector endpoint tries first, so agents' installed MCP URL survives a restart. */
+export const DEFAULT_CONNECTOR_AGENT_PORT = 4198;
+
 function findProjectRoot(start: string): string | null {
   let current = path.resolve(start)
   for (let i = 0; i < 10; i++) {
@@ -107,6 +110,7 @@ export function loadConfig(): YuriConfig {
     // connector read as disconnected after a restart — and the next save erased them.
     connections: raw.connections,
     connectorRedirectPort: raw.connectorRedirectPort,
+    connectorAgentPort: raw.connectorAgentPort ?? DEFAULT_CONNECTOR_AGENT_PORT,
   };
 
   return config;

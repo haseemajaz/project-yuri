@@ -91,3 +91,25 @@ export function primaryAfterClaim<T>(claimant: T, primary: T | null, voiceClient
 export function shouldRunHeldReconnect(s: { held: string | null; active: boolean; voiceClients: number }): boolean {
   return s.held !== null && s.active && s.voiceClients > 0;
 }
+
+/**
+ * What a `claim_session` does right now. Switching primary while she is mid-turn
+ * puts two windows on her voice: Gemini sends faster than real time, so the old
+ * primary still plays seconds of audio it already queued while the new one plays
+ * the fresh chunks. So during a turn the switch is deferred — `defer` is the
+ * window that should become primary when the turn ends (null = nothing pending,
+ * which also cancels an older pending claim: the latest focus wins).
+ * Validity is still decided by primaryAfterClaim, at claim time and again when
+ * the deferred switch is applied.
+ */
+export function claimDecision<T>(s: {
+  responding: boolean;
+  claimant: T;
+  primary: T | null;
+  voiceClients: readonly T[];
+}): { apply: T | null; defer: T | null } {
+  const next = primaryAfterClaim(s.claimant, s.primary, s.voiceClients);
+  if (!s.responding) return { apply: next, defer: null };
+  if (next === s.primary) return { apply: null, defer: null };
+  return { apply: null, defer: next };
+}

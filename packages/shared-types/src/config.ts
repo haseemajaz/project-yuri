@@ -247,11 +247,11 @@ export const KNOWN_AGENTS = [
     defaultModel: 'sonnet',
   },
   {
-    id: 'gemini',
-    label: 'Gemini CLI',
-    description: 'Your Gemini CLI (`gemini -p`), with its own login and settings. Uses your Gemini CLI quota, not Yuri\'s keys.',
-    /** Passed as `gemini --model`. No default: the CLI's own configured model is
-     *  used, rather than pinning one the user's tier may barely cover. */
+    id: 'antigravity',
+    label: 'Antigravity CLI',
+    description: 'Your Antigravity CLI (`agy -p`), with its own Google login and settings. Edits stay inside the project; it cannot run shell commands unattended. Uses your Antigravity quota, not Yuri\'s keys.',
+    /** Passed as `agy --model`; ids come from `agy models`. No default: the CLI's own
+     *  configured model is used, rather than pinning one the user's plan may not cover. */
     takesModel: true,
   },
 ] as const;
@@ -272,8 +272,26 @@ export const DEFAULT_AGENTS: Record<AgentId, AgentSettings> = Object.fromEntries
   KNOWN_AGENTS.map((a) => [a.id, { enabled: true, ...('defaultModel' in a ? { model: a.defaultModel } : {}) }]),
 ) as Record<AgentId, AgentSettings>;
 
+/**
+ * Antigravity replaced the Gemini CLI as a job agent. An old config's `gemini`
+ * entry carries its on/off choice over to `antigravity` (unless the user already
+ * set that one); the model is NOT copied, since Gemini CLI model ids mean nothing
+ * to `agy`. The `gemini` key is dropped. Idempotent, and never throws on junk.
+ */
+export function migrateAgentsConfig(cfg: unknown): AgentsConfig {
+  if (!cfg || typeof cfg !== 'object') return {};
+  const { gemini, ...rest } = cfg as Record<string, unknown>;
+  const out = rest as AgentsConfig;
+  if (gemini !== undefined && out.antigravity === undefined) {
+    const enabled = (gemini as { enabled?: unknown } | null)?.enabled;
+    if (typeof enabled === 'boolean') out.antigravity = { enabled };
+  }
+  return out;
+}
+
 /** Every known agent with its effective settings: defaults, overlaid by config. */
-export function resolveAgents(cfg: AgentsConfig | undefined): Record<AgentId, AgentSettings> {
+export function resolveAgents(raw: AgentsConfig | undefined): Record<AgentId, AgentSettings> {
+  const cfg = migrateAgentsConfig(raw);
   const out = {} as Record<AgentId, AgentSettings>;
   for (const a of KNOWN_AGENTS) {
     const user = cfg?.[a.id];
@@ -292,10 +310,11 @@ export function enabledAgentIds(cfg: AgentsConfig | undefined): AgentId[] {
   return KNOWN_AGENTS.map((a) => a.id).filter((id) => r[id].enabled);
 }
 
-/** Yuri's embedded opencode server (the thinker). */
+/** Yuri's shared opencode server (the thinker), reused across daemon runs. */
 export interface OpencodeConfig {
-  /** Fixed port. Unset → a free port is picked each start, so it never collides
-   *  with the user's own `opencode serve` (whose default is 4096). */
+  /** Fixed port. Unset → 4196 (the shared server's default); 4096 is avoided as the
+   *  user's own `opencode serve` default. A port held by another server falls back to a
+   *  free one. */
   port?: number;
 }
 
@@ -331,6 +350,8 @@ export interface YuriConfig {
   connections?: Record<string, ConnectionRecord>;
   /** Loopback port for the OAuth redirect (http://127.0.0.1:<port>/oauth/callback). Default 47823. */
   connectorRedirectPort?: number;
+  /** Loopback port of the connector endpoint the user's own agents reach Yuri on (stable across restarts). Default 4198; busy → a free port. */
+  connectorAgentPort?: number;
   /** Absolute paths to project directories Yuri can access and assist with. */
   projectDirs?: string[];
   /** Which background agents Yuri may use, and their models. */

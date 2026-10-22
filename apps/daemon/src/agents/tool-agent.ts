@@ -1,12 +1,15 @@
 import { PermissionTier } from '@yuri/shared-types';
 import type { ToolResult, AgentsConfig } from '@yuri/shared-types';
+import fs from 'fs';
+import os from 'os';
+import { resolveJobCwd } from './job-cwd';
 import { checkDispatch, dispatchToolText, resolveContinuation, type PastJob } from './agent-policy';
 
 import { jobManager } from '../job-manager';
 import { persistentMemory, type TaskAction } from '@yuri/memory-engine';
 import { activityLog } from '../activity-log';
 import { opencodeBrain } from '../brain/opencode-brain';
-import { gatherContext, embedText } from '../brain/recall';
+import { gatherContext } from '../brain/recall';
 import { trivialThinkReason } from '../brain/think-guard';
 import { ToolRegistry } from '@yuri/tool-system';
 import type { ToolParameter } from '@yuri/tool-system';
@@ -29,7 +32,7 @@ import { findConnectedTools, isConnectorToolName, useConnectedTool, type VoiceHu
 import { gitDiff, runProjectTests } from '../tools/git-tools';
 import type { RoutineService } from '../routines/service';
 import { describeDelivery } from '../routines/schedule';
-import { isScheduledRequest } from '../routines/memory-guard';
+import { saveMemoryFor } from './save-memory';
 
 export interface ToolAgent {
   readonly name: string;
@@ -40,6 +43,14 @@ export interface ToolAgent {
   getRegistry(): ToolRegistry;
   /** Wire the daemon's "save the current speaker's name" handler. Returns a status line. */
   setRememberSpeaker(fn: (name: string) => string): void;
+  /** Wire the daemon's owner-voice approval of the user's own coding agent. Returns what to say. */
+  setAnswerApproval(fn: (decision: string) => string): void;
+  /** Wire the daemon's propose-an-action-on-my-agent-session handler (voice). Returns the read-back to speak. */
+  setAgentAction(fn: (args: Record<string, unknown>) => string | Promise<string>): void;
+  /** Wire the daemon's owner-checked voice confirm of the pending agent action. Returns what to say. */
+  setConfirmAgentAction(fn: (decision: string) => string | Promise<string>): void;
+  /** Wire the daemon's answer to the one open agent question. Returns what to say. */
+  setAnswerAgentQuestion(fn: (answer: string) => string): void;
   /** Wire the daemon's do-not-disturb handler ("hold on, I'm on a call"). */
   setAvailability(fn: (busy: boolean, minutes: number | undefined) => string): void;
   /** Wire the daemon's in-flight `think` registry so Yuri can report what she's working on. */
@@ -56,6 +67,8 @@ export interface ToolAgent {
   setPastJobLookup(fn: (id: string) => (PastJob & { status?: string }) | undefined): void;
   /** Wire per-project context: note work in a folder, and edit a project's notes. */
   setProjectHooks(hooks: ProjectHooks): void;
+  /** Wire the user's project folders, so a job that names a project (and gets no folder) runs in it. */
+  setProjectDirsFn(fn: () => string[]): void;
   /** Wire the voice switch between conversation modes. Returns a status line. */
   setConversationMode(fn: (mode: string, bargeIn: string | undefined) => string): void;
   /** Wire the on-screen approval check run before every tool call. Resolves to null
@@ -118,6 +131,10 @@ const TOOL_CATEGORIES: Record<string, string> = {
   update_memory_status: 'memory',
   delete_memory: 'memory',
   remember_speaker: 'memory',
+  answer_approval: 'developer',
+  agent_action: 'developer',
+  confirm_agent_action: 'developer',
+  answer_agent_question: 'developer',
   find_connected_tools: 'integrations',
   use_connected_tool: 'integrations',
   set_availability: 'orchestration',
@@ -159,11 +176,19 @@ const TOOL_CATEGORIES: Record<string, string> = {
   switch_model: 'system',
 };
 
+const isDirectory = (p: string): boolean => { try { return fs.statSync(p).isDirectory(); } catch { return false; } };
+
+const UNAVAILABLE = "That isn't available right now.";
+
 export class ToolAgentImpl implements ToolAgent {
   readonly name = 'tool-agent';
   private registry: ToolRegistry;
   private connectorHub: VoiceHub | null = null;
   private rememberSpeakerFn: ((name: string) => string) | null = null;
+  private answerApprovalFn: ((decision: string) => string) | null = null;
+  private agentActionFn: ((args: Record<string, unknown>) => string | Promise<string>) | null = null;
+  private confirmAgentActionFn: ((decision: string) => string | Promise<string>) | null = null;
+  private answerAgentQuestionFn: ((answer: string) => string) | null = null;
   private availabilityFn: ((busy: boolean, minutes: number | undefined) => string) | null = null;
   private listThoughtsFn: (() => Array<{ topic: string; runningForSeconds: number }>) | null = null;
   private switchModelFn: ((model: string | undefined) => string) | null = null;
@@ -171,6 +196,7 @@ export class ToolAgentImpl implements ToolAgent {
   private connectorsContextFn: (() => string) | null = null;
   private pastJobFn: ((id: string) => (PastJob & { status?: string }) | undefined) | null = null;
   private projectHooks: ProjectHooks | null = null;
+  private projectDirsFn: (() => string[]) | null = null;
   private approvalGate: ((name: string, args: Record<string, unknown>) => Promise<string | null>) | null = null;
   private conversationModeFn: ((mode: string, bargeIn: string | undefined) => string) | null = null;
   private routineService: RoutineService | null = null;
@@ -187,6 +213,22 @@ export class ToolAgentImpl implements ToolAgent {
 
   setRememberSpeaker(fn: (name: string) => string): void {
     this.rememberSpeakerFn = fn;
+  }
+
+  setAnswerApproval(fn: (decision: string) => string): void {
+    this.answerApprovalFn = fn;
+  }
+
+  setAgentAction(fn: (args: Record<string, unknown>) => string | Promise<string>): void {
+    this.agentActionFn = fn;
+  }
+
+  setConfirmAgentAction(fn: (decision: string) => string | Promise<string>): void {
+    this.confirmAgentActionFn = fn;
+  }
+
+  setAnswerAgentQuestion(fn: (answer: string) => string): void {
+    this.answerAgentQuestionFn = fn;
   }
 
   setConnectorHub(hub: VoiceHub | null): void {
@@ -226,6 +268,10 @@ export class ToolAgentImpl implements ToolAgent {
 
   setProjectHooks(hooks: ProjectHooks): void {
     this.projectHooks = hooks;
+  }
+
+  setProjectDirsFn(fn: () => string[]): void {
+    this.projectDirsFn = fn;
   }
 
   setApprovalGate(fn: (name: string, args: Record<string, unknown>) => Promise<string | null>): void {
@@ -336,9 +382,9 @@ export class ToolAgentImpl implements ToolAgent {
 
     this.registry.register({
       name: 'dispatch_subagent',
-      description: 'Dispatch a LARGE, long-running coding/build task to a background sub-agent (opencode, claude or gemini) that runs asynchronously while you keep talking. Use ONLY for heavy multi-file builds or jobs that take minutes. For quick reasoning/answers, use the `think` tool instead (it returns immediately).',
+      description: 'Dispatch a LARGE, long-running coding/build task to a background sub-agent (opencode, claude or antigravity) that runs asynchronously while you keep talking. Use ONLY for heavy multi-file builds or jobs that take minutes. For quick reasoning/answers, use the `think` tool instead (it returns immediately).',
       parameters: {
-        agent: param('string', 'The agent to use: "opencode", "claude" or "gemini"'),
+        agent: param('string', 'The agent to use: "opencode", "claude" or "antigravity"'),
         task: param('string', 'The detailed prompt/task for the agent to execute'),
         workingDir: param('string', 'Optional absolute path to the directory where the agent should run', false),
         continueJob: param('string', 'Optional: the id of a PAST job (from RECENT AGENT WORK) to continue in that job\'s own session, so the agent keeps everything it already knew and did. Use when the user says "continue/pick up/finish that job". Its agent and folder are reused; workingDir is ignored.', false),
@@ -352,6 +398,7 @@ export class ToolAgentImpl implements ToolAgent {
         let model: string | undefined;
         let cwd = args.workingDir as string | undefined;
         let resume: { sessionId: string; fromJob: string } | undefined;
+        let cwdReason = '';
         if (args.continueJob) {
           const past = this.pastJobFn?.(String(args.continueJob).trim());
           if (past?.status === 'running') {
@@ -371,6 +418,14 @@ export class ToolAgentImpl implements ToolAgent {
           }
           agent = check.agent;
           model = check.model;
+          // No (valid) folder given: find it from the task, or keep the default workspace.
+          const found = resolveJobCwd({
+            cwd, task: String(args.task ?? ''), projectDirs: this.projectDirsFn?.() ?? [],
+            home: os.homedir(), exists: isDirectory,
+            listDir: (d) => fs.readdirSync(d, { withFileTypes: true }).filter((e) => e.isDirectory()).map((e) => e.name),
+          });
+          cwd = found.cwd ?? undefined;
+          cwdReason = found.reason;
         }
         try {
           // Touch first so a brand-new folder has a project record (and so a brief) for this very job.
@@ -392,7 +447,7 @@ export class ToolAgentImpl implements ToolAgent {
             refId: job.id, detail: String(args.task).slice(0, 120),
             // The log path from the start, so a job that hangs can be inspected
             // while it is still running.
-            debug: { logFile: job.logFile, facts: { job: job.id, agent: job.agent, model: job.model ?? '', cwd: job.cwd ?? '', 'continues': job.continuedFrom ?? '', session: job.sessionId ?? '', task: String(args.task), brief: job.brief ? 'yes' : '' } },
+            debug: { logFile: job.logFile, facts: { job: job.id, agent: job.agent, model: job.model ?? '', cwd: job.cwd ?? '', 'cwd from': cwdReason, 'continues': job.continuedFrom ?? '', session: job.sessionId ?? '', task: String(args.task), brief: job.brief ? 'yes' : '' } },
           });
           return {
             id: crypto.randomUUID(), name: 'dispatch_subagent', success: true,
@@ -457,13 +512,9 @@ export class ToolAgentImpl implements ToolAgent {
       },
       permissionTier: PermissionTier.Safe,
       handler: async (args) => {
-        // A future or repeating request saved as a note is a promise nothing keeps.
-        if ((args.type === 'preference' || args.type === 'task') && isScheduledRequest(String(args.content ?? ''))) {
-          return { id: crypto.randomUUID(), name: 'save_memory', success: false, error: 'This is a future or repeating request — use create_routine, not a memory note.' };
-        }
-        const emb = await embedText(args.content as string);
-        const mem = persistentMemory.addMemory(args.key as string, args.content as string, args.type as any, undefined, emb);
-        return { id: crypto.randomUUID(), name: 'save_memory', success: true, result: mem };
+        const r = await saveMemoryFor(args.content as string, args.key as string, args.type as string);
+        if (!r.ok) return { id: crypto.randomUUID(), name: 'save_memory', success: false, error: r.error };
+        return { id: crypto.randomUUID(), name: 'save_memory', success: true, result: r.memory };
       },
     });
 
@@ -484,6 +535,67 @@ export class ToolAgentImpl implements ToolAgent {
           ? this.rememberSpeakerFn(name)
           : 'Speaker memory is unavailable right now.';
         return { id: crypto.randomUUID(), name: 'remember_speaker', success: true, result };
+      },
+    });
+
+    this.registry.register({
+      name: 'answer_approval',
+      description:
+        "Answers the newest pending approval from the user's own coding agent (Claude Code or OpenCode in their terminal). It works only for the owner's voice and never grants \"always\". It never applies to Yuri's own approvals (those use her own approval cards). If it is refused, say the result aloud.",
+      parameters: {
+        decision: { type: 'string', description: 'approve or deny', required: true, enum: ['approve', 'deny'] },
+      },
+      permissionTier: PermissionTier.Safe,
+      handler: async (args) => {
+        const decision = String((args as { decision?: unknown })?.decision ?? '').trim();
+        const result = this.answerApprovalFn ? this.answerApprovalFn(decision) : 'Voice approval is unavailable right now.';
+        return { id: crypto.randomUUID(), name: 'answer_approval', success: true, result };
+      },
+    });
+
+    this.registry.register({
+      name: 'agent_action',
+      description:
+        "Manage one of the user's OWN coding-agent sessions that is already open or recent (Claude Code, OpenCode, Antigravity or Hermes, started by the user in their terminal or from the notch): send it a one-line message, or resume a past one. NEVER use this to get work done for the user — when they ask you to run an agent, have an agent do something, or start a coding task, use dispatch_subagent (your own agents). You never open new sessions in their terminal; they do that from the notch. It only PROPOSES: it returns a read-back sentence, which you say aloud and then wait for the user's yes. Nothing happens until they confirm with confirm_agent_action.",
+      parameters: {
+        action: { type: 'string', description: 'send or resume', required: true, enum: ['send', 'resume'] },
+        session: param('string', 'The session as the user said it: its name or its folder'),
+        message: param('string', 'send: the one-line text to type into the session'),
+      },
+      permissionTier: PermissionTier.Safe,
+      handler: async (args) => {
+        const result = this.agentActionFn ? await this.agentActionFn((args ?? {}) as Record<string, unknown>) : UNAVAILABLE;
+        return { id: crypto.randomUUID(), name: 'agent_action', success: true, result };
+      },
+    });
+
+    this.registry.register({
+      name: 'confirm_agent_action',
+      description:
+        "Answers the agent action Yuri just read back: yes, no, or 'send anyway' (after a send was held because the user seemed to be typing). Call it only once the user has replied after the read-back — never in the same turn as agent_action. Works only for the owner's own voice, and only for the action just read back. If it is refused, say the result aloud.",
+      parameters: {
+        decision: { type: 'string', description: 'yes, no or send anyway', required: true, enum: ['yes', 'no', 'send anyway'] },
+      },
+      permissionTier: PermissionTier.Safe,
+      handler: async (args) => {
+        const decision = String((args as { decision?: unknown })?.decision ?? '').trim();
+        const result = this.confirmAgentActionFn ? await this.confirmAgentActionFn(decision) : UNAVAILABLE;
+        return { id: crypto.randomUUID(), name: 'confirm_agent_action', success: true, result };
+      },
+    });
+
+    this.registry.register({
+      name: 'answer_agent_question',
+      description:
+        "Gives the user's spoken answer to the question one of their coding agents just asked through Yuri. Only for a question Yuri read aloud, once the user has replied; pass the answer in the user's own words.",
+      parameters: {
+        answer: param('string', "The user's answer", true),
+      },
+      permissionTier: PermissionTier.Safe,
+      handler: async (args) => {
+        const answer = String((args as { answer?: unknown })?.answer ?? '').trim();
+        const result = this.answerAgentQuestionFn ? this.answerAgentQuestionFn(answer) : UNAVAILABLE;
+        return { id: crypto.randomUUID(), name: 'answer_agent_question', success: true, result };
       },
     });
 

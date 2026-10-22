@@ -217,6 +217,7 @@
 }
 
 .approval-target {
+   white-space: pre-wrap;
    margin-top: 6px;
    padding: 5px 7px;
    border-radius: 6px;

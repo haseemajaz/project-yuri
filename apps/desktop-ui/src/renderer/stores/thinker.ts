@@ -16,12 +16,15 @@ export type ThinkerStatus =
 
 interface ThinkerState {
   status: ThinkerStatus
-  setStatus: (status: ThinkerStatus) => void
+  /** Shell command that joins Yuri's shared opencode server; absent until that server is up. */
+  attach: string | null
+  setStatus: (status: ThinkerStatus, attach?: string) => void
 }
 
 export const useThinkerStore = create<ThinkerState>((set) => ({
   // Assume idle until the daemon says otherwise: claiming "not installed" before
   // the snapshot arrives would flash a scary, wrong prompt on every connect.
   status: { state: 'idle', binary: null },
-  setStatus: (status) => set({ status }),
+  attach: null,
+  setStatus: (status, attach) => set({ status, attach: attach ?? null }),
 }))

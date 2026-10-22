@@ -1,7 +1,7 @@
 import { useMCPServersStore, type MCPServerInfo } from '../../stores/mcp-servers'
 import { useThinkerStore } from '../../stores/thinker'
 import { useAgentsStore, type AgentSettings, type KnownAgent } from '../../stores/agents'
-import { useEffect, useState } from 'react'
+import { Fragment, useEffect, useState } from 'react'
 import { useToolsStore, type ToolCallLog } from '../../stores/tools'
 import { Icon, Section, Switch } from '../ui'
 
@@ -10,6 +10,8 @@ interface ToolsViewProps {
   onUpdateAgents: (agents: Record<string, Partial<AgentSettings>>) => void
   /** Open opencode's own UI in its window. */
   onOpenOpencode: () => void
+  /** Antigravity approvals hook: read its status, install, or remove it. */
+  onAgyHook: (action: 'get' | 'install' | 'remove') => void
   onReload: () => void
   onRestartServer: (name: string) => void
   onRemoveServer: (name: string) => void
@@ -29,6 +31,35 @@ function callTone(status: ToolCallLog['status']): 'good' | 'warn' | 'bad' {
 }
 
 /**
+ * The command that joins Yuri's shared opencode server from the user's terminal.
+ * It holds `$(cat ~/.yuri/opencode-server.password)` on purpose: their shell reads
+ * the password (into attach's env, not its argv), so the app never shows or copies it.
+ */
+function AttachCommand({ command }: { command: string }) {
+  const [copied, setCopied] = useState(false)
+  useEffect(() => {
+    if (!copied) return
+    const t = setTimeout(() => setCopied(false), 1500)
+    return () => clearTimeout(t)
+  }, [copied])
+  const copy = () => {
+    void navigator.clipboard.writeText(command).then(() => setCopied(true), () => {})
+  }
+  return (
+    <>
+      <div className="row-title">Open in your terminal</div>
+      <pre className="code selectable">{command}</pre>
+      <div className="frow">
+        <button type="button" className="btn" onClick={copy}>
+          <Icon name="copy" /> {copied ? 'Copied' : 'Copy'}
+        </button>
+        <span className="row-sub">Run it inside a project folder to join Yuri's opencode sessions.</span>
+      </div>
+    </>
+  )
+}
+
+/**
  * The thinker: the user's own opencode CLI, which Yuri drives through its SDK.
  *
  * It gets its own section because it is the one dependency the user has to
@@ -37,6 +68,7 @@ function callTone(status: ToolCallLog['status']): 'good' | 'warn' | 'bad' {
  */
 function Thinker({ onOpen }: { onOpen: () => void }) {
   const status = useThinkerStore((s) => s.status)
+  const attach = useThinkerStore((s) => s.attach)
 
   if (status.state === 'not-installed') {
     return (
@@ -93,6 +125,7 @@ function Thinker({ onOpen }: { onOpen: () => void }) {
           </button>
           <span className="row-sub">Every session she and her background agents run, live — you can join any of them.</span>
         </div>
+        {attach && <AttachCommand command={attach} />}
       </div>
     </div>
   )
@@ -131,10 +164,57 @@ function ModelField({ agent, value, onCommit }: { agent: KnownAgent; value: stri
 }
 
 /**
+ * Antigravity's "ask me before it runs commands" hook. Installing edits the user's own
+ * ~/.gemini/config/hooks.json, so it is never one click: Install… first lists what will change.
+ */
+function AgyApprovals({ onAction }: { onAction: ToolsViewProps['onAgyHook'] }) {
+  const agyHook = useAgentsStore((s) => s.agyHook)
+  const [confirming, setConfirming] = useState(false)
+  const [busy, setBusy] = useState(false)
+  // Refresh once on open; the join snapshot already seeded it. Deliberately not keyed on onAction (an inline arrow upstream).
+  useEffect(() => { onAction('get') }, []) // eslint-disable-line react-hooks/exhaustive-deps
+  // A status that arrives after Confirm means the daemon acted; close the confirm.
+  useEffect(() => { setConfirming(false); setBusy(false) }, [agyHook])
+  const st = agyHook?.status
+  const installed = st === 'installed'
+  const label = st === 'installed' ? 'Installed' : st === 'outdated' ? 'Outdated — reinstall to update' : st === 'not_installed' ? 'Not installed' : 'Checking…'
+  return (
+    <div className="row" style={{ marginLeft: 16 }} data-tone={installed ? 'good' : st === 'outdated' ? 'warn' : undefined}>
+      <div className="row-main">
+        <div className="row-title">Ask me before Antigravity runs commands</div>
+        <div className="row-sub">
+          <span className={`dotmark ${installed ? 'good' : ''}`} aria-hidden="true" /> {label}
+        </div>
+        {confirming && agyHook ? (
+          <>
+            <ul className="row-sub" style={{ listStyle: 'none', padding: 0, margin: '6px 0' }}>
+              {agyHook.summary.map((line) => <li key={line}>{line}</li>)}
+            </ul>
+            <div className="frow">
+              <button type="button" className="btn primary" disabled={busy} onClick={() => { setBusy(true); onAction('install') }}>Confirm</button>
+              <button type="button" className="btn" onClick={() => setConfirming(false)}>Cancel</button>
+            </div>
+          </>
+        ) : (
+          <div className="frow">
+            {st !== 'installed' && agyHook && (
+              <button type="button" className="btn" onClick={() => setConfirming(true)}>Install…</button>
+            )}
+            {st && st !== 'not_installed' && (
+              <button type="button" className="btn" onClick={() => onAction('remove')}>Remove</button>
+            )}
+          </div>
+        )}
+      </div>
+    </div>
+  )
+}
+
+/**
  * Which agents Yuri may hand a long job to. Off means she is told it is
  * unavailable and the daemon refuses it — not just hidden from her.
  */
-function BackgroundAgents({ onUpdate }: { onUpdate: ToolsViewProps['onUpdateAgents'] }) {
+function BackgroundAgents({ onUpdate, onAgyHook }: { onUpdate: ToolsViewProps['onUpdateAgents']; onAgyHook: ToolsViewProps['onAgyHook'] }) {
   const { known, agents, loaded } = useAgentsStore()
   if (!loaded) return <div className="empty"><b>Waiting for the daemon</b>Her agents appear as soon as it answers.</div>
   const enabledCount = known.filter((a) => agents[a.id]?.enabled).length
@@ -143,7 +223,8 @@ function BackgroundAgents({ onUpdate }: { onUpdate: ToolsViewProps['onUpdateAgen
       {known.map((a) => {
         const s = agents[a.id] ?? { enabled: true }
         return (
-          <div key={a.id} className="row" data-tone={s.enabled ? 'good' : undefined}>
+          <Fragment key={a.id}>
+          <div className="row" data-tone={s.enabled ? 'good' : undefined}>
             <div className="row-main">
               <Switch
                 id={`agent-${a.id}`}
@@ -157,6 +238,8 @@ function BackgroundAgents({ onUpdate }: { onUpdate: ToolsViewProps['onUpdateAgen
               )}
             </div>
           </div>
+          {a.id === 'antigravity' && <AgyApprovals onAction={onAgyHook} />}
+          </Fragment>
         )
       })}
       {enabledCount === 0 && (
@@ -174,7 +257,7 @@ function BackgroundAgents({ onUpdate }: { onUpdate: ToolsViewProps['onUpdateAgen
  * Her reach: which MCP servers are connected and what they expose, plus every
  * tool call she has made this session with its arguments and outcome.
  */
-export default function ToolsView({ onUpdateAgents, onOpenOpencode, onReload, onRestartServer, onRemoveServer }: ToolsViewProps) {
+export default function ToolsView({ onUpdateAgents, onAgyHook, onOpenOpencode, onReload, onRestartServer, onRemoveServer }: ToolsViewProps) {
   const servers = useMCPServersStore((s) => s.servers)
   const logs = useToolsStore((s) => s.logs)
   const clearLogs = useToolsStore((s) => s.clearLogs)
@@ -199,7 +282,7 @@ export default function ToolsView({ onUpdateAgents, onOpenOpencode, onReload, on
         title="Background agents"
         note="Who she may hand a long job to. She only uses the ones switched on, and is told the moment you change this."
       >
-        <BackgroundAgents onUpdate={onUpdateAgents} />
+        <BackgroundAgents onUpdate={onUpdateAgents} onAgyHook={onAgyHook} />
       </Section>
 
       <Section

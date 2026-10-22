@@ -1,5 +1,5 @@
 import { describe, it, expect } from 'vitest';
-import { shouldStartSession, shouldEndSession, endSessionAction, primaryAfterVoiceChange, primaryAfterClaim, shouldRunHeldReconnect } from './session-owners';
+import { shouldStartSession, shouldEndSession, endSessionAction, primaryAfterVoiceChange, primaryAfterClaim, shouldRunHeldReconnect, claimDecision } from './session-owners';
 
 describe('shouldStartSession', () => {
   const idle = { voiceClients: 1, hasKey: true, active: false, starting: false, reconnecting: false };
@@ -113,5 +113,26 @@ describe('shouldRunHeldReconnect', () => {
     expect(shouldRunHeldReconnect({ held: null, active: true, voiceClients: 1 })).toBe(false);
     expect(shouldRunHeldReconnect({ held: 'goAway', active: false, voiceClients: 1 })).toBe(false);
     expect(shouldRunHeldReconnect({ held: 'goAway', active: true, voiceClients: 0 })).toBe(false);
+  });
+});
+
+describe('claimDecision', () => {
+  const base = { claimant: 'notch', primary: 'dash', voiceClients: ['dash', 'notch'] };
+
+  it('applies a claim at once when she is not responding', () => {
+    expect(claimDecision({ ...base, responding: false })).toEqual({ apply: 'notch', defer: null });
+  });
+
+  it('defers a switch while she is responding (no two windows on her voice)', () => {
+    expect(claimDecision({ ...base, responding: true })).toEqual({ apply: null, defer: 'notch' });
+  });
+
+  it('a claim from the current primary mid-turn cancels any pending switch', () => {
+    expect(claimDecision({ ...base, claimant: 'dash', responding: true })).toEqual({ apply: null, defer: null });
+  });
+
+  it('never defers a voice-off claimant (primaryAfterClaim still rules)', () => {
+    expect(claimDecision({ claimant: 'tray', primary: 'dash', voiceClients: ['dash'], responding: true })).toEqual({ apply: null, defer: null });
+    expect(claimDecision({ claimant: 'tray', primary: 'dash', voiceClients: ['dash'], responding: false })).toEqual({ apply: 'dash', defer: null });
   });
 });

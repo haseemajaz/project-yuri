@@ -48,6 +48,18 @@ export function pendingApprovals(s: Pick<PermissionsState, 'requests'>): Approva
   return Object.values(s.requests).sort((a, b) => a.askedAt - b.askedAt)
 }
 
+/**
+ * Which extra buttons an approval toast offers. A request from the user's own agent (`aw-`)
+ * has no session in Yuri's opencode to open, and offers Always only when the agent does —
+ * otherwise the engine would quietly turn the click into "once".
+ */
+export function toastOptions(r: ApprovalRequest): { always: boolean; openSession: boolean } {
+  const watched = r.id.startsWith('aw-')
+  // A connector call by the user's own agent is once-only: the daemon sends an empty `always`.
+  const onceOnly = r.id.startsWith('yuri-conn-') && r.always.length === 0
+  return { always: (!watched && !onceOnly) || r.always.length > 0, openSession: !watched && !!r.sessionId }
+}
+
 /** Who is asking, in a few words: "opencode job b656" or "Her thinking". */
 export function approvalWho(r: ApprovalRequest): string {
   if (r.who) return r.who

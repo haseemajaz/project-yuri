@@ -9,6 +9,9 @@ import { readDaemonPort, readSetupState } from './setup-state'
 import { shouldCycle } from './unfreeze'
 import { existsSync, readFileSync } from 'fs'
 import { allowedMemoryRoots, canOpenMemoryPath, isSafeExternalUrl } from './memory-paths'
+import { loadNotchSettings, saveNotchSettings } from '@yuri/agent-watch/node'
+import { createNotchWindow, destroyNotchWindow, notchWindow, registerNotchIpc, sendNotchCommand, updateNotchWindow } from './notch-window'
+import { mergeNotchSettings, type NotchSettings } from '@yuri/agent-watch'
 
 
 
@@ -103,6 +106,53 @@ let daemonProcess: ChildProcess | null = null
 
 /** Why the daemon failed to start, for the dialog shown after waitForDaemon gives up. */
 let daemonFailure: string | null = null
+/** ~/.yuri/notch.json, read once at launch: it decides tray or notch before any window exists. */
+let notchSettings: NotchSettings = loadNotchSettings()
+
+/**
+ * Make a notch settings change take effect. The notch and the tray are alternatives:
+ * turning the notch on retires the tray and its window (the notch takes over the
+ * wake-word listener), and turning it off brings them back. A shortcut another app owns
+ * is not saved — the one still in force is.
+ */
+function applyNotchSettings(prev: NotchSettings, next: NotchSettings): { shortcutError?: string } {
+    let r: { activeShortcut: string | null; shortcutError?: string } | null = null
+    if (next.enabled && !prev.enabled) {
+        destroyTray()
+        miniWindow?.destroy()
+        miniWindow = null
+        r = startNotch(next)
+    } else if (!next.enabled && prev.enabled) {
+        destroyNotchWindow()
+        createMiniWindow()
+        createTray()
+    } else if (next.enabled) {
+        r = updateNotchWindow(next)
+    }
+    if (r?.shortcutError) notchSettings = { ...next, shortcut: r.activeShortcut ?? prev.shortcut }
+    return r?.shortcutError ? { shortcutError: r.shortcutError } : {}
+}
+
+function startNotch(settings: NotchSettings) {
+    return createNotchWindow(settings, {
+        preload: join(__dirname, '../preload/index.js'),
+        rendererDevURL,
+        rendererFile: join(__dirname, '../renderer/index.html'),
+        savePosition: (position) => {
+            notchSettings = mergeNotchSettings(notchSettings, { position })
+            saveNotchSettings(notchSettings)
+            for (const w of BrowserWindow.getAllWindows()) w.webContents.send('notch-settings-changed', notchSettings)
+        },
+        prepare: (win) => {
+            trackVisibility(win)
+            attachContextMenu(win)
+            win.webContents.setWindowOpenHandler((details) => {
+                if (isSafeExternalUrl(details.url)) void shell.openExternal(details.url)
+                return { action: 'deny' }
+            })
+        },
+    })
+}
 
 function spawnDaemon(): void {
     const isDev = process.env.NODE_ENV === 'development' || !app.isPackaged
@@ -393,6 +443,88 @@ function watchForFrozenWindows() {
     app.on('browser-window-focus', (_e, w) => wake(w))
 }
 
+/** The dashboard is what the user is looking at: visible, not minimized, and the focused window. */
+function dashboardFocused(): boolean {
+    const w = mainWindow
+    return !!w && !w.isDestroyed() && w.isVisible() && !w.isMinimized() && w.isFocused()
+}
+
+/** Tell the notch (it shows no cue or bubble over the dashboard). Sent on every state edge. */
+function sendMainFocus(): void {
+    const w = notchWindow()
+    if (w) w.webContents.send('main-window-focus', { focused: dashboardFocused() })
+}
+
+/**
+ * Minimizing the dashboard sends it to where Yuri lives — the notch, or the tray when the
+ * notch is off — not into the Dock: the window hides and the Dock icon goes with it, until
+ * the dashboard is opened again from the notch's "Open Yuri" or the tray menu.
+ */
+function sendDashboardAway(): void {
+    mainWindow?.hide()
+    if (process.platform === 'darwin') app.dock?.hide()
+    sendMainFocus()
+}
+
+/** Bring the dashboard back (creating it if needed), and the Dock icon with it. */
+async function showDashboard(): Promise<void> {
+    // Back to a regular app first, or the window can come up without activating.
+    if (process.platform === 'darwin' && app.dock && !app.dock.isVisible()) await app.dock.show()
+    if (!mainWindow || mainWindow.isDestroyed()) {
+        createWindow()
+        return
+    }
+    if (mainWindow.isMinimized()) mainWindow.restore()
+    mainWindow.show()
+    mainWindow.focus()
+}
+
+/** The menu-bar icon and its menu. Not built while Yuri lives in the notch. */
+function createTray(): void {
+    if (tray) return
+    // Setup Tray
+    const iconPath = join(__dirname, '..', '..', 'tray-login.png')
+    console.log('[YURI:main] Loading tray icon from:', iconPath)
+    let trayImage = nativeImage.createFromPath(iconPath)
+    if (trayImage.isEmpty()) {
+        console.error('[YURI:main] Failed to load tray icon image')
+    }
+    // Resize for tray (26x26 for macOS menubar)
+    trayImage = trayImage.resize({ width: 26, height: 26 })
+    // Enable template image for automatic dark/light mode adaptation on macOS
+    if (process.platform === 'darwin') {
+        trayImage.setTemplateImage(true)
+    }
+    tray = new Tray(trayImage)
+    tray.setToolTip('Yuri AI')
+    console.log('[YURI:main] Tray created successfully')
+
+    const contextMenu = Menu.buildFromTemplate([
+        {
+            label: 'Show Full Dashboard', click: () => { void showDashboard() }
+        },
+        { type: 'separator' },
+        {
+            label: 'Quit Yuri', click: () => {
+                isQuitting = true
+                app.quit()
+            }
+        }
+    ])
+
+    tray.on('click', (event, bounds) => {
+        toggleMiniWindow(bounds)
+    })
+    tray.on('right-click', () => {
+        tray?.popUpContextMenu(contextMenu)
+    })
+}
+
+function destroyTray(): void {
+    tray?.destroy()
+    tray = null
+}
+
 function createMiniWindow() {
     miniWindow = new BrowserWindow({
         width: 350,
@@ -425,7 +557,7 @@ function createMiniWindow() {
     if (rendererDevURL) {
         miniWindow.loadURL(`${rendererDevURL}/#/mini`)
     } else {
-        miniWindow.loadFile(join(__dirname, '../renderer/index.html'), { hash: 'mini' })
+        miniWindow.loadFile(join(__dirname, '../renderer/index.html'), { hash: '/mini' })
     }
 }
 
@@ -506,9 +638,21 @@ function createWindow(): void {
     mainWindow.on('close', (event) => {
         if (!isQuitting) {
             event.preventDefault()
-            mainWindow?.hide()
+            // Closing, like minimizing, sends her back to the notch (or the tray).
+            sendDashboardAway()
         }
     })
+
+    // macOS gives no "will minimize": the window takes the Dock animation, then leaves the Dock.
+    mainWindow.on('minimize', () => sendDashboardAway())
+
+    // Every edge that can change "is the dashboard in front": the notch follows it.
+    mainWindow.on('focus', sendMainFocus)
+    mainWindow.on('blur', sendMainFocus)
+    mainWindow.on('show', sendMainFocus)
+    mainWindow.on('hide', sendMainFocus)
+    mainWindow.on('restore', sendMainFocus)
+    mainWindow.on('closed', sendMainFocus)
 
     if (process.platform === 'darwin') {
         mainWindow.on('enter-full-screen', () => {
@@ -600,52 +744,17 @@ app.whenReady().then(async () => {
     }
 
 
-    createMiniWindow()
+    if (notchSettings.enabled) {
+        const r = startNotch(notchSettings)
+        // Launch keeps whatever shortcut is in force; the settings view reports a clash.
+        if (r.shortcutError && r.activeShortcut === null) console.warn('[YURI:main] notch shortcut unavailable:', notchSettings.shortcut)
+    } else {
+        createMiniWindow()
+        createTray()
+    }
+    registerNotchIpc()
 
     watchForFrozenWindows()
-
-    // Setup Tray
-    const iconPath = join(__dirname, '..', '..', 'tray-login.png')
-    console.log('[YURI:main] Loading tray icon from:', iconPath)
-    let trayImage = nativeImage.createFromPath(iconPath)
-    if (trayImage.isEmpty()) {
-        console.error('[YURI:main] Failed to load tray icon image')
-    }
-    // Resize for tray (26x26 for macOS menubar)
-    trayImage = trayImage.resize({ width: 26, height: 26 })
-    // Enable template image for automatic dark/light mode adaptation on macOS
-    if (process.platform === 'darwin') {
-        trayImage.setTemplateImage(true)
-    }
-    tray = new Tray(trayImage)
-    tray.setToolTip('Yuri AI')
-    console.log('[YURI:main] Tray created successfully')
-
-    const contextMenu = Menu.buildFromTemplate([
-        {
-            label: 'Show Full Dashboard', click: () => {
-                if (!mainWindow) createWindow()
-                else {
-                    mainWindow.show()
-                    mainWindow.focus()
-                }
-            }
-        },
-        { type: 'separator' },
-        {
-            label: 'Quit Yuri', click: () => {
-                isQuitting = true
-                app.quit()
-            }
-        }
-    ])
-
-    tray.on('click', (event, bounds) => {
-        toggleMiniWindow(bounds)
-    })
-    tray.on('right-click', () => {
-        tray?.popUpContextMenu(contextMenu)
-    })
 
     /**
      * OS permissions, for the setup flow.
@@ -664,6 +773,18 @@ app.whenReady().then(async () => {
      * launch. The file is the same source the daemon loads from.
      */
     ipcMain.handle('setup-state', () => readSetupState())
+    ipcMain.handle('main-window-focus-get', () => dashboardFocused())
+    ipcMain.handle('notch-settings-get', () => notchSettings)
+    ipcMain.handle('notch-settings-set', (_e, patch: unknown) => {
+        const prev = notchSettings
+        const next = mergeNotchSettings(prev, typeof patch === 'object' && patch !== null ? patch as Partial<NotchSettings> : {})
+        notchSettings = next
+        const result = applyNotchSettings(prev, next)
+        saveNotchSettings(notchSettings)
+        // Every window: the dashboard's switch and the notch's own settings must agree.
+        for (const w of BrowserWindow.getAllWindows()) w.webContents.send('notch-settings-changed', notchSettings)
+        return { settings: notchSettings, ...result }
+    })
     // Sync: the windows ask while rendering, before they open their socket.
     ipcMain.on('daemon-port', (e) => { e.returnValue = readDaemonPort() })
 
@@ -740,6 +861,11 @@ app.whenReady().then(async () => {
         openOpencodeWindow(args ?? ({} as any)))
 
     ipcMain.on('show-mini-window', () => {
+        // The wake word calls this; with the notch on, "Hey Yuri" opens the notch.
+        if (notchWindow()) {
+            sendNotchCommand('open')
+            return
+        }
         if (miniWindow?.isVisible()) {
             miniWindow.focus()
             return
@@ -763,17 +889,16 @@ app.whenReady().then(async () => {
             if (process.platform === 'darwin' && mainWindow.isFullScreen()) {
                 mainWindow.setFullScreen(false)
             }
-            mainWindow.show()
-            mainWindow.focus()
+            void showDashboard()
         }
     })
 
     createWindow()
 
     app.on('activate', () => {
-        if (BrowserWindow.getAllWindows().length === 0) {
-            createWindow()
-        }
+        // The hidden dashboard and the notch always exist, so "no windows" is not the
+        // test: clicking the Dock icon brings the dashboard back whenever it is hidden.
+        if (!mainWindow || mainWindow.isDestroyed() || !mainWindow.isVisible()) void showDashboard()
     })
 })
 
@@ -783,6 +908,7 @@ app.on('window-all-closed', () => {
 
 app.on('before-quit', () => {
     isQuitting = true
+    destroyNotchWindow()
 
     if (daemonProcess) {
         daemonProcess.kill()
