@@ -9,7 +9,7 @@ import { createAntigravityAdapter } from './adapters/antigravity.js'
 import { createClaudeAdapter } from './adapters/claude.js'
 import { createHermesAdapter } from './adapters/hermes.js'
 import { createOpencodeAdapter } from './adapters/opencode.js'
-import type { AgentAdapter, AgentEvent, AgentQuestion, Decision, WatchedAgent } from './adapters/types.js'
+import type { AgentAdapter, AgentEvent, AgentQuestion, Decision, InstallState, WatchedAgent } from './adapters/types.js'
 import { startHookServer, type HookCall, type HookServer } from './hook-server.js'
 import type { InstallPlan } from './json-hooks.js'
 import { refreshBridge } from './bridge.js'
@@ -20,12 +20,12 @@ export interface WatchOptions {
   home?: string
   socketPath?: string
   adapters?: Partial<Record<WatchedAgent, AgentAdapter>>
-  /** Passed to the default antigravity, opencode and hermes adapters (their DB readers). */
+  /** Passed to the default antigravity and hermes adapters (their DB readers). */
   openDb?: (path: string) => unknown
   /** Runs `<agent> --version` for detection in the default adapters; tests pass a fake. */
   run?: (cmd: string, args: string[], timeoutMs: number) => Promise<{ stdout: string; code: number | null }>
   now?: () => number
-  /** Cap on an external (shared-server) answer call; default 30 s. */
+  /** Cap on an external (OpenCode service) answer call; default 30 s. */
   externalAnswerMs?: number
 }
 
@@ -44,7 +44,15 @@ export interface WatchedRequest {
 }
 export type ResolvedHow = 'once' | 'always' | 'reject' | 'answered' | 'expired'
 
-type AgentStatus = { installed: 'installed' | 'not_installed' | 'outdated'; detected: boolean; version?: string }
+type AgentStatus = {
+  installed: InstallState
+  detected: boolean
+  version?: string
+  /** One line for the agent's settings row (OpenCode: why the watch is down or degraded). */
+  note?: string
+  /** OpenCode: our v1 plugin file is still on disk ("Remove old plugin" is offered). */
+  oldPlugin?: boolean
+}
 type RequestEvent = Extract<AgentEvent, { kind: 'approval' | 'question' }>
 
 interface Pending {
@@ -93,7 +101,7 @@ export class WatchEngine {
     this.adapters = {
       claude: opts.adapters?.claude ?? createClaudeAdapter({ home: this.home, ...run }),
       antigravity: opts.adapters?.antigravity ?? createAntigravityAdapter({ home: this.home, ...run, ...(openDb ? { openDb } : {}) }),
-      opencode: opts.adapters?.opencode ?? createOpencodeAdapter({ home: this.home, ...run, ...(openDb ? { openDb } : {}) }),
+      opencode: opts.adapters?.opencode ?? createOpencodeAdapter({ home: this.home, ...run }),
       hermes: opts.adapters?.hermes ?? createHermesAdapter({ home: this.home, ...run, ...(openDb ? { openDb } : {}) }),
     }
     this.registry = new SessionRegistry(this.home, this.now)
@@ -182,7 +190,7 @@ export class WatchEngine {
     return true
   }
 
-  /** Events from outside the socket (sessions attached to Yuri's shared OpenCode server). */
+  /** Events from outside the socket (the user's OpenCode sessions, read from their v2 service). */
   external(agent: 'opencode', e: AgentEvent, answer: (d: Decision) => Promise<boolean>): void {
     try {
       if (this.stopping || !this.settings?.watch[agent]) return

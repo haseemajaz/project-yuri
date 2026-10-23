@@ -1,21 +1,22 @@
-// OpenCode adapter: one plugin file in ~/.config/opencode/plugins. The plugin POSTs events to the hook
-// socket and answers permissions/questions through OpenCode's own API when we reply.
+// OpenCode adapter. With opencode v2 the watch is built in: the daemon's OpencodeWatch reads the
+// user's own background service (events, approvals, forms, history), so nothing goes over the hook
+// socket and nothing is installed. "Install" only removes our old v1 plugin file; Reach Yuri stays.
 import fs from 'node:fs'
 import path from 'node:path'
 import { homedir } from 'node:os'
 import { execFile } from 'node:child_process'
-import { backupsDir, hookSocketPath, installedDir, opencodePluginPath } from '../paths.js'
+import { backupsDir, installedDir, opencodeDisabledPluginPath, opencodePluginPath } from '../paths.js'
 import { writeWithBackup } from '../json-hooks.js'
 import type { HookCall } from '../hook-server.js'
 import type { InstallPlan } from '../json-hooks.js'
-import { OPENCODE_PLUGIN_MARKER, opencodePluginSource } from './opencode-plugin.js'
-import type { AgentAdapter, AgentEvent, AgentQuestion } from './types.js'
+import type { AgentAdapter, AgentEvent } from './types.js'
 
-export interface OpencodeDb { prepare(sql: string): { get(...args: unknown[]): unknown } }
+/** First line of the v1 plugin file we used to install; a file without it is never ours to delete. */
+export const OPENCODE_PLUGIN_MARKER = '// agent-notch plugin v1'
+
 export interface OpencodeDeps {
   home?: string
   run?: (cmd: string, args: string[], timeoutMs: number) => Promise<{ stdout: string; code: number | null }>
-  openDb?: (file: string) => OpencodeDb | null
 }
 
 const defaultRun: NonNullable<OpencodeDeps['run']> = (cmd, args, timeoutMs) =>
@@ -27,11 +28,30 @@ const defaultRun: NonNullable<OpencodeDeps['run']> = (cmd, args, timeoutMs) =>
   })
 
 const isObj = (v: unknown): v is Record<string, unknown> => typeof v === 'object' && v !== null && !Array.isArray(v)
-const str = (v: unknown): string | undefined => (typeof v === 'string' && v ? v : undefined)
 const REACH_NAME = 'yuri-notch'
 const configFile = (home: string) => path.join(home, '.config', 'opencode', 'opencode.json')
 const reachRecordFile = (home: string) => path.join(installedDir(home), 'opencode-reach.json')
-interface ReachRecord { createdFile: boolean; createdMcpKey: boolean; originalMode?: number }
+interface ReachRecord { createdFile: boolean; createdMcpKey: boolean; createdServersKey?: boolean; originalMode?: number }
+
+/**
+ * opencode v2 keeps MCP servers under `mcp.servers.<name>` (with `disabled`, not `enabled`); v1 had
+ * them directly under `mcp.<name>`. A v1 server could itself be called "servers", so `mcp.servers`
+ * counts as the v2 map only when it is not a server entry (no `type`).
+ */
+function v2Servers(mcp: unknown): Record<string, unknown> | null {
+  if (!isObj(mcp) || !isObj(mcp.servers) || 'type' in mcp.servers) return null
+  return mcp.servers
+}
+
+/** Where our entry is: the v2 map first, then the v1 shape a pre-v2 install left behind. */
+function findReach(cfg: Record<string, unknown> | null): { shape: 'v2' | 'v1'; entry: Record<string, unknown> } | null {
+  const mcp = cfg?.mcp
+  const v2 = v2Servers(mcp)?.[REACH_NAME]
+  if (isObj(v2)) return { shape: 'v2', entry: v2 }
+  const v1 = isObj(mcp) ? mcp[REACH_NAME] : undefined
+  if (isObj(v1) && 'type' in v1) return { shape: 'v1', entry: v1 }
+  return null
+}
 
 /** Missing file → null. Throws on unreadable / invalid / non-object content (never overwrites those). */
 function readConfig(home: string): Record<string, unknown> | null {
@@ -57,7 +77,12 @@ function readReachRecord(home: string): ReachRecord | null {
   try {
     const r = JSON.parse(fs.readFileSync(reachRecordFile(home), 'utf8'))
     if (r && typeof r.createdFile === 'boolean' && typeof r.createdMcpKey === 'boolean') {
-      return { createdFile: r.createdFile, createdMcpKey: r.createdMcpKey, ...(typeof r.originalMode === 'number' ? { originalMode: r.originalMode } : {}) }
+      return {
+        createdFile: r.createdFile,
+        createdMcpKey: r.createdMcpKey,
+        ...(typeof r.createdServersKey === 'boolean' ? { createdServersKey: r.createdServersKey } : {}),
+        ...(typeof r.originalMode === 'number' ? { originalMode: r.originalMode } : {}),
+      }
     }
   } catch {
     /* missing or corrupt */
@@ -65,28 +90,26 @@ function readReachRecord(home: string): ReachRecord | null {
   return null
 }
 
-const dbFile = (home: string) => path.join(home, '.local', 'share', 'opencode', 'opencode.db')
-
-function readFirstLine(file: string): { exists: boolean; first: string; text: string } {
+function firstLine(file: string): string | null {
   try {
-    const text = fs.readFileSync(file, 'utf8')
-    return { exists: true, first: text.split('\n', 1)[0].replace(/\r$/, ''), text }
+    return fs.readFileSync(file, 'utf8').split('\n', 1)[0].replace(/\r$/, '')
   } catch {
-    return { exists: false, first: '', text: '' }
+    return null
   }
+}
+
+/** Our v1 plugin files still on disk: the live one and the copy the v2 migration parked. */
+export function opencodeOldPlugins(home = homedir()): string[] {
+  return [opencodePluginPath(home), opencodeDisabledPluginPath(home)].filter((f) => firstLine(f) === OPENCODE_PLUGIN_MARKER)
+}
+
+function removeOldPlugins(home: string): void {
+  for (const f of opencodeOldPlugins(home)) fs.rmSync(f, { force: true })
 }
 
 export function createOpencodeAdapter(deps: OpencodeDeps = {}): AgentAdapter {
   const defHome = deps.home ?? homedir()
   const run = deps.run ?? defaultRun
-  const openDb = deps.openDb ?? (() => null)
-  const source = (home: string) => opencodePluginSource(hookSocketPath(home))
-
-  const status = (home = defHome): 'installed' | 'not_installed' | 'outdated' => {
-    const f = readFirstLine(opencodePluginPath(home))
-    if (!f.exists || f.first !== OPENCODE_PLUGIN_MARKER) return 'not_installed'
-    return f.text === source(home) ? 'installed' : 'outdated'
-  }
 
   return {
     agent: 'opencode',
@@ -104,52 +127,35 @@ export function createOpencodeAdapter(deps: OpencodeDeps = {}): AgentAdapter {
     },
 
     plan(home = defHome): InstallPlan {
-      const file = opencodePluginPath(home)
+      const old = opencodeOldPlugins(home)
       return {
-        file,
+        file: old[0] ?? opencodePluginPath(home),
         add: [],
-        alreadyInstalled: status(home) === 'installed',
-        summary: [`Write the agent-notch plugin to ${file}`, 'Other OpenCode plugins are left untouched.'],
+        alreadyInstalled: old.length === 0,
+        summary: old.length
+          ? [...old.map((f) => `Delete the old agent-notch plugin ${f}`), 'OpenCode v2 is watched without a plugin. Other OpenCode plugins are left untouched.']
+          : ['OpenCode v2 is watched without a plugin: there is nothing to install.'],
       }
     },
 
+    // "Remove old plugin": both buttons do the same, and only ever delete a file that starts with our marker.
     install(home = defHome) {
-      const file = opencodePluginPath(home)
-      const f = readFirstLine(file)
-      if (f.exists && f.first !== OPENCODE_PLUGIN_MARKER) {
-        const dir = backupsDir(home)
-        fs.mkdirSync(dir, { recursive: true, mode: 0o700 })
-        const stamp = new Date().toISOString().replace(/[:.]/g, '-')
-        for (let i = 0; ; i++) {
-          try {
-            fs.writeFileSync(path.join(dir, `opencode-${stamp}${i ? `-${i}` : ''}.js`), f.text, { mode: 0o600, flag: 'wx' })
-            break
-          } catch (e) {
-            if ((e as NodeJS.ErrnoException).code !== 'EEXIST') throw e
-          }
-        }
-      }
-      fs.mkdirSync(path.dirname(file), { recursive: true })
-      fs.writeFileSync(file, source(home), { mode: 0o644 })
-      fs.chmodSync(file, 0o644)
+      removeOldPlugins(home)
     },
 
     remove(home = defHome) {
-      const file = opencodePluginPath(home)
-      const f = readFirstLine(file)
-      if (!f.exists) return
-      if (f.first !== OPENCODE_PLUGIN_MARKER) throw new Error(`refusing to delete ${file}: it is not the agent-notch plugin`)
-      fs.rmSync(file, { force: true })
+      removeOldPlugins(home)
     },
 
-    status,
+    // The daemon replaces this with not_running / unsupported from the watch on the user's service.
+    status: () => 'built-in',
 
     planReach(home = defHome, url) {
       const file = configFile(home)
       let already = false
       try {
-        const e = readConfig(home)?.mcp
-        already = isObj(e) && isObj(e[REACH_NAME]) && e[REACH_NAME].url === url
+        const found = findReach(readConfig(home))
+        already = found?.shape === 'v2' && found.entry.url === url
       } catch {
         /* install will refuse; the plan just reports not installed */
       }
@@ -158,12 +164,12 @@ export function createOpencodeAdapter(deps: OpencodeDeps = {}): AgentAdapter {
         add: [],
         alreadyInstalled: already,
         summary: [
-          `Add mcp["${REACH_NAME}"] to ${file}: remote ${url} with header Authorization: Bearer ••••`,
+          `Add mcp.servers["${REACH_NAME}"] to ${file}: remote ${url} with header Authorization: Bearer ••••`,
           ...(fs.existsSync(path.join(path.dirname(file), 'opencode.jsonc'))
             ? ['OpenCode also has opencode.jsonc; Yuri adds its entry to opencode.json, which OpenCode merges.']
             : []),
           'The file is set to owner-only (0600) because it holds the token. Everything else in that file is left untouched (a backup is kept).',
-          `Remove deletes only mcp["${REACH_NAME}"].`,
+          `Remove deletes only mcp.servers["${REACH_NAME}"] (and an older mcp["${REACH_NAME}"]).`,
         ],
       }
     },
@@ -172,10 +178,19 @@ export function createOpencodeAdapter(deps: OpencodeDeps = {}): AgentAdapter {
       const cur = readConfig(home)
       const next: Record<string, unknown> = { ...(cur ?? {}) }
       const hadMcp = isObj(next.mcp)
-      const servers: Record<string, unknown> = hadMcp ? { ...(next.mcp as Record<string, unknown>) } : {}
       if (next.mcp !== undefined && !hadMcp) throw new Error(`refusing to modify ${configFile(home)}: "mcp" is not an object`)
-      servers[REACH_NAME] = { type: 'remote', url: mcp.url, enabled: true, headers: { Authorization: `Bearer ${mcp.token}` } }
-      next.mcp = servers
+      const block: Record<string, unknown> = hadMcp ? { ...(next.mcp as Record<string, unknown>) } : {}
+      const hadServers = v2Servers(block) !== null
+      if (block.servers !== undefined && !hadServers) {
+        throw new Error(`refusing to modify ${configFile(home)}: "mcp.servers" is not opencode v2's server map`)
+      }
+      const servers: Record<string, unknown> = hadServers ? { ...(block.servers as Record<string, unknown>) } : {}
+      // v2's shape: tagged by `type`, no `enabled` (v2 has `disabled`, and absent means on).
+      servers[REACH_NAME] = { type: 'remote', url: mcp.url, headers: { Authorization: `Bearer ${mcp.token}` } }
+      block.servers = servers
+      // An entry from a v1-era install is never read by v2: replaced, not left beside it.
+      if (isObj(block[REACH_NAME])) delete block[REACH_NAME]
+      next.mcp = block
       const file = configFile(home)
       const modeBefore = cur === null ? undefined : fs.statSync(fs.realpathSync(file)).mode & 0o777
       writeWithBackup(file, next, backupsDir(home), 'opencode')
@@ -185,6 +200,7 @@ export function createOpencodeAdapter(deps: OpencodeDeps = {}): AgentAdapter {
       const rec: ReachRecord = {
         createdFile: old ? old.createdFile : cur === null,
         createdMcpKey: old ? old.createdMcpKey : !hadMcp,
+        createdServersKey: old?.createdServersKey ?? !hadServers,
         ...(originalMode !== undefined ? { originalMode } : {}),
       }
       fs.mkdirSync(installedDir(home), { recursive: true, mode: 0o700 })
@@ -193,13 +209,20 @@ export function createOpencodeAdapter(deps: OpencodeDeps = {}): AgentAdapter {
 
     async removeReach(home = defHome) {
       const cur = readConfig(home)
-      if (cur && isObj(cur.mcp) && REACH_NAME in cur.mcp) {
+      if (cur && findReach(cur)) {
         const rec = readReachRecord(home)
         const next: Record<string, unknown> = { ...cur }
-        const servers = { ...(cur.mcp as Record<string, unknown>) }
-        delete servers[REACH_NAME]
-        if (Object.keys(servers).length === 0 && rec?.createdMcpKey) delete next.mcp
-        else next.mcp = servers
+        const block = { ...(cur.mcp as Record<string, unknown>) }
+        const v2 = v2Servers(block)
+        if (v2 && REACH_NAME in v2) {
+          const servers = { ...v2 }
+          delete servers[REACH_NAME]
+          if (Object.keys(servers).length === 0 && rec?.createdServersKey) delete block.servers
+          else block.servers = servers
+        }
+        if (isObj(block[REACH_NAME])) delete block[REACH_NAME]
+        if (Object.keys(block).length === 0 && rec?.createdMcpKey) delete next.mcp
+        else next.mcp = block
         if (Object.keys(next).length === 0 && rec?.createdFile) fs.rmSync(fs.realpathSync(configFile(home)), { force: true })
         else {
           writeWithBackup(configFile(home), next, backupsDir(home), 'opencode')
@@ -211,118 +234,26 @@ export function createOpencodeAdapter(deps: OpencodeDeps = {}): AgentAdapter {
 
     async reachStatus(home = defHome, url) {
       try {
-        const e = readConfig(home)?.mcp
-        const entry = isObj(e) ? e[REACH_NAME] : undefined
-        if (!isObj(entry)) return 'not_installed'
-        return entry.url === url ? 'installed' : 'outdated'
+        const found = findReach(readConfig(home))
+        if (!found) return 'not_installed'
+        // A v1-shaped entry is not read by opencode v2: reinstalling moves it to mcp.servers.
+        return found.shape === 'v2' && found.entry.url === url ? 'installed' : 'outdated'
       } catch {
         return 'not_installed'
       }
     },
 
-    parse(call: HookCall): AgentEvent[] {
-      const b = call.body
-      if (!isObj(b)) return []
-      const type = str(b.type)
-      const p = isObj(b.properties) ? b.properties : null
-      if (!type || !p) return []
-      const cwd = str(b.directory)
-      const base = { ...(cwd ? { cwd } : {}), at: Date.now(), ...(call.term ? { term: call.term } : {}) }
-
-      if (type === 'permission.asked') {
-        const sessionId = str(p.sessionID)
-        const id = str(p.id)
-        if (!sessionId || !id) return []
-        const always = Array.isArray(p.always) ? p.always : []
-        const patterns = Array.isArray(p.patterns) ? p.patterns.filter((x) => typeof x === 'string') : []
-        const detail = patterns.join(' ')
-        return [
-          {
-            kind: 'approval',
-            sessionId,
-            ...base,
-            title: str(p.permission) ?? 'permission',
-            ...(detail ? { detail } : {}),
-            canAnswer: true,
-            canAlways: always.length > 0,
-            nativeId: id,
-            raw: b,
-          },
-        ]
-      }
-      if (type === 'question.asked') {
-        const sessionId = str(p.sessionID)
-        const id = str(p.id)
-        if (!sessionId || !id || !Array.isArray(p.questions)) return []
-        const questions: AgentQuestion[] = p.questions.filter(isObj).map((q) => ({
-          question: str(q.question) ?? '',
-          ...(str(q.header) ? { header: str(q.header) } : {}),
-          options: Array.isArray(q.options) ? q.options.filter(isObj).map((o) => str(o.label)).filter((l): l is string => !!l) : [],
-          multiSelect: q.multiple === true,
-        }))
-        return [{ kind: 'question', sessionId, ...base, questions, nativeId: id, raw: b }]
-      }
-      if (type === 'permission.replied' || type === 'question.replied' || type === 'question.rejected') {
-        const nativeId = str(p.requestID) ?? str(p.id)
-        return nativeId ? [{ kind: 'resolved', nativeId }] : []
-      }
-      if (type === 'session.status' || type === 'session.idle') {
-        const sessionId = str(p.sessionID)
-        if (!sessionId) return []
-        let state: 'working' | 'idle'
-        if (type === 'session.idle') state = 'idle'
-        else {
-          const s = p.status
-          const t = isObj(s) ? str(s.type) : str(s)
-          if (t === 'busy' || t === 'retry') state = 'working'
-          else if (t === 'idle') state = 'idle'
-          else return []
-        }
-        return [{ kind: 'session', sessionId, ...base, state }]
-      }
+    // Nothing reaches the hook socket for OpenCode any more (no plugin): its events come from the service.
+    parse(_call: HookCall): AgentEvent[] {
       return []
     },
 
-    encode(event, decision) {
-      if ('release' in decision) return null
-      if ('reply' in decision) return event.kind === 'approval' ? { reply: decision.reply } : null
-      if (event.kind !== 'question') return null
-      const answers = event.questions.map((q) => (decision.answers[q.question] !== undefined ? [decision.answers[q.question]] : []))
-      return answers.some((a) => a.length > 0) ? { answers } : null
+    encode() {
+      return null
     },
 
-    readSessionInfo(sessionId, _cwd, home = defHome) {
-      try {
-        const db = openDb(dbFile(home))
-        if (!db) return null
-        const row = db.prepare('SELECT model, time_updated FROM session WHERE id = ?').get(sessionId)
-        if (!isObj(row)) return null
-        let model: string | undefined
-        // Real OpenCode stores {id, providerID}; older shapes used modelID.
-        const fromObj = (o: Record<string, unknown>): string | undefined => {
-          const id = str(o.modelID) ? String(o.modelID) : str(o.id) ? String(o.id) : undefined
-          if (!id) return undefined
-          return str(o.providerID) ? `${o.providerID}/${id}` : id
-        }
-        const m = row.model
-        if (typeof m === 'string' && m) {
-          try {
-            const j = JSON.parse(m)
-            model = (isObj(j) ? fromObj(j) : undefined) ?? m
-          } catch {
-            model = m
-          }
-        } else if (isObj(m)) {
-          model = fromObj(m)
-        }
-        const t = Number(row.time_updated)
-        const out: { model?: string; updatedAt?: number } = {}
-        if (model) out.model = model
-        if (Number.isFinite(t) && t > 0) out.updatedAt = t
-        return out.model || out.updatedAt ? out : null
-      } catch {
-        return null
-      }
+    readSessionInfo() {
+      return null
     },
   }
 }

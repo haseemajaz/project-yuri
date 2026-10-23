@@ -17,11 +17,22 @@ export interface TranscriptDb {
   prepare(sql: string): { all(...args: unknown[]): unknown[]; get(...args: unknown[]): unknown }
 }
 
+/**
+ * OpenCode's past sessions, read through the user's own v2 background service (the daemon's
+ * OpencodeWatch), never its database: v2 owns that schema and Yuri's sessions share it.
+ */
+export interface OpencodeHistory {
+  listSessions(o: { search?: string; limit: number }): Promise<Array<{ id: string; title: string; directory: string; updated: number; model?: string }>>
+  messages(sessionId: string, limit: number): Promise<TranscriptEntry[]>
+}
+
 export interface ReadTranscriptOpts {
   cwd?: string
   home?: string
   limit?: number
   openDb?: (p: string) => unknown
+  /** OpenCode sessions only; without it an OpenCode transcript is empty. */
+  opencode?: OpencodeHistory
   /** Bytes read from the end of a jsonl file (default 2 MB); mainly for tests. */
   tailBytes?: number
 }
@@ -175,35 +186,24 @@ function agyEntries(file: string, window?: number): TranscriptEntry[] {
   return out
 }
 
-function opencodeEntries(home: string, sessionId: string, limit: number, openDb?: (p: string) => unknown): TranscriptEntry[] {
-  const file = path.join(home, '.local', 'share', 'opencode', 'opencode.db')
-  if (!openDb || !fs.existsSync(file)) return []
-  const db = openDb(file) as TranscriptDb | null
-  if (!db) return []
-  const msgs = db.prepare('SELECT id, time_created, data FROM message WHERE session_id = ? ORDER BY time_created, id').all(sessionId)
-  const role = new Map<string, string>()
-  for (const m of msgs) {
-    const r = obj(m)
-    const data = r && safeJson(r.data)
-    const who = data && str(data.role)
-    if (r && who && typeof r.id === 'string') role.set(r.id, who)
-  }
-  // Newest parts only (a part is at most one entry, tool parts may fan out, hence the factor), then back to oldest first.
-  const parts = db
-    .prepare('SELECT id, message_id, time_created, data FROM part WHERE session_id = ? ORDER BY time_created DESC, id DESC LIMIT ?')
-    .all(sessionId, limit * 3)
-    .reverse()
+/**
+ * opencode v2 messages (`message.list`, newest first) as entries, oldest first. User text and
+ * assistant text/tool content only: reasoning, idle markers and system notes are not the conversation.
+ */
+export function opencodeV2Entries(messages: unknown): TranscriptEntry[] {
+  if (!Array.isArray(messages)) return []
   const out: TranscriptEntry[] = []
-  for (const p of parts) {
-    const r = obj(p)
-    const data = r && safeJson(r.data)
-    if (!r || !data) continue
-    const at = ms(r.time_created)
-    const who = typeof r.message_id === 'string' ? role.get(r.message_id) : undefined
-    if (data.type === 'text' && str(data.text)?.trim() && (who === 'user' || who === 'assistant')) {
-      out.push({ role: who, text: clip(data.text as string), ...(at !== undefined ? { at } : {}) })
-    } else if (data.type === 'tool' && str(data.tool)) {
-      out.push(...toolEntry(data.tool as string, obj(obj(data.state)?.input) ?? {}, at))
+  for (const m of [...messages].reverse()) {
+    const msg = obj(m)
+    if (!msg) continue
+    const at = ms(obj(msg.time)?.created)
+    const when = at !== undefined ? { at } : {}
+    if (msg.type === 'user' && str(msg.text)?.trim()) out.push({ role: 'user', text: clip(msg.text as string), ...when })
+    if (msg.type !== 'assistant' || !Array.isArray(msg.content)) continue
+    for (const c of msg.content) {
+      const part = obj(c)
+      if (part?.type === 'text' && str(part.text)?.trim()) out.push({ role: 'assistant', text: clip(part.text as string), ...when })
+      else if (part?.type === 'tool' && str(part.name)) out.push(...toolEntry(part.name as string, obj(obj(part.state)?.input) ?? {}, at))
     }
   }
   return out
@@ -264,8 +264,8 @@ function safeJson(v: unknown): Record<string, unknown> | null {
   }
 }
 
-/** The newest `limit` entries (default 200), oldest first. Never throws: [] on any problem. */
-export function readTranscript(agent: WatchedAgent, sessionId: string, opts: ReadTranscriptOpts = {}): TranscriptEntry[] {
+/** The newest `limit` entries (default 200), oldest first. Never rejects: [] on any problem. */
+export async function readTranscript(agent: WatchedAgent, sessionId: string, opts: ReadTranscriptOpts = {}): Promise<TranscriptEntry[]> {
   try {
     const home = opts.home ?? homedir()
     const limit = Math.max(1, opts.limit ?? DEFAULT_LIMIT)
@@ -280,7 +280,7 @@ export function readTranscript(agent: WatchedAgent, sessionId: string, opts: Rea
     } else if (agent === 'hermes') {
       all = hermesEntries(home, sessionId, limit, opts.openDb)
     } else {
-      all = opencodeEntries(home, sessionId, limit, opts.openDb)
+      all = opts.opencode ? await opts.opencode.messages(sessionId, limit) : []
     }
     return all.slice(-limit)
   } catch {

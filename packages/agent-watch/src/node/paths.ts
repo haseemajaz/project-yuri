@@ -14,6 +14,9 @@ export const backupsDir = (home = homedir()): string => join(agentNotchDir(home)
 export const installedDir = (home = homedir()): string => join(agentNotchDir(home), 'installed')
 export const opencodePluginPath = (home = homedir()): string =>
   join(home, '.config', 'opencode', 'plugins', 'agent-notch.js')
+/** Where the v2 migration parked the v1 plugin (opencode v2 would not load it). */
+export const opencodeDisabledPluginPath = (home = homedir()): string =>
+  join(home, '.config', 'opencode', 'plugins-v1-disabled', 'agent-notch.js')
 
 /**
  * The notch's settings file. Main owns it (not the daemon) because main decides at

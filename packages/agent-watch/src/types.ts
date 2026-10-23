@@ -42,7 +42,7 @@ export interface PendingRequest {
 export interface AgentCapabilities {
   watch: boolean
   approve: boolean
-  /** How text reaches the session: typed into its iTerm tab, via Yuri's shared OpenCode server, or not at all. */
+  /** How text reaches the session: typed into its iTerm tab, via the user's OpenCode service API, or not at all. */
   send: 'iterm' | 'server' | false
   launch: boolean
   reachYuri: boolean
@@ -71,6 +71,6 @@ export interface NotchSession {
   cwd?: string
   /** Raw `ITERM_SESSION_ID` of the tab it runs in; never set for a viaServer row. */
   term?: string
-  /** Attached to Yuri's shared OpenCode server (sends go through the server, not a tab). */
+  /** Seen on the user's OpenCode v2 service (sends go through its API, not a tab). */
   viaServer?: boolean
 }

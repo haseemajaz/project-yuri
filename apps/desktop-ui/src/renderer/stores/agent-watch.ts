@@ -9,9 +9,14 @@ export type WatchedAgentId = 'claude' | 'opencode' | 'antigravity' | 'hermes'
 export const WATCHED_AGENTS: readonly WatchedAgentId[] = ['claude', 'opencode', 'antigravity', 'hermes']
 
 export interface AgentWatchStatusEntry {
-  installed: 'installed' | 'not_installed' | 'outdated'
+  /** OpenCode v2 needs no hook: built-in while the user's service is up, else not_running / unsupported. */
+  installed: 'installed' | 'not_installed' | 'outdated' | 'built-in' | 'not_running' | 'unsupported'
   detected: boolean
   version?: string
+  /** One line for the row (OpenCode: why its watch is down or degraded). */
+  note?: string
+  /** OpenCode: our old v1 plugin file is still on disk. */
+  oldPlugin?: boolean
   /** What the notch can do with this agent (daemon capabilitiesFor); absent from an older daemon. */
   capabilities?: AgentCapabilities
   /** The agent's "Reach Yuri" MCP entry (claude/opencode only). */

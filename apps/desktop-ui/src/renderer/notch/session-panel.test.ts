@@ -123,7 +123,7 @@ describe('refusalModel', () => {
 
 describe('sessionWhere', () => {
   it('says what a session is attached to', () => {
-    expect(sessionWhere(sess({ agent: 'opencode', viaServer: true, term: undefined }))).toBe("attached to Yuri's server")
+    expect(sessionWhere(sess({ agent: 'opencode', viaServer: true, term: undefined }))).toBe('on your OpenCode service')
     expect(sessionWhere(sess({ where: 'iTerm' }))).toBe('iTerm')
     expect(sessionWhere(sess({ where: undefined, term: 'w0t0p0:U' }))).toBe('iTerm')
     expect(sessionWhere(sess({ where: undefined, term: undefined }))).toBe('Terminal')

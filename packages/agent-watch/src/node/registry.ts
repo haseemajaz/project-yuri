@@ -68,7 +68,7 @@ export class SessionRegistry {
     })
   }
 
-  /** Sticky: the session is attached to Yuri's shared OpenCode server. */
+  /** Sticky: the session was seen on the user's OpenCode v2 service (sends go through its API). */
   markViaServer(agent: WatchedAgent, sessionId: string): void {
     this.mutate(() => {
       const s = this.sessions.get(`${agent}:${sessionId}`)

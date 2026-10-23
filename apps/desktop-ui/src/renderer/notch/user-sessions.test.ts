@@ -60,6 +60,14 @@ describe('userSessionsWithRequests', () => {
     expect(out[0]).toMatchObject({ source: 'user', agent: 'opencode', name: 'OpenCode', state: 'asks' })
     expect(out[0].pending[0].id).toBe('aw-9')
   })
+  it('puts several approvals of one unknown session in one row', () => {
+    const out = userSessionsWithRequests([], [
+      approval('aw-2', 'gone', { who: 'OpenCode', askedAt: 2 }),
+      approval('aw-1', 'gone', { who: 'OpenCode', askedAt: 1 }),
+      approval('aw-3', 'other', { who: 'OpenCode', askedAt: 3 }),
+    ], [])
+    expect(out.map((s) => s.pending.map((p) => p.id))).toEqual([['aw-1', 'aw-2'], ['aw-3']])
+  })
   it('a Hermes approval row is a hermes agent named Hermes', () => {
     const out = userSessionsWithRequests([], [approval('aw-8', 'gone', { who: 'Hermes' })], [])
     expect(out[0]).toMatchObject({ agent: 'hermes', name: 'Hermes' })
@@ -73,5 +81,14 @@ describe('userSessionsWithRequests', () => {
     const out = userSessionsWithRequests([session('opencode:s1', { agent: 'opencode' })], [approval('aw-1', 's1', { who: 'Claude Code' })], [])
     expect(out.find((s) => s.id === 'opencode:s1')?.pending).toEqual([])
     expect(out).toHaveLength(2)
+  })
+})
+
+describe('question release choice', () => {
+  it('keeps "Answer in terminal" for a user agent but not for Yuri\'s own form', () => {
+    const out = userSessionsWithRequests([], [], [question('aw-q', 's1'), { ...question('yuri-form-frm_1', 's2'), who: 'Yuri' }])
+    const pend = (id: string) => out.flatMap((s) => s.pending).find((p) => p.id === id)!
+    expect(pend('aw-q').choices.map((c) => c.id)).toEqual(['release'])
+    expect(pend('yuri-form-frm_1').choices).toEqual([])
   })
 })

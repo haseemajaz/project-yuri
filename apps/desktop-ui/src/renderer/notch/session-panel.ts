@@ -26,7 +26,7 @@ export interface SessionPanelModel {
 }
 
 export function sessionWhere(s: NotchSession): string {
-  if (s.viaServer) return "attached to Yuri's server"
+  if (s.viaServer) return 'on your OpenCode service'
   return s.where ?? (s.term ? 'iTerm' : 'Terminal')
 }
 

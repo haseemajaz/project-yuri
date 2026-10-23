@@ -13,7 +13,7 @@ export function agentCapabilities(agent: WatchedAgent): AgentCapabilities {
 }
 
 /**
- * Honest per-session capabilities: send is 'server' for a shared-server session, 'iterm' only when
+ * Honest per-session capabilities: send is 'server' for a session on the user's OpenCode service, 'iterm' only when
  * the session names a usable iTerm tab, else false (so the UI hides the control instead of refusing later).
  */
 export function capabilitiesFor(agent: WatchedAgent, s?: Pick<NotchSession, 'viaServer' | 'term'>): AgentCapabilities {

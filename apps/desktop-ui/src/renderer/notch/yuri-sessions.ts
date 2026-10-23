@@ -1,6 +1,8 @@
 import type { AgentKind, NotchSession, PendingRequest } from '@yuri/agent-watch'
 import type { JobView } from '../stores/jobs'
 import { approvalWho, type ApprovalRequest } from '../stores/permissions'
+import { approvalGroupKey } from '../lib/approval-groups'
+import { withGroup } from './approval-batch'
 import type { TaskViewUI } from '../stores/routines'
 import type { LinkState, VoiceState } from './host'
 
@@ -10,7 +12,7 @@ export const DONE_WINDOW_MS = 30 * 60_000
 const AGENTS: readonly AgentKind[] = ['opencode', 'claude', 'antigravity']
 
 export function approvalToRequest(r: ApprovalRequest): PendingRequest {
-  return {
+  return withGroup({
     id: r.id,
     kind: 'approval',
     title: r.action,
@@ -21,7 +23,7 @@ export function approvalToRequest(r: ApprovalRequest): PendingRequest {
       { id: 'reject', label: 'No' },
     ],
     askedAt: r.askedAt,
-  }
+  }, approvalGroupKey(r))
 }
 
 function jobSession(j: JobView, now: number): NotchSession | null {
@@ -58,21 +60,27 @@ export function toYuriSessions(input: { jobs: JobView[]; tasks: TaskViewUI[]; ap
       activity: t.cadence, pending: [], startedAt: t.startedAt, updatedAt: t.startedAt,
     })
   }
-  for (const a of input.approvals) {
+  // An asker with no job row (her thinking, her own tools, a job that already left) gets ONE row
+  // per approval group, so several requests at once are one grouped card, not a row each.
+  const byGroup = new Map<string, NotchSession>()
+  for (const a of [...input.approvals].sort((x, y) => x.askedAt - y.askedAt)) {
     // The user's own agents' approvals (aw-) are attached to their sessions by user-sessions.ts.
     if (a.id.startsWith('aw-')) continue
     const req = approvalToRequest(a)
-    const owner = a.job ? byJob.get(a.job.id) : undefined
+    const key = approvalGroupKey(a)
+    const owner = (a.job ? byJob.get(a.job.id) : undefined) ?? byGroup.get(key)
     if (owner) {
       owner.pending.push(req)
       owner.state = 'asks'
       owner.updatedAt = Math.max(owner.updatedAt, a.askedAt)
       continue
     }
-    sessions.push({
-      id: `approval:${a.id}`, source: 'yuri', agent: 'yuri', name: approvalWho(a), state: 'asks',
+    const s: NotchSession = {
+      id: `approval:${key}`, source: 'yuri', agent: 'yuri', name: approvalWho(a), state: 'asks',
       folder: a.directory || undefined, pending: [req], startedAt: a.askedAt, updatedAt: a.askedAt,
-    })
+    }
+    byGroup.set(key, s)
+    sessions.push(s)
   }
   return sessions
 }

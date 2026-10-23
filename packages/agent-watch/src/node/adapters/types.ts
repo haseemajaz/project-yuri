@@ -9,6 +9,12 @@ export type AgentEvent =
   | { kind: 'approval'; sessionId: string; cwd?: string; at: number; term?: string; title: string; detail?: string; canAnswer: boolean; canAlways: boolean; nativeId?: string; raw: unknown }
   | { kind: 'question'; sessionId: string; cwd?: string; at: number; term?: string; questions: AgentQuestion[]; nativeId?: string; raw: unknown }
   | { kind: 'resolved'; nativeId: string }
+/**
+ * A hook agent's install state. OpenCode v2 needs no hook: it is `built-in` while the user's
+ * background service is reachable, `not_running` when it is not, and `unsupported` when that
+ * service speaks a v2 the watch cannot fully parse.
+ */
+export type InstallState = 'installed' | 'not_installed' | 'outdated' | 'built-in' | 'not_running' | 'unsupported'
 export type Decision = { reply: 'once' | 'always' | 'reject' } | { answers: Record<string, string> } | { release: true }
 export interface AgentAdapter {
   agent: WatchedAgent
@@ -18,7 +24,7 @@ export interface AgentAdapter {
   plan(home?: string): InstallPlan
   install(home?: string): void
   remove(home?: string): void
-  status(home?: string): 'installed' | 'not_installed' | 'outdated'
+  status(home?: string): InstallState
   /**
    * "Reach Yuri": register Yuri's MCP endpoint in the agent's USER-level config. Separate from the hooks
    * (own Install/Remove line). The caller (the daemon) supplies the url and a per-agent bearer token.

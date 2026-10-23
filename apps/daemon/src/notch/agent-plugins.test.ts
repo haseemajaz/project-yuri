@@ -21,7 +21,7 @@ const STATUS = {
 
 let nowMs = 1_000_000
 const detect = { claude: true }
-function setup(o: { recent?: unknown[]; sessions?: NotchSession[]; typeIn?: boolean; endpoint?: { url: string } | null; reach?: Record<string, unknown>; fresh?: boolean; home?: string } = {}) {
+function setup(o: { recent?: unknown[]; sessions?: NotchSession[]; typeIn?: boolean; endpoint?: { url: string } | null; reach?: Record<string, unknown>; fresh?: boolean; home?: string; opencode?: AgentPluginsDeps['opencode']; noLister?: boolean } = {}) {
   const sent: Array<Record<string, any>> = []
   const records: Array<Record<string, any>> = []
   const spoken: string[] = []
@@ -50,7 +50,8 @@ function setup(o: { recent?: unknown[]; sessions?: NotchSession[]; typeIn?: bool
     iterm: iterm as never,
     promptServer: vi.fn(async () => true),
     openDb: () => null,
-    listRecent: vi.fn(() => (o.recent ?? []) as never),
+    ...(o.noLister ? {} : { listRecent: vi.fn(() => (o.recent ?? []) as never) }),
+    ...(o.opencode ? { opencode: o.opencode } : {}),
     home: o.home ?? '/tmp/none',
     exists: () => true,
     writeTaskFile: () => '/tmp/x',
@@ -158,16 +159,20 @@ describe('actions over the socket', () => {
   })
 })
 
+const flush = () => new Promise((r) => setTimeout(r, 0))
+
 describe('transcript', () => {
-  it('goes to the asker only, for the named session', () => {
+  it('goes to the asker only, for the named session', async () => {
     const s = mk()
     s.p.handle({ type: 'agent_transcript_get', sessionKey: 'claude:s1', limit: 5 }, s.reply)
+    await flush()
     expect(s.replies).toEqual([{ type: 'agent_transcript', sessionKey: 'claude:s1', entries: [] }])
     expect(s.sent).toEqual([])
   })
-  it('an unknown session answers an empty transcript', () => {
+  it('an unknown session answers an empty transcript', async () => {
     const s = mk()
     s.p.handle({ type: 'agent_transcript_get', sessionKey: 'nope' }, s.reply)
+    await flush()
     expect(s.replies[0]).toEqual({ type: 'agent_transcript', sessionKey: 'nope', entries: [] })
   })
 })
@@ -180,14 +185,15 @@ describe('past transcript', () => {
     writeFileSync(path.join(dir, 'old-1.jsonl'), JSON.stringify({ type: 'user', message: { content: 'hello past' } }) + '\n')
     return home
   }
-  it('serves a session that is not in the live list, keyed agent:sessionId', () => {
+  it('serves a session that is not in the live list, keyed agent:sessionId', async () => {
     const home = mkHome()
     const s = mk({ home })
     s.p.handle({ type: 'agent_transcript_get', past: { agent: 'claude', sessionId: 'old-1', cwd: '/work/old' } }, s.reply)
+    await flush()
     expect(s.replies).toEqual([{ type: 'agent_transcript', sessionKey: 'claude:old-1', entries: [expect.objectContaining({ role: 'user', text: 'hello past' })] }])
     rmSync(home, { recursive: true, force: true })
   })
-  it('refuses an unsafe id, an unknown agent or a bad folder with an empty transcript', () => {
+  it('refuses an unsafe id, an unknown agent or a bad folder with an empty transcript', async () => {
     const home = mkHome()
     const s = mk({ home })
     for (const past of [
@@ -197,6 +203,7 @@ describe('past transcript', () => {
       { agent: 'claude', sessionId: 'old-1', cwd: 'relative' },
       { agent: 'claude', sessionId: 'old-1', cwd: '/work/old\n' },
     ]) s.p.handle({ type: 'agent_transcript_get', past }, s.reply)
+    await flush()
     expect(s.replies.every((r) => r.type === 'agent_transcript' && r.entries.length === 0)).toBe(true)
     expect(s.replies).toHaveLength(5)
     rmSync(home, { recursive: true, force: true })
@@ -412,28 +419,72 @@ describe('reach', () => {
   })
 })
 
+describe("OpenCode history (the user's v2 service)", () => {
+  const oc = sess({ id: 'opencode:ses_u', agent: 'opencode', sessionId: 'ses_u', cwd: '/work/oc', term: undefined, viaServer: true })
+  const history = () => ({
+    listSessions: vi.fn(async () => [{ id: 'ses_old', title: 'old work', directory: '/work/oc', updated: nowMs - 1000 }]),
+    messages: vi.fn(async () => [{ role: 'user' as const, text: 'go' }, { role: 'assistant' as const, text: 'Done: the fix.' }]),
+  })
+
+  it('a live OpenCode transcript and Recent come from the injected history', async () => {
+    const opencode = history()
+    const s = mk({ sessions: [oc], opencode, noLister: true })
+    s.p.handle({ type: 'agent_transcript_get', sessionKey: 'opencode:ses_u', limit: 5 }, s.reply)
+    s.p.handle({ type: 'agent_recent_get' }, s.reply)
+    await vi.waitFor(() => expect(s.replies).toHaveLength(2))
+    expect(opencode.messages).toHaveBeenCalledWith('ses_u', 5)
+    expect(s.replies).toContainEqual({ type: 'agent_transcript', sessionKey: 'opencode:ses_u', entries: [{ role: 'user', text: 'go' }, { role: 'assistant', text: 'Done: the fix.' }] })
+    expect(s.replies).toContainEqual({ type: 'agent_recent', sessions: [expect.objectContaining({ agent: 'opencode', sessionId: 'ses_old', title: 'old work' })] })
+  })
+
+  it('a hand-off from an OpenCode session reads its transcript first, so the propose has the reply', async () => {
+    const opencode = history()
+    const s = mk({ sessions: [oc], opencode })
+    s.p.handle({ type: 'agent_action_propose', action: { type: 'handoff', fromKey: 'opencode:ses_u', toAgent: 'claude' } }, s.reply)
+    await vi.waitFor(() => expect(s.replies).toHaveLength(1))
+    expect(s.replies[0]).toMatchObject({ ok: true })
+    expect(s.replies[0].pending.summary).toContain('Done: the fix.')
+  })
+
+  it('a send to an OpenCode session goes through promptServer (OpencodeWatch.prompt)', async () => {
+    const s = mk({ sessions: [oc] })
+    s.p.handle({ type: 'agent_action_propose', action: { type: 'send', sessionKey: 'opencode:ses_u', text: 'run the tests' } }, s.reply)
+    const id = s.replies[0].pending.id
+    s.p.handle({ type: 'agent_action_confirm', id }, s.reply)
+    await vi.waitFor(() => expect(s.replies).toHaveLength(2))
+    expect(s.replies[1]).toMatchObject({ ok: true, message: 'Sent.' })
+    expect(s.deps.promptServer).toHaveBeenCalledWith('ses_u', 'run the tests')
+    expect(s.iterm.writeText).not.toHaveBeenCalled()
+  })
+})
+
 describe('agent_recent_get', () => {
   const R = [{ agent: 'claude', sessionId: 'a', title: 'one', cwd: '/w', updatedAt: 5 }, { agent: 'opencode', sessionId: 'b', title: 'two', updatedAt: 4 }]
-  it('answers the asker only, with all rows', () => {
+  it('answers the asker only, with all rows', async () => {
     const s = mk({ recent: R })
     expect(s.p.handle({ type: 'agent_recent_get', query: 'x' }, s.reply)).toBe(true)
+    await flush()
     expect(s.replies).toEqual([{ type: 'agent_recent', sessions: R }])
     expect(s.sent).toEqual([])
   })
-  it('caches for 30 s then refreshes', () => {
+  it('caches for 30 s then refreshes', async () => {
     const s = mk({ recent: R })
     s.p.handle({ type: 'agent_recent_get' }, s.reply)
+    await flush()
     nowMs += 29_000
     s.p.handle({ type: 'agent_recent_get' }, s.reply)
+    await flush()
     expect(s.deps.listRecent).toHaveBeenCalledTimes(1)
     nowMs += 2_000
     s.p.handle({ type: 'agent_recent_get' }, s.reply)
+    await flush()
     expect(s.deps.listRecent).toHaveBeenCalledTimes(2)
   })
-  it('a throwing lister answers an empty list', () => {
+  it('a throwing lister answers an empty list', async () => {
     const s = mk()
     ;(s.deps.listRecent as any).mockImplementation(() => { throw new Error('x') })
     s.p.handle({ type: 'agent_recent_get' }, s.reply)
+    await flush()
     expect(s.replies).toEqual([{ type: 'agent_recent', sessions: [] }])
   })
 })

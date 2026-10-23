@@ -12,7 +12,7 @@ import { mergeNotchSettings, type NotchSettings } from '@yuri/agent-watch'
 import {
   createNotchWindow, destroyNotchWindow, notchWindow, registerNotchIpc, sendNotchCommand, updateNotchWindow,
 } from '../../../desktop-ui/src/main/notch-window'
-import { AGENT_IDS, type AgentId, type WireRequest, type WireStatus } from '../shared/engineToHost'
+import { AGENT_IDS, standaloneStatus, type AgentId, type WireRequest, type WireStatus } from '../shared/engineToHost'
 import type { EngineState } from '../shared/api'
 
 const SETTINGS_PATH = join(agentNotchDir(), 'settings.json')
@@ -72,7 +72,7 @@ async function statusWire(): Promise<WireStatus> {
   const s = await engine.status()
   const out = {} as WireStatus
   for (const id of AGENT_IDS) out[id] = { ...s[id], capabilities: capabilitiesFor(id) }
-  return out
+  return standaloneStatus(out)
 }
 
 function registerIpc(): void {

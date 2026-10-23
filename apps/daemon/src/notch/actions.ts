@@ -27,7 +27,9 @@ export interface ActionBrokerDeps {
   iterm: ReturnType<typeof createITerm>
   sessions(): NotchSession[]
   settings(): NotchSettings | null
-  promptServer(sessionId: string, directory: string, text: string): Promise<boolean>
+  /** Send into a session on the user's OpenCode v2 service (OpencodeWatch.prompt). */
+  promptServer(sessionId: string, text: string): Promise<boolean>
+  /** Synchronous: a hand-off's source transcript, read ahead by the caller. */
   transcript(s: NotchSession): TranscriptEntry[]
   exists(path: string): boolean
   writeTaskFile(text: string): string
@@ -41,7 +43,7 @@ export interface ActionBrokerDeps {
 
 export const ACTION_TTL_MS = 60_000
 const TOMBSTONE_MS = 10 * 60_000
-const DENIED_MSG = 'Allow Yuri to control iTerm2 in System Settings › Privacy & Security › Automation.'
+export const DENIED_MSG = 'Allow Yuri to control iTerm2 in System Settings › Privacy & Security › Automation.'
 const AGENT_NAME: Record<string, string> = { claude: 'Claude Code', opencode: 'OpenCode', antigravity: 'Antigravity', hermes: 'Hermes', yuri: 'Yuri' }
 // eslint-disable-next-line no-control-regex
 const LINE_BREAK_RE = new RegExp('[\\r\\n\\u2028\\u2029\\u0085]')
@@ -260,8 +262,8 @@ export class ActionBroker {
     const s = this.d.sessions().find((x) => x.id === a.sessionKey)!
     const text = a.text.trim()
     if (s.viaServer && s.agent === 'opencode') {
-      if (!s.sessionId || !s.cwd) return fail('gone', 'That session is gone.')
-      const ok = await this.d.promptServer(s.sessionId, s.cwd, text)
+      if (!s.sessionId) return fail('gone', 'That session is gone.')
+      const ok = await this.d.promptServer(s.sessionId, text)
       return ok ? { ok: true, message: 'Sent.' } : fail('failed', "OpenCode didn't take that.")
     }
     // Never a different tab than the one that was proposed.

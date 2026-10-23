@@ -1,6 +1,6 @@
 import { describe, expect, it } from 'vitest'
 import type { NotchSession } from '@yuri/agent-watch'
-import { approvalChoices, attachRequests, planToHost, requestToPending, statusToHost, type WireRequest } from './engineToHost'
+import { approvalChoices, attachRequests, planToHost, requestToPending, standaloneStatus, statusToHost, type WireRequest } from './engineToHost'
 
 const session = (over: Partial<NotchSession> = {}): NotchSession => ({
   id: 'claude:s1', agent: 'claude', source: 'user', name: 'repo', state: 'working', pending: [], startedAt: 1, updatedAt: 1, sessionId: 's1', ...over,
@@ -77,5 +77,18 @@ describe('statusToHost / planToHost', () => {
   })
   it('keeps just the summary and alreadyInstalled of a plan', () => {
     expect(planToHost({ file: '/x', alreadyInstalled: false, summary: ['a'] })).toEqual({ summary: ['a'], alreadyInstalled: false })
+  })
+})
+
+describe('standaloneStatus', () => {
+  it("OpenCode is not watched here (no OpencodeWatch): its row never claims built in", () => {
+    const s = standaloneStatus({
+      claude: { installed: 'installed', detected: true },
+      opencode: { installed: 'built-in', detected: true, oldPlugin: true },
+      antigravity: { installed: 'not_installed', detected: false },
+      hermes: { installed: 'not_installed', detected: false },
+    })
+    expect(s.opencode).toMatchObject({ installed: 'not_running', detected: true, oldPlugin: true, note: 'OpenCode is watched only inside Yuri' })
+    expect(s.claude.installed).toBe('installed')
   })
 })
