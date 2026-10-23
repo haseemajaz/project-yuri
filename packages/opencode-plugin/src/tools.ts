@@ -1,0 +1,140 @@
+import type { ToolContext, ToolEditor } from '@opencode/plugin/promise/tool';
+import type { DaemonClient, PluginMethod } from './client.js';
+
+export const NAMESPACE = 'yuri';
+
+type JsonSchema = {
+  type: 'object';
+  properties: Record<string, Record<string, unknown>>;
+  required: string[];
+};
+
+interface YuriTool {
+  name: string;
+  description: string;
+  // No `additionalProperties: false`: a model may add stray fields (an old stamp included), and
+  // `body` picks only what the daemon needs.
+  input: JsonSchema;
+  method: PluginMethod;
+  /** Picks the fields to send, so stray arguments (the stamp, model extras) never reach the daemon. */
+  body(input: Record<string, unknown>, ctx: ToolContext): object;
+}
+
+const str = (description: string) => ({ type: 'string', description });
+const s = (v: unknown): string => (typeof v === 'string' ? v : v == null ? '' : String(v));
+
+export const TOOLS: YuriTool[] = [
+  {
+    name: 'recall',
+    description: "Search Yuri's memory of the user (facts, preferences, past conversations) for a topic.",
+    input: { type: 'object', properties: { query: str('What to look up.') }, required: ['query'] },
+    method: 'recall',
+    body: (i) => ({ query: s(i.query) }),
+  },
+  {
+    name: 'remember',
+    description:
+      "Save one durable thing about the user to Yuri's memory. Not for reminders or scheduled requests (use a routine).",
+    input: {
+      type: 'object',
+      properties: {
+        content: str('The fact, preference or task, in one sentence.'),
+        type: { type: 'string', enum: ['fact', 'preference', 'task'], description: 'What kind of memory it is.' },
+      },
+      required: ['content', 'type'],
+    },
+    method: 'remember',
+    body: (i) => ({ content: s(i.content), type: s(i.type) }),
+  },
+  {
+    name: 'person',
+    description: 'Look up what Yuri knows about a person by name.',
+    input: { type: 'object', properties: { name: str("The person's name.") }, required: ['name'] },
+    method: 'person',
+    body: (i) => ({ name: s(i.name) }),
+  },
+  {
+    name: 'notes_search',
+    description: "Search the user's notes (Yuri's memory vault and project notes).",
+    input: { type: 'object', properties: { query: str('What to search for.') }, required: ['query'] },
+    method: 'notes.search',
+    body: (i) => ({ query: s(i.query) }),
+  },
+  {
+    name: 'note_read',
+    description: 'Read one note by the path notes_search returned.',
+    input: { type: 'object', properties: { path: str('The note path from notes_search.') }, required: ['path'] },
+    method: 'note.read',
+    body: (i) => ({ path: s(i.path) }),
+  },
+  {
+    name: 'note_update',
+    description: 'Append bullet points to a note.',
+    input: {
+      type: 'object',
+      properties: {
+        path: str('The note path from notes_search.'),
+        bullets: { type: 'array', items: { type: 'string' }, description: 'Bullets to add, one line each.' },
+      },
+      required: ['path', 'bullets'],
+    },
+    method: 'note.update',
+    body: (i) => ({ path: s(i.path), bullets: Array.isArray(i.bullets) ? i.bullets.map(s) : [] }),
+  },
+  {
+    name: 'notify',
+    description: 'Show the user a short notification from this task. Use sparingly.',
+    input: { type: 'object', properties: { message: str('One or two sentences.') }, required: ['message'] },
+    method: 'notify',
+    body: (i, ctx) => ({ sessionID: ctx.sessionID, message: s(i.message) }),
+  },
+  {
+    name: 'ask_user',
+    description:
+      'Ask the user one question and wait for the answer (up to 5 minutes). Only when you cannot go on without it.',
+    input: { type: 'object', properties: { question: str('One short question.') }, required: ['question'] },
+    method: 'ask',
+    body: (i, ctx) => ({ sessionID: ctx.sessionID, question: s(i.question) }),
+  },
+  {
+    name: 'delegate',
+    description:
+      'Hand a task to Claude Code or Antigravity and wait for its result. Only when the user named that worker for this task; otherwise it is refused.',
+    input: {
+      type: 'object',
+      properties: {
+        worker: { type: 'string', enum: ['claude', 'antigravity'], description: 'The worker the user named.' },
+        task: str('What the worker should do, self-contained.'),
+        directory: str('Absolute directory to work in (defaults to this session\'s).'),
+      },
+      required: ['worker', 'task'],
+    },
+    method: 'delegate',
+    body: (i, ctx) => ({
+      sessionID: ctx.sessionID,
+      worker: s(i.worker),
+      task: s(i.task),
+      ...(typeof i.directory === 'string' && i.directory ? { directory: i.directory } : {}),
+    }),
+  },
+];
+
+const asText = (v: unknown): string => (typeof v === 'string' ? v : JSON.stringify(v ?? ''));
+
+/** Registers the `yuri` namespace and its tools; opencode exposes them as `yuri_<name>`. */
+export function addTools(editor: ToolEditor, client: DaemonClient): void {
+  editor.namespace({ name: NAMESPACE, description: "Yuri's memory, notes, the user's attention, and her workers." });
+  for (const t of TOOLS) {
+    editor.add({
+      name: t.name,
+      description: t.description,
+      input: t.input,
+      options: { namespace: NAMESPACE },
+      execute: async (input: unknown, ctx: ToolContext) => {
+        const args = (input && typeof input === 'object' ? input : {}) as Record<string, unknown>;
+        const r = await client.call<unknown>(t.method, t.body(args, ctx), ctx.signal);
+        return { content: r.ok ? asText(r.value) : r.error };
+      },
+    });
+  }
+}
