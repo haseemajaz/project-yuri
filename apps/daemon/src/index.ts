@@ -6,16 +6,15 @@ import { builtinClients } from './connectors/builtin-clients';
 
 // Yuri's own agents must not show up in the user's notch plugin as the user's sessions. Every
 // child inherits this: job-manager's spawned agents (claude, opencode, antigravity/agy),
-// consultViaCli, and the shared opencode server spawned by opencode-server.ts spawnServer
-// (which also passes it explicitly, since that server outlives the daemon).
+// consultViaCli, and Yuri's own opencode server (brain-config.ts also sets it in that server's
+// env explicitly: the server is spawned detached and may outlive a crashed daemon).
 process.env.AGENT_WATCH_SKIP = '1';
 
 async function main(): Promise<void> {
   console.log('[YURI:daemon] Starting...');
 
-  // Before anything spawns. A Finder-launched app inherits a minimal PATH, and
-  // the opencode SDK spawns the CLI itself with no way to be handed an env — so
-  // widening our own is the only thing that reaches it.
+  // Before anything spawns. A Finder-launched app inherits a minimal PATH, and every
+  // agent and server the daemon starts inherits ours, so widening it here reaches them all.
   installSystemPath();
 
   const config = loadConfig();

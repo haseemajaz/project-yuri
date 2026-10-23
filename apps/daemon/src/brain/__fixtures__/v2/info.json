@@ -1,0 +1,17 @@
+{
+  "_note": "GET /api/info",
+  "_source": "opencode 2.1.2 spike server, 2026-10-22",
+  "value": {
+    "version": "2.1.2",
+    "pid": 15524,
+    "urls": [
+      "http://127.0.0.1:4310"
+    ],
+    "paths": {
+      "tmp": "/private/var/folders/cm/5gmc9pb55pnb6cs03qblyhy80000gn/T/opencode"
+    },
+    "capabilities": {
+      "persistentPty": true
+    }
+  }
+}

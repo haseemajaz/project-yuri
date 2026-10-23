@@ -1,0 +1,34 @@
+{
+  "_note": "shell tool result",
+  "_source": "opencode 2.1.2 spike server, 2026-10-22",
+  "value": {
+    "id": "evt_16282578b0015fJ0sF1FaAuLys",
+    "created": 1792654071691,
+    "type": "session.tool.success",
+    "location": {
+      "directory": "/private/tmp/claude-501/oc-spike/work"
+    },
+    "data": {
+      "sessionID": "ses_e9d7deab5ffevK1tVe686WfiTS",
+      "assistantMessageID": "msg_16282156b0019LACJ6X8P7tx20",
+      "id": "call_00_hwtyv7qdogxmlx0cz1pyfxap",
+      "content": [
+        {
+          "type": "text",
+          "text": "hi\n"
+        }
+      ],
+      "metadata": {
+        "status": "completed",
+        "truncated": false,
+        "exit": 0
+      },
+      "executed": false
+    },
+    "durable": {
+      "aggregateID": "ses_e9d7deab5ffevK1tVe686WfiTS",
+      "seq": 12,
+      "version": 2
+    }
+  }
+}

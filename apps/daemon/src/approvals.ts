@@ -23,7 +23,7 @@ import type { PermissionReply, PermissionRequest } from './brain/permissions';
 
 export interface ApprovalNeed {
   /** Groups "Always": approving one force-push does not approve a file write. */
-  kind: 'write_outside_projects' | 'destructive_shell' | 'connector_write' | 'routine_allow_changes' | 'agent_shell';
+  kind: 'write_outside_projects' | 'destructive_shell' | 'connector_write' | 'routine_allow_changes' | 'agent_shell' | 'agent_write' | 'agent_tool';
   action: string;
   target: string;
   /** What "Always" will allow, when that is not just `target` (shown on the button). */
@@ -181,12 +181,17 @@ export class ApprovalBroker {
     return this.allowed.has(`${need.kind}\u0000${need.target}`);
   }
 
-  /** Open a request. `onOpen` publishes it (toast, notification); the promise settles on the answer. */
+  /**
+   * Open a request. `onOpen` publishes it (toast, notification); the promise settles on the answer.
+   * An aborted `signal` (the asker went away) withdraws it as a reject; the caller tells the windows.
+   */
   request(
     need: ApprovalNeed,
     onOpen: (req: YuriApprovalRequest) => void,
     who = 'Yuri',
+    signal?: AbortSignal,
   ): Promise<PermissionReply> {
+    if (signal?.aborted) return Promise.resolve('reject');
     const id = `${this.prefix}${crypto.randomUUID()}`;
     const key = need.once ? null : `${need.kind}\u0000${need.target}`;
     const request: YuriApprovalRequest = {
@@ -196,6 +201,7 @@ export class ApprovalBroker {
     return new Promise((resolve) => {
       const timer = setTimeout(() => this.reply(id, 'reject'), this.timeoutMs);
       this.pending.set(id, { request, key, resolve, timer });
+      signal?.addEventListener('abort', () => this.reply(id, 'reject'), { once: true });
       onOpen(request);
     });
   }
@@ -220,4 +226,20 @@ export class ApprovalBroker {
     for (const id of [...this.pending.keys()]) this.reply(id, 'reject');
     this.allowed.clear();
   }
+}
+
+/**
+ * A connector-write card with the session that made the call (her opencode `_meta` session) and,
+ * when that session is one of her jobs, the job too — the same lookup `withJob` does for her
+ * opencode permissions — so the card groups (main window AND notch) with that session's other
+ * asks. Display only: neither is consulted for a decision.
+ */
+export function withCallerSession<T extends { sessionId: string }>(
+  card: T,
+  sessionId: string | undefined,
+  jobs: ReadonlyArray<{ id: string; agent: string; task: string; sessionId?: string }>,
+): T & { job?: { id: string; agent: string; task: string } } {
+  if (!sessionId) return card;
+  const job = jobs.find((j) => j.sessionId === sessionId);
+  return { ...card, sessionId, ...(job ? { job: { id: job.id, agent: job.agent, task: job.task } } : {}) };
 }

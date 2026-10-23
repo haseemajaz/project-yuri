@@ -1,0 +1,17 @@
+{
+  "_note": "after session.permission.reply {decision:'once'}",
+  "_source": "opencode 2.1.2 spike server, 2026-10-22",
+  "value": {
+    "id": "evt_162825763001DF1PsTG9flqJR6",
+    "created": 1792654071651,
+    "type": "permission.replied",
+    "location": {
+      "directory": "/private/tmp/claude-501/oc-spike/work"
+    },
+    "data": {
+      "sessionID": "ses_e9d7deab5ffevK1tVe686WfiTS",
+      "requestID": "per_1628256f1001PEVS4gwzf6nSlk",
+      "reply": "once"
+    }
+  }
+}

@@ -1,0 +1,39 @@
+{
+  "_note": "write tool -> action 'edit', resources = [relative path]; metadata.files carries the patch.",
+  "_source": "opencode 2.1.2 spike server, 2026-10-22",
+  "value": {
+    "id": "evt_16282f0fa001WsOgrlMQpKCq6X",
+    "created": 1792654110970,
+    "type": "permission.asked",
+    "location": {
+      "directory": "/private/tmp/claude-501/oc-spike/work"
+    },
+    "data": {
+      "id": "per_16282f0f9001Ni1buCty6lk8F2",
+      "sessionID": "ses_e9d7d8912ffe2wgywCAXSK7Bw7",
+      "action": "edit",
+      "resources": [
+        "note.txt"
+      ],
+      "save": [
+        "*"
+      ],
+      "metadata": {
+        "files": [
+          {
+            "file": "note.txt",
+            "patch": "Index: note.txt\n===================================================================\n--- note.txt\n+++ note.txt\n@@ -0,0 +1,1 @@\n+hi\n",
+            "status": "added",
+            "additions": 1,
+            "deletions": 0
+          }
+        ]
+      },
+      "source": {
+        "type": "tool",
+        "messageID": "msg_16282770f001xsHJIe24FSMNrm",
+        "id": "chatcmpl-tool-8ae7b018100b4cd2878c5261d835582e"
+      }
+    }
+  }
+}

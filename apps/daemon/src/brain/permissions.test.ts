@@ -1,55 +1,62 @@
-import { describe, expect, it } from 'vitest';
-import { isPermissionReply, toPermissionReplied, toPermissionRequest } from './permissions';
+import { readFileSync } from 'node:fs';
+import { describe, expect, it, test } from 'vitest';
+import { PERMISSION_ACTIONS, isPermissionReply, toPermissionReplied, toPermissionRequest } from './permissions';
 
-// Recorded from opencode 1.18.34: a session in one folder reading a file in another.
-const asked = {
-  type: 'permission.asked',
-  properties: {
-    id: 'per_1', sessionID: 'ses_1', permission: 'external_directory',
-    patterns: ['/Users/ankur/Projects/project-yuri/*'],
-    metadata: { filepath: '/Users/ankur/Projects/project-yuri/package.json', parentDir: '/Users/ankur/Projects/project-yuri' },
-    always: ['/Users/ankur/Projects/project-yuri/*'],
-    tool: { messageID: 'msg_1', callID: 'call_1' },
-  },
-};
-
-describe('toPermissionRequest', () => {
-  it('reads the current permission.asked shape', () => {
-    expect(toPermissionRequest(asked, '/w', 5)).toEqual({
-      id: 'per_1', sessionId: 'ses_1', directory: '/w', kind: 'external_directory',
-      patterns: ['/Users/ankur/Projects/project-yuri/*'], always: ['/Users/ankur/Projects/project-yuri/*'],
-      target: '/Users/ankur/Projects/project-yuri/package.json',
-      action: 'wants to access files outside its folder', askedAt: 5,
-    });
-  });
-
-  it('reads the older permission.updated shape', () => {
-    const r = toPermissionRequest({
-      type: 'permission.updated',
-      properties: { id: 'per_2', sessionID: 'ses_2', type: 'bash', pattern: 'rm -rf build', title: 'Run rm', metadata: { command: 'rm -rf build' }, time: { created: 9 } },
-    }, '/w');
-    expect(r).toMatchObject({ kind: 'bash', patterns: ['rm -rf build'], target: 'rm -rf build', action: 'wants to run a command', askedAt: 9 });
-  });
-
-  it('falls back to opencode\'s title for a kind it does not know', () => {
-    const r = toPermissionRequest({ type: 'permission.asked', properties: { id: 'p', sessionID: 's', permission: 'lsp', title: 'Start the language server' } }, '/w');
-    expect(r?.action).toBe('Start the language server');
-  });
-
-  it('ignores other events and requests it cannot answer', () => {
-    expect(toPermissionRequest({ type: 'session.idle', properties: {} }, '/w')).toBeNull();
-    expect(toPermissionRequest({ type: 'permission.asked', properties: { sessionID: 's' } }, '/w')).toBeNull();
-  });
-});
-
-describe('toPermissionReplied / isPermissionReply', () => {
-  it('reads which request a reply closed', () => {
-    expect(toPermissionReplied({ type: 'permission.replied', properties: { sessionID: 's', requestID: 'per_1', reply: 'reject' } }))
-      .toEqual({ id: 'per_1', reply: 'reject' });
-    expect(toPermissionReplied({ type: 'permission.asked', properties: {} })).toBeNull();
-  });
+describe('isPermissionReply', () => {
   it('accepts only opencode\'s three replies', () => {
     expect(['once', 'always', 'reject'].every(isPermissionReply)).toBe(true);
     expect(isPermissionReply('allow')).toBe(false);
   });
 });
+
+describe('PERMISSION_ACTIONS', () => {
+  it('labels the kinds the v2 mapper produces', () => {
+    expect(PERMISSION_ACTIONS.bash).toBe('wants to run a command');
+    expect(PERMISSION_ACTIONS.task).toBe('wants to start a sub-agent');
+  });
+});
+
+const fx = (n: string) => JSON.parse(readFileSync(new URL(`./__fixtures__/v2/${n}.json`, import.meta.url), 'utf8')).value
+
+describe('toPermissionRequest (v2)', () => {
+  test('maps a shell permission.asked to kind bash', () => {
+    const r = toPermissionRequest(fx('permission-asked-shell'), 1)!
+    expect(r).toMatchObject({
+      id: 'per_1628256f1001PEVS4gwzf6nSlk',
+      sessionId: 'ses_e9d7deab5ffevK1tVe686WfiTS',
+      directory: '/private/tmp/claude-501/oc-spike/work',
+      kind: 'bash',
+      patterns: ['echo hi'],
+      always: ['echo *'],
+      target: 'echo hi',
+      askedAt: 1792654071537,
+    })
+  })
+  test('edit→edit with file target; mcp passes through with action as target', () => {
+    const e = toPermissionRequest(fx('permission-asked-edit'))!
+    expect(e).toMatchObject({ kind: 'edit', target: 'note.txt', always: ['*'] })
+    const m = toPermissionRequest(fx('permission-asked-mcp'))!
+    expect(m).toMatchObject({ kind: 'echo_echo', target: 'echo_echo', patterns: ['*'] })
+  })
+  test('edit target comes from metadata.files[0].file, not resources[0]', () => {
+    const r = toPermissionRequest({ type: 'permission.asked', data: { id: 'p', sessionID: 's', action: 'edit', resources: ['rel.txt'], metadata: { files: [{ file: '/abs/real.txt' }] } } })!
+    expect(r.target).toBe('/abs/real.txt')
+  })
+  test('subagent→task; missing save → []; missing location → ""; now fallback', () => {
+    const r = toPermissionRequest({ type: 'permission.asked', data: { id: 'p', sessionID: 's', action: 'subagent', resources: ['x'] } }, 42)!
+    expect(r).toMatchObject({ kind: 'task', always: [], directory: '', askedAt: 42 })
+  })
+  test('rejects other events and malformed data', () => {
+    expect(toPermissionRequest({ type: 'session.idle', data: {} })).toBeNull()
+    expect(toPermissionRequest({ type: 'permission.asked', data: { id: 'p' } })).toBeNull()
+    expect(toPermissionRequest(null)).toBeNull()
+  })
+})
+
+describe('toPermissionReplied (v2)', () => {
+  test('maps to {id: requestID, reply}', () => {
+    expect(toPermissionReplied(fx('permission-replied'))).toEqual({ id: 'per_1628256f1001PEVS4gwzf6nSlk', reply: 'once' })
+    expect(toPermissionReplied({ type: 'permission.replied', data: {} })).toBeNull()
+    expect(toPermissionReplied({ type: 'x' })).toBeNull()
+  })
+})

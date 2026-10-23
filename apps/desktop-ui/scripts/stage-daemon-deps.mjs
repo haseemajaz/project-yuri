@@ -35,7 +35,7 @@
  * its owner.
  */
 import { execFileSync } from 'node:child_process'
-import { cpSync, existsSync, mkdirSync, readFileSync, rmSync } from 'node:fs'
+import { copyFileSync, cpSync, existsSync, mkdirSync, readFileSync, rmSync } from 'node:fs'
 import { createRequire } from 'node:module'
 import { dirname, join, resolve } from 'node:path'
 import { fileURLToPath } from 'node:url'
@@ -151,6 +151,25 @@ export function shouldDrop(rel) {
   return false
 }
 
+/**
+ * The `yuri` opencode plugin, as the daemon's brain loads it: a DIRECTORY holding the bundle as
+ * `index.js` plus its package.json (opencode 2.1.2 takes only a directory and resolves
+ * `<dir>/index` in it). Shipped as Resources/daemon/opencode-plugin, beside the daemon's dist,
+ * where `resolvePluginPath` looks first.
+ */
+export const PLUGIN_FILES = ['index.js', 'package.json']
+
+/** Copies the built plugin into `dest`; throws, naming the build, when it is not built. */
+export function stagePlugin(src, dest) {
+  const absent = PLUGIN_FILES.filter((f) => !existsSync(join(src, f)))
+  if (absent.length) {
+    throw new Error(`[stage] the opencode plugin is not built (${absent.join(', ')} missing in ${src}); run \`pnpm --filter @yuri/opencode-plugin build\``)
+  }
+  rmSync(dest, { recursive: true, force: true })
+  mkdirSync(dest, { recursive: true })
+  for (const f of PLUGIN_FILES) copyFileSync(join(src, f), join(dest, f))
+}
+
 // Importable for tests; only the CLI path stages anything.
 if (process.argv[1] && resolve(process.argv[1]) === resolve(fileURLToPath(import.meta.url))) {
   console.log(`[stage] electron ${electronVersion} · ${process.platform}-${process.arch}`)
@@ -194,6 +213,9 @@ if (process.argv[1] && resolve(process.argv[1]) === resolve(fileURLToPath(import
     if (!existsSync(binary)) throw new Error(`[stage] no Electron build produced for ${name}`)
     console.log(`[stage] ${name}: electron ${electronVersion} prebuild in place`)
   }
+
+  stagePlugin(join(workspaceRoot, 'packages', 'opencode-plugin', 'dist'), join(outDir, 'opencode-plugin'))
+  console.log('[stage] opencode plugin staged')
 
   console.log('[stage] done')
 }

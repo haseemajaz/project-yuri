@@ -1,0 +1,36 @@
+{
+  "_note": "tools/call params as received by the echo MCP server: the plugin's stamp overwrote the model's forged yuri_session; opencode also sends _meta['ai.opencode/sessionID']",
+  "_source": "opencode 2.1.2 spike server, 2026-10-22",
+  "value": [
+    {
+      "t": 1792654529544,
+      "params": {
+        "name": "echo",
+        "arguments": {
+          "text": "hi",
+          "yuri_session": "ses_e9d7714fcffeslnXqwfvQ0a1oi",
+          "stamped_by": "plugin"
+        },
+        "_meta": {
+          "ai.opencode/sessionID": "ses_e9d7714fcffeslnXqwfvQ0a1oi",
+          "progressToken": 3
+        }
+      }
+    },
+    {
+      "t": 1792654876162,
+      "params": {
+        "name": "echo",
+        "arguments": {
+          "text": "ok",
+          "yuri_session": "ses_e9d72010bffeGm92LHiejb0F8m",
+          "stamped_by": "plugin"
+        },
+        "_meta": {
+          "ai.opencode/sessionID": "ses_e9d72010bffeGm92LHiejb0F8m",
+          "progressToken": 4
+        }
+      }
+    }
+  ]
+}

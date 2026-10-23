@@ -1,0 +1,17 @@
+{
+  "_note": "end of a successful run",
+  "_source": "opencode 2.1.2 spike server, 2026-10-22",
+  "value": {
+    "id": "evt_16282747b001hYprZ4kcqb6yNV",
+    "created": 1792654079099,
+    "type": "session.execution.succeeded",
+    "data": {
+      "sessionID": "ses_e9d7deab5ffevK1tVe686WfiTS"
+    },
+    "durable": {
+      "aggregateID": "ses_e9d7deab5ffevK1tVe686WfiTS",
+      "seq": 19,
+      "version": 1
+    }
+  }
+}

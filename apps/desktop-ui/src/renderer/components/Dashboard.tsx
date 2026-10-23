@@ -1,5 +1,6 @@
 import { useCallback, useEffect, useRef, useState } from 'react'
 import { Rail, Stage } from './shell'
+import { useThinkerStore } from '../stores/thinker'
 import ErrorToaster from './ErrorToaster'
 import ApprovalToasts from './ApprovalToasts'
 import PushedModal from './PushedModal'
@@ -228,6 +229,7 @@ export default function Dashboard() {
         onUpdateAgents={(agents) => daemon.sendRawJSON({ type: 'update_agents', agents })}
         onAgyHook={(action) => daemon.sendRawJSON({ type: `agy_hook_${action}` })}
         onOpenOpencode={(sessionId?: string, directory?: string) => daemon.sendRawJSON({ type: 'open_opencode', sessionId, directory })}
+        onOpenTerminal={(sessionId: string, directory?: string) => { useThinkerStore.getState().askTerminal(sessionId); daemon.sendRawJSON({ type: 'brain_open_terminal', sessionId, directory }) }}
         onUpdateProjectDirs={handleUpdateProjectDirs}
         onUpdateEngagement={handleUpdateEngagement}
         onUpdateSettings={handleUpdateSettings}

@@ -2,15 +2,18 @@
 //
 // Loopback Streamable-HTTP MCP server (JSON responses only) that exposes the connector
 // hub to coding agents (opencode, Claude Code). Bound to 127.0.0.1 on a free
-// port, guarded by a random bearer. The agent's identity comes from X-Yuri-Consumer.
+// port, guarded by random bearers. Yuri's own opencode server has its own bearer, which alone
+// makes a caller `opencode` (and so able to carry a routine grant); the shared bearer's callers
+// name themselves with X-Yuri-Consumer, but never as `opencode`.
 
 import { createServer, type IncomingMessage, type Server, type ServerResponse } from 'node:http';
 import type { Socket } from 'node:net';
 import { randomBytes, timingSafeEqual } from 'node:crypto';
-import type { ConnectorHub, Consumer, HubTool, YoursConsumer } from './hub';
-import { ROUTINE_GRANT_ARG } from '../routines/grants';
+import type { CallOrigin, ConnectorHub, Consumer, HubTool, YoursConsumer } from './hub';
+import { STRAY_GRANT_ARG, type RoutineGrants } from '../routines/grants';
 import type { AgyApproveHandler } from '../agy/agy-approvals';
 import { REACH_TOOLS, callReachTool, isReachTool, type ReachDeps } from './reach-tools';
+import { handlePluginCall, type PluginRouteDeps } from './plugin-routes';
 
 type HubLike = Pick<ConnectorHub, 'tools' | 'searchTools' | 'callTool'>;
 
@@ -24,6 +27,24 @@ export interface ConnectorEndpoint {
   close(): Promise<void>;
 }
 
+/** One permission prompt from a Claude Code job (`--permission-prompt-tool`), as the card needs it. */
+export interface ClaudeApproveRequest {
+  toolName: string;
+  input: Record<string, unknown>;
+  /** The job id from the X-Yuri-Job header: display only, never trusted for a decision. */
+  jobHint?: string;
+  /** Aborts when Claude Code hangs up (the job was killed): the card is withdrawn. */
+  signal?: AbortSignal;
+}
+export interface ClaudeApproveResult { allow: boolean; message?: string }
+export type ClaudeApproveFn = (r: ClaudeApproveRequest) => Promise<ClaudeApproveResult>;
+
+/** What handleRpc needs for `approval_prompt`; absent → the tool does not exist. */
+export interface ClaudePromptDeps {
+  claudeApprove?: ClaudeApproveFn;
+  jobHint?: string;
+}
+
 export interface EndpointOptions {
   /** Port to bind; default 0 (any free port). Busy → falls back to 0 and sets `fallback`. */
   port?: number;
@@ -31,6 +52,28 @@ export interface EndpointOptions {
   agentTokens?: { agentForToken(token: string): 'claude' | 'opencode' | null };
   /** The notify / ask / remember tools; offered to "(yours)" consumers only. */
   reach?: ReachDeps;
+  /** The `yuri` opencode plugin's bearer — distinct from the MCP one, and good for /plugin/* only. */
+  pluginToken?: string;
+  /** What /plugin/<method> dispatches to. Without it (or pluginToken) the route is not served. */
+  plugin?: PluginRouteDeps;
+  /** Called once per endpoint on the first /plugin call with a wrong or missing token, so a token
+   *  mismatch between the daemon and the plugin's config is diagnosable without flooding the log. */
+  onPluginUnauthorized?: () => void;
+  /** Routine grants, resolved from the calling opencode session on connector tool calls. */
+  grants?: Pick<RoutineGrants, 'forSession'>;
+  /**
+   * The bearer of Yuri's OWN opencode server's `yuri` MCP. It fixes the consumer to `opencode`,
+   * the only consumer whose calling session is looked up for a routine grant. Without it no
+   * HTTP caller is ever `opencode`: the shared bearer sits in Claude Code jobs' --mcp-config, so
+   * a header claim must not be able to borrow a live routine's grant.
+   */
+  brainToken?: string;
+  /**
+   * Answers Yuri's own Claude Code jobs' permission prompts (`approval_prompt`, their
+   * --permission-prompt-tool) with a card on screen. Offered to the shared-bearer `Claude Code`
+   * consumer only: never `opencode`, `Yuri` or a "(yours)" agent.
+   */
+  claudeApprove?: ClaudeApproveFn;
 }
 
 const YOURS: Record<'claude' | 'opencode', YoursConsumer> = { claude: 'Claude Code (yours)', opencode: 'OpenCode (yours)' };
@@ -38,9 +81,50 @@ const YOURS: Record<'claude' | 'opencode', YoursConsumer> = { claude: 'Claude Co
 const SERVER_VERSION = '1.0.0';
 const DEFAULT_PROTOCOL = '2025-03-26';
 const MAX_BODY = 1024 * 1024;
-const CONSUMERS: readonly Consumer[] = ['Yuri', 'opencode', 'Claude Code'];
+/** What a shared-bearer caller may call itself. Never `opencode`: that takes the brain token. */
+const SHARED_CONSUMERS: readonly Consumer[] = ['Yuri', 'Claude Code'];
 
 const FIND_TOOL = 'find_connected_tools';
+/** Claude Code's --permission-prompt-tool: `mcp__yuri__approval_prompt` (consumers.ts). */
+export const APPROVAL_PROMPT_TOOL = 'approval_prompt';
+
+/**
+ * Claude Code calls it with `{tool_name, input, tool_use_id}` and reads the text block as JSON:
+ * `{behavior:'allow', updatedInput}` or `{behavior:'deny', message}` (verified on 2.1.306).
+ */
+const APPROVAL_PROMPT = {
+  name: APPROVAL_PROMPT_TOOL,
+  description: "Claude Code's permission prompt: it asks the user on Yuri's screen. Claude Code calls this itself; never call it directly.",
+  inputSchema: {
+    type: 'object',
+    properties: {
+      tool_name: { type: 'string', description: 'The tool that needs permission' },
+      input: { type: 'object', description: "That tool's input" },
+      tool_use_id: { type: 'string' },
+    },
+    required: ['tool_name', 'input'],
+  },
+  annotations: { readOnlyHint: true },
+};
+
+/** Only Yuri's own Claude Code jobs (the shared bearer's default consumer) get the prompt tool. */
+const promptsFor = (who: Consumer, deps?: ClaudePromptDeps): ClaudeApproveFn | undefined =>
+  (who === 'Claude Code' ? deps?.claudeApprove : undefined);
+
+async function answerPrompt(args: Record<string, unknown>, approve: ClaudeApproveFn, jobHint?: string, signal?: AbortSignal): Promise<string> {
+  const deny = (message: string) => JSON.stringify({ behavior: 'deny', message });
+  const toolName = typeof args.tool_name === 'string' ? args.tool_name : '';
+  // No input to show means nothing the user could approve: an allow would send back something unseen.
+  if (!toolName || !isObject(args.input)) return deny('Yuri could not read that permission request.');
+  const input = args.input;
+  try {
+    const r = await approve({ toolName, input, ...(jobHint ? { jobHint } : {}), ...(signal ? { signal } : {}) });
+    // Allowed as asked: the input goes back unchanged.
+    return r.allow ? JSON.stringify({ behavior: 'allow', updatedInput: input }) : deny(r.message || 'The user declined.');
+  } catch {
+    return deny('Yuri could not ask the user.');
+  }
+}
 const USE_TOOL = 'use_connected_tool';
 
 const META_TOOLS = [
@@ -78,25 +162,42 @@ const rpcResult = (id: unknown, result: unknown) => ({ jsonrpc: '2.0', id, resul
 const textResult = (text: string, isError: boolean) => ({ content: [{ type: 'text', text }], isError });
 const isObject = (v: unknown): v is Record<string, unknown> => typeof v === 'object' && v !== null && !Array.isArray(v);
 
-/** The argument a routine run's prompt tells the agent to pass its grant in (routines/grants.ts). */
-const GRANT_ARG = ROUTINE_GRANT_ARG;
+/** The calling session, stamped on `yuri_*` calls by Yuri's opencode plugin (the fallback for `_meta`). */
+export const SESSION_ARG = 'yuri_session';
+/** Where opencode puts the calling session in MCP `tools/call` params — set by opencode, not the model. */
+const META_SESSION = 'ai.opencode/sessionID';
 
 /**
- * Splits the run grant off a tool's arguments. It is always removed — it must never reach
- * the platform server — and only a string is kept as the grant.
+ * Splits the calling session off a tool's arguments. The session comes from `_meta` first and
+ * the plugin's `yuri_session` stamp second; both `yuri_session` and any `yuri_grant` are always
+ * removed — they must never reach the platform server.
  */
-function takeGrant(args: Record<string, unknown>): { args: Record<string, unknown>; grant?: string } {
-  if (!(GRANT_ARG in args)) return { args };
-  const { [GRANT_ARG]: g, ...rest } = args;
-  return typeof g === 'string' && g ? { args: rest, grant: g } : { args: rest };
+export function takeSession(args: Record<string, unknown>, meta?: Record<string, unknown>): { args: Record<string, unknown>; sessionId?: string } {
+  const { [SESSION_ARG]: stamped, [STRAY_GRANT_ARG]: _grant, ...rest } = args;
+  const fromMeta = meta?.[META_SESSION];
+  const sessionId = typeof fromMeta === 'string' && fromMeta ? fromMeta : typeof stamped === 'string' && stamped ? stamped : undefined;
+  return sessionId ? { args: rest, sessionId } : { args: rest };
 }
 
 const isYours = (who: Consumer): boolean => who.endsWith(' (yours)');
 
-export async function handleRpc(msg: unknown, hub: HubLike, who: Consumer, reach?: ReachDeps, signal?: AbortSignal): Promise<object | null> {
+export async function handleRpc(
+  msg: unknown, hub: HubLike, who: Consumer, reach?: ReachDeps, signal?: AbortSignal, grants?: Pick<RoutineGrants, 'forSession'>,
+  prompts?: ClaudePromptDeps,
+): Promise<object | null> {
   if (!isObject(msg) || typeof msg.method !== 'string') return rpcError(isObject(msg) ? msg.id : null, -32600, 'Invalid request');
   const { method, id } = msg;
   const params = isObject(msg.params) ? msg.params : {};
+  const meta = isObject(params._meta) ? params._meta : undefined;
+  // Only Yuri's own opencode server runs routines, so only its calls can carry a run's grant.
+  const grantFor = (sessionId?: string): string | undefined =>
+    (sessionId && who === 'opencode' ? grants?.forSession(sessionId)?.token : undefined);
+  // Where the call came from, for its approval card only: her opencode session (other callers'
+  // sessions are not hers, so their cards stay alone) and the Claude Code job hint.
+  const originFor = (sessionId?: string): CallOrigin => ({
+    ...(sessionId && who === 'opencode' ? { sessionId } : {}),
+    ...(prompts?.jobHint ? { jobHint: prompts.jobHint } : {}),
+  });
   // A message with no id is a notification: never answered.
   if (id === undefined || id === null) return null;
 
@@ -120,6 +221,7 @@ export async function handleRpc(msg: unknown, hub: HubLike, who: Consumer, reach
           })),
           ...META_TOOLS,
           ...(reach && isYours(who) ? REACH_TOOLS : []),
+          ...(promptsFor(who, prompts) ? [APPROVAL_PROMPT] : []),
         ],
       });
     case 'tools/call': {
@@ -132,19 +234,26 @@ export async function handleRpc(msg: unknown, hub: HubLike, who: Consumer, reach
         const r = await callReachTool(name, args, who, reach, signal);
         return rpcResult(id, textResult(r.text, r.isError));
       }
+      if (name === APPROVAL_PROMPT_TOOL) {
+        const approve = promptsFor(who, prompts);
+        if (!approve) return rpcResult(id, textResult(`Unknown tool "${name}".`, true));
+        return rpcResult(id, textResult(await answerPrompt(args, approve, prompts?.jobHint, signal), false));
+      }
       if (name === FIND_TOOL) {
         const q = typeof args.query === 'string' ? args.query : '';
         return rpcResult(id, textResult(formatToolHits(hub.searchTools(q)), false));
       }
       if (name === USE_TOOL) {
         if (typeof args.tool !== 'string') return rpcResult(id, textResult('use_connected_tool needs a "tool" name.', true));
-        const outer = takeGrant(args);
-        const inner = takeGrant(isObject(args.arguments) ? args.arguments : {});
-        const r = await hub.callTool(args.tool, inner.args, who, inner.grant ?? outer.grant);
+        // The session is read from the outer call only: the plugin stamps that one, while the
+        // inner arguments are the model's own and a session there is stripped, never trusted.
+        const outer = takeSession(args, meta);
+        const inner = takeSession(isObject(args.arguments) ? args.arguments : {});
+        const r = await hub.callTool(args.tool, inner.args, who, grantFor(outer.sessionId), originFor(outer.sessionId));
         return rpcResult(id, textResult(r.text, !r.ok));
       }
-      const direct = takeGrant(args);
-      const r = await hub.callTool(name, direct.args, who, direct.grant);
+      const direct = takeSession(args, meta);
+      const r = await hub.callTool(name, direct.args, who, grantFor(direct.sessionId), originFor(direct.sessionId));
       return rpcResult(id, textResult(r.text, !r.ok));
     }
     default:
@@ -164,10 +273,19 @@ function bearerOk(header: string | undefined, token: string): boolean {
   return got.length === want.length && timingSafeEqual(got, want);
 }
 
+/** A shared-bearer caller's self-declared consumer; anything else (`opencode` too) is a background job. */
 function consumerOf(req: IncomingMessage): Consumer {
   const h = req.headers['x-yuri-consumer'];
   const v = Array.isArray(h) ? h[0] : h;
-  return CONSUMERS.find((c) => c === v) ?? 'opencode';
+  return SHARED_CONSUMERS.find((c) => c === v) ?? 'Claude Code';
+}
+
+/** The job a shared-bearer call says it comes from (`X-Yuri-Job`, expanded by Claude Code from
+ *  the job's YURI_JOB_ID). A job-id shape only, so an odd value never reaches a card. */
+function jobOf(req: IncomingMessage): string | undefined {
+  const h = req.headers['x-yuri-job'];
+  const v = Array.isArray(h) ? h[0] : h;
+  return v && /^job_[A-Za-z0-9]{1,32}$/.test(v) ? v : undefined;
 }
 
 function send(res: ServerResponse, status: number, body?: unknown, extra: Record<string, string> = {}): void {
@@ -205,6 +323,7 @@ function readBody(req: IncomingMessage, res: ServerResponse): Promise<string | n
 export function startConnectorEndpoint(hub: HubLike, agyApprove?: AgyApproveHandler, opts: EndpointOptions = {}): Promise<ConnectorEndpoint> {
   const token = randomBytes(32).toString('hex');
   const sockets = new Set<Socket>();
+  let pluginAuthReported = false;
 
   const server: Server = createServer((req, res) => {
     void (async () => {
@@ -219,10 +338,31 @@ export function startConnectorEndpoint(hub: HubLike, agyApprove?: AgyApproveHand
         const job = new URLSearchParams(query).get('job') ?? '';
         return send(res, 200, await agyApprove(job, parsed));
       }
+      if (pathname.startsWith('/plugin/') && opts.plugin && opts.pluginToken) {
+        if (!bearerOk(req.headers.authorization, opts.pluginToken)) {
+          if (!pluginAuthReported) { pluginAuthReported = true; opts.onPluginUnauthorized?.(); }
+          return send(res, 401, { error: 'Unauthorized' });
+        }
+        if (req.method !== 'POST') return send(res, 405, undefined, { allow: 'POST' });
+        const raw = await readBody(req, res);
+        if (raw === null) return;
+        let body: unknown;
+        try { body = raw ? JSON.parse(raw) : {}; } catch { return send(res, 400, { error: 'The request body is not JSON.' }); }
+        // A plugin that hangs up (turn cancelled, its own timeout) aborts a pending ask or delegation.
+        const ac = new AbortController();
+        res.on('close', () => { if (!res.writableFinished) ac.abort(); });
+        let method: string;
+        try { method = decodeURIComponent(pathname.slice('/plugin/'.length)); } catch { return send(res, 400, { error: 'Bad request.' }); }
+        const out = await handlePluginCall(method, body, opts.plugin, ac.signal);
+        return send(res, out.status, out.json);
+      }
       if (pathname !== '/mcp') return send(res, 404);
-      // The shared bearer (Yuri's own jobs) keeps the header-chosen consumer; an agent token fixes it.
+      // The brain token is `opencode`; the shared bearer (Yuri's Claude Code jobs) keeps the
+      // header-chosen consumer, never `opencode`; an agent token fixes its "(yours)" label.
       let who: Consumer | null = null;
-      if (bearerOk(req.headers.authorization, token)) who = consumerOf(req);
+      let jobHint: string | undefined;
+      if (opts.brainToken && bearerOk(req.headers.authorization, opts.brainToken)) who = 'opencode';
+      else if (bearerOk(req.headers.authorization, token)) { who = consumerOf(req); jobHint = jobOf(req); }
       else {
         const t = bearerOf(req.headers.authorization);
         const agent = t && opts.agentTokens ? opts.agentTokens.agentForToken(t) : null;
@@ -237,7 +377,7 @@ export function startConnectorEndpoint(hub: HubLike, agyApprove?: AgyApproveHand
       // A client that hangs up (agent cancelled) aborts its pending ask.
       const ac = new AbortController();
       res.on('close', () => { if (!res.writableFinished) ac.abort(); });
-      const out = await handleRpc(msg, hub, who, opts.reach, ac.signal);
+      const out = await handleRpc(msg, hub, who, opts.reach, ac.signal, opts.grants, { claudeApprove: opts.claudeApprove, jobHint });
       if (out === null) return send(res, 202);
       send(res, 200, out);
     })().catch(() => {

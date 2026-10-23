@@ -420,6 +420,17 @@ describe('ConnectorHub', () => {
     expect(s.hub.tools()[0]!.mode).toBe('ask');
   });
 
+  it('carries where the call came from onto the approval, for grouping its card', async () => {
+    const approvals: ConnectorApproval[] = [];
+    const s = setup({ tools: [tool('create_issue')], approve: async (a) => { approvals.push(a); return 'once'; } });
+    await s.hub.start();
+    await s.hub.connect('github', { token: 'ghp_SECRET' });
+    await s.hub.callTool('github__create_issue', { title: 'Bug' }, 'opencode', undefined, { sessionId: 'ses_b' });
+    await s.hub.callTool('github__create_issue', { title: 'Bug' }, 'Claude Code', undefined, { jobHint: 'job_abc' });
+    await s.hub.callTool('github__create_issue', { title: 'Bug' }, 'Yuri');
+    expect(approvals.map((a) => [a.sessionId, a.jobHint])).toEqual([['ses_b', undefined], [undefined, 'job_abc'], [undefined, undefined]]);
+  });
+
   describe('the user\'s own agents ("(yours)")', () => {
     for (const who of ['Claude Code (yours)', 'OpenCode (yours)'] as const) {
       it(`${who}: a free tool still asks, once-only, even with a grant`, async () => {

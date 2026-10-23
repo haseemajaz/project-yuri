@@ -34,6 +34,7 @@ export interface StageProps {
   onSendText: (text: string) => void
   onCancelJob: (id: string) => void
   onOpenOpencode: (sessionId?: string, directory?: string) => void
+  onOpenTerminal: (sessionId: string, directory?: string) => void
   onUpdateAgents: (agents: Record<string, { enabled?: boolean; model?: string }>) => void
   onAgyHook: (action: 'get' | 'install' | 'remove') => void
   onUpdateProjectDirs: (dirs: string[]) => void
@@ -156,7 +157,7 @@ export default function Stage(props: StageProps) {
         <span>Yuri</span>
       </button>
 
-      <Dock displayState={props.displayState} onSendText={props.onSendText} onCancelJob={props.onCancelJob} onOpenOpencode={props.onOpenOpencode} />
+      <Dock displayState={props.displayState} onSendText={props.onSendText} onCancelJob={props.onCancelJob} onOpenOpencode={props.onOpenOpencode} onOpenTerminal={props.onOpenTerminal} />
     </main>
   )
 }

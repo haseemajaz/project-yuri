@@ -3,7 +3,7 @@ import fs from 'node:fs';
 import os from 'node:os';
 import path from 'node:path';
 import {
-  claudeMcpArgs, currentAgentMcp, opencodeMcpConfig, setConnectorEndpoint, writeAgentMcpFiles,
+  claudeJobEnv, claudeMcpArgs, currentAgentMcp, setConnectorEndpoint, writeAgentMcpFiles,
 } from './consumers';
 import type { ConnectorEndpoint } from './endpoint';
 
@@ -17,13 +17,6 @@ afterEach(() => {
 });
 
 describe('connector consumers', () => {
-  it('opencodeMcpConfig carries bearer and consumer header', () => {
-    expect(opencodeMcpConfig(ep)).toEqual({
-      mcp: { yuri: { type: 'remote', url: ep.url, enabled: true,
-        headers: { Authorization: 'Bearer ep-bearer', 'X-Yuri-Consumer': 'opencode' } } },
-    });
-  });
-
   it('files are 0600 in a 0700 dir and contain only the endpoint bearer', () => {
     const dir = mk();
     const { claudeConfig } = writeAgentMcpFiles(ep, dir);
@@ -41,11 +34,16 @@ describe('connector consumers', () => {
     const { claudeConfig } = writeAgentMcpFiles(ep, mk());
     const c = JSON.parse(fs.readFileSync(claudeConfig, 'utf8'));
     expect(c).toEqual({ mcpServers: { yuri: { type: 'http', url: ep.url,
-      headers: { Authorization: 'Bearer ep-bearer', 'X-Yuri-Consumer': 'Claude Code' } } } });
+      // The job id is expanded by Claude Code from the job's own env (YURI_JOB_ID), so one shared file names each job.
+      headers: { Authorization: 'Bearer ep-bearer', 'X-Yuri-Consumer': 'Claude Code', 'X-Yuri-Job': '${YURI_JOB_ID:-none}' } } } });
   });
 
   it('claudeMcpArgs is the exact array', () => {
-    expect(claudeMcpArgs('/x/claude.json')).toEqual(['--mcp-config', '/x/claude.json', '--allowedTools', 'mcp__yuri']);
+    // Prompts go to the yuri server's approval_prompt (a card on screen) instead of being denied headless.
+    expect(claudeMcpArgs('/x/claude.json')).toEqual([
+      '--mcp-config', '/x/claude.json', '--allowedTools', 'mcp__yuri',
+      '--permission-prompt-tool', 'mcp__yuri__approval_prompt',
+    ]);
   });
 
   it('setConnectorEndpoint / currentAgentMcp round-trip, null clears', () => {
@@ -56,5 +54,9 @@ describe('connector consumers', () => {
     expect(fs.existsSync(cur!.claudeConfig)).toBe(true);
     setConnectorEndpoint(null);
     expect(currentAgentMcp()).toBeNull();
+  });
+
+  it('a Claude job env names the job and turns GateGuard off for it alone', () => {
+    expect(claudeJobEnv('job_ab12')).toEqual({ YURI_JOB_ID: 'job_ab12', ECC_GATEGUARD: 'off' });
   });
 });

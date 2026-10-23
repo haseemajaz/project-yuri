@@ -23,7 +23,7 @@ import type { AccountSecrets, SecretStore } from './secret-store';
 import { expandedPath } from '../system-path';
 import { isPortFree, spawnLocalProcess, waitForPort, type SpawnedProcess } from './local-process';
 import { attributeTool, rankTools, resultText, scrub, truncateResult } from './tool-index';
-import { ROUTINE_GRANT_ARG } from '../routines/grants';
+import { STRAY_GRANT_ARG } from '../routines/grants';
 import {
   NeedsAuthError, accountClient, builtinClientFor, defaultOAuthOps, headersFor, redirectUri, refreshIfNeeded,
   secretValues, signIn, signInLabel, type BuiltinClients, type OAuthOps, type SignInCtx,
@@ -71,6 +71,16 @@ export interface ConnectorApproval {
   summary: string;
   /** The reply is for this call only: a returned `always` is not applied. Set for the user's own agents. */
   once?: true;
+  /** Her opencode session that made the call (`_meta`): groups the card with that session's other requests. Display only. */
+  sessionId?: string;
+  /** The Claude Code job the call says it comes from (X-Yuri-Job): groups the card by job. Display only, never a decision. */
+  jobHint?: string;
+}
+
+/** Where a call came from, for the approval card only (never trusted for a decision). */
+export interface CallOrigin {
+  sessionId?: string;
+  jobHint?: string;
 }
 
 /** One tool call through the hub, for the activity log. Never carries args or results. */
@@ -772,14 +782,14 @@ export class ConnectorHub {
   // ── calls ────────────────────────────────────────────────────────────────
 
   /** Runs a tool through the policy. Every call, whatever its outcome, is reported via recordCall. */
-  async callTool(name: string, args: Record<string, unknown>, who: Consumer, grant?: string): Promise<{ ok: boolean; text: string }> {
+  async callTool(name: string, args: Record<string, unknown>, who: Consumer, grant?: string, origin?: CallOrigin): Promise<{ ok: boolean; text: string }> {
     // A grant is never a tool argument: the endpoint lifts it out, and a stray copy is dropped here.
-    if (ROUTINE_GRANT_ARG in args) { const { [ROUTINE_GRANT_ARG]: _g, ...rest } = args; args = rest; }
+    if (STRAY_GRANT_ARG in args) { const { [STRAY_GRANT_ARG]: _g, ...rest } = args; args = rest; }
     const sep = name.indexOf('__');
     const call = { connectorId: sep > 0 ? name.slice(0, sep) : '', tool: sep > 0 ? name.slice(sep + 2) : name, who };
     let r: CallResult = { ok: false, text: '', outcome: 'failed' };
     try {
-      r = await this.runTool(name, args, who, grant);
+      r = await this.runTool(name, args, who, grant, origin);
       return { ok: r.ok, text: r.text };
     } finally {
       try {
@@ -796,7 +806,7 @@ export class ConnectorHub {
     }
   }
 
-  private async runTool(name: string, args: Record<string, unknown>, who: Consumer, grant?: string): Promise<CallResult> {
+  private async runTool(name: string, args: Record<string, unknown>, who: Consumer, grant?: string, origin?: CallOrigin): Promise<CallResult> {
     const t = this.tools().find((x) => x.name === name);
     if (!t) {
       const prefix = name.split('__')[0] ?? '';
@@ -824,6 +834,8 @@ export class ConnectorHub {
       const approval: ConnectorApproval = {
         connectorId: t.connectorId, connector: m.name, tool: t.tool, who, summary: describeAction(m.name, t.tool, args),
         ...(yours ? { once: true as const } : {}),
+        ...(origin?.sessionId ? { sessionId: origin.sessionId } : {}),
+        ...(origin?.jobHint ? { jobHint: origin.jobHint } : {}),
       };
       // A live routine grant stands in for the click — as `once`, never `always`. Never for "(yours)".
       const granted = !yours && !!grant && this.autoApproved(grant, approval);

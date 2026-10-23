@@ -1,0 +1,27 @@
+{
+  "_note": "tool failed after its permission was rejected",
+  "_source": "opencode 2.1.2 spike server, 2026-10-22",
+  "value": {
+    "id": "evt_16282f1c4001TxgAoiTPmWn5b3",
+    "created": 1792654111172,
+    "type": "session.tool.failed",
+    "location": {
+      "directory": "/private/tmp/claude-501/oc-spike/work"
+    },
+    "data": {
+      "sessionID": "ses_e9d7d8912ffe2wgywCAXSK7Bw7",
+      "assistantMessageID": "msg_16282770f001xsHJIe24FSMNrm",
+      "id": "chatcmpl-tool-8ae7b018100b4cd2878c5261d835582e",
+      "error": {
+        "type": "aborted",
+        "message": "The user declined this tool call"
+      },
+      "executed": false
+    },
+    "durable": {
+      "aggregateID": "ses_e9d7d8912ffe2wgywCAXSK7Bw7",
+      "seq": 14,
+      "version": 2
+    }
+  }
+}

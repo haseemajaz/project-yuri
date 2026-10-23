@@ -1,0 +1,28 @@
+{
+  "_note": "shell under session rule {action:'shell',resource:'*',effect:'ask'}; resources = [command].",
+  "_source": "opencode 2.1.2 spike server, 2026-10-22",
+  "value": {
+    "id": "evt_1628256f1002Gl5ZIKgWpvubzo",
+    "created": 1792654071537,
+    "type": "permission.asked",
+    "location": {
+      "directory": "/private/tmp/claude-501/oc-spike/work"
+    },
+    "data": {
+      "id": "per_1628256f1001PEVS4gwzf6nSlk",
+      "sessionID": "ses_e9d7deab5ffevK1tVe686WfiTS",
+      "action": "shell",
+      "resources": [
+        "echo hi"
+      ],
+      "save": [
+        "echo *"
+      ],
+      "source": {
+        "type": "tool",
+        "messageID": "msg_16282156b0019LACJ6X8P7tx20",
+        "id": "call_00_hwtyv7qdogxmlx0cz1pyfxap"
+      }
+    }
+  }
+}

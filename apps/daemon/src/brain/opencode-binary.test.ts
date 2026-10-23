@@ -1,0 +1,245 @@
+import { describe, expect, it, vi } from 'vitest';
+import {
+  BinaryError,
+  OPENCODE_ARTIFACTS,
+  OPENCODE_VERSION,
+  brainBinaryPath,
+  downloadTo,
+  ensureBrainBinary,
+  parseOpencodeVersion,
+  type BinaryDeps,
+} from './opencode-binary';
+
+const ART = OPENCODE_ARTIFACTS['darwin-arm64'];
+
+function fakeDeps(over: Partial<BinaryDeps> = {}) {
+  const deps = {
+    platformKey: vi.fn(() => 'darwin-arm64' as const),
+    download: vi.fn(async () => {}),
+    sha256: vi.fn(async () => ART.sha256),
+    extract: vi.fn(async () => {}),
+    exists: vi.fn(() => false),
+    chmodx: vi.fn(),
+    run: vi.fn(async () => 'opencode v2.1.2\n'),
+    remove: vi.fn(),
+    ...over,
+  };
+  return deps as typeof deps & BinaryDeps;
+}
+
+describe('parseOpencodeVersion', () => {
+  it('strips the v', () => {
+    expect(parseOpencodeVersion('opencode v2.1.2\n')).toBe('2.1.2');
+    expect(parseOpencodeVersion('1.18.34')).toBe('1.18.34');
+    expect(parseOpencodeVersion('garbage')).toBeNull();
+  });
+});
+
+describe('brainBinaryPath', () => {
+  it('is versioned under ~/.yuri/opencode', () => {
+    expect(brainBinaryPath('/h')).toBe('/h/.yuri/opencode/2.1.2/opencode');
+  });
+});
+
+describe('artifact table', () => {
+  it('pins both mac targets to npm tarballs', () => {
+    expect(OPENCODE_VERSION).toBe('2.1.2');
+    for (const [target, a] of Object.entries(OPENCODE_ARTIFACTS)) {
+      expect(a.url).toBe(`https://registry.npmjs.org/@opencode/cli-${target}/-/cli-${target}-2.1.2.tgz`);
+      expect(a.sha256).toMatch(/^[0-9a-f]{64}$/);
+      expect(a.inner).toBe('package/bin/opencode');
+    }
+  });
+});
+
+describe('ensureBrainBinary', () => {
+  it('reuses an existing binary that reports the pinned version', async () => {
+    const deps = fakeDeps({ exists: vi.fn(() => true) });
+    const states: string[] = [];
+    const bin = await ensureBrainBinary('/h', deps, (s) => states.push(s));
+    expect(bin).toBe('/h/.yuri/opencode/2.1.2/opencode');
+    expect(deps.download).not.toHaveBeenCalled();
+    expect(states).not.toContain('downloading');
+  });
+
+  it('downloads, verifies checksum, extracts and marks executable', async () => {
+    let extracted = false;
+    const deps = fakeDeps({
+      exists: vi.fn(() => extracted),
+      extract: vi.fn(async () => {
+        extracted = true;
+      }),
+    });
+    const states: string[] = [];
+    const bin = await ensureBrainBinary('/h', deps, (s) => states.push(s));
+    expect(bin).toBe('/h/.yuri/opencode/2.1.2/opencode');
+    expect(deps.download).toHaveBeenCalledWith(ART.url, '/h/.yuri/opencode/2.1.2/.download');
+    expect(deps.extract).toHaveBeenCalledWith('/h/.yuri/opencode/2.1.2/.download', ART.inner, bin);
+    expect(deps.chmodx).toHaveBeenCalledWith(bin);
+    expect(states).toEqual(['downloading', 'ready']);
+  });
+
+  it('rejects a checksum mismatch and deletes the download', async () => {
+    const deps = fakeDeps({ sha256: vi.fn(async () => 'deadbeef') });
+    const err = await ensureBrainBinary('/h', deps).catch((e) => e);
+    expect(err).toBeInstanceOf(BinaryError);
+    expect(err.code).toBe('checksum');
+    expect(deps.remove).toHaveBeenCalledWith('/h/.yuri/opencode/2.1.2/.download');
+    expect(deps.extract).not.toHaveBeenCalled();
+  });
+
+  it('rejects a binary whose --version is not the pin', async () => {
+    let extracted = false;
+    const deps = fakeDeps({
+      exists: vi.fn(() => extracted),
+      extract: vi.fn(async () => {
+        extracted = true;
+      }),
+      run: vi.fn(async () => 'opencode v2.2.0'),
+    });
+    const err = await ensureBrainBinary('/h', deps).catch((e) => e);
+    expect(err).toBeInstanceOf(BinaryError);
+    expect(err.code).toBe('version');
+  });
+
+  it("gives a fresh binary's first --version a longer second try before giving up on it", async () => {
+    // macOS scans a newly downloaded binary on its first exec; under startup load that can
+    // outlast the first check's timeout even though the binary is fine.
+    let extracted = false;
+    const run = vi
+      .fn<(bin: string, args: string[], timeoutMs?: number) => Promise<string>>()
+      .mockRejectedValueOnce(Object.assign(new Error('Command failed'), { killed: true, signal: 'SIGTERM' }))
+      .mockResolvedValue('opencode v2.1.2\n');
+    const deps = fakeDeps({
+      exists: vi.fn(() => extracted),
+      extract: vi.fn(async () => {
+        extracted = true;
+      }),
+      run,
+    });
+    await expect(ensureBrainBinary('/h', deps)).resolves.toBe('/h/.yuri/opencode/2.1.2/opencode');
+    expect(run).toHaveBeenCalledTimes(2);
+    expect(run.mock.calls[1][2]).toBeGreaterThan(run.mock.calls[0][2] ?? 0);
+    expect(deps.remove).not.toHaveBeenCalledWith('/h/.yuri/opencode/2.1.2/opencode');
+  });
+
+  it('names the real reason when a fresh binary never reports a version', async () => {
+    let extracted = false;
+    const deps = fakeDeps({
+      exists: vi.fn(() => extracted),
+      extract: vi.fn(async () => {
+        extracted = true;
+      }),
+      run: vi.fn(async () => {
+        throw Object.assign(new Error('spawn EACCES'), { code: 'EACCES' });
+      }),
+    });
+    const err = await ensureBrainBinary('/h', deps).catch((e) => e);
+    expect(err.code).toBe('version');
+    expect(err.message).toContain('EACCES');
+  });
+
+  it('does not retry a run that succeeded without a version, and says what it printed', async () => {
+    let extracted = false;
+    const run = vi.fn(async () => `  some banner text\n${'x'.repeat(500)}`);
+    const deps = fakeDeps({
+      exists: vi.fn(() => extracted),
+      extract: vi.fn(async () => {
+        extracted = true;
+      }),
+      run,
+    });
+    const err = await ensureBrainBinary('/h', deps).catch((e) => e);
+    expect(err.code).toBe('version');
+    expect(run).toHaveBeenCalledTimes(1);
+    expect(err.message).not.toContain('undefined');
+    expect(err.message).toContain('some banner text');
+    expect(err.message.length).toBeLessThan(300);
+  });
+
+  it('refuses an unsupported platform', async () => {
+    const deps = fakeDeps({ platformKey: vi.fn(() => null) });
+    const err = await ensureBrainBinary('/h', deps).catch((e) => e);
+    expect(err.code).toBe('unsupported_platform');
+    expect(deps.download).not.toHaveBeenCalled();
+  });
+
+  it('re-downloads when the existing binary is a different version', async () => {
+    let extracted = false;
+    const run = vi
+      .fn<(bin: string, args: string[]) => Promise<string>>()
+      .mockResolvedValueOnce('opencode v2.0.0')
+      .mockResolvedValue('opencode v2.1.2');
+    const deps = fakeDeps({
+      exists: vi.fn(() => true),
+      extract: vi.fn(async () => {
+        extracted = true;
+      }),
+      run,
+    });
+    await ensureBrainBinary('/h', deps);
+    expect(extracted).toBe(true);
+    expect(deps.download).toHaveBeenCalledTimes(1);
+  });
+});
+
+describe('downloadTo', () => {
+  // A local server stands in for the registry: it answers, trickles, or hangs as each case needs.
+  async function serve(handler: import('node:http').RequestListener) {
+    const http = await import('node:http');
+    const srv = http.createServer(handler);
+    await new Promise<void>((r) => srv.listen(0, '127.0.0.1', () => r()));
+    const { port } = srv.address() as import('node:net').AddressInfo;
+    return {
+      url: `http://127.0.0.1:${port}/x.tgz`,
+      close: () => new Promise<void>((r) => { srv.closeAllConnections(); srv.close(() => r()); }),
+    };
+  }
+  const tmpFile = async () => {
+    const fs = await import('node:fs');
+    const os = await import('node:os');
+    const path = await import('node:path');
+    return path.join(fs.mkdtempSync(path.join(os.tmpdir(), 'oc-dl-')), 'out');
+  };
+
+  it('writes the body to the destination', async () => {
+    const s = await serve((_req, res) => { res.end('hello'); });
+    try {
+      const dest = await tmpFile();
+      await downloadTo(s.url, dest, { connectMs: 1000, stallMs: 1000, totalMs: 5000 });
+      expect((await import('node:fs')).readFileSync(dest, 'utf8')).toBe('hello');
+    } finally { await s.close(); }
+  });
+
+  it('rejects, not hangs, when the server never answers', async () => {
+    const s = await serve(() => { /* never responds */ });
+    try {
+      await expect(downloadTo(s.url, await tmpFile(), { connectMs: 200, stallMs: 1000, totalMs: 5000 })).rejects.toThrow(/no response within/);
+    } finally { await s.close(); }
+  });
+
+  it('rejects a download that stalls mid-body', async () => {
+    const s = await serve((_req, res) => { res.writeHead(200, { 'content-length': '1000' }); res.write('part'); });
+    try {
+      await expect(downloadTo(s.url, await tmpFile(), { connectMs: 1000, stallMs: 200, totalMs: 5000 })).rejects.toThrow(/stalled/);
+    } finally { await s.close(); }
+  });
+
+  it('rejects a download that trickles past the overall cap', async () => {
+    const s = await serve((_req, res) => {
+      res.writeHead(200, { 'content-length': '100000' });
+      const t = setInterval(() => res.write('x'), 50);
+      res.on('close', () => clearInterval(t));
+    });
+    try {
+      await expect(downloadTo(s.url, await tmpFile(), { connectMs: 1000, stallMs: 500, totalMs: 400 })).rejects.toThrow(/took longer than/);
+    } finally { await s.close(); }
+  });
+
+  it('rejects an HTTP error', async () => {
+    const s = await serve((_req, res) => { res.statusCode = 404; res.end(); });
+    try {
+      await expect(downloadTo(s.url, await tmpFile(), { connectMs: 1000, stallMs: 1000, totalMs: 5000 })).rejects.toThrow(/HTTP 404/);
+    } finally { await s.close(); }
+  });
+});

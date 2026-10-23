@@ -9,6 +9,10 @@
 
 /** The session an opencode event belongs to, or null for global events. */
 export function eventSessionId(payload: unknown): string | null {
+  // v2 events carry their body in `data` (a form's session is at data.form.sessionID).
+  const d = (payload as { data?: { sessionID?: unknown; form?: { sessionID?: unknown } } } | null)?.data;
+  if (typeof d?.sessionID === 'string') return d.sessionID;
+  if (typeof d?.form?.sessionID === 'string') return d.form.sessionID;
   const p = (payload as { properties?: Record<string, unknown> } | null)?.properties;
   if (!p || typeof p !== 'object') return null;
   const direct = p.sessionID;

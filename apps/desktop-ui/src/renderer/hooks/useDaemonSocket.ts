@@ -624,7 +624,11 @@ export function useDaemonSocket(port = 9600, onProjectDirs?: ProjectDirsCallback
             break;
           }
           case 'thinker_status':
-            if (payload.status) useThinkerStore.getState().setStatus(payload.status, typeof payload.attach === 'string' ? payload.attach : undefined);
+            if (payload.status) useThinkerStore.getState().setStatus(payload.status);
+            break;
+          // Answer to an "Open in terminal" click (sent only to this window).
+          case 'brain_open_terminal_result':
+            useThinkerStore.getState().setTerminal({ ok: !!payload.ok, error: typeof payload.error === 'string' ? payload.error : undefined });
             break;
           case 'models_config':
             if (payload.config) useModelsStore.getState().setConfig(payload.config);

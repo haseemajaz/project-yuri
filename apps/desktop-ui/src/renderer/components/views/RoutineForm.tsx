@@ -229,7 +229,7 @@ export default function RoutineForm({ editing, onSend, onClose }: {
           <Switch
             id="rt-allow" title="Can make changes" checked={form.allowChanges}
             onChange={(v) => set('allowChanges', v)}
-            sub="Lets this routine send, post or change things on its own — no click needed. Every change is listed in its result and the activity log."
+            sub="Lets this routine send, post or change things on its own — no click needed, except shell commands, which still ask. Every change is listed in its result and the activity log."
           />
           {form.allowChanges && (
             <span className="fwarn">

@@ -7,7 +7,8 @@ import { execFile } from 'child_process';
 import type { MemoryVault, YuriConfig, MCPServerEntry, EngagementConfig, UsageSnapshot, ModelsConfig, GeminiModelGroups, GeminiKeyHealth } from '@yuri/shared-types';
 import { DEFAULT_USAGE_CONFIG, DEFAULT_MODELS_CONFIG, DEFAULT_GEMINI_MODEL_GROUPS, isContinuousGate } from '@yuri/shared-types';
 import { GeminiKeyPool } from './providers/gemini-key-pool';
-import type { ToolAgent } from './agents/tool-agent';
+import type { ProjectHooks, ToolAgent } from './agents/tool-agent';
+import { randomBytes } from 'node:crypto';
 import type { MCPServerManager } from './mcp/server-manager';
 import { persistentMemory, addDays, ConversationStore, MAIN_CONVERSATION_ID, migrateToMainThread, getDb, localDayKey, localDayBounds, PersonStore, ProjectStore, RoutineStore, ThreadStore, VaultIndex, UsageStore, WorkLogStore, createGeminiEmbedder, type Embedder, type ProjectRecord, type StoredMessage } from '@yuri/memory-engine';
 import { findProjectRoot } from './projects/project-context';
@@ -27,25 +28,29 @@ import { activityLog, describeError } from './activity-log';
 import { UsageMeter } from './usage-meter';
 import type { TextProvider, StructuredRequest, StructuredResult } from './providers/text-provider';
 import { findExecutable } from './system-path';
-import { opencodeBrain, type ThinkerStatus } from './brain/opencode-brain';
-import { readState as readOpencodeServerState } from './brain/opencode-server';
-import { thinkerStatusMessage } from './brain/thinker-status';
+import { opencodeBrain, type ThinkerStatus, type Worker } from './brain/opencode-brain';
+import { answersFromQuestionReply, formQuestion, formSpeech, formToQuestionRequest, isYuriFormId, type YuriForm } from './brain/forms';
+import { brainCanRun, thinkerStatusMessage } from './brain/thinker-status';
+import { openInTerminalTab } from './brain/open-terminal';
+import { DENIED_MSG } from './notch/actions';
 import { resolveThinkerModels } from './brain/thinker-model';
 import { duplicateThink } from './brain/think-guard';
-import { jobManager, type Job } from './job-manager';
-import { agentsPromptBlock, applyAgentsUpdate } from './agents/agent-policy';
+import { jobManager, routineJobOutcome, type Job } from './job-manager';
+import { agentsPromptBlock, applyAgentsUpdate, checkDispatch } from './agents/agent-policy';
 import { jobAnnouncement, opencodeWebPath } from './job-progress';
 import { echoTailMs, isSelfEcho } from './barge-in';
-import { APPROVAL_TIMEOUT_MS, ApprovalBroker, type ApprovalNeed, approvalNeeded, connectorApprovalNeed, noWindowReply } from './approvals';
+import { APPROVAL_TIMEOUT_MS, ApprovalBroker, type ApprovalNeed, approvalNeeded, connectorApprovalNeed, noWindowReply, withCallerSession, type YuriApprovalRequest } from './approvals';
 import { ConnectorHub, type ConnectorApproval } from './connectors/hub';
 import { KeychainSecretStore } from './connectors/secret-store';
 import { appendBackup, listCustomManifests, runMcpMigration } from './connectors/migrate-mcp';
 import { createLogoCache } from './connectors/logo-cache';
 import { builtinClients } from './connectors/builtin-clients';
-import { startConnectorEndpoint, type ConnectorEndpoint } from './connectors/endpoint';
+import { startConnectorEndpoint, type ClaudeApproveRequest, type ClaudeApproveResult, type ConnectorEndpoint } from './connectors/endpoint';
 import { ReachLimiter } from './connectors/reach-tools';
 import { agyHookStatusMessage, parseAgyHookMessage, runAgyHookAction } from './agy/agy-hook-messages';
 import { AgyAlways, createAgyApproveHandler, withAgyJob, type AgyReply } from './agy/agy-approvals';
+import { ApprovalBurst, approvalGroupKey, burstNotification, burstSpeech, type BurstItem } from './approval-burst';
+import { claudeApprovalNeed, claudeApprovalOutcome, claudeJobForHint, withClaudeJob } from './connectors/claude-approval';
 import { setConnectorEndpoint } from './connectors/consumers';
 import {
   ErrorDeduper, connectorCallActivity, isOpenableUrl, loggableToolArgs, parseConnectorMessage, parseCustomManifest, type ConnectorMessage,
@@ -54,7 +59,9 @@ import { buildVoiceModeBlock, MODE_NAMES, parseModeChange } from './conversation
 import { applySettings, settingsDto, type SettingsUpdate } from './settings';
 import { formatRecall, selectRecall, worthRecalling } from './brain/proactive-recall';
 import { isPermissionReply, type PermissionReply, type PermissionRequest } from './brain/permissions';
-import { DaemonAgentWatch, isWatchedId, openReadonlyDb, watchMessageAgent } from './notch/agent-watch';
+import { DaemonAgentWatch, isWatchedId, watchMessageAgent } from './notch/agent-watch';
+import { createOpencodeWatch } from './notch/opencode-watch';
+import { openReadonlyDb } from './notch/readonly-db';
 import { AgentPlugins } from './notch/agent-plugins';
 import { agentForToken, hasAgentToken, mintAgentToken, restoreAgentToken, revokeAgentToken, snapshotAgentToken } from './notch/agent-tokens';
 import { createClaudeAdapter, createITerm, createOpencodeAdapter, discardTaskFile, writeTaskFile } from '@yuri/agent-watch/node';
@@ -66,7 +73,10 @@ import { DroppedTurnBreaker, ThinkingState } from './thinking-state';
 import { connectorsPromptInput, connectorsSignature, connectorsThinkerContext, shouldNotify } from './connectors/prompt';
 import { buildActiveMemoryBlock, buildRecentWorkBlock, buildProjectDirsBlock, buildSystemInstruction, buildPersonBlock, buildModelsBlock, buildCapabilityBlock, connectorsPromptBlock, ORCHESTRATION_PLAYBOOK, type CurrentPerson } from './system-instruction';
 import { answerApproval, ownerChoice, ownerUtteranceAt, speakerIsFresh } from './notch/voice-approval';
-import { configureRecall, embedText } from './brain/recall';
+import { configureRecall, embedText, gatherContext } from './brain/recall';
+import { createPluginDeps, delegateOutcome, PluginError } from './connectors/plugin-routes';
+import { delegateCwd, isDirectory } from './agents/job-cwd';
+import { mergeBullets, touchUpdated } from './vault/note-edit';
 import { extractAndStoreMemories, extractPersonProfile } from './brain/extract-memory';
 import { isOverloaded, memoryRetryDelayMs } from './brain/transient';
 import { classifyDays } from './thread/classify-days';
@@ -74,11 +84,12 @@ import { buildConversationSoFar, loadOlderDays, promptDialogue } from './thread/
 import { parseThreadRequest } from './thread/thread-request';
 import { compactDay } from './thread/compact-day';
 import { COMPACTION_QUOTA_TITLE, DayCompactor } from './thread/day-compactor';
-import { RoutineGrants, type RoutineGrant } from './routines/grants';
+import { RoutineGrants } from './routines/grants';
 import { RoutineService, type PendingGreeting } from './routines/service';
 import { ContinuousGreetingHandoff } from './routines/greeting-handoff';
 import { handleRoutineMessage } from './routines/ws-contract';
-import { approveConnectorWrite, noteAutoApprovedPermission, routineGrantForPermission } from './routines/auto-approve';
+import { approveConnectorWrite } from './routines/auto-approve';
+import { routineJobOptions, type RoutineJobRequest } from './routines/runner';
 import { getTaskScheduler } from './tasks/task-scheduler';
 import { taskView } from './tasks/task-view';
 import { MAX_HOLDS as MEMORY_HOLD_LIMIT, formatHoldCount, holdDecision, nextWatermark, parseHoldCount, sessionSummaryRow, trimTimestampTies } from './thread/extraction-window';
@@ -282,36 +293,62 @@ export class DaemonServer {
   private readonly agyAlwaysSet = new AgyAlways();
   /** Pending agy card id -> job id, so a window joining mid-wait still gets the job on the card. */
   private readonly agyCardJobs = new Map<string, string>();
+  /** Pending Claude Code job card id -> job id (same reason). */
+  private readonly claudeCardJobs = new Map<string, string>();
+  /** Connector-write cards: her opencode session that made the call, so the card groups with that
+   *  session's other requests (and keeps it in a join snapshot). Display only. */
+  private readonly connCardSessions = new Map<string, string>();
   /** On-screen approvals for connector writes. Not reset in closeSession(): background
    *  agents outlive the voice session and may still be waiting on one. */
   private readonly connectorApprovals = new ApprovalBroker(APPROVAL_TIMEOUT_MS, 'yuri-conn-');
+  /** One notification (and at most one spoken note) per burst of approvals from one asking session,
+   *  matching the grouped cards on screen (approval-burst.ts). The cards are still broadcast at once. */
+  private readonly approvalBurst = new ApprovalBurst({
+    isPending: (id) => this.pendingApprovalIds().has(id),
+    flush: (b) => {
+      const n = burstNotification(b);
+      this.sendToPrimary({ type: 'notify', title: n.title, body: n.body });
+      const speech = burstSpeech(b);
+      if (speech) this.speechGate?.submit(speech);
+    },
+  });
   /** The connector hub (Integrations). Null until startConnectors() succeeds, or when it failed. */
   private connectorHub: ConnectorHub | null = null;
+  /** The notch on the user's OWN opencode v2 background service (discovered, never started):
+   *  their sessions, approvals and forms, sends, Recent and transcripts. Yuri's server never sees
+   *  those (events are per process), and her own sessions are filtered out of it. */
+  private readonly opencodeWatch = createOpencodeWatch();
   /** The notch's agent watching (Claude Code / OpenCode / agy sessions the user runs). Like
    *  connectorApprovals it is NOT reset in closeSession(): those agents have nothing to do with
-   *  the voice session. Started by startAgentWatch(), stopped at shutdown. */
+   *  the voice session. Started by startAgentWatch() (with opencodeWatch), stopped at shutdown. */
   private readonly agentWatch = new DaemonAgentWatch({
     broadcast: (m) => this.broadcast(m),
     record: (e) => activityLog.record(e),
     update: (refId, patch) => activityLog.update(refId, patch),
     openDb: openReadonlyDb,
-    brain: opencodeBrain,
+    opencode: this.opencodeWatch,
+    onStatusChange: () => { void this.agentPlugins.statusMessage().then((m) => this.broadcast(m)).catch(() => {}); },
   });
   private connectorEndpoint: ConnectorEndpoint | null = null;
   /** Per-agent caps on yuri_ask_user / yuri_notify; one per daemon so a restarted endpoint keeps them. */
   private readonly reachLimits = new ReachLimiter();
+  /** The voice side's project/notes hooks, shared with the opencode plugin's notes and brief. */
+  private projectHooks!: ProjectHooks;
   /** Acting on the user's own agent sessions (ActionBroker + VoiceFloor + AgentAskQueue) and the
    *  Reach Yuri lines, behind the agent_* messages. Like agentWatch it is NOT reset in closeSession():
    *  pending cards and agents' questions outlive the voice session. Stopped at shutdown. */
+  /** One iTerm driver for AgentPlugins and "Open in terminal" (both write to tabs they create). */
+  private readonly iterm = createITerm();
   private readonly agentPlugins = new AgentPlugins({
     broadcast: (m) => this.broadcast(m),
     record: (e) => activityLog.record(e),
     sessions: () => this.agentWatch.current().sessions,
     settings: () => this.agentWatch.currentSettings(),
     watchStatus: () => this.agentWatch.status(),
-    iterm: createITerm(),
-    promptServer: (sessionId, directory, text) => opencodeBrain.promptForeignSession(sessionId, directory, text),
+    iterm: this.iterm,
+    promptServer: (sessionId, text) => this.opencodeWatch.prompt(sessionId, text),
     openDb: openReadonlyDb,
+    opencode: this.opencodeWatch,
     home: os.homedir(),
     exists: (p) => fs.existsSync(p),
     writeTaskFile: (text) => writeTaskFile(text),
@@ -355,8 +392,6 @@ export class DaemonServer {
     deliver: () => this.deliverRoutineNoteProactively(),
   });
   private routinesStateTimer: ReturnType<typeof setTimeout> | null = null;
-  /** opencode permissions being answered for a routine run right now — kept out of the join snapshot. */
-  private readonly autoApprovingPerms = new Set<string>();
   /** Past messages already volunteered this session (proactive recall never repeats one). */
   private sharedRecallIds = new Set<string>();
   /** The project in her context right now — so a switch is announced once, not per call. */
@@ -495,7 +530,7 @@ export class DaemonServer {
     this.toolAgent.setApprovalGate((name, args) => this.approveToolCall(name, args));
     this.toolAgent.setConversationMode((mode, bargeIn) => this.switchConversationMode(mode, bargeIn));
     this.toolAgent.setProjectDirsFn(() => this.config.projectDirs ?? []);
-    this.toolAgent.setProjectHooks({
+    this.projectHooks = {
       touch: (dir) => this.noteProject(dir),
       editNotes: (dir, note, text, action) => this.editProjectNotes(dir, note, text, action),
       briefFor: async (dir, task) => {
@@ -524,7 +559,8 @@ export class DaemonServer {
         this.noteProject(record.rootPath);
         return `Active project: ${record.name}. Its memory is loaded.`;
       },
-    });
+    };
+    this.toolAgent.setProjectHooks(this.projectHooks);
     this.toolAgent.setPastJobLookup((id) => {
       const live = jobManager.list().find((j) => j.id === id);
       if (live) return { id: live.id, agent: live.agent, sessionId: live.sessionId, directory: live.cwd, status: live.status };
@@ -579,6 +615,14 @@ export class DaemonServer {
       });
     };
 
+    // Questions from Yuri's own opencode sessions (v2 forms): the same card the user's agents' questions use.
+    opencodeBrain.onForm = (f) => this.handleFormAsked(f);
+    opencodeBrain.onFormResolved = (id) => {
+      this.formReplyFailed.delete(id);
+      this.broadcast({ type: 'agent_question_resolved', id: `yuri-form-${id}` });
+      activityLog.update(`form-${id}`, { status: 'ok', detail: 'Answered or no longer waiting' });
+    };
+
     // Routines. Constructed (and bridged) here; started by startRoutines() once connectors settle.
     this.routines = new RoutineService({
       store: new RoutineStore(),
@@ -604,22 +648,17 @@ export class DaemonServer {
     } catch (e) { console.error('[YURI:daemon] Task scheduler not ready; Running tasks will not update live:', e); }
   }
 
-  /** One routine run as an opencode job: read-only (`plan`) unless the routine may make changes. */
-  private startRoutineJob(req: { label: string; prompt: string; allowChanges: boolean; timeoutMs: number; grant?: string }): { jobId: string; done: Promise<string> } {
+  /** One routine run as an opencode job, on the readonly or routine-allow profile (routineJobOptions). */
+  private startRoutineJob(req: RoutineJobRequest): { jobId: string; done: Promise<string> } {
     let settle!: (job: Job, text: string) => void;
     const done = new Promise<string>((resolve, reject) => {
-      settle = (job, text) => (job.status === 'completed' ? resolve(text) : reject(new Error(job.error ?? job.status)));
+      settle = (job, text) => {
+        // A declined run resolves with the declined text: a `ready` run, not a failure toast.
+        const r = routineJobOutcome(job, text);
+        if (r.ok) resolve(r.text); else reject(new Error(r.error));
+      };
     });
-    const grant = req.grant;
-    const job = jobManager.dispatch('opencode', req.label, undefined, {
-      prompt: req.prompt,
-      opencodeAgent: req.allowChanges ? undefined : 'plan',
-      timeoutMs: req.timeoutMs,
-      origin: 'routine',
-      onSettled: (j, text) => settle(j, text),
-      // Its session's permission asks are then answered by handlePermissionAsked.
-      onSession: grant ? (sid) => this.routineGrants.bindSession(grant, sid) : undefined,
-    });
+    const job = jobManager.dispatch('opencode', req.label, undefined, routineJobOptions(req, this.routineGrants, (j, text) => settle(j, text)));
     return { jobId: job.id, done };
   }
 
@@ -981,11 +1020,12 @@ export class DaemonServer {
     if (!root) return;
     const record = this.projectStore.touch(root);
     try { this.projectMemory.refreshHub(record); } catch (err) { this.reportVaultError(err); }
-    // "Not installed" is its own state (ThinkerStatus offers the download), not a daily
-    // failure toast — and an unattempted study runs as soon as opencode appears.
-    if (findExecutable('opencode')) {
+    // Studies run on her own pinned opencode, so they wait for her brain (not the user's PATH):
+    // a download, version mismatch or failed start is not a daily failure toast, and an
+    // unattempted study runs on a later touch once the brain is up.
+    if (brainCanRun(opencodeBrain.status)) {
       // 'plan' is opencode's read-only agent: studying a repo nobody asked her to touch must not edit it.
-      void this.projectMemory.maybeBootstrap(record, (prompt, cwd) => opencodeBrain.runJob(prompt, cwd, { timeoutMs: 10 * 60_000, agent: 'plan' }))
+      void this.projectMemory.maybeBootstrap(record, (prompt, cwd) => opencodeBrain.runJob(prompt, cwd, { timeoutMs: 10 * 60_000, agent: 'plan', profile: 'readonly', kind: 'bootstrap' }))
         .then((r) => {
           if (r === 'done') activityLog.record({ kind: 'system', status: 'ok', title: 'project · studied', detail: `Wrote first notes for ${record.name}` });
           if (r === 'failed') activityLog.record({ kind: 'error', status: 'failed', title: 'project · study failed', detail: `${record.name}: the answer had no architecture section — will retry tomorrow` });
@@ -1293,7 +1333,7 @@ export class DaemonServer {
         this.memoryStatsMessage(),
         { type: 'activity_snapshot', events: activityLog.list() },
         { type: 'jobs_snapshot', jobs: jobManager.list() },
-        { type: 'permission_snapshot', requests: [...opencodeBrain.listPermissions().filter((r) => !this.autoApprovingPerms.has(r.id)).map((r) => this.withJob(r)), ...this.approvals.list(), ...this.agentWatch.current().requests, ...this.connectorApprovals.list().map((r) => { const jid = this.agyCardJobs.get(r.id); return jid ? withAgyJob(r, jobManager.list().find((j) => j.id === jid)) : r; })] },
+        { type: 'permission_snapshot', requests: [...opencodeBrain.listPermissions().map((r) => this.withJob(r)), ...this.approvals.list(), ...this.agentWatch.current().requests, ...this.connectorApprovals.list().map((r) => this.connectorCard(r))] },
         this.connectorsStateMessage(),
         this.routinesStateMessage(),
         this.tasksStateMessage(),
@@ -1434,7 +1474,6 @@ export class DaemonServer {
 
   /** Apply a provider/model switch everywhere: reconfigure the thinker. */
   private applyModelSwitch(): void {
-    opencodeBrain.setServerPort(this.config.opencode?.port);
     const thinkerModels = resolveThinkerModels(this.config);
     opencodeBrain.configure(thinkerModels[0], thinkerModels.slice(1));
     opencodeBrain.setOnStatusChange((status) => this.announceThinkerStatus(status));
@@ -1460,32 +1499,27 @@ export class DaemonServer {
     return job ? { ...req, job: { id: job.id, agent: job.agent, task: job.task } } : req;
   }
 
-  private handlePermissionAsked(req: PermissionRequest): void {
-    // An "allow changes" routine run's own session: answered here, once, with no toast.
-    const grant = routineGrantForPermission(this.routineGrants, req.sessionId);
-    if (grant) {
-      void this.autoApprovePermission(req, grant);
-      return;
-    }
-    this.askPermissionOnScreen(req);
+  /** Forms whose failed reply was already logged (one error per form). */
+  private formReplyFailed = new Set<string>();
+
+  private handleFormAsked(f: YuriForm): void {
+    const job = jobManager.list().find((j) => j.sessionId === f.sessionId);
+    const where = job?.task ?? 'her thinking';
+    this.broadcast({ type: 'agent_question', request: formToQuestionRequest(f) });
+    activityLog.record({
+      kind: job ? 'job' : 'think', status: 'running', title: 'question for you', refId: `form-${f.id}`,
+      detail: `${where} asks: ${formQuestion(f) || 'a question'}`.slice(0, 200),
+      debug: { facts: { form: f.id, session: f.sessionId, directory: f.directory } },
+    });
+    this.sendToPrimary({ type: 'notify', title: 'Yuri — a question for you', body: where });
+    // Through the speech gate: held until her current turn completes, never mid-turn.
+    this.speechGate?.submit(formSpeech(where, formQuestion(f)));
   }
 
-  private async autoApprovePermission(req: PermissionRequest, grant: RoutineGrant): Promise<void> {
-    this.autoApprovingPerms.add(req.id);
-    // On the grant too, so the run's details list it under "Changes Yuri approved automatically".
-    noteAutoApprovedPermission(grant, `${req.action}${req.target ? `: ${req.target}` : ''}`, (e) => activityLog.record(e));
-    let res: { ok: boolean; error?: string };
-    try {
-      res = await opencodeBrain.replyPermission(req.id, 'once');
-    } catch (err) {
-      res = { ok: false, error: describeError(err) };
-    } finally {
-      this.autoApprovingPerms.delete(req.id);
-    }
-    if (res.ok) return;
-    // The answer did not land: ask on screen rather than leave the run stalled until its cap.
-    console.error('[YURI:daemon] Routine auto-approval failed; asking on screen:', res.error);
-    if (opencodeBrain.listPermissions().some((p) => p.id === req.id)) this.askPermissionOnScreen(req);
+  /** An "allow changes" routine run's own permissions never get here: the plugin's evaluate
+   *  hook asks the daemon's grant check (plugin-routes.ts) and they are allowed in opencode. */
+  private handlePermissionAsked(req: PermissionRequest): void {
+    this.askPermissionOnScreen(req);
   }
 
   private askPermissionOnScreen(req: PermissionRequest): void {
@@ -1503,12 +1537,25 @@ export class DaemonServer {
         },
       },
     });
-    this.sendToPrimary({ type: 'notify', title: 'Yuri — approval needed', body: `${who} ${req.action}` });
-    // The session is stalled until someone answers; say so once, out loud.
-    this.speechGate?.submit(
-      `[System] ${who} is paused waiting for the user's approval: it ${req.action}${req.target ? ` (${req.target})` : ''}. ` +
-      'Tell the user in ONE short sentence that it needs their approval on screen. Do not answer it yourself.',
-    );
+    // The session is stalled until someone answers; say so once, out loud (once per burst).
+    this.announceApproval(r, { who, action: req.action, target: req.target, speak: true });
+  }
+
+  /** Every approval id still waiting on a card in Yuri's own brokers or her opencode server. */
+  private pendingApprovalIds(): Set<string> {
+    return new Set([
+      ...opencodeBrain.listPermissions().map((r) => r.id),
+      ...this.approvals.list().map((r) => r.id),
+      ...this.connectorApprovals.list().map((r) => r.id),
+    ]);
+  }
+
+  /** The notification / spoken note for a card that was just broadcast, coalesced per group. */
+  private announceApproval(
+    req: { id: string; who?: string; sessionId: string; job?: { id: string } },
+    note: Omit<BurstItem, 'id' | 'key'>,
+  ): void {
+    this.approvalBurst.add({ id: req.id, key: approvalGroupKey(req), ...note });
   }
 
   /**
@@ -1527,7 +1574,7 @@ export class DaemonServer {
     const reply = await this.approvals.request(need, (req) => {
       requestId = req.id;
       this.broadcast({ type: 'permission_request', request: req });
-      this.sendToPrimary({ type: 'notify', title: 'Yuri — approval needed', body: `Yuri ${need.action}` });
+      this.announceApproval(req, { who: 'Yuri', action: need.action, target: need.target });
       activityLog.record({
         kind: 'system', status: 'running', title: 'approval needed', refId: `perm-${req.id}`,
         detail: `Yuri ${need.action}: ${need.target.slice(0, 120)}`,
@@ -1604,6 +1651,10 @@ export class DaemonServer {
       builtinClients: builtinClients(),
     });
     const unsubscribe = hub.onChange(() => { this.scheduleConnectorsState(); this.scheduleConnectorsNotice(); });
+    const pluginToken = randomBytes(32).toString('hex');
+    // Her opencode server's `yuri` MCP bearer: the only one the endpoint treats as `opencode`, so
+    // only her server's sessions can carry a routine grant (the shared one is in Claude Code jobs' files).
+    const brainToken = randomBytes(32).toString('hex');
     try {
       // start() loads the custom manifests synchronously, then brings the saved
       // accounts up. The endpoint reads the hub live (find_connected_tools covers what
@@ -1624,6 +1675,16 @@ export class DaemonServer {
           record: (agent, message) => { activityLog.record({ kind: 'system', status: 'info', title: `${agent} · notification`, detail: message.slice(0, 200) }); },
           limits: this.reachLimits,
         },
+        // The `yuri` plugin in Yuri's own opencode server: its own bearer, fresh per daemon process.
+        pluginToken,
+        plugin: this.pluginRouteDeps(),
+        onPluginUnauthorized: () => {
+          activityLog.record({ kind: 'error', status: 'failed', title: 'opencode plugin · unauthorized', detail: "Yuri's opencode plugin called with a wrong token, so its memory tools and approvals fail. Restart Yuri so her opencode server gets the current one." });
+        },
+        grants: this.routineGrants,
+        brainToken,
+        // Her Claude Code jobs' permission prompts (--permission-prompt-tool) become cards.
+        claudeApprove: (r) => this.askClaudeApproval(r),
       });
       if (endpoint.fallback) {
         activityLog.record({ kind: 'error', status: 'failed', title: 'agent port busy', detail: "Yuri's agent port was busy — agents installed earlier need Reach Yuri reinstalled." });
@@ -1633,16 +1694,96 @@ export class DaemonServer {
       this.toolAgent.setConnectorHub(hub);
       this.toolAgent.setConnectorsContextFn(() => connectorsThinkerContext(connectorsPromptInput(hub.views())));
       this.connectorEndpoint = endpoint;
+      // Her opencode server's `yuri` MCP uses the brain token (consumer `opencode`), and its plugin the plugin token.
+      opencodeBrain.setBrainEndpoint({ mcpUrl: endpoint.url, token: brainToken, pluginToken, base: endpoint.baseUrl });
       console.log('[YURI:daemon] Connector hub ready');
     } catch (err) {
       unsubscribe();
       this.connectorsSettled = Promise.resolve();
       setConnectorEndpoint(null);
+      opencodeBrain.setBrainEndpoint(null); // a start waiting for it goes on without
       await hub.stop().catch(() => {});
       const detail = err instanceof Error ? err.message : String(err);
       console.error('[YURI:daemon] Connector hub failed to start; running without integrations:', detail);
       activityLog.record({ kind: 'error', status: 'failed', title: 'integrations · unavailable', detail: `Connected platforms are off for this run: ${detail.slice(0, 200)}` });
     }
+  }
+
+  /** What the `yuri` opencode plugin's calls (/plugin/<method>) are served from. */
+  private pluginRouteDeps() {
+    return createPluginDeps({
+      context: (q) => gatherContext(q),
+      sessionInfo: (sid) => opencodeBrain.sessionInfo(sid),
+      projectBrief: async (dir, task) => this.projectHooks.briefFor?.(dir, task),
+      userName: () => this.personStore.getOwner()?.displayName ?? undefined,
+      saveMemory: (content, key, type) => saveMemoryFor(content, key, type),
+      person: (name) => this.describePerson(name),
+      searchNotes: async (q) => {
+        if (!this.projectHooks.searchNotes) throw new PluginError('Notes are not available.');
+        return this.projectHooks.searchNotes(q, 'all');
+      },
+      readNote: (p) => {
+        if (!this.projectHooks.readNote) throw new PluginError('Notes are not available.');
+        return this.projectHooks.readNote(p);
+      },
+      updateNote: (p, bullets) => this.appendNoteBullets(p, bullets),
+      reach: {
+        ask: (agent, question, signal) => this.agentPlugins.queue.ask(agent, question, signal),
+        remember: (content, key, type) => saveMemoryFor(content, key, type),
+        notify: (title, body) => this.sendToPrimary({ type: 'notify', title, body }),
+        record: (agent, message) => { activityLog.record({ kind: 'system', status: 'info', title: `${agent} · notification`, detail: message.slice(0, 200) }); },
+        limits: this.reachLimits,
+      },
+      sessionWorkers: (sid) => opencodeBrain.sessionWorkers(sid),
+      runDelegate: (sid, worker, task, directory, signal) => this.delegateToWorker(sid, worker, task, directory, signal),
+      grants: this.routineGrants,
+      record: (e) => activityLog.record(e),
+    });
+  }
+
+  /** A worker the user named, run as a real job for an opencode session; resolves with its final text. */
+  private async delegateToWorker(sessionID: string, worker: Worker, task: string, directory?: string, signal?: AbortSignal): Promise<string> {
+    // Same guard as dispatch_subagent: an agent turned off in Settings stays off for the plugin too.
+    const check = checkDispatch(worker, this.config.agents);
+    if (!check.ok) throw new PluginError(check.error);
+    const info = await opencodeBrain.sessionInfo(sessionID).catch(() => null);
+    const cwd = delegateCwd({
+      directory, sessionDir: info?.directory, task, projectDirs: this.config.projectDirs ?? [],
+      home: os.homedir(), exists: isDirectory,
+      listDir: (d) => fs.readdirSync(d, { withFileTypes: true }).filter((e) => e.isDirectory()).map((e) => e.name),
+    });
+    const brief = cwd ? await this.projectHooks.briefFor?.(cwd, task).catch(() => undefined) : undefined;
+    const r = await jobManager.dispatchAndWait(worker, task, { parentSessionId: sessionID, cwd, brief, model: check.model, signal });
+    return delegateOutcome(r);
+  }
+
+  /** The plugin's person lookup: name match, then what she knows (summary + profile notes). */
+  private describePerson(name: string): string {
+    const q = name.trim().toLowerCase();
+    const people = this.personStore.list(200).filter((p) => p.displayName);
+    const person = people.find((p) => p.displayName!.toLowerCase() === q) ?? people.find((p) => p.displayName!.toLowerCase().includes(q));
+    if (!person) return `I don't know anyone called "${name}".`;
+    const profile = this.readPersonFile(person.id);
+    return [
+      `${person.displayName}${person.isOwner ? ' (the user)' : ''}`,
+      person.summary ?? '',
+      profile ? (profile.length > 4000 ? `${profile.slice(0, 4000)}\n… (truncated)` : profile) : '',
+    ].filter(Boolean).join('\n\n');
+  }
+
+  /** The plugin's note_update: adds bullets to one of HER notes (the user's own are read-only to her). */
+  private appendNoteBullets(indexPath: string, bullets: string[]): string {
+    const rel = toWriteRel(this.vault.roots(), indexPath);
+    if (!rel || !indexPath.toLowerCase().endsWith('.md')) return `Error: ${indexPath} is not one of Yuri's notes — only her own notes can be updated.`;
+    if (rel.split(/[\\/]/).some((seg) => seg.startsWith('.'))) return `Error: no note at ${indexPath}.`;
+    const current = this.vault.read(rel);
+    if (current === undefined) return `Error: no note at ${indexPath} (use a path from notes_search).`;
+    // The project log is daemon-written; merging bullets into it would corrupt its entries.
+    if (/^projects\/[^/]+\/log\.md$/.test(rel)) return 'Error: the work log is written automatically — pick another note.';
+    const { md, added } = mergeBullets(current, bullets);
+    if (!added.length) return 'Already noted.';
+    try { this.vault.write(rel, touchUpdated(md)); } catch (err) { this.reportVaultError(err); return `Error: ${(err as Error).message}`; }
+    return `Added ${added.length} line${added.length === 1 ? '' : 's'} to ${indexPath}.`;
   }
 
   private async migrateSettingsMcpServers(secrets: KeychainSecretStore): Promise<void> {
@@ -1685,12 +1826,13 @@ export class DaemonServer {
     this.connectorEndpoint = null;
     setConnectorEndpoint(null);
     this.connectorApprovals.reset();
+    this.approvalBurst.stop();
     await Promise.allSettled([hub?.stop(), endpoint?.close()]);
   }
 
   // ── Agent watching (the notch) ───────────────────────────────────────────
 
-  /** Never throws. index.ts calls this before the thinker warms, so the first foreign events count. */
+  /** Never throws. index.ts calls this early, so the first events of the user's OpenCode service count. */
   async startAgentWatch(): Promise<void> {
     try { await this.agentWatch.start(); } catch (err) { console.error('[YURI:daemon] Agent watch failed to start:', err); }
     this.agentPlugins.start();
@@ -1709,6 +1851,7 @@ export class DaemonServer {
     const cur = this.agentWatch.current();
     send({ type: 'agent_sessions_state', sessions: cur.sessions });
     for (const q of cur.questions) send({ type: 'agent_question', request: q });
+    for (const f of opencodeBrain.listForms()) send({ type: 'agent_question', request: formToQuestionRequest(f) });
     for (const m of this.agentPlugins.join()) send(m);
     void this.agentPlugins.statusMessage().then(send).catch(() => {});
   }
@@ -1747,6 +1890,22 @@ export class DaemonServer {
         if (typeof payload.id !== 'string' || typeof a !== 'object' || a === null || Array.isArray(a)) return;
         const answers: Record<string, string> = {};
         for (const [k, v] of Object.entries(a)) if (typeof v === 'string') answers[k] = v;
+        // Her own sessions' questions go back to opencode; every other id is a user agent's.
+        if (isYuriFormId(payload.id)) {
+          const form = opencodeBrain.listForms().find((x) => `yuri-form-${x.id}` === payload.id);
+          if (form) {
+            void opencodeBrain.replyForm(payload.id, answersFromQuestionReply(form, answers)).then((ok) => {
+              if (ok) return;
+              // Not delivered: say so once per form, and re-send the card (fresh askedAt) so it unlocks.
+              if (!this.formReplyFailed.has(form.id)) {
+                this.formReplyFailed.add(form.id);
+                activityLog.record({ kind: 'error', status: 'failed', title: 'question · answer not delivered', detail: `opencode did not take the answer to "${form.title || 'a question'}". Try again.` });
+              }
+              if (opencodeBrain.listForms().some((x) => x.id === form.id)) this.broadcast({ type: 'agent_question', request: formToQuestionRequest(form) });
+            });
+          }
+          return;
+        }
         this.agentWatch.answerQuestion(payload.id, answers);
         break;
       }
@@ -1843,17 +2002,24 @@ export class DaemonServer {
     const none = noWindowReply(this.clients.size);
     if (none) return none;
     const need = connectorApprovalNeed(a);
+    // Where it came from groups the card: her opencode session, or the Claude Code job it names.
+    const job = a.who === 'Claude Code' ? claudeJobForHint(a.jobHint, jobManager.list()) : undefined;
     let requestId = '';
     const reply = await this.connectorApprovals.request(need, (req) => {
       requestId = req.id;
-      this.broadcast({ type: 'permission_request', request: req });
-      this.sendToPrimary({ type: 'notify', title: 'Yuri — approval needed', body: `${a.who} ${need.action}` });
+      if (a.sessionId) this.connCardSessions.set(req.id, a.sessionId);
+      if (job) this.claudeCardJobs.set(req.id, job.id);
+      const card = this.connectorCard(req);
+      this.broadcast({ type: 'permission_request', request: card });
+      this.announceApproval(card, { who: a.who, action: need.action, target: need.target });
       activityLog.record({
         kind: 'system', status: 'running', title: 'approval needed', refId: `perm-${req.id}`,
         detail: `${a.who} ${need.action}`.slice(0, 200),
         debug: { facts: { connector: a.connectorId, tool: a.tool, kind: need.kind, who: a.who } },
       });
     }, a.who);
+    this.connCardSessions.delete(requestId);
+    this.claudeCardJobs.delete(requestId);
     this.broadcast({ type: 'permission_resolved', id: requestId, reply });
     const approved = reply !== 'reject';
     activityLog.update(`perm-${requestId}`, { status: approved ? 'ok' : 'failed', detail: `${approved ? 'Approved' : 'Not approved'}: ${a.summary.slice(0, 120)}` });
@@ -1874,8 +2040,9 @@ export class DaemonServer {
     const reply = await this.connectorApprovals.request(need, (req) => {
       requestId = req.id;
       this.agyCardJobs.set(req.id, job);
-      this.broadcast({ type: 'permission_request', request: withAgyJob(req, jobManager.list().find((j) => j.id === job)) });
-      this.sendToPrimary({ type: 'notify', title: 'Yuri — approval needed', body: `Antigravity ${need.action}` });
+      const card = withAgyJob(req, jobManager.list().find((j) => j.id === job));
+      this.broadcast({ type: 'permission_request', request: card });
+      this.announceApproval(card, { who: 'Antigravity', action: need.action, target: need.target });
       activityLog.record({
         kind: 'system', status: 'running', title: 'approval needed', refId: `perm-${req.id}`,
         detail: `Antigravity wants to run: ${commandLine.slice(0, 120)}`,
@@ -1888,6 +2055,59 @@ export class DaemonServer {
     activityLog.update(`perm-${requestId}`, { status: approved ? 'ok' : 'failed', detail: `${approved ? 'Approved' : 'Not approved'}: ${commandLine.slice(0, 120)}` });
     if (reply === 'reject' && Date.now() - startedAt >= APPROVAL_TIMEOUT_MS - 1000) return 'timeout';
     return reply;
+  }
+
+  /** A connector-broker card with its job, for a window that joins while it waits. */
+  private connectorCard(r: YuriApprovalRequest): YuriApprovalRequest {
+    const agy = this.agyCardJobs.get(r.id);
+    if (agy) return withAgyJob(r, jobManager.list().find((j) => j.id === agy));
+    const claude = this.claudeCardJobs.get(r.id);
+    if (claude) return withClaudeJob(r, jobManager.list().find((j) => j.id === claude));
+    return withCallerSession(r, this.connCardSessions.get(r.id), jobManager.list());
+  }
+
+  /**
+   * One of her Claude Code jobs needs permission (its --permission-prompt-tool is the endpoint's
+   * approval_prompt): a card on the connector broker, as for agy, since background jobs outlive the
+   * voice session and closeSession() resets `approvals`. Once-only: "Always" allows this one prompt.
+   * The job id is the X-Yuri-Job hint — it only labels the card.
+   */
+  private async askClaudeApproval(r: ClaudeApproveRequest): Promise<ClaudeApproveResult> {
+    if (noWindowReply(this.clients.size)) return claudeApprovalOutcome('no_window', false);
+    const planned = claudeApprovalNeed(r.toolName, r.input);
+    // Too long to show in full: refused, since an allow would approve text the user never saw.
+    if (!planned.ok) return { allow: false, message: planned.message };
+    const need = planned.need;
+    const job = claudeJobForHint(r.jobHint, jobManager.list());
+    const who = job ? `claude job ${job.id.replace(/^job_/, '').slice(0, 4)}` : 'A Claude Code job';
+    const startedAt = Date.now();
+    let requestId = '';
+    const reply = await this.connectorApprovals.request(need, (req) => {
+      requestId = req.id;
+      if (job) this.claudeCardJobs.set(req.id, job.id);
+      const card = withClaudeJob(req, job);
+      this.broadcast({ type: 'permission_request', request: card });
+      activityLog.record({
+        kind: 'job', status: 'running', title: 'approval needed', refId: `perm-${req.id}`,
+        detail: `${who} ${need.action}: ${need.target.slice(0, 120)}`,
+        debug: { facts: { kind: need.kind, tool: r.toolName, ...(job ? { job: job.id, task: job.task } : {}) } },
+      });
+      // The job is stalled until someone answers; say so once, out loud (once per burst).
+      this.announceApproval(card, { who, action: need.action, target: need.target, speak: true });
+    }, 'Claude Code', r.signal);
+    this.claudeCardJobs.delete(requestId);
+    // The job went away (killed, connection closed) while the card was up: withdraw it as expired.
+    if (r.signal?.aborted) {
+      if (requestId) {
+        this.broadcast({ type: 'permission_resolved', id: requestId, reply: 'expired' });
+        activityLog.update(`perm-${requestId}`, { status: 'failed', detail: `Withdrawn — the job stopped: ${need.target.slice(0, 120)}` });
+      }
+      return { allow: false, message: 'The request was withdrawn.' };
+    }
+    this.broadcast({ type: 'permission_resolved', id: requestId, reply });
+    const approved = reply !== 'reject';
+    activityLog.update(`perm-${requestId}`, { status: approved ? 'ok' : 'failed', detail: `${approved ? 'Approved' : 'Not approved'}: ${need.target.slice(0, 120)}` });
+    return claudeApprovalOutcome(reply, reply === 'reject' && Date.now() - startedAt >= APPROVAL_TIMEOUT_MS - 1000);
   }
 
   private handleConnectorMessage(ws: WebSocket, msg: ConnectorMessage): void {
@@ -1925,6 +2145,34 @@ export class DaemonServer {
     }
   }
 
+  /**
+   * Open one of Yuri's opencode sessions in a new iTerm tab with her pinned binary. The server
+   * password reaches the process through a 0600 temp file the tab's shell reads and deletes —
+   * never the command text (iTerm shows it, `ps` lists argv) or a log. Not gated by
+   * `typeIntoITerm`: this launches Yuri's own work rather than typing into the user's session.
+   */
+  private async handleBrainOpenTerminal(payload: any, reply: (m: Record<string, unknown>) => void): Promise<void> {
+    const result = (ok: boolean, error?: string) => reply({ type: 'brain_open_terminal_result', ok, ...(error ? { error } : {}) });
+    const sessionId = typeof payload?.sessionId === 'string' ? payload.sessionId : '';
+    if (!/^[A-Za-z0-9_-]+$/.test(sessionId)) return result(false, 'No session to open.');
+    const directory = typeof payload?.directory === 'string' && path.isAbsolute(payload.directory)
+      ? payload.directory
+      : path.join(os.homedir(), '.yuri', 'workspace');
+    try {
+      // Starts the server if it is not up (it is, whenever a session exists).
+      if (!(await opencodeBrain.ensureServer())) return result(false, "Yuri's opencode isn't running.");
+      const { command, env } = opencodeBrain.openInTerminalCommand(sessionId, directory);
+      const r = await openInTerminalTab(
+        { openTab: (cwd, line) => this.iterm.openTab(cwd, line) },
+        { command, password: env.OPENCODE_PASSWORD, directory },
+      );
+      if (r === 'ok') return result(true);
+      return result(false, r === 'denied' ? DENIED_MSG : "I couldn't open a new tab.");
+    } catch (err) {
+      return result(false, err instanceof Error ? err.message : String(err));
+    }
+  }
+
   private async handleOpenOpencode(ws: WebSocket, payload: any): Promise<void> {
     const reply = (m: Record<string, unknown>) => {
       if (ws.readyState === WebSocket.OPEN) ws.send(JSON.stringify(m));
@@ -1939,9 +2187,9 @@ export class DaemonServer {
       reply({ type: 'opencode_web', ok: false });
       return;
     }
-    const directory = typeof payload.directory === 'string' ? payload.directory : undefined;
+    // v2's deep link names the server, not the folder (`payload.directory` is no longer needed).
     const sessionId = typeof payload.sessionId === 'string' ? payload.sessionId : undefined;
-    reply({ type: 'opencode_web', ok: true, ...access, path: opencodeWebPath(directory, sessionId) });
+    reply({ type: 'opencode_web', ok: true, ...access, path: opencodeWebPath(access.url, sessionId) });
   }
 
   /** The agents settings for the UI, with the registry so a newly added agent
@@ -3013,6 +3261,11 @@ ${agentsPromptBlock(agents)}` }] }],
         void this.handleOpenOpencode(ws, payload);
         break;
 
+      // "Open in terminal": Yuri's session in a new iTerm tab. Answered to the ASKING window only.
+      case 'brain_open_terminal':
+        void this.handleBrainOpenTerminal(payload, replyTo);
+        break;
+
       // Settings → Background agents: turn agents on/off, set claude's model.
       case 'update_agents':
         this.handleUpdateAgents(payload.agents, session);
@@ -3340,9 +3593,8 @@ ${agentsPromptBlock(agents)}` }] }],
     }
   }
 
-  /** The status plus, while Yuri's shared opencode server is up, the command to join it. */
   private thinkerStatusMsg(status: ThinkerStatus) {
-    return thinkerStatusMessage(status, readOpencodeServerState(os.homedir()), os.homedir());
+    return thinkerStatusMessage(status);
   }
 
   /**
@@ -3352,25 +3604,11 @@ ${agentsPromptBlock(agents)}` }] }],
   /**
    * Tell every window whether the thinker can run.
    *
-   * `not-installed` is recorded in the activity log as well, because it is the
-   * one thinker state the USER can fix — it earns a toast and a permanent entry
-   * naming the tool and where to get it. A genuine failure is logged too, but
-   * only once per state change: `think` can be called repeatedly and a toast per
-   * call would bury everything else.
+   * The activity-log error for `version_mismatch` / `failed` is recorded once per outage by
+   * the brain itself (CLAUDE.md §7), so this only broadcasts: recording here too would toast twice.
    */
   private announceThinkerStatus(status: ThinkerStatus): void {
     this.broadcast(this.thinkerStatusMsg(status));
-    if (status.state === 'not-installed') {
-      activityLog.record({
-        kind: 'error', status: 'failed', title: 'opencode is not installed',
-        detail: `Deep thinking and background agents need your own opencode CLI. Install it from ${status.installUrl} — Yuri picks it up without a restart.`,
-      });
-    } else if (status.state === 'failed') {
-      activityLog.record({
-        kind: 'error', status: 'failed', title: 'opencode failed to start',
-        detail: status.detail?.slice(0, 200),
-      });
-    }
   }
 
   /**

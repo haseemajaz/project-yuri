@@ -3,7 +3,7 @@ import { openDb, RoutineStore } from '@yuri/memory-engine';
 import type { Routine, RoutineRun } from '@yuri/memory-engine';
 import { RoutineGrants } from './grants';
 import {
-  RoutineRunner, MAX_CONCURRENT_ROUTINE_RUNS, ROUTINE_RUN_TIMEOUT_MS, SAFETY_TICK_MS, WAKE_GAP_MS,
+  RoutineRunner, MAX_CONCURRENT_ROUTINE_RUNS, ROUTINE_RUN_TIMEOUT_MS, SAFETY_TICK_MS, WAKE_GAP_MS, routineJobOptions,
   type RoutineJobHandle,
 } from './runner';
 
@@ -23,7 +23,7 @@ function routine(p: Partial<Routine> = {}): Routine {
   };
 }
 
-type Req = { label: string; prompt: string; allowChanges: boolean; timeoutMs: number; grant?: string };
+type Req = { label: string; prompt: string; allowChanges: boolean; timeoutMs: number; routineRunId: string; grant?: string };
 interface FakeJob { req: Req; jobId: string; resolve: (t: string) => void; reject: (e: Error) => void }
 
 function setup(opts: { throwWith?: string; tz?: string } = {}) {
@@ -449,7 +449,7 @@ describe('RoutineRunner', () => {
   });
 
   describe('allowChanges grants', () => {
-    it('issues a grant before the job and passes it to the prompt and startJob', () => {
+    it('issues a grant before the job and passes it to startJob, never the prompt', () => {
       vi.setSystemTime(at(9));
       const t = setup();
       t.store.save(routine({ allowChanges: true }));
@@ -459,9 +459,40 @@ describe('RoutineRunner', () => {
       const [run] = t.runsOf();
       expect(issue).toHaveBeenCalledWith({ runId: run.id, routineName: 'Inbox', expiresAt: at(9) + ROUTINE_RUN_TIMEOUT_MS });
       expect(req.allowChanges).toBe(true);
+      expect(req.routineRunId).toBe(run.id);
       expect(req.grant).toMatch(/^rg_/);
-      expect(req.prompt).toContain(req.grant!);
+      expect(req.prompt).not.toContain(req.grant!);
       expect(t.grants.check(req.grant!)).not.toBeNull();
+      t.runner.stop();
+    });
+
+    it('a read-only routine starts a session with the readonly profile', () => {
+      vi.setSystemTime(at(9));
+      const t = setup();
+      t.store.save(routine());
+      t.runner.start();
+      const req = t.startJob.mock.calls[0][0];
+      const [run] = t.runsOf();
+      const opts = routineJobOptions(req, t.grants, () => {});
+      expect(opts).toMatchObject({ profile: 'readonly', opencodeAgent: 'plan', routineRunId: run.id, origin: 'routine', timeoutMs: ROUTINE_RUN_TIMEOUT_MS });
+      expect(opts.onSession).toBeUndefined();
+      t.runner.stop();
+    });
+
+    it('an allow-mode routine uses routine-allow and binds the grant to the session at create', () => {
+      vi.setSystemTime(at(9));
+      const t = setup();
+      t.store.save(routine({ allowChanges: true }));
+      t.runner.start();
+      const req = t.startJob.mock.calls[0][0];
+      const [run] = t.runsOf();
+      const opts = routineJobOptions(req, t.grants, () => {});
+      expect(opts).toMatchObject({ profile: 'routine-allow', routineRunId: run.id, prompt: req.prompt });
+      expect(opts.opencodeAgent).toBeUndefined();
+      expect(t.grants.forSession('ses_run')).toBeNull();
+      // runJob calls onSession as soon as the session exists, before its first prompt.
+      opts.onSession!('ses_run');
+      expect(t.grants.forSession('ses_run')).toMatchObject({ runId: run.id, routineName: 'Inbox' });
       t.runner.stop();
     });
 

@@ -9,6 +9,7 @@
 import { randomUUID } from 'node:crypto';
 import type { Routine, RoutineRun, RoutineStore } from '@yuri/memory-engine';
 import type { ActivityLog } from '../activity-log';
+import type { DispatchOpts, Job } from '../job-manager';
 import type { RoutineGrants } from './grants';
 import { appendAutoApproved, buildRunPrompt, clampSummary, parseRunOutput } from './output';
 import { dueAction, LATE_AFTER_MS, localDayKeyIn, localParts, nextRunAt, systemTimeZone, zonedWallToEpoch } from './schedule';
@@ -31,9 +32,42 @@ const NOT_STARTED = 'Routines are still starting — try again in a moment.';
 
 export interface RoutineJobHandle { jobId: string; done: Promise<string> }
 
+/** One run, as the runner asks for it. `grant` is the run's token for an allow-mode run: it is bound
+ *  to the run's opencode session and never written into the prompt. */
+export interface RoutineJobRequest {
+  label: string;
+  prompt: string;
+  allowChanges: boolean;
+  timeoutMs: number;
+  routineRunId: string;
+  grant?: string;
+}
+
+/**
+ * The job-manager options for a run: read-only (`plan`, readonly rules) unless the routine may
+ * make changes (routine-allow rules). An allow-mode run's grant is bound in `onSession`, which
+ * runJob calls as soon as the session exists and before its first prompt, so no permission can be
+ * asked before the bind; the plugin's grant check and the endpoint then find it by session.
+ */
+export function routineJobOptions(
+  req: RoutineJobRequest, grants: Pick<RoutineGrants, 'bindSession'>, onSettled: (job: Job, text: string) => void,
+): DispatchOpts {
+  const grant = req.grant;
+  return {
+    prompt: req.prompt,
+    opencodeAgent: req.allowChanges ? undefined : 'plan',
+    profile: req.allowChanges ? 'routine-allow' : 'readonly',
+    routineRunId: req.routineRunId,
+    timeoutMs: req.timeoutMs,
+    origin: 'routine',
+    onSettled,
+    onSession: grant ? (sid) => grants.bindSession(grant, sid) : undefined,
+  };
+}
+
 export interface RoutineRunnerDeps {
   store: RoutineStore;
-  startJob: (req: { label: string; prompt: string; allowChanges: boolean; timeoutMs: number; grant?: string }) => RoutineJobHandle;
+  startJob: (req: RoutineJobRequest) => RoutineJobHandle;
   grants: RoutineGrants;
   cancelJob: (jobId: string) => void;
   activityLog: Pick<ActivityLog, 'record'>;
@@ -328,11 +362,11 @@ export class RoutineRunner {
         : undefined;
       const prompt = buildRunPrompt({
         name: r.name, instruction: r.instruction, allowChanges: r.allowChanges,
-        scheduledFor: q.scheduledFor, late, now, tz, grant,
+        scheduledFor: q.scheduledFor, late, now, tz,
       });
       handle = this.deps.startJob({
         label: `Routine · ${r.name}`, prompt, allowChanges: r.allowChanges, timeoutMs: ROUTINE_RUN_TIMEOUT_MS,
-        ...(grant ? { grant } : {}),
+        routineRunId: runId, ...(grant ? { grant } : {}),
       });
     } catch (e) {
       this.finish(active, { status: 'failed', error: errorText(e) }, false);

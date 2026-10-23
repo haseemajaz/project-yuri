@@ -1,0 +1,18 @@
+{
+  "_note": "a plain 'reject' of a permission ends the run as interrupted (edit scenario)",
+  "_source": "opencode 2.1.2 spike server, 2026-10-22",
+  "value": {
+    "id": "evt_16282f1cd001SSkza5t5zirUZE",
+    "created": 1792654111181,
+    "type": "session.execution.interrupted",
+    "data": {
+      "sessionID": "ses_e9d7d8912ffe2wgywCAXSK7Bw7",
+      "reason": "shutdown"
+    },
+    "durable": {
+      "aggregateID": "ses_e9d7d8912ffe2wgywCAXSK7Bw7",
+      "seq": 16,
+      "version": 1
+    }
+  }
+}

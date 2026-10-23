@@ -1,0 +1,599 @@
+{
+  "_note": "every /api/event event for one shell-with-approval run, in order",
+  "_source": "opencode 2.1.2 spike server, 2026-10-22",
+  "value": [
+    {
+      "id": "evt_162821550001xs36iJdU0xTyqV",
+      "created": 1792654054736,
+      "type": "session.created",
+      "location": {
+        "directory": "/private/tmp/claude-501/oc-spike/work"
+      },
+      "data": {
+        "sessionID": "ses_e9d7deab5ffevK1tVe686WfiTS",
+        "slug": "brave-cabin",
+        "version": "2.1.2",
+        "projectID": "b2dcfec770a8ab9f44bd6baa858df07bb683e08b",
+        "location": {
+          "directory": "/private/tmp/claude-501/oc-spike/work"
+        },
+        "subpath": "",
+        "title": "Yuri \u00b7 spike shell",
+        "agent": "build",
+        "metadata": {
+          "yuri": {
+            "owner": "yuri",
+            "kind": "think"
+          },
+          "spike": "shell"
+        },
+        "permissions": [
+          {
+            "action": "shell",
+            "resource": "*",
+            "effect": "ask"
+          }
+        ],
+        "model": {
+          "id": "deepseek-v4.1-flash-free",
+          "providerID": "opencode"
+        }
+      },
+      "durable": {
+        "aggregateID": "ses_e9d7deab5ffevK1tVe686WfiTS",
+        "seq": 0,
+        "version": 1
+      }
+    },
+    {
+      "id": "evt_16282155a001kYkNu8vxQvmEco",
+      "created": 1792654054746,
+      "type": "session.inbox.enqueued",
+      "location": {
+        "directory": "/private/tmp/claude-501/oc-spike/work"
+      },
+      "data": {
+        "inboxID": "msg_1628215580010xfiPSZOTzNxdk",
+        "sessionID": "ses_e9d7deab5ffevK1tVe686WfiTS",
+        "item": {
+          "type": "user",
+          "payload": {
+            "text": "Run exactly this shell command once and nothing else: echo hi. Then reply with its output."
+          },
+          "delivery": "steer"
+        }
+      },
+      "durable": {
+        "aggregateID": "ses_e9d7deab5ffevK1tVe686WfiTS",
+        "seq": 1,
+        "version": 1
+      }
+    },
+    {
+      "id": "evt_16282155c001uq7gg2V6eWzWe0",
+      "created": 1792654054748,
+      "type": "session.execution.started",
+      "data": {
+        "sessionID": "ses_e9d7deab5ffevK1tVe686WfiTS"
+      },
+      "durable": {
+        "aggregateID": "ses_e9d7deab5ffevK1tVe686WfiTS",
+        "seq": 2,
+        "version": 1
+      }
+    },
+    {
+      "id": "evt_162821564001mTylcxTSA8Pwy8",
+      "created": 1792654054756,
+      "metadata": {
+        "instructions": {
+          "initial": true
+        }
+      },
+      "type": "session.instructions.updated",
+      "location": {
+        "directory": "/private/tmp/claude-501/oc-spike/work"
+      },
+      "data": {
+        "sessionID": "ses_e9d7deab5ffevK1tVe686WfiTS",
+        "delta": {
+          "core/codemode": "b87f882f589e611edbaea02d0478aaff6abb0d75df5cb8c6f235910aafa356a3",
+          "core/mcp-guidance": "b64adf95c57b42e25c6004f84171c5b12d3515b238950e8ed1205e9a57e15ef3",
+          "core/skill-guidance": "68148f96f688e17db7e5cf0c8ed0c9f646d32e2273490e388dde8350170d555b",
+          "core/date": "d903b8401d79ddb71d11815176e74fbbb54b53d5353ceebf23ac21fde48e2243",
+          "core/environment": "e4da35810fe8f249cf18cc438da3020cc885cd97b032c21c97bace4e289677ed"
+        }
+      },
+      "durable": {
+        "aggregateID": "ses_e9d7deab5ffevK1tVe686WfiTS",
+        "seq": 3,
+        "version": 2
+      }
+    },
+    {
+      "id": "evt_162821566001wHeRNJcLrun6oj",
+      "created": 1792654054758,
+      "type": "session.inbox.delivered",
+      "location": {
+        "directory": "/private/tmp/claude-501/oc-spike/work"
+      },
+      "data": {
+        "sessionID": "ses_e9d7deab5ffevK1tVe686WfiTS",
+        "inboxID": "msg_1628215580010xfiPSZOTzNxdk"
+      },
+      "durable": {
+        "aggregateID": "ses_e9d7deab5ffevK1tVe686WfiTS",
+        "seq": 4,
+        "version": 1
+      }
+    },
+    {
+      "id": "evt_162825537001Vj1BobUtAfQDNp",
+      "created": 1792654071095,
+      "type": "session.step.started",
+      "location": {
+        "directory": "/private/tmp/claude-501/oc-spike/work"
+      },
+      "data": {
+        "sessionID": "ses_e9d7deab5ffevK1tVe686WfiTS",
+        "agent": "build",
+        "model": {
+          "id": "deepseek-v4.1-flash-free",
+          "providerID": "opencode",
+          "variant": "default"
+        },
+        "assistantMessageID": "msg_16282156b0019LACJ6X8P7tx20",
+        "started": 1792654054769
+      },
+      "durable": {
+        "aggregateID": "ses_e9d7deab5ffevK1tVe686WfiTS",
+        "seq": 5,
+        "version": 1
+      }
+    },
+    {
+      "id": "evt_162825548001QWt1ibv3rsnlqN",
+      "created": 1792654071112,
+      "type": "session.reasoning.started",
+      "location": {
+        "directory": "/private/tmp/claude-501/oc-spike/work"
+      },
+      "data": {
+        "sessionID": "ses_e9d7deab5ffevK1tVe686WfiTS",
+        "assistantMessageID": "msg_16282156b0019LACJ6X8P7tx20",
+        "ordinal": 0,
+        "native": {
+          "reasoningField": "reasoning_content"
+        }
+      },
+      "durable": {
+        "aggregateID": "ses_e9d7deab5ffevK1tVe686WfiTS",
+        "seq": 6,
+        "version": 1
+      }
+    },
+    {
+      "id": "evt_1628255b1001K0DCNA8n6bvW0I",
+      "created": 1792654071218,
+      "type": "session.reasoning.delta",
+      "location": {
+        "directory": "/private/tmp/claude-501/oc-spike/work"
+      },
+      "data": {
+        "sessionID": "ses_e9d7deab5ffevK1tVe686WfiTS",
+        "assistantMessageID": "msg_16282156b0019LACJ6X8P7tx20",
+        "ordinal": 0,
+        "delta": "The user wants me to run exactly `echo hi` once. But there's a tool `echo`..."
+      }
+    },
+    {
+      "id": "evt_16282562a001N9XEzanOo3n13J",
+      "created": 1792654071338,
+      "type": "session.reasoning.delta",
+      "location": {
+        "directory": "/private/tmp/claude-501/oc-spike/work"
+      },
+      "data": {
+        "sessionID": "ses_e9d7deab5ffevK1tVe686WfiTS",
+        "assistantMessageID": "msg_16282156b0019LACJ6X8P7tx20",
+        "ordinal": 0,
+        "delta": " they said shell command. Use shell tool.\n\nSkill check: nothing applies"
+      }
+    },
+    {
+      "id": "evt_1628256770010Enm3BtocgKyIo",
+      "created": 1792654071415,
+      "type": "session.reasoning.delta",
+      "location": {
+        "directory": "/private/tmp/claude-501/oc-spike/work"
+      },
+      "data": {
+        "sessionID": "ses_e9d7deab5ffevK1tVe686WfiTS",
+        "assistantMessageID": "msg_16282156b0019LACJ6X8P7tx20",
+        "ordinal": 0,
+        "delta": " meaningfully. Just run it."
+      }
+    },
+    {
+      "id": "evt_162825678001skAEE5wh7O5TNq",
+      "created": 1792654071416,
+      "type": "session.tool.input.started",
+      "location": {
+        "directory": "/private/tmp/claude-501/oc-spike/work"
+      },
+      "data": {
+        "sessionID": "ses_e9d7deab5ffevK1tVe686WfiTS",
+        "assistantMessageID": "msg_16282156b0019LACJ6X8P7tx20",
+        "id": "call_00_hwtyv7qdogxmlx0cz1pyfxap",
+        "name": "shell"
+      },
+      "durable": {
+        "aggregateID": "ses_e9d7deab5ffevK1tVe686WfiTS",
+        "seq": 7,
+        "version": 1
+      }
+    },
+    {
+      "id": "evt_1628256d7001PKKXaXLKzK3lrd",
+      "created": 1792654071511,
+      "type": "session.reasoning.ended",
+      "location": {
+        "directory": "/private/tmp/claude-501/oc-spike/work"
+      },
+      "data": {
+        "sessionID": "ses_e9d7deab5ffevK1tVe686WfiTS",
+        "assistantMessageID": "msg_16282156b0019LACJ6X8P7tx20",
+        "ordinal": 0,
+        "text": "The user wants me to run exactly `echo hi` once. But there's a tool `echo`... they said shell command. Use shell tool.\n\nSkill check: nothing applies meaningfully. Just run it.",
+        "native": {
+          "reasoningField": "reasoning_content"
+        }
+      },
+      "durable": {
+        "aggregateID": "ses_e9d7deab5ffevK1tVe686WfiTS",
+        "seq": 8,
+        "version": 1
+      }
+    },
+    {
+      "id": "evt_1628256da001mJCujh85sf0KZ9",
+      "created": 1792654071514,
+      "type": "session.tool.input.ended",
+      "location": {
+        "directory": "/private/tmp/claude-501/oc-spike/work"
+      },
+      "data": {
+        "sessionID": "ses_e9d7deab5ffevK1tVe686WfiTS",
+        "assistantMessageID": "msg_16282156b0019LACJ6X8P7tx20",
+        "id": "call_00_hwtyv7qdogxmlx0cz1pyfxap",
+        "text": "{\"command\": \"echo hi\"}"
+      },
+      "durable": {
+        "aggregateID": "ses_e9d7deab5ffevK1tVe686WfiTS",
+        "seq": 9,
+        "version": 1
+      }
+    },
+    {
+      "id": "evt_1628256dc0011Im7USs5IiExa8",
+      "created": 1792654071516,
+      "type": "session.tool.called",
+      "location": {
+        "directory": "/private/tmp/claude-501/oc-spike/work"
+      },
+      "data": {
+        "sessionID": "ses_e9d7deab5ffevK1tVe686WfiTS",
+        "assistantMessageID": "msg_16282156b0019LACJ6X8P7tx20",
+        "id": "call_00_hwtyv7qdogxmlx0cz1pyfxap",
+        "input": {
+          "command": "echo hi"
+        },
+        "executed": false
+      },
+      "durable": {
+        "aggregateID": "ses_e9d7deab5ffevK1tVe686WfiTS",
+        "seq": 10,
+        "version": 1
+      }
+    },
+    {
+      "id": "evt_1628256df001t75EKnWwPIp2wT",
+      "created": 1792654071519,
+      "type": "session.step.streamed",
+      "location": {
+        "directory": "/private/tmp/claude-501/oc-spike/work"
+      },
+      "data": {
+        "sessionID": "ses_e9d7deab5ffevK1tVe686WfiTS",
+        "assistantMessageID": "msg_16282156b0019LACJ6X8P7tx20"
+      },
+      "durable": {
+        "aggregateID": "ses_e9d7deab5ffevK1tVe686WfiTS",
+        "seq": 11,
+        "version": 1
+      }
+    },
+    {
+      "id": "evt_1628256f1002Gl5ZIKgWpvubzo",
+      "created": 1792654071537,
+      "type": "permission.asked",
+      "location": {
+        "directory": "/private/tmp/claude-501/oc-spike/work"
+      },
+      "data": {
+        "id": "per_1628256f1001PEVS4gwzf6nSlk",
+        "sessionID": "ses_e9d7deab5ffevK1tVe686WfiTS",
+        "action": "shell",
+        "resources": [
+          "echo hi"
+        ],
+        "save": [
+          "echo *"
+        ],
+        "source": {
+          "type": "tool",
+          "messageID": "msg_16282156b0019LACJ6X8P7tx20",
+          "id": "call_00_hwtyv7qdogxmlx0cz1pyfxap"
+        }
+      }
+    },
+    {
+      "id": "evt_162825763001DF1PsTG9flqJR6",
+      "created": 1792654071651,
+      "type": "permission.replied",
+      "location": {
+        "directory": "/private/tmp/claude-501/oc-spike/work"
+      },
+      "data": {
+        "sessionID": "ses_e9d7deab5ffevK1tVe686WfiTS",
+        "requestID": "per_1628256f1001PEVS4gwzf6nSlk",
+        "reply": "once"
+      }
+    },
+    {
+      "id": "evt_162825773001fFjdvI74TJKbWb",
+      "created": 1792654071667,
+      "type": "session.tool.progress",
+      "location": {
+        "directory": "/private/tmp/claude-501/oc-spike/work"
+      },
+      "data": {
+        "sessionID": "ses_e9d7deab5ffevK1tVe686WfiTS",
+        "assistantMessageID": "msg_16282156b0019LACJ6X8P7tx20",
+        "id": "call_00_hwtyv7qdogxmlx0cz1pyfxap",
+        "metadata": {
+          "shellID": "sh_16282576500107UQBs7tpWDmrQ"
+        }
+      }
+    },
+    {
+      "id": "evt_16282578b0015fJ0sF1FaAuLys",
+      "created": 1792654071691,
+      "type": "session.tool.success",
+      "location": {
+        "directory": "/private/tmp/claude-501/oc-spike/work"
+      },
+      "data": {
+        "sessionID": "ses_e9d7deab5ffevK1tVe686WfiTS",
+        "assistantMessageID": "msg_16282156b0019LACJ6X8P7tx20",
+        "id": "call_00_hwtyv7qdogxmlx0cz1pyfxap",
+        "content": [
+          {
+            "type": "text",
+            "text": "hi\n"
+          }
+        ],
+        "metadata": {
+          "status": "completed",
+          "truncated": false,
+          "exit": 0
+        },
+        "executed": false
+      },
+      "durable": {
+        "aggregateID": "ses_e9d7deab5ffevK1tVe686WfiTS",
+        "seq": 12,
+        "version": 2
+      }
+    },
+    {
+      "id": "evt_16282578d001IfdTSoDQfjTzn1",
+      "created": 1792654071693,
+      "type": "session.step.ended",
+      "location": {
+        "directory": "/private/tmp/claude-501/oc-spike/work"
+      },
+      "data": {
+        "sessionID": "ses_e9d7deab5ffevK1tVe686WfiTS",
+        "assistantMessageID": "msg_16282156b0019LACJ6X8P7tx20",
+        "finish": "tool-calls",
+        "rawFinish": "tool_calls",
+        "cost": 0,
+        "tokens": {
+          "input": 10445,
+          "output": 38,
+          "reasoning": 43,
+          "cache": {
+            "read": 512,
+            "write": 0
+          }
+        }
+      },
+      "durable": {
+        "aggregateID": "ses_e9d7deab5ffevK1tVe686WfiTS",
+        "seq": 13,
+        "version": 1
+      }
+    },
+    {
+      "id": "evt_16282578f001rxqNgAxsKC2TUt",
+      "created": 1792654071695,
+      "type": "session.usage.updated",
+      "data": {
+        "sessionID": "ses_e9d7deab5ffevK1tVe686WfiTS",
+        "cost": 0,
+        "tokens": {
+          "input": 10445,
+          "output": 38,
+          "reasoning": 43,
+          "cache": {
+            "read": 512,
+            "write": 0
+          }
+        }
+      }
+    },
+    {
+      "id": "evt_162827459001C5CTmnMsrHoa8O",
+      "created": 1792654079066,
+      "type": "session.step.started",
+      "location": {
+        "directory": "/private/tmp/claude-501/oc-spike/work"
+      },
+      "data": {
+        "sessionID": "ses_e9d7deab5ffevK1tVe686WfiTS",
+        "agent": "build",
+        "model": {
+          "id": "deepseek-v4.1-flash-free",
+          "providerID": "opencode",
+          "variant": "default"
+        },
+        "assistantMessageID": "msg_1628257a1001K7l54OPx3n8HL3",
+        "started": 1792654071728
+      },
+      "durable": {
+        "aggregateID": "ses_e9d7deab5ffevK1tVe686WfiTS",
+        "seq": 14,
+        "version": 1
+      }
+    },
+    {
+      "id": "evt_162827465001ZD74sfmH0IxYkK",
+      "created": 1792654079077,
+      "type": "session.text.started",
+      "location": {
+        "directory": "/private/tmp/claude-501/oc-spike/work"
+      },
+      "data": {
+        "sessionID": "ses_e9d7deab5ffevK1tVe686WfiTS",
+        "assistantMessageID": "msg_1628257a1001K7l54OPx3n8HL3",
+        "ordinal": 0
+      },
+      "durable": {
+        "aggregateID": "ses_e9d7deab5ffevK1tVe686WfiTS",
+        "seq": 15,
+        "version": 1
+      }
+    },
+    {
+      "id": "evt_162827473001qUH5yHMyF5mCQW",
+      "created": 1792654079091,
+      "type": "session.text.delta",
+      "location": {
+        "directory": "/private/tmp/claude-501/oc-spike/work"
+      },
+      "data": {
+        "sessionID": "ses_e9d7deab5ffevK1tVe686WfiTS",
+        "assistantMessageID": "msg_1628257a1001K7l54OPx3n8HL3",
+        "ordinal": 0,
+        "delta": "Output:\n\n```\nhi\n```"
+      }
+    },
+    {
+      "id": "evt_162827473002pgoDP4I5zOv6Vy",
+      "created": 1792654079091,
+      "type": "session.text.ended",
+      "location": {
+        "directory": "/private/tmp/claude-501/oc-spike/work"
+      },
+      "data": {
+        "sessionID": "ses_e9d7deab5ffevK1tVe686WfiTS",
+        "assistantMessageID": "msg_1628257a1001K7l54OPx3n8HL3",
+        "ordinal": 0,
+        "text": "Output:\n\n```\nhi\n```"
+      },
+      "durable": {
+        "aggregateID": "ses_e9d7deab5ffevK1tVe686WfiTS",
+        "seq": 16,
+        "version": 1
+      }
+    },
+    {
+      "id": "evt_16282747600172mW1VKmZaY9Zy",
+      "created": 1792654079094,
+      "type": "session.step.streamed",
+      "location": {
+        "directory": "/private/tmp/claude-501/oc-spike/work"
+      },
+      "data": {
+        "sessionID": "ses_e9d7deab5ffevK1tVe686WfiTS",
+        "assistantMessageID": "msg_1628257a1001K7l54OPx3n8HL3"
+      },
+      "durable": {
+        "aggregateID": "ses_e9d7deab5ffevK1tVe686WfiTS",
+        "seq": 17,
+        "version": 1
+      }
+    },
+    {
+      "id": "evt_1628274780016EcbYixVxzh6i5",
+      "created": 1792654079096,
+      "type": "session.step.ended",
+      "location": {
+        "directory": "/private/tmp/claude-501/oc-spike/work"
+      },
+      "data": {
+        "sessionID": "ses_e9d7deab5ffevK1tVe686WfiTS",
+        "assistantMessageID": "msg_1628257a1001K7l54OPx3n8HL3",
+        "finish": "stop",
+        "rawFinish": "stop",
+        "cost": 0,
+        "tokens": {
+          "input": 11053,
+          "output": 7,
+          "reasoning": 0,
+          "cache": {
+            "read": 0,
+            "write": 0
+          }
+        }
+      },
+      "durable": {
+        "aggregateID": "ses_e9d7deab5ffevK1tVe686WfiTS",
+        "seq": 18,
+        "version": 1
+      }
+    },
+    {
+      "id": "evt_16282747a001PCVVWosi3oTS7Z",
+      "created": 1792654079098,
+      "type": "session.usage.updated",
+      "data": {
+        "sessionID": "ses_e9d7deab5ffevK1tVe686WfiTS",
+        "cost": 0,
+        "tokens": {
+          "input": 21498,
+          "output": 45,
+          "reasoning": 43,
+          "cache": {
+            "read": 512,
+            "write": 0
+          }
+        }
+      }
+    },
+    {
+      "id": "evt_16282747b001hYprZ4kcqb6yNV",
+      "created": 1792654079099,
+      "type": "session.execution.succeeded",
+      "data": {
+        "sessionID": "ses_e9d7deab5ffevK1tVe686WfiTS"
+      },
+      "durable": {
+        "aggregateID": "ses_e9d7deab5ffevK1tVe686WfiTS",
+        "seq": 19,
+        "version": 1
+      }
+    }
+  ]
+}

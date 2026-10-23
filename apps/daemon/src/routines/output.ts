@@ -1,5 +1,4 @@
 import { formatLocalDate, formatLocalTime, localParts, systemTimeZone } from './schedule';
-import { ROUTINE_GRANT_ARG } from './grants';
 
 /** The spoken summary is capped here whatever the thinker returns; details go to the dashboard. */
 export const SUMMARY_MAX = 400;
@@ -12,14 +11,11 @@ export interface RunPromptInput {
   late: boolean;
   now: number;
   tz?: string;
-  /** This run's write grant. Required when `allowChanges`; never written into a read-only prompt. */
-  grant?: string;
 }
 
 /** The instruction wrapped for an unattended run, with the reply format `parseRunOutput` reads. */
 export function buildRunPrompt(i: RunPromptInput): string {
   const tz = i.tz ?? systemTimeZone();
-  if (i.allowChanges && !i.grant) throw new Error('buildRunPrompt: an allowChanges run needs its grant');
   const now = localParts(i.now, tz);
   const lines = [
     `This runs unattended for the routine "${i.name}" — nobody is watching, so do not ask questions; do what you can and report.`,
@@ -32,9 +28,11 @@ export function buildRunPrompt(i: RunPromptInput): string {
   if (i.allowChanges) {
     lines.push(
       'Only make the changes the instruction asks for.',
-      // A direct connected tool with a strict input schema may drop an unknown key before the
-      // daemon sees it; use_connected_tool's `arguments` always reach the hub intact.
-      `Make every change through use_connected_tool, and put "${ROUTINE_GRANT_ARG}": "${i.grant}" inside its "arguments" object so it runs without asking (a change made any other way waits for an on-screen approval nobody will give).`,
+      // The run's grant is bound to its session by the daemon, so the model never holds a token.
+      // Everything but shell commands and subagents goes through (plugin-routes grantCheck).
+      'File edits, writes to connected platforms and other permissions this run needs go through without asking.',
+      'Shell commands are not pre-approved: each one waits for the user to allow it on screen, and a decline ends the run. Avoid them unless the instruction needs one.',
+      'Do not start subagents: that would wait for an approval nobody will give.',
       "List every change you made under a 'Changes made' heading in DETAILS; if a step fails, do not retry — list it under 'Not done'.",
     );
   } else {

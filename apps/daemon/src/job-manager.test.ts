@@ -1,4 +1,5 @@
 import { describe, it, expect, vi, beforeEach } from 'vitest';
+import * as fs from 'fs';
 import * as path from 'path';
 
 // Keep jobs/workspace writes out of the real ~/.yuri.
@@ -16,6 +17,10 @@ vi.mock('child_process', async (orig) => {
   const spawn = vi.fn(() => { throw new Error('tests must not spawn a real process'); });
   return { ...actual, spawn, default: { ...actual, spawn } };
 });
+vi.mock('./connectors/consumers', async (orig) => {
+  const actual: any = await orig();
+  return { ...actual, currentAgentMcp: vi.fn(() => null) };
+});
 vi.mock('./system-path', async (orig) => {
   const actual: any = await orig();
   return { ...actual, findExecutable: vi.fn(() => null) };
@@ -26,7 +31,7 @@ vi.mock('./tools/git-tools', () => ({
 }));
 
 import { opencodeBrain } from './brain/opencode-brain';
-import { JobManager } from './job-manager';
+import { JobManager, jobDeclined, routineJobOutcome } from './job-manager';
 import { agyBlockedMessage } from './job-progress';
 import { composeAgentPrompt } from './projects/agent-brief';
 
@@ -99,6 +104,57 @@ describe('JobManager routine jobs', () => {
     const job = jm.dispatch('opencode', 'R', undefined, { prompt: 'P', origin: 'routine', onSession });
     expect(onSession).toHaveBeenCalledWith('ses_1');
     expect(job.sessionId).toBe('ses_1');
+  });
+
+  it('passes the profile, workers and its own id to runJob', () => {
+    runJob.mockReturnValue(new Promise(() => {}));
+    const job = jm.dispatch('opencode', 'R', undefined, { prompt: 'P', opencodeAgent: 'plan', profile: 'routine-allow', workers: ['claude'] });
+    expect(runJob).toHaveBeenCalledWith('P', workspace, expect.objectContaining({ agent: 'plan', profile: 'routine-allow', workers: ['claude'], jobId: job.id }));
+  });
+
+  it("passes a routine run's id to runJob", () => {
+    runJob.mockReturnValue(new Promise(() => {}));
+    jm.dispatch('opencode', 'R', undefined, { prompt: 'P', origin: 'routine', profile: 'readonly', routineRunId: 'run_7' });
+    expect(runJob).toHaveBeenCalledWith('P', workspace, expect.objectContaining({ profile: 'readonly', routineRunId: 'run_7' }));
+  });
+
+  it('a job declined by the user ends as cancelled, not failed', async () => {
+    const log = vi.spyOn(console, 'log').mockImplementation(() => {});
+    runJob.mockRejectedValue(Object.assign(new Error('You declined, so I stopped.'), { name: 'JobDeclined' }));
+    const onSettled = vi.fn();
+    const outputs: string[] = [];
+    jm.onOutput = (_id, text) => { outputs.push(text); };
+    const job = jm.dispatch('opencode', 'edit it', undefined, { onSettled });
+    await flush();
+    expect(job.status).toBe('cancelled');
+    expect(job.error).toBe('You declined, so I stopped.');
+    expect(outputs.at(-1)).toBe('■ You declined, so I stopped.');
+    expect(onComplete).toHaveBeenCalledWith(job, 'You declined, so I stopped.');
+    expect(onSettled).toHaveBeenCalledWith(job, 'You declined, so I stopped.');
+    log.mockRestore();
+  });
+
+  it('a declined routine run settles without the generic announcement', async () => {
+    const log = vi.spyOn(console, 'log').mockImplementation(() => {});
+    runJob.mockRejectedValue(Object.assign(new Error('You declined, so I stopped.'), { name: 'JobDeclined' }));
+    const onSettled = vi.fn();
+    const job = jm.dispatch('opencode', 'R', undefined, { prompt: 'P', origin: 'routine', onSettled });
+    await flush();
+    expect(job.status).toBe('cancelled');
+    expect(onSettled).toHaveBeenCalledWith(job, 'You declined, so I stopped.');
+    expect(onComplete).not.toHaveBeenCalled();
+    // The routine bridge (server.ts startRoutineJob) resolves it as an ordinary result.
+    expect(jobDeclined(job)).toBe(true);
+    expect(routineJobOutcome(job, onSettled.mock.calls[0][1])).toEqual({ ok: true, text: 'You declined, so I stopped.' });
+    log.mockRestore();
+  });
+
+  it('routineJobOutcome: completed resolves, declined resolves with its text, the rest reject', () => {
+    expect(routineJobOutcome({ status: 'completed' }, 'done')).toEqual({ ok: true, text: 'done' });
+    expect(routineJobOutcome({ status: 'cancelled', error: 'You declined, so I stopped.' }, '')).toEqual({ ok: true, text: 'You declined, so I stopped.' });
+    expect(routineJobOutcome({ status: 'cancelled' }, '')).toEqual({ ok: false, error: 'cancelled' });
+    expect(routineJobOutcome({ status: 'cancelled', error: 'Cancelled (or timed out).' }, '')).toEqual({ ok: false, error: 'Cancelled (or timed out).' });
+    expect(routineJobOutcome({ status: 'failed', error: 'timed out after 10 min' }, '')).toEqual({ ok: false, error: 'timed out after 10 min' });
   });
 
   it('ordinary jobs are unchanged', async () => {
@@ -269,5 +325,135 @@ describe('JobManager antigravity approvals wiring', () => {
   it('stays quiet when the hook is not installed', async () => {
     const { unavailable } = await blockedRun(false, false);
     expect(unavailable).not.toHaveBeenCalled();
+  });
+});
+
+describe('JobManager dispatchAndWait', () => {
+  const mkChild = async () => {
+    const { EventEmitter } = await import('events');
+    const c: any = new EventEmitter();
+    c.stdout = new EventEmitter(); c.stderr = new EventEmitter(); c.pid = undefined; c.unref = () => {};
+    return c;
+  };
+  const line = (o: unknown) => Buffer.from(JSON.stringify(o) + '\n');
+
+  it('dispatchAndWait resolves with the final text', async () => {
+    const cp = await import('child_process');
+    const c = await mkChild();
+    (cp.spawn as any).mockReturnValueOnce(c);
+    const jm = new JobManager();
+    const onComplete = vi.fn();
+    jm.onComplete = onComplete;
+    const p = jm.dispatchAndWait('claude', 'tidy the repo', { parentSessionId: 'ses_9' });
+    c.stdout.emit('data', line({ type: 'result', subtype: 'success', result: 'Tidied 3 files.' }));
+    c.emit('close', 0, null);
+    const r = await p;
+    expect(r).toEqual({ ok: true, text: 'Tidied 3 files.', jobId: expect.stringMatching(/^job_/) });
+    // The same job voice dispatch makes: listed, logged, announced.
+    const job = jm.list().find((j) => j.id === r.jobId)!;
+    expect(job.status).toBe('completed');
+    expect(fs.readFileSync(job.logFile, 'utf8')).toContain('delegated from opencode session ses_9');
+    expect(onComplete).toHaveBeenCalledTimes(1);
+  });
+
+  it('resolves not-ok when the job fails, and when the worker is missing', async () => {
+    const cp = await import('child_process');
+    const c = await mkChild();
+    (cp.spawn as any).mockReturnValueOnce(c);
+    const jm = new JobManager();
+    const p = jm.dispatchAndWait('claude', 'x', { parentSessionId: 's' });
+    c.emit('close', 2, null);
+    const r = await p;
+    expect(r.ok).toBe(false);
+    expect(r.text).toMatch(/failed/);
+
+    const sp = await import('./system-path');
+    (sp.findExecutable as any).mockReturnValue(null);
+    const missing = await jm.dispatchAndWait('antigravity', 'x', { parentSessionId: 's' });
+    expect(missing).toEqual({ ok: false, text: "agy isn't installed (or not on PATH).", jobId: '' });
+  });
+
+  it('gives up waiting at the cap with a still-running text, leaving the job running', async () => {
+    const cp = await import('child_process');
+    const c = await mkChild();
+    (cp.spawn as any).mockReturnValueOnce(c);
+    const jm = new JobManager();
+    const r = await jm.dispatchAndWait('claude', 'slow', { parentSessionId: 's', waitMs: 10 });
+    expect(r).toMatchObject({ ok: true, running: true });
+    expect(r.text).toMatch(/still running/);
+    expect(r.text).toContain(r.jobId);
+    expect(jm.list().find((j) => j.id === r.jobId)?.status).toBe('running');
+  });
+
+  it('a capped wait is a running outcome, not an error, and names the real cap', async () => {
+    const cp = await import('child_process');
+    const c = await mkChild();
+    (cp.spawn as any).mockReturnValueOnce(c);
+    const jm = new JobManager();
+    vi.useFakeTimers();
+    const p = jm.dispatchAndWait('claude', 'slow', { parentSessionId: 's', waitMs: 570_000 });
+    vi.advanceTimersByTime(570_000);
+    vi.useRealTimers();
+    const r = await p;
+    expect(r).toMatchObject({ ok: true, running: true });
+    expect(r.text).toContain('9 min 30 s');
+  });
+
+  it('aborting the caller cancels the delegated job', async () => {
+    const cp = await import('child_process');
+    const c = await mkChild();
+    c.pid = 999999998;
+    (cp.spawn as any).mockReturnValueOnce(c);
+    const kill = vi.spyOn(process, 'kill').mockImplementation(() => true);
+    const jm = new JobManager();
+    const ac = new AbortController();
+    const p = jm.dispatchAndWait('claude', 'x', { parentSessionId: 's', signal: ac.signal });
+    ac.abort();
+    const r = await p;
+    kill.mockRestore();
+    expect(r.ok).toBe(false);
+    expect(jm.list().find((j) => j.id === r.jobId)?.status).toBe('cancelled');
+  });
+
+  it('a synchronous spawn throw leaves no settler behind', async () => {
+    const jm = new JobManager();
+    const r = await jm.dispatchAndWait('claude', 'x', { parentSessionId: 's' });
+    expect(r.ok).toBe(false);
+    expect((jm as any).settlers.size).toBe(0);
+  });
+
+  it('a Claude Code job without the yuri MCP gets no permission-prompt tool', async () => {
+    const cp = await import('child_process');
+    const c = await mkChild();
+    (cp.spawn as any).mockReturnValueOnce(c);
+    const jm = new JobManager();
+    const p = jm.dispatchAndWait('claude', 'x', { parentSessionId: 's' });
+    const args = (cp.spawn as any).mock.calls.at(-1)[1] as string[];
+    expect(args).not.toContain('--permission-prompt-tool');
+    expect(args).not.toContain('--mcp-config');
+    c.emit('close', 0, null);
+    await p;
+  });
+
+  it('a delegated Claude Code job keeps its --mcp-config', async () => {
+    const cp = await import('child_process');
+    const consumers = await import('./connectors/consumers');
+    (consumers.currentAgentMcp as any).mockReturnValueOnce({ endpoint: { baseUrl: 'http://x', token: 't' }, claudeConfig: '/tmp/yuri-mcp-1/claude.json' });
+    const c = await mkChild();
+    (cp.spawn as any).mockReturnValueOnce(c);
+    const jm = new JobManager();
+    const p = jm.dispatchAndWait('claude', 'use the inbox', { parentSessionId: 's' });
+    const args = (cp.spawn as any).mock.calls.at(-1)[1] as string[];
+    expect(args).toContain('--mcp-config');
+    expect(args[args.indexOf('--mcp-config') + 1]).toBe('/tmp/yuri-mcp-1/claude.json');
+    expect(args).toContain('--allowedTools');
+    expect(args[args.indexOf('--permission-prompt-tool') + 1]).toBe('mcp__yuri__approval_prompt');
+    // host is Claude Code's default (2.1.259+); passing it would fail every job on an older CLI.
+    expect(args).not.toContain('--permission-prompts');
+    // Its id rides the env, so the approval card can name the job (X-Yuri-Job in the shared config).
+    const env = (cp.spawn as any).mock.calls.at(-1)[2].env as Record<string, string>;
+    expect(env.YURI_JOB_ID).toMatch(/^job_/);
+    c.emit('close', 0, null);
+    await p;
   });
 });
