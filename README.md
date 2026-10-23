@@ -78,7 +78,7 @@ Yuri is a pnpm + Turborepo monorepo with two apps and several shared packages.
                                        ┌───────────────┘            │            └────────────┐
                                        ▼                            ▼                         ▼
                               SQLite (~/.yuri/yuri.db)     opencode server          MCP servers
-                              conversations, messages,     (127.0.0.1:4096,         (stdio / sse /
+                              conversations, messages,     (127.0.0.1:4196,         (stdio / sse /
                               embeddings, memories,        the "thinker")           streamable-http)
                               tasks, persons
 ```
@@ -86,8 +86,9 @@ Yuri is a pnpm + Turborepo monorepo with two apps and several shared packages.
 **Two-tier brain.** The voice layer is **Gemini Live** (`gemini-3.1-flash-live-preview`)
 for low-latency speech. Anything non-trivial is delegated to the **opencode thinker** via
 the async `think` tool — Yuri says "let me think on that", keeps talking, and relays the
-answer when it returns. The thinker uses the user's own opencode config
-(`~/.config/opencode`), so its providers/models/agents/MCP all apply.
+answer when it returns. The thinker is Yuri's own pinned opencode v2 server, which reads
+the user's opencode config (`~/.config/opencode`) and logins, so their
+providers/models/agents/MCP all apply.
 
 **Daemon ⇄ UI.** The renderer captures the mic, segments it into utterances, and sends them
 over a WebSocket to the daemon, which decides whether to forward each to Gemini Live. Model
@@ -135,7 +136,11 @@ docs/                     Design specs and implementation plans (historical reco
 - **macOS** (Yuri controls the macOS environment; screen capture needs Screen Recording permission).
 - **Node 22+** and **pnpm 11** (`packageManager` pins `pnpm@11.5.2`).
 - A **Gemini API key** (`YURI_GEMINI_API_KEY`). See the [quota note](#a-note-on-gemini-free-tier-quota).
-- **opencode** installed and configured (`~/.config/opencode`) for the thinker brain.
+- **opencode v2** with your providers set up (`~/.config/opencode` and the logins in its database)
+  for the thinker brain. Yuri downloads and runs her own pinned opencode (2.1.2, checksum-verified,
+  into `~/.yuri/opencode/`) and shares your setup; your installed `opencode` is never run by her. If
+  your opencode migrates its database past what the pin understands, the thinker stops with
+  "version mismatch" until Yuri is updated.
 - (Optional) MCP servers you want Yuri to use.
 
 ---
