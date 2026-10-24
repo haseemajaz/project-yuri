@@ -4,7 +4,7 @@ import { useEffect, useRef, useCallback } from 'react'
 import { PlaybackQueue, AudioStreamer, UtteranceSegmenter, detectHeadphones } from '../lib/audio'
 import { setMicMutedShared } from '../lib/mute'
 import { isWindowVisible } from '../lib/visibility'
-import { enqueue, linkRetryDelayMs, linkStateAfterFailure, voiceAfterLinkDrop } from '../lib/link'
+import { daemonUrl, enqueue, linkRetryDelayMs, linkStateAfterFailure, voiceAfterLinkDrop } from '../lib/link'
 import { useConnectionStore } from '../stores/connection'
 import { useConversationStore } from '../stores/conversation'
 import { useEngagementStore, isContinuousGate } from '../stores/engagement'
@@ -297,7 +297,7 @@ export function useDaemonSocket(port = 9600, onProjectDirs?: ProjectDirsCallback
     const conn = useConnectionStore.getState()
     if (conn.link !== 'down') conn.setLink('connecting')
 
-    const ws = new WebSocket(`ws://localhost:${port}`)
+    const ws = new WebSocket(daemonUrl(port))
     wsRef.current = ws
 
     // Tell the daemon this window is focused → it owns mic + voice for the shared session.

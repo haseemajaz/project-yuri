@@ -164,6 +164,15 @@ composer); `connection.link` (`down|connecting|up`) is the socket — pages that
 on `link`, never on `status`. `link` reads `down` only after 3 failed attempts in a row or 5s of
 them, so a daemon still starting does not flicker.
 
+**Only the renderer may open the socket** (`socket-auth.ts`, ws `verifyClient`): any web page can reach
+loopback. An upgrade needs an allowed Origin (`file://` packaged — what Electron sends; loopback http(s)
+in dev; never `null`) AND this launch's token as `?token=`. Main generates the token and forks the
+daemon with `YURI_DAEMON_TOKEN` + `YURI_ALLOWED_ORIGINS=file://`; the daemon deletes it from its env
+before spawning anything. A daemon without one (dev: turbo starts it) makes its own. Either way it
+writes it to `~/.yuri/daemon-token` (0600) once listening, which is where main's `readDaemonToken`
+finds it when it did not fork that daemon. Windows ask `getDaemonToken()` on EVERY (re)connect
+(`lib/link.ts daemonUrl`) — a restarted daemon has a new token. A new socket client must use `daemonUrl`.
+
 **Integrations messages.** Daemon → UI: `connectors_state` (the hub's views; sent on join and, debounced,
 on every change) and `connector_custom_result` (`{ok, errors?}` answer to adding a custom connector).
 UI → daemon: `connector_connect`, `connector_disconnect`, `connector_add_custom`,

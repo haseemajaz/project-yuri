@@ -5,7 +5,8 @@ import { join, resolve, sep } from 'path'
 import { homedir } from 'os'
 import { fork, ChildProcess } from 'child_process'
 import { Socket } from 'net'
-import { readDaemonPort, readSetupState } from './setup-state'
+import { randomBytes } from 'crypto'
+import { readDaemonPort, readDaemonToken, readSetupState } from './setup-state'
 import { shouldCycle } from './unfreeze'
 import { createDockSync } from './dock-presence'
 import { existsSync, readFileSync } from 'fs'
@@ -193,6 +194,11 @@ function startNotch(settings: NotchSettings) {
     })
 }
 
+// Per launch. Only the daemon this main forks gets it; otherwise the windows use
+// the token that daemon wrote to ~/.yuri/daemon-token (readDaemonToken).
+const daemonToken = randomBytes(32).toString('hex')
+let forkedDaemonToken: string | null = null
+
 function spawnDaemon(): void {
     const isDev = process.env.NODE_ENV === 'development' || !app.isPackaged
 
@@ -228,7 +234,10 @@ function spawnDaemon(): void {
             // from here, and Resources/daemon/node_modules is what the packaged
             // app ships.
             cwd: join(process.resourcesPath, 'daemon'),
-            env: { ...process.env },
+            // The socket token and the only origin the packaged renderer has
+            // (the daemon's socket-auth.ts). The daemon removes the token from
+            // its env before spawning anything.
+            env: { ...process.env, YURI_DAEMON_TOKEN: daemonToken, YURI_ALLOWED_ORIGINS: 'file://' },
             stdio: 'pipe',
         })
     } catch (err) {
@@ -236,6 +245,7 @@ function spawnDaemon(): void {
         console.error(`[YURI:main] ${daemonFailure}`)
         return
     }
+    forkedDaemonToken = daemonToken
 
     daemonProcess.stdout?.on('data', (data: Buffer) => {
         console.log(data.toString().trim())
@@ -872,6 +882,9 @@ app.whenReady().then(async () => {
     })
     // Sync: the windows ask while rendering, before they open their socket.
     ipcMain.on('daemon-port', (e) => { e.returnValue = readDaemonPort() })
+    // Sync too, asked on every (re)connect: the daemon refuses a socket without it.
+    // A forked daemon that exited is replaced by whichever one is listening now.
+    ipcMain.on('daemon-token', (e) => { e.returnValue = readDaemonToken(daemonProcess ? forkedDaemonToken : null) })
 
     ipcMain.handle('media-permission', (_e, kind: 'microphone' | 'screen') => {
         if (process.platform !== 'darwin') return 'granted'  // only macOS gates these

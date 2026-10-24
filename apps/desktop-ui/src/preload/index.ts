@@ -3,6 +3,8 @@ import { contextBridge, ipcRenderer } from 'electron'
 contextBridge.exposeInMainWorld('yuri', {
   /** From ~/.yuri/config.json via main (Settings → Advanced), not an env var. */
   getDaemonPort: (): number => ipcRenderer.sendSync('daemon-port'),
+  /** This launch's daemon socket token; ask on every (re)connect — a restarted daemon has a new one. */
+  getDaemonToken: (): string => ipcRenderer.sendSync('daemon-token'),
   openFullDashboard: () => {
     ipcRenderer.send('open-full-dashboard')
   },

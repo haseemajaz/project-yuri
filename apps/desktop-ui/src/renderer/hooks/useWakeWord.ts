@@ -1,6 +1,7 @@
 import { useEffect, useRef } from 'react'
 import { useAudioStore } from '../stores/audio'
 import { floatToPCM16, arrayBufferToBase64 } from '../lib/audio'
+import { daemonUrl } from '../lib/link'
 
 /**
  * Offline-light "Hey Yuri" wake word.
@@ -127,7 +128,7 @@ export function useWakeWord(enabled: boolean, port: number, onWake: () => void) 
     ;(async () => {
       try {
         // Lightweight WS to the daemon's wake endpoint — no Gemini Live session is opened.
-        ws = new WebSocket(`ws://localhost:${port}/?mode=wake&enabled=true`)
+        ws = new WebSocket(daemonUrl(port, { mode: 'wake', enabled: 'true' }))
         ws.onmessage = (event) => {
           if (cancelled) return
           try {

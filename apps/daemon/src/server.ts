@@ -28,6 +28,7 @@ import { activityLog, describeError } from './activity-log';
 import { UsageMeter } from './usage-meter';
 import type { TextProvider, StructuredRequest, StructuredResult } from './providers/text-provider';
 import { findExecutable } from './system-path';
+import { removeTokenFile, verifyUpgrade, writeTokenFile, type SocketAuth } from './socket-auth';
 import { opencodeBrain, type ThinkerStatus, type Worker } from './brain/opencode-brain';
 import { answersFromQuestionReply, failedFormReply, formQuestion, formSpeech, formToQuestionRequest, isYuriFormId, type YuriForm } from './brain/forms';
 import { brainCanRun, thinkerStatusMessage } from './brain/thinker-status';
@@ -164,6 +165,7 @@ const threadMessageDto = (m: StoredMessage) => ({ id: m.id, role: m.role, conten
 
 export class DaemonServer {
   private wss: WebSocketServer | null = null;
+  private socketAuth: SocketAuth | null = null;
   private config: YuriConfig;
   private toolAgent: ToolAgent;
   private mcpManager: MCPServerManager;
@@ -1261,9 +1263,10 @@ export class DaemonServer {
     };
   }
 
-  start(port?: number): void {
+  start(port: number | undefined, auth: SocketAuth): void {
     const p = port ?? this.config.server.port;
     const host = this.config.server.host;
+    this.socketAuth = auth;
 
     // Vault: move pre-vault project files in, then index what is on disk — BEFORE any
     // client can connect. A noteProject arriving first would create a fresh hub, and
@@ -1291,10 +1294,22 @@ export class DaemonServer {
       activityLog.record({ kind: 'error', status: 'failed', title: 'memory · main thread unavailable', detail: (err as Error).message });
     }
 
-    this.wss = new WebSocketServer({ host, port: p });
+    // Only the Electron renderer, with this launch's token (socket-auth.ts): any web page can reach loopback.
+    this.wss = new WebSocketServer({
+      host,
+      port: p,
+      verifyClient: (info, done) => {
+        const v = verifyUpgrade({ origin: info.origin, url: info.req.url }, auth);
+        if (v.ok) return done(true);
+        console.warn(`[YURI:daemon] Refused a socket from ${JSON.stringify(info.origin ?? '(no origin)')}: ${v.reason}`);
+        done(false, v.code, v.reason);
+      },
+    });
 
     this.wss.on('listening', () => {
       console.log(`[YURI:daemon] WebSocket server listening on ${host}:${p}`);
+      // How a window finds the token when main did not fork this daemon (dev: turbo starts it).
+      try { writeTokenFile(auth.token); } catch (err) { console.error('[YURI:daemon] Could not write the socket token:', err); }
       // After startup settles: embed the user's notes in the background.
       setTimeout(() => {
         try { this.scheduleEmbedBackfill(); } catch (err) { this.reportVaultError(err); }
@@ -4516,5 +4531,6 @@ ${agentsPromptBlock(agents)}` }] }],
       this.wss.close();
       this.wss = null;
     }
+    if (this.socketAuth) removeTokenFile(this.socketAuth.token);
   }
 }

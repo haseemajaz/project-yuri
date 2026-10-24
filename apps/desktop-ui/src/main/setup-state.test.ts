@@ -2,7 +2,7 @@ import { afterEach, describe, expect, it } from 'vitest'
 import { mkdirSync, mkdtempSync, writeFileSync } from 'fs'
 import { tmpdir } from 'os'
 import { join } from 'path'
-import { readDaemonPort, readSetupState } from './setup-state'
+import { readDaemonPort, readDaemonToken, readSetupState } from './setup-state'
 
 /** A throwaway HOME containing exactly the config given (or none at all). */
 function homeWith(config?: unknown): string {
@@ -64,5 +64,20 @@ describe('readDaemonPort', () => {
     expect(readDaemonPort(homeWith())).toBe(9600)
     expect(readDaemonPort(homeWith('{oops'))).toBe(9600)
     expect(readDaemonPort(homeWith({ server: { port: 80 } }))).toBe(9600)
+  })
+})
+
+describe('readDaemonToken', () => {
+  it('uses the token main gave the daemon it forked', () => {
+    expect(readDaemonToken('forked-token', homeWith())).toBe('forked-token')
+  })
+
+  it('otherwise reads the one the daemon wrote, fresh each time', () => {
+    const home = homeWith({})
+    expect(readDaemonToken(null, home)).toBe('')
+    writeFileSync(join(home, '.yuri', 'daemon-token'), 'first\n')
+    expect(readDaemonToken(null, home)).toBe('first')
+    writeFileSync(join(home, '.yuri', 'daemon-token'), 'second')
+    expect(readDaemonToken(null, home)).toBe('second')
   })
 })

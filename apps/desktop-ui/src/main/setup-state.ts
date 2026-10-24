@@ -53,3 +53,20 @@ export function readDaemonPort(home = homedir()): number {
   }
   return 9600
 }
+
+/**
+ * The token a window must present to open the daemon socket (the daemon's
+ * socket-auth.ts). Main generates it and hands it to the daemon it forks; when
+ * main did not fork the daemon (dev: turbo starts it; or one was already up), the
+ * daemon's own token is in ~/.yuri/daemon-token, written 0600 once it listens.
+ * Read fresh on every ask: a dev daemon restarting under tsx watch makes a new one.
+ */
+export function readDaemonToken(forked: string | null, home = homedir()): string {
+  if (forked) return forked
+  try {
+    return readFileSync(join(home, '.yuri', 'daemon-token'), 'utf-8').trim()
+  } catch {
+    // Not listening yet: the link's retry asks again.
+    return ''
+  }
+}
