@@ -142,6 +142,8 @@ export default function Stage(props: StageProps) {
         away={engaged}
         displayState={props.displayState}
         screenSharing={props.screenSharingActive}
+        onSend={props.onSend}
+        onSendText={props.onSendText}
       />
 
       {/* The orb is a canvas with pointer-events off, so returning home by

@@ -330,12 +330,16 @@
 /* ---- her name and her one line, at home ---- */
 /* Centred on --orb-x, which the Orb canvas writes from its own home position
    every frame. Hard-coding a proportion here drifts the moment the orb starts
-   clamping clear of the dock on a narrower window. */
+   clamping clear of the dock on a narrower window. It sits under the day dial's
+   ring and is only as wide as her free span (--home-span, set by Home.tsx), so
+   it never runs under the card column. */
 .naming {
    position: absolute;
-   left: 0;
-   width: calc(var(--orb-x, 45%) * 2);
-   bottom: 96px;
+   left: var(--orb-x, 45%);
+   top: calc(var(--orb-y, 42%) + var(--orb-r, 160px) * 1.32 + 30px);
+   width: max-content;
+   max-width: var(--home-span, 520px);
+   transform: translateX(-50%);
    z-index: 4;
    display: flex;
    flex-direction: column;
@@ -347,7 +351,7 @@
 
 .naming[data-away="true"] {
    opacity: 0;
-   transform: translateY(14px);
+   transform: translateX(-50%) translateY(14px);
 }
 
 .sname {
@@ -367,21 +371,6 @@
    text-align: center;
    padding: 0 16px;
    max-width: 54ch;
-}
-
-.hint {
-   position: absolute;
-   left: 18px;
-   bottom: 22px;
-   z-index: 6;
-   font-size: 11px;
-   color: var(--dim);
-   letter-spacing: .04em;
-   transition: opacity .45s ease;
-}
-
-.hint[data-away="true"] {
-   opacity: 0;
 }
 
 /* The hit target over the orb's corner position — the canvas itself takes no
@@ -541,8 +530,7 @@
 
    .naming,
    .vpanel,
-   .orbhome,
-   .hint {
+   .orbhome {
       transition: none;
    }
 
@@ -589,7 +577,6 @@
 
    .orb-canvas,
    .naming,
-   .hint,
    .orbhome {
       display: none;
    }
