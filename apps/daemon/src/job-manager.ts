@@ -431,6 +431,7 @@ export class JobManager {
     const controller = new AbortController();
     this.sdkAborts.set(id, controller);
 
+    if (resume?.sessionId) opencodeBrain.reopenUsage(resume.sessionId);
     opencodeBrain
       .runJob(prompt, cwd, {
         signal: controller.signal,

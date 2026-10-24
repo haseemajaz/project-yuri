@@ -9,7 +9,7 @@ vi.mock('os', async (orig) => {
   const patched = { ...actual, homedir: () => home };
   return { ...patched, default: patched };
 });
-vi.mock('./brain/opencode-brain', () => ({ opencodeBrain: { runJob: vi.fn(), takeUsage: vi.fn(() => null) } }));
+vi.mock('./brain/opencode-brain', () => ({ opencodeBrain: { runJob: vi.fn(), takeUsage: vi.fn(() => null), reopenUsage: vi.fn() } }));
 // Never spawn a real agy (or any CLI): the "not installed" path is all that is exercised
 // here, and a spawn that slips through fails loudly instead of running the user's agent.
 vi.mock('child_process', async (orig) => {
@@ -36,6 +36,7 @@ import { agyBlockedMessage } from './job-progress';
 import { composeAgentPrompt } from './projects/agent-brief';
 
 const runJob = opencodeBrain.runJob as unknown as ReturnType<typeof vi.fn>;
+const reopenUsage = (opencodeBrain as any).reopenUsage as ReturnType<typeof vi.fn>;
 const takeUsage = (opencodeBrain as any).takeUsage as ReturnType<typeof vi.fn>;
 const workspace = path.join(home, '.yuri', 'workspace');
 const flush = () => new Promise((r) => setTimeout(r, 0));
@@ -109,6 +110,22 @@ describe('JobManager routine jobs', () => {
     expect(takeUsage).toHaveBeenCalledWith(['ses_9']);
     expect(onSpend).toHaveBeenCalledTimes(1);
     expect(onSpend).toHaveBeenCalledWith(expect.objectContaining({ source: 'job', agent: 'opencode', refId: job.id, label: 'Tidy notes', usage }));
+    takeUsage.mockReturnValue(null);
+  });
+
+  it('reopens the usage tally for a resumed session before the run starts', async () => {
+    const order: string[] = [];
+    reopenUsage.mockImplementation(() => { order.push('reopen'); });
+    runJob.mockImplementation(() => { order.push('run'); return Promise.resolve('ok'); });
+    takeUsage.mockReturnValue({ costUsd: 1, tokensIn: 1, tokensOut: 1, tokensCache: 0 });
+    const onSpend = vi.fn();
+    jm.onSpend = onSpend;
+    jm.dispatch('opencode', 'again', undefined, { prompt: 'P', resume: { sessionId: 'ses_old', fromJob: 'job_x' } } as any);
+    await flush();
+    expect(reopenUsage).toHaveBeenCalledWith('ses_old');
+    expect(order).toEqual(['reopen', 'run']);
+    expect(takeUsage).toHaveBeenCalledWith(['ses_old']);
+    expect(onSpend.mock.calls[0][0].usage).not.toBeNull();
     takeUsage.mockReturnValue(null);
   });
 

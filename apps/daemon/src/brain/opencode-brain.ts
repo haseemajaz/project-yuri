@@ -233,6 +233,11 @@ export class OpencodeBrain {
   /** Called once per think with what its attempt sessions cost (jobs report through the job manager). */
   onSpend: ((r: SpendRecord) => void) | null = null;
 
+  /** Call before work resumes in an existing session, or its first steps are dropped as stragglers. */
+  reopenUsage(sessionId: string): void {
+    this.tally.reopen(sessionId);
+  }
+
   /** Sums and forgets the spend seen for these sessions; null when no step ended in any of them. */
   takeUsage(sessionIds: string[]): Usage | null {
     return this.tally.take(sessionIds);

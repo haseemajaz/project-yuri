@@ -50,6 +50,11 @@ export class UsageTally {
     return total;
   }
 
+  /** A run is about to work in this session again (a resumed job): its events are real, not stragglers. */
+  reopen(sessionId: string): void {
+    this.taken.delete(sessionId);
+  }
+
   /** Test seam: how many sessions currently hold an entry. */
   get size(): number {
     return this.bySession.size;

@@ -39,4 +39,13 @@ describe('UsageTally', () => {
     expect(t.size).toBeLessThanOrEqual(500);
     expect(t.take(['s1999'])).not.toBeNull();
   });
+
+  it('reopen lets a resumed session count again right after a take', () => {
+    const t = new UsageTally(() => 0);
+    t.add('s1', u(1, 1, 1, 0));
+    t.take(['s1']);
+    t.reopen('s1');
+    t.add('s1', u(3, 3, 3, 0));
+    expect(t.take(['s1'])).toEqual(u(3, 3, 3, 0));
+  });
 });
