@@ -1,5 +1,5 @@
 import { describe, it, expect, vi, afterEach } from 'vitest'
-import { openDb, SpendStore, UsageStore, localDayKey, addDays } from '@yuri/memory-engine'
+import { openDb, SpendStore, UsageStore, localDayKey, addDays, usageDayKey, msUntilNextLocalMidnight } from '@yuri/memory-engine'
 import { SpendLedger, buildSpendState } from './ledger'
 
 const NOW = new Date(2026, 9, 24, 12, 0, 0).getTime()
@@ -34,6 +34,26 @@ describe('buildSpendState', () => {
   it('usualDayUsd is null with no prior spend', () => {
     const { store, usage } = setup()
     expect(buildSpendState({ store, usage, now: NOW, budgetUsd: 5 }).usualDayUsd).toBeNull()
+  })
+})
+
+describe('buildSpendState Gemini row', () => {
+  it('reads quota days (the meter zone), not local days, when the two differ', () => {
+    const { store, usage } = setup()
+    // A zone whose day differs from the local one at local noon: one of these always does.
+    const tz = ['Etc/GMT+12', 'Etc/GMT-14'].find((z) => usageDayKey(NOW, z) !== today)!
+    const quotaDay = usageDayKey(NOW, tz)
+    usage.increment('gemini', 'm', quotaDay, { tokensIn: 100, tokensOut: 1 })
+    usage.increment('gemini', 'm', today, { tokensIn: 7000, tokensOut: 0 })
+    usage.increment('gemini', 'm', addDays(quotaDay, -6), { tokensIn: 10, tokensOut: 0 })
+    usage.increment('gemini', 'm', addDays(quotaDay, -7), { tokensIn: 50_000, tokensOut: 0 })
+    const s = buildSpendState({ store, usage, now: NOW, budgetUsd: null, quotaTimeZone: tz })
+    expect(s.today.geminiTokens).toBe(101)
+    // The 7 quota days ending today's quota day; the local day is inside or outside that window
+    // depending on the direction of the difference.
+    const localInWindow = today >= addDays(quotaDay, -6) && today <= quotaDay
+    expect(s.week.geminiTokens).toBe(101 + 10 + (localInWindow ? 7000 : 0))
+    expect(s.day).toBe(today) // the spend rows keep the local day
   })
 })
 
@@ -76,5 +96,24 @@ describe('SpendLedger', () => {
     vi.advanceTimersByTime(2000)
     expect(fn).toHaveBeenCalledTimes(1)
     off()
+  })
+
+  it('onChange fires just after local midnight with nothing recorded, and again the next night', () => {
+    vi.useFakeTimers()
+    vi.setSystemTime(NOW)
+    const { ledger } = setup()
+    const fn = vi.fn()
+    ledger.onChange(fn)
+    const toMidnight = msUntilNextLocalMidnight(NOW)
+    vi.advanceTimersByTime(toMidnight - 1)
+    expect(fn).not.toHaveBeenCalled()
+    vi.advanceTimersByTime(1000 + 1)
+    expect(fn).toHaveBeenCalledTimes(1)
+    expect(localDayKey(Date.now())).toBe(addDays(today, 1))
+    vi.advanceTimersByTime(msUntilNextLocalMidnight(Date.now()) + 1000)
+    expect(fn).toHaveBeenCalledTimes(2)
+    ledger.dispose()
+    vi.advanceTimersByTime(3 * 86_400_000)
+    expect(fn).toHaveBeenCalledTimes(2)
   })
 })

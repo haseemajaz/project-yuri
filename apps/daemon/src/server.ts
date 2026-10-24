@@ -246,7 +246,11 @@ export class DaemonServer {
   private usageStore = new UsageStore();
   private usageMeter: UsageMeter;
   /** What her thinks and jobs cost (as the agents report it), and the daily budget's gate. */
-  private spendLedger = new SpendLedger(new SpendStore(), this.usageStore, () => this.dailyBudget());
+  private spendLedger = new SpendLedger(
+    new SpendStore(), this.usageStore, () => this.dailyBudget(),
+    // The Gemini row is read in quota days, like the usage meter that writes them.
+    () => this.config.usage?.resetTimeZone ?? DEFAULT_USAGE_CONFIG.resetTimeZone,
+  );
   private spendGuard = new SpendGuard(this.spendLedger, () => this.dailyBudget(), {
     get: (k) => this.threadStore.getKv(k) ?? null,
     set: (k, v) => this.threadStore.setKv(k, v),
