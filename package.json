@@ -8,6 +8,7 @@
     "package": "turbo build && pnpm --filter @yuri/desktop-ui run package",
     "lint": "turbo lint",
     "typecheck": "turbo typecheck",
+    "test": "pnpm -r test",
     "clean": "turbo clean",
     "version:set": "node scripts/version.mjs",
     "test:scripts": "node --test scripts/"

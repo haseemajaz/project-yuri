@@ -3,8 +3,9 @@
  *
  *   YURI_OPENCODE_IT=1 pnpm --filter @yuri/daemon exec vitest run src/brain/opencode-brain.integration.test.ts
  *
- * It never touches the user's own state: HOME is a fresh temp dir holding a consistent COPY of the
- * user's opencode DB and a copy of ~/.config/opencode (so config sharing is exercised), the server
+ * It never touches the user's own state: HOME (and XDG_CONFIG_HOME) is a fresh temp dir holding a
+ * consistent COPY of the user's opencode DB and a SANITIZED copy of ~/.config/opencode (so config
+ * sharing is exercised without the user's MCP servers or their credentials), the server
  * runs on free ports, and the temp dir is deleted at the end. The first run downloads the pinned
  * binary (~85 MB) into the temp home; YURI_IT_BINARY_CACHE=<dir> keeps a verified copy between runs.
  * Model prompts go only to a free `opencode/*` model; without one those checks are skipped.
@@ -27,6 +28,32 @@ const SOURCE_HOME = process.env.YURI_IT_SOURCE_HOME ?? os.homedir();
 // temp home must never find the user's service) and the Antigravity plugin's account tokens
 // (prompts never go to Google/Antigravity).
 const CONFIG_SKIP = new Set(['service.json', 'antigravity-accounts.json']);
+/** Config files opencode reads; each is copied only after `sanitizeConfig`. */
+const CONFIG_FILES = new Set(['opencode.json', 'opencode.jsonc', 'config.json']);
+/** Backups of those (`opencode.json.bak-…`, `opencode.json.rea.backup`) hold the same secrets and are never read. */
+const isConfigBackup = (rel: string) => /^(opencode|config)\.jsonc?\./.test(rel);
+
+/**
+ * The copied config keeps what config sharing needs (plugins, agents, providers' models) and drops
+ * what would bring the user's live integrations into the test: every MCP server (their headers and
+ * OAuth carry bearers) and providers' API keys / headers. A stub `yuri-notch` entry (no secret, a
+ * dead port) stays so ruling 12's override is still exercised. Returns null for a file that is not
+ * plain JSON (a commented .jsonc): it is left out rather than copied unsanitized.
+ */
+function sanitizeConfig(text: string): string | null {
+  let cfg: any;
+  try { cfg = JSON.parse(text); } catch { return null; }
+  if (!cfg || typeof cfg !== 'object') return null;
+  const hadNotch = !!(cfg.mcp?.servers?.['yuri-notch'] ?? cfg.mcp?.['yuri-notch']);
+  delete cfg.mcp;
+  if (hadNotch) cfg.mcp = { servers: { 'yuri-notch': { type: 'remote', url: 'http://127.0.0.1:9/mcp' } } };
+  for (const p of Object.values<any>(cfg.provider ?? {})) {
+    if (p?.options && typeof p.options === 'object') {
+      for (const k of ['apiKey', 'headers', 'token', 'accessToken']) delete p.options[k];
+    }
+  }
+  return JSON.stringify(cfg, null, 2);
+}
 
 type Brain = import('./opencode-brain').OpencodeBrain;
 type Client = import('./opencode-client').OpenCodeClient;
@@ -68,6 +95,12 @@ async function until<T>(read: () => Promise<T>, ok: (v: T) => boolean, ms = 30_0
 
 describe.skipIf(!IT)('opencode brain against the real pinned 2.1.2', () => {
   const realHome = process.env.HOME;
+  const realXdgConfig = process.env.XDG_CONFIG_HOME;
+  /** Puts an env var back as it was: deleted when it was unset (assigning undefined stores "undefined"). */
+  const restoreEnv = (key: string, value: string | undefined) => {
+    if (value === undefined) delete process.env[key];
+    else process.env[key] = value;
+  };
   let home = '';
   let brain: Brain;
   let client: Client;
@@ -92,14 +125,26 @@ describe.skipIf(!IT)('opencode brain against the real pinned 2.1.2', () => {
       try { await src.backup(dstDb); } finally { src.close(); }
     }
     const srcCfg = path.join(SOURCE_HOME, '.config', 'opencode');
+    const dstCfg = path.join(home, '.config', 'opencode');
     if (fs.existsSync(srcCfg)) {
-      fs.cpSync(srcCfg, path.join(home, '.config', 'opencode'), {
+      fs.cpSync(srcCfg, dstCfg, {
         recursive: true,
-        filter: (p) => !CONFIG_SKIP.has(path.relative(srcCfg, p)),
+        filter: (p) => {
+          const rel = path.relative(srcCfg, p);
+          return !CONFIG_SKIP.has(rel) && !CONFIG_FILES.has(rel) && !isConfigBackup(rel);
+        },
       });
+      for (const name of CONFIG_FILES) {
+        const src = path.join(srcCfg, name);
+        if (!fs.existsSync(src)) continue;
+        const clean = sanitizeConfig(fs.readFileSync(src, 'utf8'));
+        if (clean !== null) fs.writeFileSync(path.join(dstCfg, name), clean, { mode: 0o600 });
+      }
     }
-    // Everything below (os.homedir(), the server's own config lookup) follows HOME.
+    // Everything below (os.homedir(), the server's own config lookup) follows HOME. XDG_CONFIG_HOME
+    // is pinned too: the spawned server inherits it, and a user-set one would point at the real config.
     process.env.HOME = home;
+    process.env.XDG_CONFIG_HOME = path.join(home, '.config');
     serverPort = await freePort();
     fs.mkdirSync(path.join(home, '.yuri'), { recursive: true });
     fs.writeFileSync(path.join(home, '.yuri', 'config.json'), JSON.stringify({ opencode: { port: serverPort } }));
@@ -167,7 +212,8 @@ describe.skipIf(!IT)('opencode brain against the real pinned 2.1.2', () => {
         fs.copyFileSync(bin, path.join(cache, 'opencode'));
       }
     }
-    process.env.HOME = realHome;
+    restoreEnv('HOME', realHome);
+    restoreEnv('XDG_CONFIG_HOME', realXdgConfig);
     if (home && process.env.YURI_IT_KEEP !== '1') fs.rmSync(home, { recursive: true, force: true });
   }, 60_000);
 
@@ -221,8 +267,7 @@ describe.skipIf(!IT)('opencode brain against the real pinned 2.1.2', () => {
     const same = (a: unknown, b: string) => typeof a === 'string' && (a === b || fs.realpathSync(a) === fs.realpathSync(b));
     const id = await brain.createSession({ directory: dirX, kind: 'job', profile: 'readonly', title: 'it folder probe' });
     const info: any = await client.session.get({ sessionID: id });
-    console.log(`[it] job location ${JSON.stringify(info.location)} (asked ${dirX})`);
-    expect(same(info.location?.directory, dirX), JSON.stringify(info.location)).toBe(true);
+    expect(same(info.location?.directory, dirX), `job location ${JSON.stringify(info.location)} (asked ${dirX})`).toBe(true);
     const rootX = rt.readBrainRoot(home, rt.db, dirX);
     expect(rootX).toBeTruthy();
     expect(rootX).not.toBe(rt.readBrainRoot(home, rt.db, thinkDir));
@@ -243,7 +288,6 @@ describe.skipIf(!IT)('opencode brain against the real pinned 2.1.2', () => {
     const free = list.filter((m) => m?.providerID === 'opencode' && /free/.test(String(m.id)) && m.enabled !== false);
     const pick = free.find((m) => /deepseek/.test(m.id)) ?? free[0];
     if (pick) freeModel = { providerID: 'opencode', modelID: pick.id };
-    console.log(`[it] free opencode models: ${free.map((m) => m.id).join(', ') || 'none'}; using ${freeModel?.modelID ?? 'none'}`);
   }, 150_000);
 
   // Debugging aid: YURI_IT_HOLD=<seconds> keeps the server up and writes how to reach it to
@@ -257,8 +301,10 @@ describe.skipIf(!IT)('opencode brain against the real pinned 2.1.2', () => {
   test("the config-level `permissions` key reaches every agent's ruleset (yuri_* allowed without a session rule)", async () => {
     const res: any = await client.agent.list({ location: { directory: thinkDir } });
     const agents: any[] = Array.isArray(res?.data) ? res.data : [];
-    const build = agents.find((a) => a?.id === 'build');
-    expect(build?.permissions, JSON.stringify(build)).toContainEqual({ action: 'yuri_*', resource: '*', effect: 'allow' });
+    expect(agents.map((a) => a?.id)).toContain('build');
+    for (const agent of agents) {
+      expect(agent?.permissions, `agent ${agent?.id}: ${JSON.stringify(agent)}`).toContainEqual({ action: 'yuri_*', resource: '*', effect: 'allow' });
+    }
   }, 60_000);
 
   test('carried shapes: session.list finds the root; active / permission / form lists', async () => {
@@ -356,9 +402,9 @@ describe.skipIf(!IT)('opencode brain against the real pinned 2.1.2', () => {
     } finally {
       askDelayMs = 0;
     }
-    console.log(`[it] long ask after ${Math.round((Date.now() - t0) / 1000)}s: ${JSON.stringify(askLog)} → ${JSON.stringify(text.slice(0, 300))}`);
-    expect(askLog.some((e) => e.event === 'plugin hung up'), JSON.stringify(askLog)).toBe(false);
-    expect(text).toContain('IT-LONG-ANSWER-KIWI');
+    const trace = `long ask after ${Math.round((Date.now() - t0) / 1000)}s: ${JSON.stringify(askLog)} → ${JSON.stringify(text.slice(0, 300))}`;
+    expect(askLog.some((e) => e.event === 'plugin hung up'), trace).toBe(false);
+    expect(text, trace).toContain('IT-LONG-ANSWER-KIWI');
   }, 10 * 60_000);
 
   test('stopBrainServer (via shutdown) leaves no listener', async () => {

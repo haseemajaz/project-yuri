@@ -185,6 +185,18 @@ Today (v1) as the baseline:
 - A job's closing question answered by voice continues the same job (`continueJob`).
 - A job in a new folder runs in that folder (per-folder roots), and the project is the folder, not a file.
 
+## 9. Ledger cleanup (branch fix/opencode-brain-ledger, 2026-10-24)
+**Result (2026-10-24, dev):** ✅ all —
+- Turning OpenCode watching off disconnects from your service and clears its cards and rows; turning it back on brings back a pending card.
+- A short outage of your service (under ~10 s) does not redraw its cards.
+- Her question cards show "Other…" when free text is allowed; a typed answer is used.
+- A job opencode hands to Claude Code gets an Activity row and a memory entry. Phrase it as "Have opencode … and have it hand … to Claude Code": a file-writing ask that only names Claude goes straight to Claude Code, by design.
+- Nothing under her workspace becomes a project.
+- Open in terminal types only `/bin/sh '<script>'`.
+- The opencode window opens in its own session.
+- Her server is recovered on 4196 after the daemon is killed.
+- No secrets appear in the Activity log.
+
 ---
 
 ### Known, not regressions

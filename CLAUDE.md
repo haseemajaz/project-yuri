@@ -139,8 +139,10 @@ only), `user_interrupted` (barge-in), `audio_route` (`{headphones}`). History re
 daemon: `brain_open_terminal` (`{sessionId, directory}`), answered to the ASKING window only by
 `brain_open_terminal_result` (`{ok, error?}`). Questions from Yuri's OWN opencode sessions (v2 forms) ride
 the agent-question messages: `agent_question` with `who: 'Yuri'` and an id prefixed `yuri-form-`
-(broadcast, and replayed in the join snapshot), `agent_question_reply` routed by that prefix to
-`session.form.reply` on her server, then `agent_question_resolved`. A reply that does not land is logged
+(broadcast, and replayed in the join snapshot; a question may carry `custom: true`, which adds an "Other…"
+field, and `askedAt` stays fixed across snapshots so a half-filled card is not remounted),
+`agent_question_reply` (answers may be `string[]` for `yuri-form-` ids; the daemon joins them for every other id)
+routed by that prefix to `session.form.reply` on her server, then `agent_question_resolved`. A reply that does not land is logged
 once and the card re-sent so it unlocks.
 
 **The socket is a data link; voice is a separate session.** Every window opens its socket at launch
@@ -453,7 +455,9 @@ for the notch (Agent watch above).
   the user's `~/.local/share/opencode/opencode.db`; only `XDG_DATA/STATE/CACHE_HOME` are isolated under
   `~/.yuri/opencode-home/`. `OPENCODE_SERVER_PASSWORD` and `OPENCODE_CONFIG_DIR` are removed from its env.
   Her sessions therefore show in the user's opencode lists (titled `Yuri · …`; finished thinks are
-  archived), and the user's saved "always" permissions apply to her work.
+  archived), and the user's saved "always" permissions apply to her work. The user's own plugins and
+  skills (e.g. superpowers, ~11k input tokens per think) load into her sessions too — the user's
+  choice (ruling 13), not something to filter out.
 - **Schema check before every spawn.** 2.1.2 runs silently on a newer schema, so Yuri reads the DB's
   `migration` table read-only first and refuses with `version_mismatch {schema: true}` when its newest id is
   past `KNOWN_NEWEST_MIGRATION` (latched 10 min). It runs again before every new session and job
