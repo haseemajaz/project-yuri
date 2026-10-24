@@ -70,6 +70,9 @@ Quick local typecheck of one app without turbo overhead:
 | SQLite stores + schema | `packages/memory-engine/src/{db,conversation-store,person-store,…}.ts` |
 | The one continuous thread (day rows, summaries, kv watermark, one-time migration) | `packages/memory-engine/src/{thread-store,thread-migration,day-key}.ts` |
 | Day compaction (past days → summaries) | `apps/daemon/src/thread/{day-compactor,compaction-plan}.ts` |
+| Week / month roll-ups: period math + readiness, the roller (caps, Activity entries), which lines cover older days | `apps/daemon/src/thread/{periods,period-roller,summary-coverage}.ts`; store `packages/memory-engine/src/period-store.ts` |
+| Persisted Activity log (7 days) and its paging | `packages/memory-engine/src/activity-store.ts`, `apps/daemon/src/activity-page.ts`; renderer `lib/activity-history.ts` (merge, filter, Clear) |
+| Memory graph glow sprites (texture cache, node look) | `apps/desktop-ui/src/renderer/lib/glow-sprite.ts` |
 | CONVERSATION SO FAR prompt block + its char budgets | `apps/daemon/src/thread/conversation-so-far.ts`, `apps/daemon/src/brain/conversation-budget.ts` |
 | Speaker voiceprints (WASM) | `packages/voice-engine/src/speaker-id.ts` |
 | MCP client + transports | `packages/mcp-client/src/{client,transport,types}.ts` |
@@ -213,6 +216,13 @@ card's job id; a `yuri-conn-` card with neither, and the deliberate-yes kinds `r
 Reject all N sit BELOW the list, answer `once` each (never `always`) and only the ids in view when enabled
 (`lib/bulk-gate.ts`: list fits or was scrolled to its end; 750 ms off after a row joins). The daemon sends one
 `notify` and at most one spoken note per group per 3 s burst; the `permission_request` cards still go out at once.
+
+**Activity paging messages** (`activity-page.ts`, `stores/activity.ts`). UI → daemon: `get_activity_page`
+(`{request: {before?: {ts, id}, kinds?, statuses?, query?, limit?, seq}}`). Daemon → UI, ASKING window only:
+`activity_page` (`{events, hasMore, request}`, newest first from the persisted `activity_events` table via
+`ActivityStore.page`). The daemon clamps `limit` (1–200, default 100), drops unknown kinds/statuses and caps
+`query` at 200 chars; `request` is echoed so the renderer drops any page whose `seq` is not its latest. The
+live `events` ring (200, `refId ?? id`) is untouched; older pages live in a separate `history` list.
 
 **Agent watch messages** (notch Phase 2; `handleAgentWatchMessage`, `voice_owner_*` in `handleMessage`).
 UI → daemon: `agent_watch_install` / `agent_watch_remove` / `agent_watch_plan` (`{agent}`),
@@ -502,7 +512,7 @@ for the notch (Agent watch above).
   **`opencode`**. The brain keeps the password private (`webAccess()` hands it to the opencode window, which
   pairs through `/auth/connect/<code>` with the Basic login handler as fallback).
 - **Own sessions by metadata.** Every session she creates carries `metadata.yuri = {owner: 'yuri', kind:
-  'think'|'job'|'routine'|'bootstrap', jobId?, routineRunId?, workers?}` and explicit permission rules
+  'think'|'job'|'routine'|'bootstrap'|'summary', jobId?, routineRunId?, workers?}` and explicit permission rules
   (`permission-profiles.ts`: `readonly` for thinks, `plan` jobs and bootstrap — v2's `plan` agent allows
   shell; `default` for other jobs; `routine-allow` for allow-mode runs), never v2's defaults. `readonly` is
   `* * allow` (v1 parity: MCP and plugin tools ran unasked in v1's default agent and `plan`), then
@@ -510,6 +520,20 @@ for the notch (Agent watch above).
   then `YURI_MCP_ALLOW` last.
   `isOwnSession` checks the in-memory set, then the metadata, then a parent that is hers. Only her sessions'
   permissions and forms reach her cards; the DB is shared, so "on her server" does not mean "hers".
+- **Roll-ups (`summary` sessions).** `summarise()` runs like a think (in the think folder's root, archived
+  after) but as kind `summary` on the `summary` profile (`* * deny` only, no `YURI_MCP_ALLOW`), and the
+  plugin's `brief` is `''` for that kind, so it sees only the day summaries it is given and can never raise a
+  card. Unlike `consult` it throws (unreachable, timeout, error, empty) and is hard-capped at its 90 s.
+  `thread/period-roller.ts` calls it after the thinker warms, then hourly: one at a time, only while the
+  thinker is `ready` and no think, job or project study runs; newest ready week/month first. Per local day
+  (counts in memory): ≤ 3 stored (`ROLLUP_DAILY_CAP`), ≤ 6 calls, failures included
+  (`ROLLUP_DAILY_ATTEMPTS`), and 3 failures in a row, any period, stop it until the next day
+  (`ROLLUP_FAIL_STREAK`). Week ≤ 450 chars, month ≤ 500, cut at a sentence. Each is an Activity `think`
+  entry ("Summarising week 2026-W42"); only the day's FIRST failure is `failed` (a toast), later ones `info`.
+  Daemon-side guard in case v2's rule order lets a tool through the deny-only profile: for a `summary`
+  session the plugin's `remember`, `note.update`, `notify`, `ask` and `delegate` are refused, `grant.check`
+  is `{allow: false}` (plugin-routes.ts; `remember`/`note.update` now carry `sessionID`), and the endpoint
+  refuses every `tools/call` from it (`sessionKind`, opencode consumer only).
 - **Waiting on runs.** Think and job completion come from `session.execution.*` events, never a blocking
   `session.wait` (a plain fetch dies at undici's 300 s). v2 is silent for 20–40 s before a model's first
   chunk, so a think attempt's 35 s idle cap counts only after its first `session.step.started`; before that
@@ -682,9 +706,28 @@ a real failure in `console.error` alone.
   already has a compaction summary — a backlog day sees a stale memory and would undo newer changes;
   it gets its summary and archive only. `state.md` is likewise rewritten only for the newest compactable
   day and only if the note predates that day's end. The CONVERSATION SO FAR block is bounded by 8,000
-  chars of summaries + 40,000 raw (`brain/conversation-budget.ts`). Overheard speech (`capturePassive`,
-  `meta.passive`) is kept and searchable by recall, but never replayed in that block and not counted in
-  `dayStats().dialogueChars` (so it cannot force yesterday's early compaction).
+  chars of summaries + 40,000 raw (`brain/conversation-budget.ts`). Once `period_summaries` holds week
+  (ISO `2026-W42`) / month (`2026-09`) roll-ups, the 8,000 is split into a daily (2,000), weekly (2,000)
+  and monthly (4,000) share (`thread/summary-coverage.ts`): newest older days as day lines (daily share,
+  a week at a time), then `- Week of Oct 12–18:` lines back to a month start, then `- September 2026:`
+  lines, the rest of the budget spent together and the month start picked to reach furthest back. A period
+  line is used only where it is cheaper than the lines it replaces, so rows never cover fewer days than the
+  day-only block. Every day is covered at most once (a week is never split between its days and its own
+  line; at the switch to month lines a month-straddling week's newer part is day lines); the one overlap
+  allowed is a week or month that ended yesterday, which is also shown word for word. With no usable rows
+  the block is byte-identical to the day-only one. With a summary every day and roll-ups at their 450/500
+  targets, reach runs from ~2.3 months (late in a week: its unended days are day lines) to 13+, median
+  ~8.5. Day summaries are read back at most 500 days (`SUMMARY_HORIZON_DAYS`). Overheard speech
+  (`capturePassive`, `meta.passive`) is kept and searchable by recall, but never replayed in that block
+  and not counted in `dayStats().dialogueChars` (so it cannot force yesterday's early compaction).
+- **`period_summaries`** (`period-store.ts`): one row per rolled week (`2026-W42`) or month (`2026-09`) —
+  `kind`, `start_day`/`end_day`, `summary`, `day_count`, `created_at` (ms, taken before the call: a day
+  summary compacted after it makes the row stale and it is re-rolled), `source` (`thinker`). Written only by
+  the period roller (§ The thinker); `put` replaces by `period`.
+- **`activity_events`** (`activity-store.ts`): what the Activity view shows, persisted — one row per entry
+  (`refId` updates rewrite it), with the log's capped tool args/outputs in `debug_json` (`capDebug`). Kept 7
+  days (`ACTIVITY_KEEP_MS`), pruned at start and hourly; entries still `running` at start are failed as
+  "Yuri restarted before this finished". Read back by `get_activity_page` (§4).
 - Personality/profile markdown lives under `~/.yuri/` and `~/.yuri/people/`; read via
   `readYuriFile`, write via `writeYuriFile` (creates parent dirs).
 - **Routines** are two tables (`routines`, `routine_runs`; `routine-store.ts`). `routines` holds the
