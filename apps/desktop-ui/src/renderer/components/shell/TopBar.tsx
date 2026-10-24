@@ -3,6 +3,7 @@ import { useAudioStore } from '../../stores/audio'
 import { useConnectionStore, type DisplayState } from '../../stores/connection'
 import { toggleMicMutedShared } from '../../lib/mute'
 import { orbCaption, pillTone } from '../../lib/voiceui'
+import SpendPill from '../home/SpendPill'
 
 /**
  * The stage's top strip: wordmark, the voice pill, mute, screen sight, clock.
@@ -92,6 +93,8 @@ export default function TopBar({
           </button>
         )}
       </div>
+
+      <SpendPill />
 
       <Clock />
     </div>

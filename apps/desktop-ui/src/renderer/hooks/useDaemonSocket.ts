@@ -21,6 +21,7 @@ import { useAgentWatchStore } from '../stores/agent-watch'
 import { applyAgentMessage } from '../lib/agent-watch-messages'
 import { useChatHistoryStore } from '../stores/chat-history'
 import { useUsageStore } from '../stores/usage'
+import { useSpendStore } from '../stores/spend'
 import { useModelsStore } from '../stores/models'
 import { useThinkerStore } from '../stores/thinker'
 import { lostPrimary } from '../lib/session-role'
@@ -606,6 +607,9 @@ export function useDaemonSocket(port = 9600, onProjectDirs?: ProjectDirsCallback
             break;
           case 'usage_update':
             if (payload.entry) useUsageStore.getState().upsertEntry(payload.entry);
+            break;
+          case 'spend_state':
+            if (payload.state) useSpendStore.getState().setState(payload.state);
             break;
           case 'setup_status':
             if (payload.status) useSetupStore.getState().setDaemonStatus(payload.status);

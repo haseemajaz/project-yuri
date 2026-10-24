@@ -5,6 +5,7 @@ import TopBar from './TopBar'
 import Home from './Home'
 import Dock from './Dock'
 import Doing from './Doing'
+import SpendPanel from '../home/SpendPanel'
 import {
   ActivityView, ChatView, IntegrationsView, MemoryView, ModelsView, RoutinesView, ScreenView, SettingsView, ToolsView, UsageView,
 } from '../views'
@@ -156,6 +157,8 @@ export default function Stage(props: StageProps) {
       >
         <span>Yuri</span>
       </button>
+
+      <SpendPanel onSend={props.onSend} />
 
       <Dock displayState={props.displayState} onSendText={props.onSendText} onCancelJob={props.onCancelJob} onOpenOpencode={props.onOpenOpencode} onOpenTerminal={props.onOpenTerminal} />
     </main>
