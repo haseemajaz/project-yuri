@@ -2,6 +2,7 @@ import type { JobInfo } from '../../stores/jobs'
 import type { RoutineViewUI } from '../../stores/routines'
 
 export interface LatelyItem {
+  id: string
   kind: 'Routine' | 'Job'
   title: string
   when: number
@@ -13,11 +14,11 @@ export function lately(q: { routines: RoutineViewUI[]; jobs: JobInfo[] }): Latel
   for (const r of q.routines) {
     const run = r.lastRun
     if (!run || run.finishedAt == null || run.status === 'running') continue
-    items.push({ kind: 'Routine', title: r.name, when: run.finishedAt })
+    items.push({ id: run.id, kind: 'Routine', title: r.name, when: run.finishedAt })
   }
   for (const j of q.jobs) {
     if (j.status !== 'completed' || j.endTime == null) continue
-    items.push({ kind: 'Job', title: j.task, when: j.endTime })
+    items.push({ id: j.id, kind: 'Job', title: j.task, when: j.endTime })
   }
   return items.sort((a, b) => b.when - a.when).slice(0, 3)
 }

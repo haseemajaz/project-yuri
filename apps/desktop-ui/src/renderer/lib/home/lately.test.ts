@@ -17,9 +17,9 @@ describe('lately', () => {
       ],
     })
     expect(out).toEqual([
-      { kind: 'Job', title: 't1', when: 90 },
-      { kind: 'Routine', title: 'A', when: 50 },
-      { kind: 'Job', title: 'B2', when: 10 },
+      { id: '1', kind: 'Job', title: 't1', when: 90 },
+      { id: expect.any(String), kind: 'Routine', title: 'A', when: 50 },
+      { id: '2', kind: 'Job', title: 'B2', when: 10 },
     ])
   })
 })
