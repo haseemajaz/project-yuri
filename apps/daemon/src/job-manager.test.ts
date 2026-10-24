@@ -356,6 +356,20 @@ describe('JobManager dispatchAndWait', () => {
     expect(onComplete).toHaveBeenCalledTimes(1);
   });
 
+  it('hands the started job to onDispatched once, before it settles', async () => {
+    const cp = await import('child_process');
+    const c = await mkChild();
+    (cp.spawn as any).mockReturnValueOnce(c);
+    const jm = new JobManager();
+    const onDispatched = vi.fn();
+    const p = jm.dispatchAndWait('claude', 'tidy', { parentSessionId: 's', onDispatched });
+    expect(onDispatched).toHaveBeenCalledTimes(1);
+    expect(onDispatched.mock.calls[0][0]).toMatchObject({ agent: 'claude', task: 'tidy', status: 'running' });
+    c.emit('close', 0, null);
+    const r = await p;
+    expect(onDispatched.mock.calls[0][0].id).toBe(r.jobId);
+  });
+
   it('resolves not-ok when the job fails, and when the worker is missing', async () => {
     const cp = await import('child_process');
     const c = await mkChild();

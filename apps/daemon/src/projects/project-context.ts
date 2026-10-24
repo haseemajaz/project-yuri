@@ -44,8 +44,16 @@ export function findProjectRoot(dir: string, home = os.homedir()): string | null
   let cur = path.resolve(dir);
   let stat: fs.Stats;
   try { stat = fs.statSync(cur); } catch { return null; }
-  if (!stat.isDirectory()) cur = path.dirname(cur);
-  const notProjects = new Set([home, path.parse(cur).root, path.join(home, '.yuri', 'workspace')]);
+  // A symlinked file belongs with what it points to, not with the folder holding the link.
+  if (!stat.isDirectory()) {
+    try { cur = fs.realpathSync(cur); } catch { /* keep the link's own path */ }
+    cur = path.dirname(cur);
+  }
+  const workspace = path.join(home, '.yuri', 'workspace');
+  // Her scratch space: nothing in it is the user's project, however deep or even if it is a checkout.
+  const rel = path.relative(workspace, cur);
+  if (rel !== '..' && !rel.startsWith(`..${path.sep}`) && !path.isAbsolute(rel)) return null;
+  const notProjects = new Set([home, path.parse(cur).root, workspace]);
   if (notProjects.has(cur)) return null;
   for (let p = cur; !notProjects.has(p); p = path.dirname(p)) {
     if (fs.existsSync(path.join(p, '.git'))) return p;

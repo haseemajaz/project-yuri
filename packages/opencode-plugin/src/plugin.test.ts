@@ -214,6 +214,20 @@ describe('yuri opencode plugin', () => {
     warn.mockRestore();
   });
 
+  it('a registration that fails disposes the ones that succeeded, then throws', async () => {
+    const c = fakeCtx();
+    c.ctx.permission.hook = () => Promise.reject(new Error('no permission hooks'));
+    vi.stubGlobal('fetch', fakeFetch({}).fn);
+    await expect(plugin.setup(c.ctx as any)).rejects.toThrow('no permission hooks');
+    expect(c.disposed.sort()).toEqual(['session.context', 'tool.execute.before', 'tool.transform']);
+  });
+
+  it('an empty or missing value is shown as empty, not as ""', async () => {
+    const { tools } = await setup({ recall: null });
+    const recall = tools.find((t) => t.name === 'recall')!;
+    await expect(recall.execute({ query: 'q' }, toolCtx)).resolves.toEqual({ content: '' });
+  });
+
   it('cleanup disposes every registration', async () => {
     const { cleanup, disposed } = await setup();
     await (cleanup as () => Promise<void>)();

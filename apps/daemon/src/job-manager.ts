@@ -494,9 +494,13 @@ export class JobManager {
   public dispatchAndWait(
     agent: Worker,
     task: string,
-    opts: DispatchOpts & { parentSessionId: string; cwd?: string; waitMs?: number; signal?: AbortSignal },
+    opts: DispatchOpts & {
+      parentSessionId: string; cwd?: string; waitMs?: number; signal?: AbortSignal;
+      /** The job, once it exists (not called when the dispatch itself throws). */
+      onDispatched?: (job: Job) => void;
+    },
   ): Promise<{ ok: boolean; running?: boolean; text: string; jobId: string }> {
-    const { parentSessionId, cwd, waitMs = DELEGATE_WAIT_MS, signal, ...dispatchOpts } = opts;
+    const { parentSessionId, cwd, waitMs = DELEGATE_WAIT_MS, signal, onDispatched, ...dispatchOpts } = opts;
     return new Promise((resolve) => {
       let jobId = '';
       let timer: ReturnType<typeof setTimeout> | undefined;
@@ -524,6 +528,7 @@ export class JobManager {
         });
         jobId = job.id;
         try { fs.appendFileSync(job.logFile, `delegated from opencode session ${parentSessionId}\n`); } catch { /* the log is a courtesy */ }
+        try { onDispatched?.(job); } catch (e) { console.error('[YURI:jobs] onDispatched failed:', e); }
         if (signal?.aborted) return onAbort();
         signal?.addEventListener('abort', onAbort, { once: true });
         timer = setTimeout(() => finish({ ok: true, running: true, text: `The ${agent} job ${jobId} is still running after ${formatWait(waitMs)}.` }), waitMs);

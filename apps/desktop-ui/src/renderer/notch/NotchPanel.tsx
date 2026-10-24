@@ -1,4 +1,4 @@
-import { useEffect, useMemo, useState, type ReactNode } from 'react'
+import { useEffect, useMemo, useState, type KeyboardEvent as ReactKeyboardEvent, type ReactNode } from 'react'
 import { groupSessions, stateCounts, type NotchSession, type PendingRequest } from '@yuri/agent-watch'
 import type { NotchHost } from './host'
 import { defaultSelection, enterAnswers, type NotchTab } from './notch-ui-state'
@@ -10,6 +10,7 @@ import type { RecentSession } from './host'
 import { formatTokens } from './recent'
 import { batchKey, splitPending } from './approval-batch'
 import { useBulkGate } from '../lib/use-bulk-gate'
+import { hasOther, questionAnswers, type CardQuestion } from './question-answers'
 
 const AGENT_LETTER: Record<NotchSession['agent'], string> = { claude: 'C', opencode: 'O', antigravity: 'A', hermes: 'H', yuri: 'Y' }
 const AGENT_NAME: Record<NotchSession['agent'], string> = { claude: 'Claude Code', opencode: 'OpenCode', antigravity: 'Antigravity', hermes: 'Hermes', yuri: 'Yuri' }
@@ -109,33 +110,45 @@ function ApprovalBatchCard({ batch, voiceHint, disabled, onAnswer }: {
   )
 }
 
-/** A question the agent asked: each option is a button; multi-select (or several questions) needs Send. */
+/**
+ * A question the agent asked: each option is a button; multi-select (or several questions) needs Send.
+ * Where free text is allowed beside the options (`custom`), an "Other…" field takes it: for a single
+ * choice it replaces the pick, for a multi-select it is one more pick.
+ */
 function QuestionCard({ r, disabled, onAnswer, onRelease }: {
   r: PendingRequest
   disabled: boolean
-  onAnswer(answers: Record<string, string>): void
+  onAnswer(answers: Record<string, string>, picks: Record<string, string[]>): void
   onRelease(): void
 }) {
-  const questions = r.questions ?? []
+  const questions: CardQuestion[] = r.questions ?? []
   const [picked, setPicked] = useState<Record<string, string[]>>({})
+  const [other, setOther] = useState<Record<string, string>>({})
   // Once an answer is sent the buttons lock; the card goes when the daemon resolves it.
   const [sent, setSent] = useState(false)
   disabled = disabled || sent
-  const send = (a: Record<string, string>) => { setSent(true); onAnswer(a) }
-  // One label per question on the wire, so several picks are joined.
-  const answers = () => Object.fromEntries(Object.entries(picked).map(([k, v]) => [k, v.join(', ').trim()] as const).filter(([, v]) => v !== ''))
-  const complete = questions.length > 0 && questions.every((q) => (picked[q.question] ?? []).join(', ').trim() !== '')
+  const current = questionAnswers(questions, picked, other)
+  const complete = current.complete
+  const send = (a: { answers: Record<string, string>; picks: Record<string, string[]> }) => { setSent(true); onAnswer(a.answers, a.picks) }
   // A question with no options (a free-text form field from Yuri's own work) needs a typed answer and Send.
   const immediate = questions.length === 1 && !questions[0].multiSelect && questions[0].options.length > 0
+  const showSend = questions.length > 0 && (!immediate || questions.some(hasOther))
 
-  const pick = (q: (typeof questions)[number], label: string) => {
-    if (immediate) { send({ [q.question]: label }); return }
+  const pick = (q: CardQuestion, label: string) => {
+    if (immediate) { send(questionAnswers(questions, { [q.question]: [label] }, {})); return }
+    // A single choice is the option OR the typed text, never both.
+    if (!q.multiSelect) setOther((o) => ({ ...o, [q.question]: '' }))
     setPicked((p) => {
       const cur = p[q.question] ?? []
       const next = q.multiSelect ? (cur.includes(label) ? cur.filter((l) => l !== label) : [...cur, label]) : [label]
       return { ...p, [q.question]: next }
     })
   }
+  const typeOther = (q: CardQuestion, v: string) => {
+    setOther((o) => ({ ...o, [q.question]: v }))
+    if (!q.multiSelect && v.trim()) setPicked((p) => ({ ...p, [q.question]: [] }))
+  }
+  const onEnter = (e: ReactKeyboardEvent) => { if (e.key === 'Enter' && complete && !disabled) send(current) }
   return (
     <div className="notch-card" role="group" aria-label={r.title}>
       {questions.length === 0 && <div className="notch-card-q">{r.title}</div>}
@@ -151,7 +164,7 @@ function QuestionCard({ r, disabled, onAnswer, onRelease }: {
               aria-label={q.question}
               value={picked[q.question]?.[0] ?? ''}
               onChange={(e) => { const v = e.target.value; setPicked((p) => ({ ...p, [q.question]: [v] })) }}
-              onKeyDown={(e) => { if (e.key === 'Enter' && complete && !disabled) send(answers()) }}
+              onKeyDown={onEnter}
             />
           )}
           <div className="notch-card-btns">
@@ -166,11 +179,23 @@ function QuestionCard({ r, disabled, onAnswer, onRelease }: {
               >{o}</button>
             ))}
           </div>
+          {hasOther(q) && (
+            <input
+              className="notch-input"
+              type="text"
+              disabled={disabled}
+              placeholder="Other…"
+              aria-label={`${q.question} — other answer`}
+              value={other[q.question] ?? ''}
+              onChange={(e) => typeOther(q, e.target.value)}
+              onKeyDown={onEnter}
+            />
+          )}
         </div>
       ))}
       <div className="notch-card-btns">
-        {!immediate && questions.length > 0 && (
-          <button type="button" disabled={disabled || !complete} className="notch-btn pri" onClick={() => send(answers())}>Send</button>
+        {showSend && (
+          <button type="button" disabled={disabled || !complete} className="notch-btn pri" onClick={() => send(current)}>Send</button>
         )}
         {r.choices.map((c) => (
           <button key={c.id} type="button" disabled={disabled} className="notch-btn" onClick={onRelease}>{c.label}</button>
@@ -298,7 +323,7 @@ export function OpenPanel({ host, tab, onTab, top, settingsView, stage }: {
                         key={`${r.id}:${r.askedAt}`}
                         r={r}
                         disabled={host.link !== 'up'}
-                        onAnswer={(a) => host.answerQuestion?.(r.id, a)}
+                        onAnswer={(a, picks) => host.answerQuestion?.(r.id, a, picks)}
                         onRelease={() => host.answer(r.id, 'release')}
                       />
                     ) : (

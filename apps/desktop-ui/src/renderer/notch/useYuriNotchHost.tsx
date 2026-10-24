@@ -16,6 +16,7 @@ import type { AgentAction, NotchHost, NotchHostActions, VoiceState } from './hos
 import { sendTextProblem } from './session-panel'
 import { userSessionsWithRequests } from './user-sessions'
 import { yuriSessionsFor } from './yuri-sessions'
+import { questionReplyAnswers } from './question-answers'
 
 /** The window's one daemon link and shared-session controls, owned by NotchApp. */
 export interface YuriDaemonHandle {
@@ -182,8 +183,8 @@ export function useYuriNotchHost(daemon: YuriDaemonHandle): NotchHost {
       sendRawJSON({ type: 'permission_reply', id: requestId, reply: choiceId })
       usePermissionsStore.getState().markSending(requestId)
     },
-    answerQuestion: (requestId, answers) => {
-      sendRawJSON({ type: 'agent_question_reply', id: requestId, answers })
+    answerQuestion: (requestId, answers, picks) => {
+      sendRawJSON({ type: 'agent_question_reply', id: requestId, answers: questionReplyAnswers(requestId, answers, picks) })
     },
     agents: {
       status: watchStatus,

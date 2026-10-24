@@ -47,6 +47,27 @@ describe('findProjectRoot', () => {
     fs.writeFileSync(path.join(dir, '.yuri', 'workspace', 'scratch.md'), '');
     expect(findProjectRoot(path.join(dir, '.yuri', 'workspace', 'scratch.md'), dir)).toBeNull();
   });
+
+  it('nothing under the scratch workspace is ever a project, subfolders and git checkouts included', () => {
+    const ws = path.join(dir, '.yuri', 'workspace');
+    fs.mkdirSync(path.join(ws, 'demo', 'src'), { recursive: true });
+    expect(findProjectRoot(path.join(ws, 'demo'), dir)).toBeNull();
+    fs.mkdirSync(path.join(ws, 'demo', '.git'));
+    expect(findProjectRoot(path.join(ws, 'demo', 'src'), dir)).toBeNull();
+    fs.writeFileSync(path.join(ws, 'demo', 'a.md'), '');
+    expect(findProjectRoot(path.join(ws, 'demo', 'a.md'), dir)).toBeNull();
+    // A sibling whose name only starts the same is not inside it.
+    fs.mkdirSync(path.join(dir, '.yuri', 'workspace-old'));
+    expect(findProjectRoot(path.join(dir, '.yuri', 'workspace-old'), dir)).toBe(path.join(dir, '.yuri', 'workspace-old'));
+  });
+
+  it('a symlinked file belongs to the folder of the file it points to', () => {
+    fs.mkdirSync(path.join(dir, 'real'));
+    fs.mkdirSync(path.join(dir, 'links'));
+    fs.writeFileSync(path.join(dir, 'real', 'notes.md'), '');
+    fs.symlinkSync(path.join(dir, 'real', 'notes.md'), path.join(dir, 'links', 'notes.md'));
+    expect(findProjectRoot(path.join(dir, 'links', 'notes.md'), '/nonexistent-home')).toBe(path.join(dir, 'real'));
+  });
 });
 
 describe('detectProjectFacts', () => {

@@ -90,6 +90,9 @@ export async function handlePluginCall(
   }
 }
 
+/** A note source's answer: the text, or a refusal for the model (never a magic text prefix: a note may start with "Error: "). */
+export type NoteResult = string | { error: string };
+
 /** What createPluginDeps builds the methods from; the daemon passes its stores and services. */
 export interface PluginSources {
   /** recall.ts gatherContext: preferences, relevant memories and past messages for a query. */
@@ -102,9 +105,9 @@ export interface PluginSources {
   /** agents/save-memory.ts saveMemoryFor (schedule guard + embedding). */
   saveMemory(content: string, key: string, type: string): Promise<{ ok: true; memory: unknown } | { ok: false; error: string }>;
   person(name: string): string;
-  searchNotes(query: string): Promise<string>;
-  readNote(path: string): string;
-  updateNote(path: string, bullets: string[]): string;
+  searchNotes(query: string): Promise<NoteResult>;
+  readNote(path: string): NoteResult;
+  updateNote(path: string, bullets: string[]): NoteResult;
   /** The reach path (ask queue, notify, ReachLimiter) the user's own agents use. */
   reach: ReachDeps;
   sessionWorkers(sessionID: string): Promise<Worker[]>;
@@ -120,12 +123,12 @@ const CONSUMER = 'opencode';
 const BRIEF_TTL_MS = 60_000;
 const BRIEF_CACHE_MAX = 50;
 const MAX_CONTENT = 2000;
-const REFUSED = 'Error: ';
-
-/** The note sources share the voice tools' `Error: …` replies; here those are refusals (422 {error}). */
-function refusal(text: string): string {
-  if (text.startsWith(REFUSED)) throw new PluginError(text.slice(REFUSED.length));
-  return text;
+/** opencode may evaluate one ask more than once; the same action+target for the same run within this window is one approval. */
+const GRANT_DEDUPE_MS = 5_000;
+/** A note source's `{error}` is a refusal (422 {error}); text is the value, whatever it starts with. */
+function refusal(r: NoteResult): string {
+  if (typeof r !== 'string') throw new PluginError(r.error);
+  return r;
 }
 
 /** Named workers are only allowed by the session tag; without this line opencode does the work itself. */
@@ -137,6 +140,8 @@ function workersLine(workers: Worker[]): string {
 
 export function createPluginDeps(src: PluginSources, now: () => number = Date.now): PluginRouteDeps {
   const briefs = new Map<string, { at: number; text: string }>();
+  // `<runId>\0<action>` → when it was last recorded.
+  const recentGrants = new Map<string, number>();
 
   const reach = async (tool: 'yuri_notify' | 'yuri_ask_user', args: Record<string, unknown>, signal?: AbortSignal): Promise<string> => {
     const r = await callReachTool(tool, args, CONSUMER, src.reach, signal);
@@ -202,7 +207,14 @@ export function createPluginDeps(src: PluginSources, now: () => number = Date.no
       const grant = routineGrantForPermission(src.grants, sessionID);
       if (!grant) return { allow: false };
       const target = resources.filter((r) => r && r !== '*').join(', ');
-      noteAutoApprovedPermission(grant, `${action}${target ? `: ${target}` : ''}`, src.record);
+      const what = `${action}${target ? `: ${target}` : ''}`;
+      const key = `${grant.runId}\0${what}`;
+      const t = now();
+      for (const [k, at] of recentGrants) if (t - at >= GRANT_DEDUPE_MS) recentGrants.delete(k);
+      if (!recentGrants.has(key)) {
+        noteAutoApprovedPermission(grant, what, src.record);
+        recentGrants.set(key, t);
+      }
       return { allow: true };
     },
   };

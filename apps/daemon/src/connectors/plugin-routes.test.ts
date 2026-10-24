@@ -149,8 +149,8 @@ describe('plugin routes', () => {
 
   it('note refusals answer 422 {error}, not a 200 value', async () => {
     const deps = createPluginDeps(sources({
-      readNote: () => 'Error: no note at x.md (use a path from search_notes).',
-      updateNote: () => "Error: x.md is not one of Yuri's notes — only her own notes can be updated.",
+      readNote: () => ({ error: 'no note at x.md (use a path from search_notes).' }),
+      updateNote: () => ({ error: "x.md is not one of Yuri's notes — only her own notes can be updated." }),
       searchNotes: async () => { throw new PluginError('Notes are not available.'); },
     }));
     expect(await handlePluginCall('note.read', { path: 'x.md' }, deps)).toEqual({ status: 422, json: { error: 'no note at x.md (use a path from search_notes).' } });
@@ -161,6 +161,9 @@ describe('plugin routes', () => {
     // A note that merely starts with other text is returned as it is.
     const plain = createPluginDeps(sources({ readNote: () => '# Plan\nError: handling is below' }));
     expect(await handlePluginCall('note.read', { path: 'p.md' }, plain)).toEqual({ status: 200, json: { value: '# Plan\nError: handling is below' } });
+    // A note whose text really starts with "Error: " is a note, not a refusal.
+    const real = createPluginDeps(sources({ readNote: () => 'Error: budgets\n- the log said so' }));
+    expect(await handlePluginCall('note.read', { path: 'e.md' }, real)).toEqual({ status: 200, json: { value: 'Error: budgets\n- the log said so' } });
   });
 
   it('a malformed percent-encoding in the method answers 400, not a 500', async () => {
@@ -190,6 +193,26 @@ describe('plugin routes', () => {
     expect(deps.grantCheck('ses_run', 'subagent', ['*'])).toEqual({ allow: false });
     expect(deps.grantCheck('ses_run', 'shell', ['ls'])).toEqual({ allow: false });
     expect(grants.forSession('ses_run')?.actions).toHaveLength(3);
+  });
+
+  it('grantCheck records a repeated evaluation of the same action once within a few seconds', () => {
+    const grants = new RoutineGrants();
+    const token = grants.issue({ runId: 'run_8', routineName: 'Tidy', expiresAt: Date.now() + 600_000 });
+    grants.bindSession(token, 'ses_run');
+    const record = vi.fn();
+    let t = 1_000_000;
+    const deps = createPluginDeps(sources({ grants, record }), () => t);
+    expect(deps.grantCheck('ses_run', 'edit', ['a.ts'])).toEqual({ allow: true });
+    t += 1000;
+    // opencode evaluates the same ask again (each rule pass): still allowed, not logged twice.
+    expect(deps.grantCheck('ses_run', 'edit', ['a.ts'])).toEqual({ allow: true });
+    expect(deps.grantCheck('ses_run', 'edit', ['b.ts'])).toEqual({ allow: true });
+    expect(record).toHaveBeenCalledTimes(2);
+    expect(grants.forSession('ses_run')?.actions).toEqual(['edit: a.ts', 'edit: b.ts']);
+    // A real second edit later is a new approval.
+    t += 10_000;
+    deps.grantCheck('ses_run', 'edit', ['a.ts']);
+    expect(record).toHaveBeenCalledTimes(3);
   });
 
   it('grantCheck never allows an unbound session, whatever the action', () => {

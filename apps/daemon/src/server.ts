@@ -29,7 +29,7 @@ import { UsageMeter } from './usage-meter';
 import type { TextProvider, StructuredRequest, StructuredResult } from './providers/text-provider';
 import { findExecutable } from './system-path';
 import { opencodeBrain, type ThinkerStatus, type Worker } from './brain/opencode-brain';
-import { answersFromQuestionReply, formQuestion, formSpeech, formToQuestionRequest, isYuriFormId, type YuriForm } from './brain/forms';
+import { answersFromQuestionReply, failedFormReply, formQuestion, formSpeech, formToQuestionRequest, isYuriFormId, type YuriForm } from './brain/forms';
 import { brainCanRun, thinkerStatusMessage } from './brain/thinker-status';
 import { openInTerminalTab } from './brain/open-terminal';
 import { DENIED_MSG } from './notch/actions';
@@ -74,8 +74,9 @@ import { connectorsPromptInput, connectorsSignature, connectorsThinkerContext, s
 import { buildActiveMemoryBlock, buildRecentWorkBlock, buildProjectDirsBlock, buildSystemInstruction, buildPersonBlock, buildModelsBlock, buildCapabilityBlock, connectorsPromptBlock, ORCHESTRATION_PLAYBOOK, type CurrentPerson } from './system-instruction';
 import { answerApproval, ownerChoice, ownerUtteranceAt, speakerIsFresh } from './notch/voice-approval';
 import { configureRecall, embedText, gatherContext } from './brain/recall';
-import { createPluginDeps, delegateOutcome, PluginError } from './connectors/plugin-routes';
+import { createPluginDeps, delegateOutcome, PluginError, type NoteResult } from './connectors/plugin-routes';
 import { delegateCwd, isDirectory } from './agents/job-cwd';
+import { recordDispatchedJob } from './agents/job-record';
 import { mergeBullets, touchUpdated } from './vault/note-edit';
 import { extractAndStoreMemories, extractPersonProfile } from './brain/extract-memory';
 import { isOverloaded, memoryRetryDelayMs } from './brain/transient';
@@ -550,7 +551,7 @@ export class DaemonServer {
       },
       readNote: (p) => {
         const md = this.vault.readIndexed(p);
-        if (md === undefined) return `Error: no note at ${p} (use a path from search_notes).`;
+        if (md === undefined) return { error: `no note at ${p} (use a path from search_notes).` };
         return md.length > 8000 ? `${md.slice(0, 8000)}\n… (truncated)` : md;
       },
       setActive: (q) => {
@@ -1753,7 +1754,11 @@ export class DaemonServer {
       listDir: (d) => fs.readdirSync(d, { withFileTypes: true }).filter((e) => e.isDirectory()).map((e) => e.name),
     });
     const brief = cwd ? await this.projectHooks.briefFor?.(cwd, task).catch(() => undefined) : undefined;
-    const r = await jobManager.dispatchAndWait(worker, task, { parentSessionId: sessionID, cwd, brief, model: check.model, signal });
+    const r = await jobManager.dispatchAndWait(worker, task, {
+      parentSessionId: sessionID, cwd, brief, model: check.model, signal,
+      // The same memory entry and running Activity row a voice dispatch gets.
+      onDispatched: (job) => recordDispatchedJob(job, task, { 'delegated from': sessionID }),
+    });
     return delegateOutcome(r);
   }
 
@@ -1772,17 +1777,17 @@ export class DaemonServer {
   }
 
   /** The plugin's note_update: adds bullets to one of HER notes (the user's own are read-only to her). */
-  private appendNoteBullets(indexPath: string, bullets: string[]): string {
+  private appendNoteBullets(indexPath: string, bullets: string[]): NoteResult {
     const rel = toWriteRel(this.vault.roots(), indexPath);
-    if (!rel || !indexPath.toLowerCase().endsWith('.md')) return `Error: ${indexPath} is not one of Yuri's notes — only her own notes can be updated.`;
-    if (rel.split(/[\\/]/).some((seg) => seg.startsWith('.'))) return `Error: no note at ${indexPath}.`;
+    if (!rel || !indexPath.toLowerCase().endsWith('.md')) return { error: `${indexPath} is not one of Yuri's notes — only her own notes can be updated.` };
+    if (rel.split(/[\\/]/).some((seg) => seg.startsWith('.'))) return { error: `no note at ${indexPath}.` };
     const current = this.vault.read(rel);
-    if (current === undefined) return `Error: no note at ${indexPath} (use a path from notes_search).`;
+    if (current === undefined) return { error: `no note at ${indexPath} (use a path from notes_search).` };
     // The project log is daemon-written; merging bullets into it would corrupt its entries.
-    if (/^projects\/[^/]+\/log\.md$/.test(rel)) return 'Error: the work log is written automatically — pick another note.';
+    if (/^projects\/[^/]+\/log\.md$/.test(rel)) return { error: 'the work log is written automatically — pick another note.' };
     const { md, added } = mergeBullets(current, bullets);
     if (!added.length) return 'Already noted.';
-    try { this.vault.write(rel, touchUpdated(md)); } catch (err) { this.reportVaultError(err); return `Error: ${(err as Error).message}`; }
+    try { this.vault.write(rel, touchUpdated(md)); } catch (err) { this.reportVaultError(err); return { error: (err as Error).message }; }
     return `Added ${added.length} line${added.length === 1 ? '' : 's'} to ${indexPath}.`;
   }
 
@@ -1888,8 +1893,12 @@ export class DaemonServer {
       case 'agent_question_reply': {
         const a = payload.answers;
         if (typeof payload.id !== 'string' || typeof a !== 'object' || a === null || Array.isArray(a)) return;
-        const answers: Record<string, string> = {};
-        for (const [k, v] of Object.entries(a)) if (typeof v === 'string') answers[k] = v;
+        // A value is one label, or (Yuri's own forms) the picked labels of a multi-select as an array.
+        const answers: Record<string, string | string[]> = {};
+        for (const [k, v] of Object.entries(a)) {
+          if (typeof v === 'string') answers[k] = v;
+          else if (Array.isArray(v) && v.every((x) => typeof x === 'string')) answers[k] = v;
+        }
         // Her own sessions' questions go back to opencode; every other id is a user agent's.
         if (isYuriFormId(payload.id)) {
           const form = opencodeBrain.listForms().find((x) => `yuri-form-${x.id}` === payload.id);
@@ -1897,16 +1906,18 @@ export class DaemonServer {
             void opencodeBrain.replyForm(payload.id, answersFromQuestionReply(form, answers)).then((ok) => {
               if (ok) return;
               // Not delivered: say so once per form, and re-send the card (fresh askedAt) so it unlocks.
-              if (!this.formReplyFailed.has(form.id)) {
+              const r = failedFormReply(form, { reported: this.formReplyFailed.has(form.id), pending: opencodeBrain.listForms().some((x) => x.id === form.id), now: Date.now() });
+              if (r.report) {
                 this.formReplyFailed.add(form.id);
                 activityLog.record({ kind: 'error', status: 'failed', title: 'question · answer not delivered', detail: `opencode did not take the answer to "${form.title || 'a question'}". Try again.` });
               }
-              if (opencodeBrain.listForms().some((x) => x.id === form.id)) this.broadcast({ type: 'agent_question', request: formToQuestionRequest(form) });
+              if (r.resend) this.broadcast({ type: 'agent_question', request: r.resend });
             });
           }
           return;
         }
-        this.agentWatch.answerQuestion(payload.id, answers);
+        // The user's agents take one label per question.
+        this.agentWatch.answerQuestion(payload.id, Object.fromEntries(Object.entries(answers).map(([k, v]) => [k, Array.isArray(v) ? v.join(', ') : v])));
         break;
       }
       case 'agent_request_release':
@@ -2152,9 +2163,10 @@ export class DaemonServer {
   }
 
   /**
-   * Open one of Yuri's opencode sessions in a new iTerm tab with her pinned binary. The server
-   * password reaches the process through a 0600 temp file the tab's shell reads and deletes —
-   * never the command text (iTerm shows it, `ps` lists argv) or a log. Not gated by
+   * Open one of Yuri's opencode sessions in a new iTerm tab with her pinned binary. The tab only
+   * types `/bin/sh '<script>'`; that script (brain/open-terminal.ts) reads the server password from
+   * a 0600 temp file, deletes it, and `exec`s opencode — so the password is never in the command
+   * text (iTerm shows it, `ps` lists argv), the tab's own shell, or a log. Not gated by
    * `typeIntoITerm`: this launches Yuri's own work rather than typing into the user's session.
    */
   private async handleBrainOpenTerminal(payload: any, reply: (m: Record<string, unknown>) => void): Promise<void> {

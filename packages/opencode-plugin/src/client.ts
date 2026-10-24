@@ -21,6 +21,8 @@ export type CallResult<T> = { ok: true; value: T } | { ok: false; error: string 
 
 /** What a tool says when the daemon cannot be reached (restarting, endpoint down, timeout). */
 export const UNREACHABLE = 'Yuri is not reachable right now.';
+/** The daemon answered, but not with JSON (a proxy page, a crash mid-reply): it is up, the reply is broken. */
+export const BAD_REPLY = 'Yuri answered with something unreadable — try again.';
 
 const DEFAULT_TIMEOUT_MS = 5_000;
 
@@ -54,7 +56,8 @@ export function daemonClient(o: { endpoint: string; token: string; fetch?: typeo
         try {
           json = await res.json();
         } catch {
-          return { ok: false, error: UNREACHABLE };
+          // A body cut off by the timeout or the caller's abort is still "not reachable".
+          return { ok: false, error: timeout.aborted || signal?.aborted ? UNREACHABLE : BAD_REPLY };
         }
         const obj = (json && typeof json === 'object' ? json : {}) as { value?: unknown; error?: unknown };
         if (res.ok && 'value' in obj) return { ok: true, value: obj.value as T };

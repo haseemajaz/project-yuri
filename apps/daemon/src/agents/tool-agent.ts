@@ -34,6 +34,7 @@ import { gitDiff, runProjectTests } from '../tools/git-tools';
 import type { RoutineService } from '../routines/service';
 import { describeDelivery } from '../routines/schedule';
 import { saveMemoryFor } from './save-memory';
+import { recordDispatchedJob } from './job-record';
 
 export interface ToolAgent {
   readonly name: string;
@@ -92,8 +93,8 @@ export interface ProjectHooks {
   briefFor?(dir: string | undefined, task: string): Promise<string | undefined>;
   /** Search the memory vault. scope: Yuri's own notes, the user's, or both. Returns a text listing. */
   searchNotes?(query: string, scope: 'yuri' | 'mine' | 'all', project?: string): Promise<string>;
-  /** Read one indexed note by the path search_notes gave. "Error: ..." when unknown. */
-  readNote?(path: string): string;
+  /** Read one indexed note by the path search_notes gave; `{error}` when unknown. */
+  readNote?(path: string): string | { error: string };
   /** Make the project the user named the active one. "Error: ..." when unknown. */
   setActive?(query: string): string;
 }
@@ -103,7 +104,6 @@ function param(type: ToolParameter['type'], description: string, required = fals
   if (items) p.items = items
   return p
 }
-
 
 /** dispatch_subagent / think: which of the user's CLI agents the opencode session may hand work to.
  *  Tagged on the session; the plugin refuses a delegation to any other. */
@@ -464,20 +464,7 @@ export class ToolAgentImpl implements ToolAgent {
           const brief = resume || !cwd ? undefined : await this.projectHooks?.briefFor?.(cwd, String(args.task)).catch(() => undefined);
           const workers = taskWorkers(args.workers, String(args.task ?? ''));
           const job = jobManager.dispatch(agent as any, args.task as string, cwd, { model, resume, brief, ...(workers.length ? { workers } : {}) });
-          // Auto-save to persistent memory so UI sees it
-          persistentMemory.addMemory(
-            `${job.agent.toUpperCase()} JOB [${job.id}]`,
-            `Task: ${args.task}`,
-            'job',
-            'active'
-          );
-          activityLog.record({
-            kind: 'job', title: `job · ${job.agent}${job.continuedFrom ? ' (continued)' : ''}`, status: 'running',
-            refId: job.id, detail: String(args.task).slice(0, 120),
-            // The log path from the start, so a job that hangs can be inspected
-            // while it is still running.
-            debug: { logFile: job.logFile, facts: { job: job.id, agent: job.agent, model: job.model ?? '', cwd: job.cwd ?? '', 'cwd from': cwdReason, 'continues': job.continuedFrom ?? '', session: job.sessionId ?? '', task: String(args.task), brief: job.brief ? 'yes' : '' } },
-          });
+          recordDispatchedJob(job, String(args.task), { 'cwd from': cwdReason });
           return {
             id: crypto.randomUUID(), name: 'dispatch_subagent', success: true,
             // Prompt Yuri to tell the user, out loud, that she's started — so they know
@@ -958,9 +945,8 @@ export class ToolAgentImpl implements ToolAgent {
       permissionTier: PermissionTier.Safe,
       handler: async (args) => {
         if (!this.projectHooks?.readNote) return { id: crypto.randomUUID(), name: 'read_note', success: false, error: 'Notes are not available.' };
-        const result = this.projectHooks.readNote(String(args.path ?? ''));
-        const failed = result.startsWith('Error:');
-        return { id: crypto.randomUUID(), name: 'read_note', success: !failed, ...(failed ? { error: result } : { result }) };
+        const r = this.projectHooks.readNote(String(args.path ?? ''));
+        return { id: crypto.randomUUID(), name: 'read_note', ...(typeof r === 'string' ? { success: true, result: r } : { success: false, error: `Error: ${r.error}` }) };
       },
     });
 

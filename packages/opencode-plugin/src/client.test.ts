@@ -1,5 +1,5 @@
 import { describe, expect, it, vi } from 'vitest';
-import { daemonClient, UNREACHABLE } from './client.js';
+import { BAD_REPLY, daemonClient, UNREACHABLE } from './client.js';
 
 const json = (status: number, body: unknown) => new Response(JSON.stringify(body), { status, headers: { 'content-type': 'application/json' } });
 
@@ -25,8 +25,10 @@ describe('daemonClient', () => {
   it('never throws: network failure, bad JSON and a missing value are errors', async () => {
     const down = daemonClient({ endpoint: 'http://e', token: 't', fetch: (async () => { throw new TypeError('fetch failed'); }) as any });
     await expect(down.call('recall', {})).resolves.toEqual({ ok: false, error: UNREACHABLE });
+    // It answered, just not in JSON: not "unreachable" (that would send the user chasing a down daemon).
     const garbled = daemonClient({ endpoint: 'http://e', token: 't', fetch: (async () => new Response('<html>', { status: 200 })) as any });
-    await expect(garbled.call('recall', {})).resolves.toEqual({ ok: false, error: UNREACHABLE });
+    await expect(garbled.call('recall', {})).resolves.toEqual({ ok: false, error: BAD_REPLY });
+    expect(BAD_REPLY).not.toBe(UNREACHABLE);
     const empty = daemonClient({ endpoint: 'http://e', token: 't', fetch: (async () => json(500, {})) as any });
     expect((await empty.call('recall', {})).ok).toBe(false);
   });

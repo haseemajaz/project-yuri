@@ -57,6 +57,19 @@ async function loadOpencodeTarget(win: BrowserWindow, origin: string, target: st
     if (!win.isDestroyed()) void win.loadURL(target).catch(() => {})
 }
 
+const OPENCODE_PARTITION = 'persist:opencode'
+let opencodeSessionReady = false
+
+/** Electron grants every permission a session's pages ask for unless told otherwise; opencode's needs only copy. */
+function prepareOpencodeSession(): void {
+    if (opencodeSessionReady) return
+    opencodeSessionReady = true
+    const s = session.fromPartition(OPENCODE_PARTITION)
+    const allowed = (p: string) => p === 'clipboard-sanitized-write'
+    s.setPermissionRequestHandler((_wc, permission, callback) => callback(allowed(permission)))
+    s.setPermissionCheckHandler((_wc, permission) => allowed(permission))
+}
+
 function openOpencodeWindow(args: { url: string; username: string; password: string; path?: string }): boolean {
     const base = isLocalOpencodeUrl(args.url)
     if (!base || typeof args.password !== 'string' || !args.password) return false
@@ -72,6 +85,7 @@ function openOpencodeWindow(args: { url: string; username: string; password: str
         return true
     }
 
+    prepareOpencodeSession()
     opencodeWindow = new BrowserWindow({
         width: 1180,
         height: 780,
@@ -80,8 +94,10 @@ function openOpencodeWindow(args: { url: string; username: string; password: str
         title: 'opencode — Yuri',
         backgroundColor: '#1a1917',
         icon: join(__dirname, 'app-logo.png'),
-        // A third-party page: no preload, so it never sees Yuri's bridge.
-        webPreferences: { sandbox: true, contextIsolation: true, nodeIntegration: false },
+        // A third-party page: no preload, so it never sees Yuri's bridge. Its own persistent
+        // session keeps opencode's sign-in cookie (and storage) out of the default session that
+        // Yuri's windows use, and out of reach of the mic/screen grants made there.
+        webPreferences: { sandbox: true, contextIsolation: true, nodeIntegration: false, partition: OPENCODE_PARTITION },
     })
     const origin = base.origin
     // Links out of opencode (docs, GitHub) go to the user's browser; the window

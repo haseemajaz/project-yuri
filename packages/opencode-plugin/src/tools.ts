@@ -119,7 +119,8 @@ export const TOOLS: YuriTool[] = [
   },
 ];
 
-const asText = (v: unknown): string => (typeof v === 'string' ? v : JSON.stringify(v ?? ''));
+// No value is no text: JSON.stringify('') would show the model a literal "".
+const asText = (v: unknown): string => (typeof v === 'string' ? v : v == null ? '' : JSON.stringify(v));
 
 /** Registers the `yuri` namespace and its tools; opencode exposes them as `yuri_<name>`. */
 export function addTools(editor: ToolEditor, client: DaemonClient): void {

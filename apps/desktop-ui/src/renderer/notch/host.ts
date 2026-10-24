@@ -133,8 +133,8 @@ export interface NotchHost {
   /** Bring up the full app window. */
   openApp?(): void
   answer(requestId: string, choiceId: string): void
-  /** Answer a question card: one chosen label per question text. */
-  answerQuestion?(requestId: string, answers: Record<string, string>): void
+  /** Answer a question card: one chosen label per question text (picks joined); `picks` keeps a multi-select's labels as a list. */
+  answerQuestion?(requestId: string, answers: Record<string, string>, picks?: Record<string, string[]>): void
   agents?: NotchHostAgents
   /** Acting on the user's own agent sessions. Absent on a host that cannot (then no controls show). */
   actions?: NotchHostActions

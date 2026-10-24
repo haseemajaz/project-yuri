@@ -22,7 +22,7 @@ async function setup(ctx: Context) {
   const client = daemonClient({ endpoint, token });
 
   // Every handler swallows its own errors: a throwing hook would fail the user's turn.
-  const regs: Registration[] = await Promise.all([
+  const settled = await Promise.allSettled([
     ctx.tool.transform((editor) => addTools(editor, client)),
     ctx.session.hook('context', (e) => onContext(client, e).catch(() => {})),
     ctx.permission.hook('evaluate', (e) => onEvaluate(client, e).catch(() => {})),
@@ -34,6 +34,14 @@ async function setup(ctx: Context) {
       }
     }),
   ]);
+  const regs: Registration[] = settled.flatMap((r) => (r.status === 'fulfilled' ? [r.value] : []));
+  const failed = settled.find((r): r is PromiseRejectedResult => r.status === 'rejected');
+  if (failed) {
+    // Half a plugin would run tools without the permission hook (or the reverse): undo what did
+    // register, then fail the load so opencode reports it (and the daemon's plugin.list check sees it).
+    await Promise.allSettled(regs.map((r) => r.dispose()));
+    throw failed.reason;
+  }
 
   return async () => {
     await Promise.allSettled(regs.map((r) => r.dispose()));
