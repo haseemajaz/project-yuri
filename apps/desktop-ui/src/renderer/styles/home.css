@@ -1,0 +1,263 @@
+/* Home dashboard: the Spend pill and the Spending panel. Tokens from base.css only. */
+
+.qpill { display: inline-flex; align-items: center; gap: 9px; background: color-mix(in srgb, var(--panel) 82%, transparent); border: 1px solid var(--line2); border-radius: 999px; padding: 6px 12px; color: var(--mut); cursor: pointer; font: inherit; }
+.qpill:hover { color: var(--ink); }
+.qpill[aria-expanded="true"] { border-color: color-mix(in srgb, var(--acc) 50%, var(--line2)); color: var(--ink); }
+.qk { font-size: 10.5px; letter-spacing: .11em; text-transform: uppercase; }
+.qpill .spark { width: 42px; height: 14px; color: var(--plan); }
+.qcost { font-family: var(--mono); font-size: 11.5px; color: var(--ink); font-variant-numeric: tabular-nums; }
+.qn { font-family: var(--mono); font-size: 10.5px; color: var(--dim); }
+.qpill[data-over="true"] { border-color: color-mix(in srgb, var(--warn) 50%, var(--line2)); }
+.qpill[data-over="true"] .qcost, .qpill[data-over="true"] .spark { color: var(--warn); }
+
+/* The side panel pads its body; the sections here carry their own 22px gutters. */
+.spendpanel { margin: 0 -18px; }
+.spendpanel .total, .spendpanel .budget, .spendpanel .pop-body, .spendpanel .top3,
+.spendpanel .pop-note, .spendpanel .dfoot { padding-left: 22px; padding-right: 22px; }
+.spendpanel .mix, .spendpanel .freeline, .spendpanel .qcool { margin-left: 22px; margin-right: 22px; }
+
+.seg2 { display: inline-flex; background: var(--panel); border: 1px solid var(--line2); border-radius: 999px; padding: 2px; }
+.seg2 button { border: 0; background: none; color: var(--dim); font-size: 10px; letter-spacing: .1em; text-transform: uppercase; padding: 3px 9px; border-radius: 999px; cursor: pointer; font-family: var(--body); }
+.seg2 button[aria-pressed="true"] { background: var(--panel2); color: var(--ink); }
+
+.dsec { font-size: 10px; letter-spacing: .1em; text-transform: uppercase; color: var(--dim); padding: 12px 22px 6px; }
+
+.total { display: flex; align-items: baseline; gap: 12px; padding-bottom: 4px; }
+.total .usd { font-family: var(--disp); font-size: 34px; line-height: 1; letter-spacing: .02em; }
+.total .tok { font-family: var(--mono); font-size: 11.5px; color: var(--mut); }
+.total .delta { margin-left: auto; font-family: var(--mono); font-size: 10.5px; color: var(--dim); }
+
+.budget { padding-top: 6px; padding-bottom: 10px; }
+.qtrack { height: 4px; border-radius: 4px; background: var(--line2); margin: 6px 0 5px; overflow: hidden; display: flex; }
+.qtrack i { display: block; height: 100%; }
+.qcap { display: flex; justify-content: space-between; gap: 10px; font-family: var(--mono); font-size: 10.5px; color: var(--dim); }
+.qcap .ok { color: var(--good); }
+.qcap .lo { color: var(--warn); }
+
+.qcool { margin-bottom: 10px; padding: 8px 10px; border-radius: 9px; background: color-mix(in srgb, var(--warn) 9%, transparent); border: 1px solid color-mix(in srgb, var(--warn) 35%, transparent); font-size: 11.5px; color: var(--ink); }
+.qcool b { color: var(--warn); font-weight: 600; }
+
+.days { display: grid; grid-template-columns: repeat(7, 1fr); gap: 8px; align-items: end; height: 96px; padding: 0 22px; position: relative; }
+.days .d { display: flex; flex-direction: column; align-items: center; gap: 5px; height: 100%; justify-content: flex-end; }
+.days .b { width: 100%; max-width: 26px; border-radius: 4px 4px 2px 2px; background: var(--line2); position: relative; }
+.days .d.today .b { background: var(--acc); }
+.days .d.over .b { background: var(--warn); }
+.days .l { font-family: var(--mono); font-size: 9.5px; color: var(--dim); }
+.days .d.today .l { color: var(--acc); }
+.days .v { font-family: var(--mono); font-size: 9.5px; color: var(--mut); }
+.budline { position: absolute; left: 22px; right: 22px; border-top: 1px dashed color-mix(in srgb, var(--warn) 60%, transparent); pointer-events: none; }
+.budline span { position: absolute; right: 0; top: -15px; font-family: var(--mono); font-size: 9.5px; color: var(--warn); }
+
+.mix { display: flex; height: 6px; border-radius: 6px; overflow: hidden; gap: 2px; margin-top: 4px; margin-bottom: 10px; }
+.mix i { display: block; height: 100%; }
+.srow { display: grid; grid-template-columns: 8px 1fr auto 78px; gap: 9px; align-items: baseline; padding: 6px 0; border-top: 1px solid var(--line); }
+.srow:first-child { border-top: 0; }
+.srow .sw { width: 8px; height: 8px; border-radius: 2px; align-self: center; }
+.srow .who { font-size: 12.5px; }
+.srow .via { font-family: var(--mono); font-size: 10.5px; color: var(--dim); }
+.srow .tk { font-family: var(--mono); font-size: 11px; color: var(--mut); text-align: right; }
+.srow .usd { font-family: var(--mono); font-size: 11.5px; color: var(--ink); text-align: right; }
+.srow .usd.free { color: var(--good); }
+
+.top3 { padding-top: 2px; padding-bottom: 10px; }
+.top3 .k { font-size: 10px; letter-spacing: .1em; text-transform: uppercase; color: var(--dim); margin-bottom: 3px; }
+.top3 .r { display: flex; justify-content: space-between; gap: 10px; font-size: 12px; color: var(--mut); padding: 2px 0; }
+.top3 .r b { font-weight: 400; color: var(--ink); }
+.top3 .r span:last-child { font-family: var(--mono); font-size: 11px; white-space: nowrap; }
+
+.freeline { margin-bottom: 10px; padding: 7px 10px; border-radius: 9px; background: var(--panel2); font-size: 11.5px; color: var(--mut); display: flex; justify-content: space-between; gap: 10px; }
+.freeline b { color: var(--ink); font-weight: 500; }
+
+.pop-note { padding-bottom: 12px; font-size: 11px; color: var(--dim); line-height: 1.5; }
+.dfoot { border-top: 1px solid var(--line); }
+.pop-acts { display: flex; flex-wrap: wrap; gap: 6px; padding: 10px 0 12px; }
+.budedit { display: flex; flex-wrap: wrap; align-items: center; gap: 8px; padding: 10px 0 12px; }
+.budedit label { display: inline-flex; align-items: center; gap: 6px; font-size: 11.5px; color: var(--mut); }
+.budedit input { width: 90px; background: var(--panel2); border: 1px solid var(--line2); border-radius: 8px; color: var(--ink); font-family: var(--mono); font-size: 12px; padding: 6px 8px; }
+
+/* Above the dock (z 7), over a dimmed stage. Scoped: the shared .sidepanel stays at 6 for Memory. */
+.sidepanel.spendside { z-index: 11; }
+.spend-scrim { position: absolute; inset: 0; z-index: 10; background: color-mix(in srgb, var(--bg) 55%, transparent); opacity: 0; pointer-events: none; transition: opacity .22s ease; }
+.spend-scrim[data-open="true"] { opacity: 1; pointer-events: auto; }
+
+/* ---- Home: the glance columns, the day dial, her chips (spec: docs/design/home-dashboard-mockup.html) ----
+   Class names follow the spec, except where a global one already exists (forms.css .btn,
+   views.css button.chip, the Spend panel's .pop-acts): those are .hbtn, .hchip and .hpop-acts. */
+
+.homesizer { position: absolute; inset: 0; visibility: hidden; pointer-events: none; }
+
+.glance { position: absolute; z-index: 4; display: flex; flex-direction: column; gap: 12px; transition: opacity .45s ease, transform .45s ease; }
+.glance[data-away="true"] { opacity: 0; pointer-events: none; }
+.glance.left[data-away="true"] { transform: translateX(-14px); }
+.glance.right[data-away="true"] { transform: translateY(-10px); }
+.glance.left { left: 26px; top: 80px; bottom: 26px; width: 304px; overflow-y: auto; scrollbar-width: none; }
+.glance.left::-webkit-scrollbar { width: 0; }
+.glance.left[data-compact="true"] { width: 272px; }
+.glance.right { right: 18px; top: 72px; width: 432px; overflow-y: auto; scrollbar-width: none; }
+.glance.right::-webkit-scrollbar { width: 0; }
+
+.gcard { background: color-mix(in srgb, var(--bg) 93%, transparent); border: 1px solid var(--line2); border-radius: 13px; overflow: hidden; flex: 0 0 auto; }
+.ghead { display: flex; align-items: center; gap: 8px; padding: 11px 14px 9px; font-size: 11px; letter-spacing: .1em; text-transform: uppercase; color: var(--dim); }
+.ghead b { color: var(--ink); font-weight: 500; }
+.ghead .count { background: var(--acc); color: var(--acc-ink); border-radius: 999px; font-size: 10px; font-weight: 600; letter-spacing: 0; padding: 0 6px; line-height: 16px; }
+.ghead .more { margin-left: auto; background: none; border: 0; color: var(--dim); font-family: var(--body); font-size: 10.5px; letter-spacing: .1em; text-transform: uppercase; padding: 0; cursor: pointer; }
+.ghead .more:hover { color: var(--acc); }
+.gfoot { padding: 8px 14px 10px; border-top: 1px solid var(--line); font-family: var(--mono); font-size: 10.5px; color: var(--dim); display: flex; justify-content: space-between; gap: 8px; }
+.gempty { padding: 0 14px 12px; font-size: 12px; color: var(--mut); }
+
+.hbtn { border-radius: 999px; padding: 4px 11px; font-family: var(--body); font-size: 11px; border: 1px solid var(--line2); background: none; color: var(--ink); cursor: pointer; }
+.hbtn.hbtn-pri { background: var(--acc); color: var(--acc-ink); border-color: var(--acc); font-weight: 600; }
+.hbtn:hover:not(:disabled) { filter: brightness(1.08); }
+.hbtn:disabled { opacity: .5; cursor: default; }
+.hbtn:focus-visible, .hchip:focus-visible, .ringhelp:focus-visible, .ghead .more:focus-visible { outline: 2px solid var(--acc); outline-offset: 2px; }
+
+/* Next up */
+.glance .next { padding: 2px 14px 10px; }
+.glance .next .when { font-family: var(--disp); font-size: 30px; line-height: 1; letter-spacing: .02em; color: var(--ink); }
+.glance .next .when small { font-family: var(--mono); font-size: 11px; color: var(--acc); margin-left: 8px; letter-spacing: .02em; }
+.glance .next .what { font-size: 14px; margin-top: 7px; }
+.glance .next .where { font-size: 11.5px; color: var(--mut); }
+.glance .next .connect { margin-top: 6px; }
+
+/* The local time, above Next up: Home's one clock (the top strip has none). */
+/* Centred, not baseline: a baseline row drops the two-line date below the time. Side padding matches the cards' text (14px). */
+.hclock { display: flex; align-items: center; justify-content: space-between; gap: 12px; padding: 0 14px 2px; flex: 0 0 auto; }
+.hclock .t { font-family: var(--mono); font-size: 26px; letter-spacing: .04em; color: var(--acc); font-variant-numeric: tabular-nums; line-height: 1.1; }
+.hclock .d { font-family: var(--mono); font-size: 11px; line-height: 1.45; color: var(--dim); text-align: right; }
+.glance .later { list-style: none; margin: 0; padding: 0 14px 10px; }
+.glance .later li { display: flex; gap: 12px; font-size: 12.5px; color: var(--mut); padding: 3px 0; }
+.glance .later .t { font-family: var(--mono); font-size: 11px; color: var(--dim); width: 58px; flex: none; padding-top: 1px; }
+
+/* Needs you */
+.glance .asks { list-style: none; margin: 0; padding: 0 8px 8px; }
+.glance .ask { border-radius: 9px; padding: 8px 8px 8px 10px; display: grid; grid-template-columns: 8px 1fr; gap: 10px; }
+.glance .ask:hover { background: var(--panel); }
+.glance .ask > div { min-width: 0; }
+.glance .ask .pip { width: 7px; height: 7px; border-radius: 50%; margin-top: 6px; background: var(--dim); }
+.glance .ask .pip[data-tone="warn"] { background: var(--warn); }
+.glance .ask .pip[data-tone="plan"] { background: var(--plan); }
+.glance .ask .pip[data-tone="acc"] { background: var(--acc); }
+.glance .ask .who { font-size: 10.5px; letter-spacing: .08em; text-transform: uppercase; color: var(--dim); }
+.glance .ask .txt { font-size: 12.5px; color: var(--ink); overflow-wrap: anywhere; }
+.glance .ask code { font-family: var(--mono); font-size: 11.5px; color: var(--warn); }
+.glance .ask .acts { display: flex; gap: 6px; margin-top: 7px; }
+.glance .asks-more { padding: 2px 10px 4px 28px; font-family: var(--mono); font-size: 10.5px; color: var(--dim); }
+
+/* Routines today */
+.glance .runs { list-style: none; margin: 0; padding: 0 14px 6px; position: relative; }
+.glance .runs::before { content: ""; position: absolute; left: 57px; top: 6px; bottom: 14px; width: 1px; background: var(--line2); }
+.glance .run { display: grid; grid-template-columns: 38px 12px 1fr; gap: 7px; align-items: start; padding: 4px 0; font-size: 12.5px; }
+.glance .run .t { font-family: var(--mono); font-size: 11px; color: var(--dim); padding-top: 1px; }
+.glance .run .n { width: 9px; height: 9px; border-radius: 50%; margin: 4px 0 0 1.5px; position: relative; z-index: 1; box-shadow: 0 0 0 3px var(--bg); background: var(--dim); }
+.glance .run .n[data-tone="good"] { background: var(--good); }
+.glance .run .n[data-tone="quiet"] { background: var(--dim); }
+.glance .run .n[data-tone="now"] { background: var(--acc); }
+.glance .run .n[data-tone="failed"] { background: var(--danger); }
+.glance .run .n[data-tone="next"] { background: var(--bg); border: 1.5px solid var(--warn); }
+.glance .run .name { color: var(--ink); }
+.glance .run .st { font-size: 11px; color: var(--mut); }
+.glance .run.now .t, .glance .run.now .name { color: var(--acc); }
+
+/* In motion */
+.glance .motion { list-style: none; margin: 0; padding: 0 8px 8px; }
+.glance .mrow { display: grid; grid-template-columns: 28px 1fr auto; gap: 10px; align-items: center; padding: 6px 8px; border-radius: 9px; }
+.glance .mrow:hover { background: var(--panel); }
+.glance .mrow > div { min-width: 0; }
+.glance .av { width: 28px; height: 28px; border-radius: 8px; display: grid; place-items: center; font-family: var(--disp); font-size: 12px; letter-spacing: .04em; background: var(--panel2); color: var(--mut); }
+.glance .av[data-tone="running"] { background: color-mix(in srgb, var(--plan) 18%, transparent); color: var(--plan); }
+.glance .av[data-tone="waiting"] { background: color-mix(in srgb, var(--warn) 16%, transparent); color: var(--warn); }
+.glance .mrow .name { font-size: 12.5px; white-space: nowrap; overflow: hidden; text-overflow: ellipsis; }
+.glance .mrow .sub { font-size: 11px; color: var(--mut); font-family: var(--mono); white-space: nowrap; overflow: hidden; text-overflow: ellipsis; }
+.glance .tag { font-size: 10px; letter-spacing: .1em; text-transform: uppercase; border-radius: 999px; padding: 2px 8px; border: 1px solid var(--line2); color: var(--mut); white-space: nowrap; }
+.glance .tag.attn { color: var(--warn); border-color: color-mix(in srgb, var(--warn) 45%, transparent); }
+.glance .tag.run { color: var(--plan); border-color: color-mix(in srgb, var(--plan) 45%, transparent); }
+
+/* Lately */
+.glance .shelf { display: flex; gap: 8px; padding: 0 14px 12px; overflow: hidden; }
+.glance .out { flex: 1 1 0; min-width: 0; background: var(--panel); border: 1px solid var(--line); border-radius: 9px; padding: 8px 10px; }
+.glance .out:hover { border-color: var(--line2); }
+.glance .out .k { font-size: 9.5px; letter-spacing: .1em; text-transform: uppercase; color: var(--dim); }
+.glance .out .ti { font-size: 12px; margin-top: 2px; white-space: nowrap; overflow: hidden; text-overflow: ellipsis; }
+.glance .out .wh { font-family: var(--mono); font-size: 10px; color: var(--dim); margin-top: 2px; }
+
+/* Quick actions under her line. The naming block takes no pointer events; these do. */
+.hchips { display: flex; gap: 6px; flex-wrap: wrap; justify-content: center; margin-top: 4px; pointer-events: auto; }
+.hchip { background: color-mix(in srgb, var(--panel) 82%, transparent); border: 1px solid var(--line2); color: var(--mut); border-radius: 999px; padding: 6px 12px; font-family: var(--body); font-size: 11.5px; display: inline-flex; gap: 7px; align-items: center; cursor: pointer; }
+.hchip:hover { color: var(--ink); border-color: color-mix(in srgb, var(--acc) 45%, var(--line2)); }
+.hchip.add { color: var(--dim); padding: 6px 10px; }
+.hchip-wrap { position: relative; display: inline-flex; }
+.hchip-x { position: absolute; top: -5px; right: -5px; width: 16px; height: 16px; padding: 0; border-radius: 999px; border: 1px solid var(--line2); background: var(--panel); color: var(--mut); font-size: 11px; line-height: 1; display: inline-flex; align-items: center; justify-content: center; cursor: pointer; opacity: 0; pointer-events: none; transition: opacity .12s; }
+.hchip-wrap:hover .hchip-x, .hchip-wrap:focus-within .hchip-x { opacity: 1; pointer-events: auto; }
+.hchip-x:hover { color: var(--ink); border-color: color-mix(in srgb, var(--acc) 45%, var(--line2)); }
+.hchip-x:focus-visible { outline: 2px solid var(--acc); outline-offset: 2px; }
+.hchip-input { width: 180px; background: var(--panel); border: 1px solid color-mix(in srgb, var(--acc) 55%, var(--line2)); border-radius: 999px; padding: 6px 12px; color: var(--ink); font-family: var(--body); font-size: 11.5px; outline: none; }
+
+/* ---- the day dial ---- */
+.homedial { position: absolute; left: 0; top: 0; z-index: 2; overflow: visible; pointer-events: none; transition: opacity .45s ease; }
+.homedial[data-away="true"] { opacity: 0; }
+.dial-tick { stroke: var(--line2); stroke-width: 1.2; }
+.dial-tick.major { stroke: var(--dim); }
+.dial-label { fill: var(--dim); font-family: var(--mono); font-size: 9.5px; }
+.dial-past { fill: none; stroke: var(--acc); stroke-opacity: .2; stroke-width: 2; }
+.dial-ev { fill: none; stroke: var(--plan); stroke-opacity: .8; stroke-width: 3; stroke-linecap: round; }
+.dial-ev.hot { stroke-opacity: 1; stroke-width: 6; }
+.dial-dot { fill: var(--dim); }
+.dial-dot[data-state="ready"] { fill: var(--good); }
+.dial-dot[data-state="quiet"] { fill: var(--dim); }
+.dial-dot[data-state="failed"] { fill: var(--danger); }
+.dial-dot[data-state="next"] { fill: var(--bg); stroke: var(--warn); stroke-width: 1.5; }
+.dial-ghost { fill: none; stroke: var(--mut); stroke-dasharray: 2 2; }
+.dial-ghost-t { fill: var(--ink); font-family: var(--mono); font-size: 10.5px; }
+.dial-hand { stroke: var(--acc); stroke-width: 1.5; }
+.dial-now { fill: var(--acc); }
+.dial-now-t { fill: var(--acc); font-family: var(--mono); font-size: 10.5px; }
+/* The only part of the dial that takes the pointer: a 32px band on the ring. */
+.dial-band { fill: none; stroke: transparent; stroke-width: 32; pointer-events: stroke; cursor: pointer; }
+.homedial[data-away="true"] .dial-band { pointer-events: none; }
+
+.ringhelp { position: absolute; z-index: 4; transform: translate(-50%, -50%); width: 22px; height: 22px; border-radius: 50%; border: 1px solid var(--line2); background: color-mix(in srgb, var(--panel) 82%, transparent); color: var(--dim); font-family: var(--body); font-size: 11px; display: grid; place-items: center; padding: 0; cursor: pointer; transition: opacity .45s ease; }
+.ringhelp:hover, .ringhelp[aria-expanded="true"] { color: var(--acc); border-color: color-mix(in srgb, var(--acc) 50%, var(--line2)); }
+.ringhelp[data-away="true"] { opacity: 0; pointer-events: none; }
+
+/* ---- the dial's popovers ---- */
+.hpop { position: absolute; z-index: 9; background: color-mix(in srgb, var(--bg) 97%, transparent); border: 1px solid var(--line2); border-radius: 13px; box-shadow: 0 18px 44px rgb(0 0 0 / .45); animation: hpop-in .18s ease; }
+@keyframes hpop-in { from { opacity: 0; transform: translateY(-6px); } }
+.hpop .ghead { padding: 12px 14px 8px; }
+.hpop .x { margin-left: auto; background: none; border: 0; color: var(--dim); font-size: 14px; padding: 0 2px; line-height: 1; cursor: pointer; }
+.hpop .x:hover { color: var(--ink); }
+.hpop .pop-body { padding: 0 14px 12px; }
+.hpop-acts { display: flex; flex-wrap: wrap; gap: 6px; padding: 10px 14px 12px; border-top: 1px solid var(--line); }
+
+.rpop { width: 272px; }
+.rpop .rk { font-size: 10px; letter-spacing: .1em; text-transform: uppercase; color: var(--dim); }
+.rpop .rt { font-size: 14px; margin: 1px 0 2px; }
+.rpop .rs { font-size: 11.5px; color: var(--mut); }
+.rpop .rs-note { margin-top: 8px; }
+.rpop .rerr { margin-top: 8px; font-size: 11.5px; color: var(--danger); }
+.rpop .rq { width: 100%; margin-top: 8px; background: var(--panel); border: 1px solid var(--line2); border-radius: 9px; padding: 8px 10px; color: var(--ink); font: 12.5px var(--body); outline: none; user-select: text; box-sizing: border-box; }
+.rpop .rq:focus { border-color: color-mix(in srgb, var(--acc) 55%, var(--line2)); }
+.rpop .rsugg { display: flex; flex-wrap: wrap; gap: 5px; margin-top: 8px; }
+.rpop .rsugg .hchip { padding: 4px 9px; font-size: 11px; }
+
+.dialguide { width: 300px; }
+.dialguide .gl { list-style: none; margin: 0; padding: 0 14px 12px; display: grid; gap: 9px; }
+.dialguide .gl li { display: grid; grid-template-columns: 22px 1fr; gap: 9px; font-size: 12px; color: var(--mut); }
+.dialguide .gl b { color: var(--ink); font-weight: 500; }
+.dialguide .gl svg { width: 22px; height: 14px; margin-top: 2px; }
+.dialguide .g-acc-line { stroke: var(--acc); stroke-width: 1.5; }
+.dialguide .g-acc { fill: var(--acc); }
+.dialguide .g-good { fill: var(--good); }
+.dialguide .g-hollow { fill: var(--bg); stroke: var(--warn); stroke-width: 1.5; }
+.dialguide .g-plan { fill: none; stroke: var(--plan); stroke-width: 3; stroke-linecap: round; }
+.dialguide .g-ghost { fill: none; stroke: var(--mut); stroke-dasharray: 2 2; }
+.dialguide .g-key { fill: none; stroke: var(--dim); }
+
+@media (prefers-reduced-motion: reduce) {
+  .glance, .homedial, .ringhelp { transition: none; }
+  .hpop { animation: none; }
+}
+
+/* The stacked layout (shell.css): the dock is the app, so Home's overlays go with her canvas. */
+@media (max-width: 900px) {
+  .glance, .homedial, .ringhelp, .hpop, .homesizer { display: none; }
+}

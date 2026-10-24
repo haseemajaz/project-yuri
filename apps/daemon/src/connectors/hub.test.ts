@@ -1225,6 +1225,18 @@ describe('built-in Google client', () => {
     expect((await s.secrets.get('google'))?.clientSource).toBe('builtin');
   });
 
+  it('a quiet call runs the same tool but is not reported via recordCall', async () => {
+    const s = setup({ tools: [tool('search_gmail_messages')] });
+    await s.hub.start();
+    await s.hub.connect('gmail', { clientId: 'cid.apps', clientSecret: 'CLIENT-SECRET' });
+    const before = s.calls.length;
+    const r = await s.hub.callTool('gmail__search_gmail_messages', {}, 'Yuri', undefined, undefined, { quiet: true });
+    expect(r.ok).toBe(true);
+    expect(s.calls.length).toBe(before);
+    await s.hub.callTool('gmail__search_gmail_messages', {}, 'Yuri');
+    expect(s.calls.length).toBe(before + 1);
+  });
+
   it('typed client fields win over the built-in client and mark the account as own', async () => {
     const s = setup({ tools: [tool('search_gmail_messages')], builtinClients: BUILTIN });
     await s.hub.start();

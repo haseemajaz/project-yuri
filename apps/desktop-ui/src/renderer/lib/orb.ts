@@ -70,10 +70,27 @@ export const DOCK_W = 468
 /** Breathing room between her edge and the dock. */
 const GAP = 24
 
+/** Below this stage width the Home card column narrows from 304px to 272px. */
+export const HOME_COMPACT_BELOW = 1180
+
+/** The Home dashboard's footprint on the left of the stage: its margin, the
+ *  card column and a gap. At rest she lives in the span between this and the
+ *  dock, so the cards never sit on top of her. */
+export function homeInset(w: number): number {
+  return 26 + (w < HOME_COMPACT_BELOW ? 272 : 304) + 24
+}
+
 /** Where the orb wants to be. `engaged` means something has taken the stage —
- *  a view, or the composer with focus — and she yields it. */
-export function target(w: number, h: number, engaged: boolean): Target {
+ *  a view, or the composer with focus — and she yields it. `dashboard` is the
+ *  Home layout: at rest she is centred in the span the card column and the dock
+ *  leave free, a little above middle so the 24h ring has room beneath. */
+export function target(w: number, h: number, engaged: boolean, dashboard = false): Target {
   if (engaged) return { x: w - CORNER.dx, y: CORNER.y, r: CORNER.r }
+  if (dashboard) {
+    const inset = homeInset(w)
+    const free = w - DOCK_W - inset
+    return { x: inset + free / 2, y: h * 0.42, r: Math.max(40, Math.min(h * 0.22, free * 0.36)) }
+  }
   const free = Math.max(w - DOCK_W, w * 0.5)
   const r = Math.min(Math.min(w, h) * 0.26, free * 0.42)
   // Genuinely centred wherever it fits. The clamp shifts her left rather than

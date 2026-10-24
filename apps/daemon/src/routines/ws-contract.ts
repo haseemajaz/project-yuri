@@ -7,7 +7,7 @@
 // UI → daemon:
 //   create_routine  { requestId, input: RoutineInput }        → routine_op_result { requestId, ok, id?, error? }
 //   update_routine  { requestId, id, patch }                  → routine_op_result { requestId, ok, id?, error? }
-//   pause_routine / resume_routine / delete_routine / run_routine_now { id, requestId? }
+//   pause_routine / resume_routine / delete_routine / run_routine_now / skip_routine_today { id, requestId? }
 //                                                             → routine_op_result { requestId ('' if none), ok: false, id, error } on failure only
 //   preview_routine { requestId, schedule, delivery? }        → routine_preview { requestId, ok, nextRunAt?, nextRunText?, scheduleText?, deliveryText?, error? }
 //   get_routine_runs { routineId }                            → routine_runs { routineId, runs: RunView[] }
@@ -17,7 +17,7 @@ import type { RoutineInput, RoutineService } from './service';
 
 const ROUTINE_TYPES = new Set([
   'create_routine', 'update_routine', 'pause_routine', 'resume_routine', 'delete_routine', 'run_routine_now',
-  'preview_routine', 'get_routine_runs', 'stop_task',
+  'skip_routine_today', 'preview_routine', 'get_routine_runs', 'stop_task',
 ]);
 
 const str = (v: unknown): v is string => typeof v === 'string' && v.length > 0;
@@ -59,12 +59,14 @@ export function handleRoutineMessage(
     case 'pause_routine':
     case 'resume_routine':
     case 'delete_routine':
-    case 'run_routine_now': {
+    case 'run_routine_now':
+    case 'skip_routine_today': {
       if (!str(payload.id)) return true;
       const r = type === 'pause_routine' ? svc.setEnabled(payload.id, false)
         : type === 'resume_routine' ? svc.setEnabled(payload.id, true)
           : type === 'delete_routine' ? svc.remove(payload.id)
-            : svc.runNow(payload.id);
+            : type === 'skip_routine_today' ? svc.skipToday(payload.id)
+              : svc.runNow(payload.id);
       // Success is visible in the routines_state broadcast; only a failure needs words.
       if (!r.ok) opFailed(payload.id, r.error);
       return true;

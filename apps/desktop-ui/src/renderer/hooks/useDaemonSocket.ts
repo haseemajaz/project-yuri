@@ -21,6 +21,8 @@ import { useAgentWatchStore } from '../stores/agent-watch'
 import { applyAgentMessage } from '../lib/agent-watch-messages'
 import { useChatHistoryStore } from '../stores/chat-history'
 import { useUsageStore } from '../stores/usage'
+import { useSpendStore } from '../stores/spend'
+import { useCalendarStore } from '../stores/calendar'
 import { useModelsStore } from '../stores/models'
 import { useThinkerStore } from '../stores/thinker'
 import { lostPrimary } from '../lib/session-role'
@@ -320,6 +322,8 @@ export function useDaemonSocket(port = 9600, onProjectDirs?: ProjectDirsCallback
       useChatHistoryStore.getState().resumeOlder()
       for (const queued of outboxRef.current.splice(0)) ws.send(queued)
       ws.send(JSON.stringify({ type: 'mcp_get_servers' }))
+      // The join snapshot has it too; asking also refreshes a glance that went stale while the link was down.
+      ws.send(JSON.stringify({ type: 'get_calendar_glance' }))
       // Claim audio ownership for this window (one shared session; focused window owns mic+voice).
       ws.send(JSON.stringify({ type: 'claim_session' }))
       window.addEventListener('focus', claimSession)
@@ -609,6 +613,12 @@ export function useDaemonSocket(port = 9600, onProjectDirs?: ProjectDirsCallback
             break;
           case 'usage_update':
             if (payload.entry) useUsageStore.getState().upsertEntry(payload.entry);
+            break;
+          case 'calendar_glance':
+            if (payload.glance) useCalendarStore.getState().setGlance(payload.glance);
+            break;
+          case 'spend_state':
+            if (payload.state) useSpendStore.getState().setState(payload.state);
             break;
           case 'setup_status':
             if (payload.status) useSetupStore.getState().setDaemonStatus(payload.status);

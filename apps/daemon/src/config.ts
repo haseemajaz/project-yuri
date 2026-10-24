@@ -95,6 +95,7 @@ export function loadConfig(): YuriConfig {
       thinker: raw.ai?.thinker,
     },
     usage: { ...DEFAULT_CONFIG.usage, ...raw.usage },
+    spend: { ...DEFAULT_CONFIG.spend, ...raw.spend },
     mcpServers: raw.mcpServers,
     mcpServersMigratedAt: raw.mcpServersMigratedAt,
     mcpServersSkipped: raw.mcpServersSkipped,

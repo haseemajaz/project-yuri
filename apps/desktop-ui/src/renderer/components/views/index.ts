@@ -1,5 +1,4 @@
 export { default as ChatView } from './ChatView'
-export { default as ScreenView } from './ScreenView'
 export { default as MemoryView } from './MemoryView'
 export { default as ToolsView } from './ToolsView'
 export { default as IntegrationsView } from './IntegrationsView'

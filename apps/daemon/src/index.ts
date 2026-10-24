@@ -43,7 +43,7 @@ async function main(): Promise<void> {
   // The period roller after it (warm never throws): its first check needs a ready thinker.
   void server.whenConnectorsSettled().then(() => orchestrator.warmThinker()).then(() => server.startPeriodRoller());
   // Routines likewise: a run caught up at launch must see the connectors (mail, calendar).
-  void server.whenConnectorsSettled().then(() => server.startRoutines());
+  void server.whenConnectorsSettled().then(() => { server.startRoutines(); server.startHome(); });
 
   const shutdown = async () => {
     console.log('[YURI:daemon] Shutting down...');

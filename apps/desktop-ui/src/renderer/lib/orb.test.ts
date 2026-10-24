@@ -1,6 +1,6 @@
 import { describe, expect, it } from 'vitest'
 import {
-  CORNER, DOCK_W, EASE, easeFor, fadeAlpha, drift, look, orbState, persistence, pointCount,
+  CORNER, DOCK_W, EASE, HOME_COMPACT_BELOW, homeInset, easeFor, fadeAlpha, drift, look, orbState, persistence, pointCount,
   seeds, shapePoint, sphere, step, target, rng,
   ORB_HUE, ORB_HUE_SPEAKING, ORB_HUE_THINKING, RIBBONS,
 } from './orb'
@@ -30,6 +30,28 @@ describe('target', () => {
   it('keeps her fully on screen even when clamped left', () => {
     const t = target(820, 640, false)
     expect(t.x - t.r).toBeGreaterThan(0)
+  })
+})
+
+describe('target with the home dashboard', () => {
+  it('rests her in the span between the card column and the dock', () => {
+    const t = target(1384, 900, false, true)
+    expect(t.x).toBe(635)
+    expect(t.r).toBe(198)
+    expect(t.y).toBeCloseTo(900 * 0.42)
+  })
+
+  it('narrows the card column below the compact breakpoint', () => {
+    expect(homeInset(1144)).toBe(322)
+    expect(homeInset(HOME_COMPACT_BELOW)).toBe(354)
+  })
+
+  it('still yields to the corner when engaged', () => {
+    expect(target(1384, 900, true, true)).toEqual(target(1384, 900, true))
+  })
+
+  it('leaves the plain target alone when the dashboard is off', () => {
+    expect(target(1384, 900, false, false)).toEqual(target(1384, 900, false))
   })
 })
 

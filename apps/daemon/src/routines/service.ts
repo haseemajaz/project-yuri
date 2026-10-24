@@ -206,6 +206,13 @@ export class RoutineService {
     return this.runner.runNow(r.id);
   }
 
+  skipToday(idOrName: string): { ok: true } | Fail {
+    const r = this.resolve(idOrName);
+    if (!r) return notFound(idOrName);
+    const res = this.runner.skipToday(r.id);
+    return res.ok ? { ok: true } : fail(res.error ?? 'Nothing left to skip today');
+  }
+
   preview(schedule: unknown, delivery?: string):
     { ok: true; nextRunAt: number | null; nextRunText: string | null; scheduleText: string; deliveryText: string } | Fail {
     const d = checkDelivery(delivery ?? 'next_greeting');

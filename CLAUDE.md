@@ -84,7 +84,15 @@ Quick local typecheck of one app without turbo overhead:
 | The `yuri` opencode plugin (loaded only by Yuri's server: tools, context hook, evaluate hook, `execute.before` session stamp; bundled to `dist/index.js` + `dist/package.json`, loaded as that DIRECTORY) | `packages/opencode-plugin/src/*` |
 | Voice connector tools | `apps/daemon/src/connectors/voice-tools.ts` |
 | Integrations view | `apps/desktop-ui/src/renderer/components/views/{IntegrationsView,ConnectorPanel,AddConnectorForm,connector-ui}.tsx`, `stores/integrations.ts` |
+| Home calendar glance (today/tomorrow events via the `google-calendar` connector's `get_events`; no Gemini; `__fixtures__/get-events.txt` is derived from workspace-mcp 2.1.0 source, not a live capture) | `apps/daemon/src/home/calendar-glance.ts`; started by `server.ts startHome()` after connectors settle |
 | Background tasks | `apps/daemon/src/tasks/task-scheduler.ts` |
+| Spending: per-agent usage adapters (`fromOpencodeStep`, `fromClaudeResult`, …), the ledger + `SpendState`, the daily-budget gate (`SpendGuard`, kv `spend_ack_day`) | `apps/daemon/src/spend/{usage,ledger,guard}.ts`; store `packages/memory-engine/src/spend-store.ts`; wired in `server.ts` (`overBudgetGate`, `spendChanged`) |
+| Per-session opencode usage tally (sums `session.step.ended` cost/tokens for her thinks and jobs) | `apps/daemon/src/brain/usage-tally.ts` |
+| Home deck (Next up · Needs you · In motion · Routines today · Lately cards, local clock, day dial + popover, quick chips, Spend pill/panel) | `apps/desktop-ui/src/renderer/components/home/*.tsx` (mounted by the Home view) |
+| Home pure logic (card models, day dial, layout, quick-actions bus, time text; fixtures shared by tests) | `apps/desktop-ui/src/renderer/lib/home/*.ts` |
+| Spend formatting/helpers for the pill and panel | `apps/desktop-ui/src/renderer/lib/spend.ts` |
+| Spend and calendar glance renderer state (`spend_state`, `calendar_glance`) | `apps/desktop-ui/src/renderer/stores/{spend,calendar}.ts` |
+| Home styling (cards, dial, chips, spend) | `apps/desktop-ui/src/renderer/styles/home.css` |
 | Routines (schedule math, runner, grants/auto-approve, delivery, service, memory guard, WS contract) | `apps/daemon/src/routines/*.ts`; running-task descriptions `apps/daemon/src/tasks/task-view.ts`; wired in `server.ts startRoutines()` |
 | Routine store (tables + queries) | `packages/memory-engine/src/routine-store.ts` |
 | Routines view, form, result card, store | `apps/desktop-ui/src/renderer/components/views/{RoutinesView,RoutineForm}.tsx`, `components/RoutineResultCard.tsx` (mounted by `Dashboard.tsx`), `stores/routines.ts` |
@@ -192,13 +200,27 @@ connection alone. Connector writes ask on screen through a SECOND `ApprovalBroke
 `closeSession()` — background agents (opencode, Claude Code) hit connectors with no
 voice session up — only on daemon shutdown.
 
+**Spend messages.** Daemon → UI: `spend_state` (`{state: SpendState}`, `spend/ledger.ts`; broadcast on every
+ledger change (debounced 2 s) and budget change, in the join snapshot, and the answer to `get_spend` for the
+asker). UI → daemon: `get_spend`, `update_spend` (`{dailyBudgetUsd: number | null}`; `null` clears, ≤ 0 or
+> 1000 is answered with `error`; saved to `config.json` `spend`). Over the budget, a new think or a
+`dispatch_subagent` job asks first with a once-only `over_budget` card (`yuri-` id, `who: 'Yuri'`, on the
+`permission_*` channel); a yes covers the rest of the local day (kv `spend_ack_day`), a no or the 2-minute
+timeout leaves it unstarted, and with no window open it starts anyway (logged). Routine runs and delegated
+jobs never ask.
+
 **Routines messages** (`routines/ws-contract.ts`, handled by `handleRoutineMessage`). UI → daemon:
 `create_routine`, `update_routine`, `pause_routine`, `resume_routine`, `delete_routine`,
-`run_routine_now`, `preview_routine`, `get_routine_runs`, `stop_task`. Daemon → UI: `routines_state`
+`run_routine_now`, `skip_routine_today` (skips today's one remaining run), `preview_routine`, `get_routine_runs`, `stop_task`. Daemon → UI: `routines_state`
 (broadcast on join and debounced on change), `tasks_state` (running tasks), `routine_op_result`,
 `routine_preview`, `routine_runs` (these three answer the ASKING window only), `routine_result`
 (`{cards}`, BROADCAST — only the Dashboard mounts the card, so it opens once) and `notify`
 (`sendToPrimary` only, or every window raises its own notification).
+
+**Calendar glance messages.** UI → daemon: `get_calendar_glance` (refreshes, answers the asker). Daemon → UI:
+`calendar_glance` (`{glance: {status: 'ok'|'not_connected'|'error', events, fetchedAt, error?}}`; BROADCAST on every
+refresh — every 10 min, when `google-calendar` becomes connected, or on request — and in the join snapshot). A failed
+refresh keeps the previous events with `status: 'error'`. Renderer: `useCalendarStore.setGlance`.
 
 **Approvals share one channel.** `permission_request` / `permission_reply` / `permission_resolved`
 carry both opencode's approvals and Yuri's own (`approvals.ts`, ids prefixed `yuri-`, `who: 'Yuri'`,
@@ -209,7 +231,7 @@ answered on the user's own service), then `yuri-` (the brokers), else Yuri's ope
 (`session.permission.reply`); an `aw-` id sent to her server would wait out the same timeout.
 Pending approvals are drawn ONE card per asking session (`approvalGroupKey`: `who` + session, else the
 card's job id; a `yuri-conn-` card with neither, and the deliberate-yes kinds `routine_allow_changes` /
-`destructive_shell`, by their own id, never grouped; else `who`). Renderer `lib/approval-groups.ts`, notch
+`destructive_shell` / `over_budget`, by their own id, never grouped; else `who`). Renderer `lib/approval-groups.ts`, notch
 `notch/approval-batch.ts`, daemon `approval-burst.ts` (duplicated; both asserted against
 `lib/approval-group-keys.fixture.ts` — change all three). Connector-write cards carry their caller's origin
 (`CallOrigin`: her opencode `_meta` session, or the Claude Code `X-Yuri-Job` hint), display only. Allow all N /

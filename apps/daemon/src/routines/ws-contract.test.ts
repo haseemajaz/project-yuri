@@ -121,6 +121,14 @@ describe('handleRoutineMessage', () => {
     svc.stop();
   });
 
+  it('skip_routine_today calls the service and reports failure', () => {
+    const { handle, replies, svc } = setup();
+    const skip = vi.spyOn(svc, 'skipToday');
+    expect(handle({ type: 'skip_routine_today', id: 'gone', requestId: 'q1' })).toBe(true);
+    expect(skip).toHaveBeenCalledWith('gone');
+    expect(replies[0]).toMatchObject({ type: 'routine_op_result', requestId: 'q1', ok: false, id: 'gone' });
+  });
+
   it('a failure without a requestId still carries one (empty)', () => {
     const { handle, replies } = setup();
     handle({ type: 'pause_routine', id: 'gone' });

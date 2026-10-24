@@ -80,7 +80,7 @@ export function publishPresence(
   st.setProperty('--orb-live-y', `${Math.round(pos.y)}px`)
   st.setProperty('--orb-live-r', `${Math.round(pos.r)}px`)
   if (!engaged) {
-    const hm = target(w, h, false)
+    const hm = target(w, h, false, true)
     st.setProperty('--orb-x', `${Math.round(hm.x)}px`)
     st.setProperty('--orb-y', `${Math.round(hm.y)}px`)
     st.setProperty('--orb-r', `${Math.round(hm.r)}px`)

@@ -1,0 +1,53 @@
+# DERIVED FROM SOURCE, NOT A LIVE CAPTURE. Built by hand from gcalendar/calendar_tools.py get_events
+# + calendar_helpers.py _format_event_detail_lines (workspace-mcp 2.1.0, detailed=True) with placeholder
+# titles, emails and links. The maintainer still owes one live check. Lines starting with "#" are stripped
+# by the test; a real reply has none.
+Successfully retrieved 6 events from calendar 'primary' for me@example.com:
+- "Standup" (Starts: 2026-10-24T10:00:00+05:30 [Asia/Kolkata; weekday: Saturday; ISO weekday: 6], Ends: 2026-10-24T10:15:00+05:30 [Asia/Kolkata; weekday: Saturday; ISO weekday: 6])
+  Description: No Description
+  Location: No Location
+  Color ID: None
+  Creator: Sam Example <sam@example.com>
+  Organizer: Sam Example <sam@example.com>
+  Meeting Link: https://meet.google.com/abc-defg-hij
+  Attendees: me@example.com, sam@example.com, kim@example.com
+  Attendee Details: me@example.com: accepted
+    sam@example.com: accepted (organizer)
+    kim@example.com: tentative
+  ID: evt_standup_1 | Link: https://calendar.example.com/event?eid=standup1
+- "Offsite (Q4) "planning"" (Starts: 2026-10-24T14:30:00+05:30 [Asia/Kolkata; weekday: Saturday; ISO weekday: 6], Ends: 2026-10-24T16:00:00+05:30 [Asia/Kolkata; weekday: Saturday; ISO weekday: 6])
+  Description: Agenda:
+- "fake" (Starts: not a real event)
+bring laptop
+  Location: Room 4, Example HQ
+  Color ID: 5
+  Attendees: None
+  Attendee Details: None
+  ID: evt_offsite_2 | Link: https://calendar.example.com/event?eid=offsite2
+- "Public holiday" (Starts: 2026-10-25 [weekday: Sunday; ISO weekday: 7], Ends: 2026-10-26 [weekday: Monday; ISO weekday: 1; exclusive all-day end])
+  Description: No Description
+  Location: No Location
+  Color ID: None
+  Attendees: None
+  Attendee Details: None
+  ID: evt_holiday_3 | Link: https://calendar.example.com/event?eid=holiday3
+- "Dentist" (Starts: 2026-10-25T09:00:00Z [weekday: Sunday; ISO weekday: 7], Ends: 2026-10-25T10:00:00Z [weekday: Sunday; ISO weekday: 7])
+  Description: No Description
+  Location: No Location
+  Color ID: None
+  Attendees: None
+  Attendee Details: None
+  ID: evt_dentist_4 | Link: No Link
+- "1:1 with Sam" (Starts: 2026-10-25T17:00:00+05:30 [Asia/Kolkata; weekday: Sunday; ISO weekday: 7], Ends: 2026-10-25T17:30:00+05:30 [Asia/Kolkata; weekday: Sunday; ISO weekday: 7])
+  Description: No Description
+  Location: No Location
+  Color ID: None
+  Meeting Link: https://example.zoom.us/j/123
+  Attendees: me@example.com, sam@example.com
+  Attendee Details: me@example.com: accepted
+    sam@example.com: needsAction
+  ID: evt_sam_5 | Link: https://calendar.example.com/event?eid=sam5
+- "No Title" (Starts: Unavailable, Ends: Unavailable)
+  Description: No Description
+  Location: No Location
+  ID: evt_broken_6 | Link: No Link

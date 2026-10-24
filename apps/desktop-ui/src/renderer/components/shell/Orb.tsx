@@ -73,7 +73,7 @@ export default function Orb({ engaged = false, mode = 'stage', className = '' }:
     const home = (): Target =>
       mode === 'mini'
         ? { x: w / 2, y: h / 2, r: Math.min(w, h) * 0.36 }
-        : target(w, h, engagedRef.current)
+        : target(w, h, engagedRef.current, true)
 
     // null until the first frame: seeding at the target rather than at the
     // origin stops her flying in from the top-left corner on every mount.

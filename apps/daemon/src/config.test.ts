@@ -53,4 +53,11 @@ describe('loadConfig', () => {
     expect(config.mcpServers).toEqual([]);
     expect(config.mcpServersSkipped).toEqual(['Insecure']);
   });
+
+  it('has no daily budget by default and keeps a saved one', () => {
+    expect(loadConfig().spend).toEqual({});
+    fs.mkdirSync(path.join(home, '.yuri'), { recursive: true });
+    fs.writeFileSync(path.join(home, '.yuri', 'config.json'), JSON.stringify({ envImportedAt: 1, spend: { dailyBudgetUsd: 3 } }));
+    expect(loadConfig().spend?.dailyBudgetUsd).toBe(3);
+  });
 });

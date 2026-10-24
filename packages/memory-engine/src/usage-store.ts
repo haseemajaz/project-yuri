@@ -95,4 +95,12 @@ export class UsageStore {
       .all(day) as any[];
     return rows.map(rowToUsage);
   }
+
+  /** Sum of tokens_in + tokens_out across all models for days in [fromDay, toDay]. */
+  tokensBetween(fromDay: string, toDay: string): number {
+    const r = this.db
+      .prepare('SELECT COALESCE(SUM(tokens_in + tokens_out), 0) AS t FROM model_usage WHERE day BETWEEN ? AND ?')
+      .get(fromDay, toDay) as { t: number };
+    return r.t;
+  }
 }

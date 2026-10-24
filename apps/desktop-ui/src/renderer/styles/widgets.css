@@ -62,30 +62,6 @@
    padding-right: 4px;
 }
 
-/* ---- the clock ---- */
-.clockcard {
-   display: flex;
-   align-items: baseline;
-   justify-content: space-between;
-   gap: 12px;
-}
-
-.clocktime {
-   font-family: var(--mono);
-   font-size: 26px;
-   letter-spacing: .04em;
-   color: var(--acc);
-   font-variant-numeric: tabular-nums;
-   line-height: 1.1;
-}
-
-.clockdate {
-   font-family: var(--mono);
-   font-size: 11px;
-   color: var(--dim);
-   text-align: right;
-}
-
 /* ---- screen sight ---- */
 /* The scan line, only while a frame is actually being delivered. */
 .scanline {

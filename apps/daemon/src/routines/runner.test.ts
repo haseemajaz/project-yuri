@@ -58,6 +58,59 @@ describe('RoutineRunner', () => {
   beforeEach(() => { vi.useFakeTimers(); });
   afterEach(() => { vi.useRealTimers(); });
 
+  describe('skipToday', () => {
+    it('skips the slot still ahead today and moves next_run_at to tomorrow', () => {
+      vi.setSystemTime(at(14, 48));
+      const t = setup();
+      t.store.save(routine({ schedule: { type: 'daily', time: '18:00' }, nextRunAt: at(18) }));
+      expect(t.runner.skipToday('r1')).toEqual({ ok: true });
+      const runs = t.runsOf();
+      expect(runs).toHaveLength(1);
+      expect(runs[0]).toMatchObject({ status: 'skipped', scheduledFor: at(18) });
+      expect(t.store.get('r1')!.nextRunAt).toBe(at(18, 0, 1));
+      expect(t.onChanged).toHaveBeenCalled();
+    });
+
+    it('records the skip as finished now and advances from the skipped slot', () => {
+      vi.setSystemTime(at(14, 48));
+      const t = setup();
+      t.store.save(routine({ schedule: { type: 'every', minutes: 60 }, anchorAt: at(9), nextRunAt: at(15) }));
+      expect(t.runner.skipToday('r1')).toEqual({ ok: true });
+      const [run] = t.runsOf();
+      expect(run).toMatchObject({ status: 'skipped', scheduledFor: at(15) });
+      expect(run.finishedAt!).toBeLessThanOrEqual(Date.now());
+      expect(run.deliveredAt!).toBeLessThanOrEqual(Date.now());
+      expect(t.store.get('r1')!.nextRunAt).toBe(at(16));
+      const entry = t.record.mock.calls.map((c) => c[0]).find((e) => e.refId === run.id);
+      expect(entry.detail).toBe("you skipped today's run");
+    });
+
+    it('refuses when no run is left today', () => {
+      vi.setSystemTime(at(14, 48));
+      const t = setup();
+      t.store.save(routine({ nextRunAt: at(9, 0, 1) }));
+      expect(t.runner.skipToday('r1')).toEqual({ ok: false, error: 'Nothing left to skip today' });
+      t.store.save(routine({ nextRunAt: null }));
+      expect(t.runner.skipToday('r1')).toEqual({ ok: false, error: 'Nothing left to skip today' });
+      expect(t.runsOf()).toHaveLength(0);
+    });
+
+    it('refuses while the routine is running', () => {
+      vi.setSystemTime(at(9));
+      const t = setup();
+      t.store.save(routine({ schedule: { type: 'every', minutes: 30 } as any, nextRunAt: at(9) }));
+      t.runner.start();
+      expect(t.runner.isRunning('r1')).toBe(true);
+      expect(t.runner.skipToday('r1')).toEqual({ ok: false, error: "It's already running" });
+    });
+
+    it('refuses an unknown routine', () => {
+      vi.setSystemTime(at(14));
+      const t = setup();
+      expect(t.runner.skipToday('nope')).toEqual({ ok: false, error: 'No such routine.' });
+    });
+  });
+
   it('exposes the agreed limits', () => {
     expect(MAX_CONCURRENT_ROUTINE_RUNS).toBe(2);
     expect(ROUTINE_RUN_TIMEOUT_MS).toBe(600_000);

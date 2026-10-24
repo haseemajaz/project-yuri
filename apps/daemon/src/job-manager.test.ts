@@ -9,7 +9,7 @@ vi.mock('os', async (orig) => {
   const patched = { ...actual, homedir: () => home };
   return { ...patched, default: patched };
 });
-vi.mock('./brain/opencode-brain', () => ({ opencodeBrain: { runJob: vi.fn() } }));
+vi.mock('./brain/opencode-brain', () => ({ opencodeBrain: { runJob: vi.fn(), takeUsage: vi.fn(() => null), reopenUsage: vi.fn() } }));
 // Never spawn a real agy (or any CLI): the "not installed" path is all that is exercised
 // here, and a spawn that slips through fails loudly instead of running the user's agent.
 vi.mock('child_process', async (orig) => {
@@ -36,6 +36,8 @@ import { agyBlockedMessage } from './job-progress';
 import { composeAgentPrompt } from './projects/agent-brief';
 
 const runJob = opencodeBrain.runJob as unknown as ReturnType<typeof vi.fn>;
+const reopenUsage = (opencodeBrain as any).reopenUsage as ReturnType<typeof vi.fn>;
+const takeUsage = (opencodeBrain as any).takeUsage as ReturnType<typeof vi.fn>;
 const workspace = path.join(home, '.yuri', 'workspace');
 const flush = () => new Promise((r) => setTimeout(r, 0));
 
@@ -95,6 +97,59 @@ describe('JobManager routine jobs', () => {
     expect(onSettled).toHaveBeenCalledTimes(1);
     expect(onSettled.mock.calls[0][0].status).toBe('cancelled');
     expect(onSettled.mock.calls[0][1]).toBe('');
+  });
+
+  it('reports spend when a job settles: label is the task first line, source follows origin', async () => {
+    const usage = { costUsd: 0.2, tokensIn: 5, tokensOut: 1, tokensCache: 0 };
+    takeUsage.mockReturnValue(usage);
+    runJob.mockImplementation((_p: string, _c: string, o: any) => { o.onSession('ses_9'); return Promise.resolve('ok'); });
+    const onSpend = vi.fn();
+    jm.onSpend = onSpend;
+    const job = jm.dispatch('opencode', 'Tidy notes\nmore detail', undefined, { prompt: 'P', brief: 'PROJECT CONTEXT' });
+    await flush();
+    expect(takeUsage).toHaveBeenCalledWith(['ses_9']);
+    expect(onSpend).toHaveBeenCalledTimes(1);
+    expect(onSpend).toHaveBeenCalledWith(expect.objectContaining({ source: 'job', agent: 'opencode', refId: job.id, label: 'Tidy notes', usage }));
+    takeUsage.mockReturnValue(null);
+  });
+
+  it('reopens the usage tally for a resumed session before the run starts', async () => {
+    const order: string[] = [];
+    reopenUsage.mockImplementation(() => { order.push('reopen'); });
+    runJob.mockImplementation((_p: string, _c: string, o: any) => { order.push('run'); o.onSession('ses_old'); return Promise.resolve('ok'); });
+    takeUsage.mockReturnValue({ costUsd: 1, tokensIn: 1, tokensOut: 1, tokensCache: 0 });
+    const onSpend = vi.fn();
+    jm.onSpend = onSpend;
+    jm.dispatch('opencode', 'again', undefined, { prompt: 'P', resume: { sessionId: 'ses_old', fromJob: 'job_x' } } as any);
+    await flush();
+    expect(reopenUsage).toHaveBeenCalledWith('ses_old');
+    expect(order).toEqual(['reopen', 'run']);
+    expect(takeUsage).toHaveBeenCalledWith(['ses_old']);
+    expect(onSpend.mock.calls[0][0].usage).not.toBeNull();
+    takeUsage.mockReturnValue(null);
+  });
+
+  it('reports spend for a failed routine run too', async () => {
+    runJob.mockImplementation((_p: string, _c: string, o: any) => { o.onSession('ses_r'); return Promise.reject(new Error('boom')); });
+    const onSpend = vi.fn();
+    jm.onSpend = onSpend;
+    jm.dispatch('opencode', 'R', undefined, { prompt: 'P', origin: 'routine', onSettled: vi.fn() });
+    await flush();
+    expect(onSpend).toHaveBeenCalledTimes(1);
+    expect(onSpend.mock.calls[0][0]).toMatchObject({ source: 'routine', usage: null });
+  });
+
+  it('records nothing for an opencode job cancelled before it had a session', async () => {
+    runJob.mockImplementation((_p: string, _c: string, o: any) => new Promise((_, rej) => {
+      o.signal.addEventListener('abort', () => rej(Object.assign(new Error('aborted'), { name: 'AbortError' })));
+    }));
+    const onSpend = vi.fn();
+    jm.onSpend = onSpend;
+    const job = jm.dispatch('opencode', 'never ran', undefined, { prompt: 'P' });
+    jm.cancel(job.id);
+    await flush();
+    expect(job.status).toBe('cancelled');
+    expect(onSpend).not.toHaveBeenCalled();
   });
 
   it('passes onSession through to runJob', () => {
@@ -469,5 +524,126 @@ describe('JobManager dispatchAndWait', () => {
     expect(env.YURI_JOB_ID).toMatch(/^job_/);
     c.emit('close', 0, null);
     await p;
+  });
+});
+
+describe('JobManager CLI job spend', () => {
+  const mkChild = async () => {
+    const { EventEmitter } = await import('events');
+    const c: any = new EventEmitter();
+    c.stdout = new EventEmitter(); c.stderr = new EventEmitter(); c.pid = undefined; c.unref = () => {};
+    return c;
+  };
+  const line = (o: unknown) => Buffer.from(JSON.stringify(o) + '\n');
+  const result = { type: 'result', subtype: 'success', result: 'done', total_cost_usd: 0.38, usage: { input_tokens: 100, output_tokens: 50 } };
+
+  it('a Claude job reports its result usage once on close, labelled by the task first line', async () => {
+    const cp = await import('child_process');
+    const c = await mkChild();
+    (cp.spawn as any).mockReturnValueOnce(c);
+    const jm = new JobManager();
+    const onSpend = vi.fn();
+    jm.onSpend = onSpend;
+    const job = jm.dispatch('claude', 'Tidy the repo\nmore detail', undefined, { brief: 'PROJECT CONTEXT' });
+    c.stdout.emit('data', line(result));
+    c.emit('close', 0, null);
+    c.emit('close', 0, null);
+    expect(onSpend).toHaveBeenCalledTimes(1);
+    expect(onSpend).toHaveBeenCalledWith(expect.objectContaining({
+      source: 'job', agent: 'claude', refId: job.id, label: 'Tidy the repo',
+      usage: { costUsd: 0.38, tokensIn: 100, tokensOut: 50, tokensCache: 0 },
+    }));
+  });
+
+  it('a delegated job records source delegated', async () => {
+    const cp = await import('child_process');
+    const c = await mkChild();
+    (cp.spawn as any).mockReturnValueOnce(c);
+    const jm = new JobManager();
+    const onSpend = vi.fn();
+    jm.onSpend = onSpend;
+    const p = jm.dispatchAndWait('claude', 'tidy', { parentSessionId: 'ses_9' });
+    c.stdout.emit('data', line(result));
+    c.emit('close', 0, null);
+    await p;
+    expect(onSpend).toHaveBeenCalledTimes(1);
+    expect(onSpend.mock.calls[0][0].source).toBe('delegated');
+  });
+
+  it('a CLI that failed to spawn records nothing', async () => {
+    const cp = await import('child_process');
+    const c = await mkChild();
+    (cp.spawn as any).mockReturnValueOnce(c);
+    const jm = new JobManager();
+    const onSpend = vi.fn();
+    jm.onSpend = onSpend;
+    const job = jm.dispatch('claude', 'x');
+    c.emit('error', Object.assign(new Error('spawn claude ENOENT'), { code: 'ENOENT' }));
+    c.emit('close', -2, null);
+    expect(job.status).toBe('failed');
+    expect(onSpend).not.toHaveBeenCalled();
+  });
+
+  it('a failed Claude job still records its tokens', async () => {
+    const cp = await import('child_process');
+    const c = await mkChild();
+    (cp.spawn as any).mockReturnValueOnce(c);
+    const jm = new JobManager();
+    const onSpend = vi.fn();
+    jm.onSpend = onSpend;
+    const job = jm.dispatch('claude', 'x');
+    c.stdout.emit('data', line({ ...result, is_error: true }));
+    c.emit('close', 1, null);
+    expect(job.status).toBe('failed');
+    expect(onSpend).toHaveBeenCalledTimes(1);
+    expect(onSpend.mock.calls[0][0].usage.costUsd).toBe(0.38);
+  });
+
+  it('a cancelled job (already settled before close) is reported once', async () => {
+    const cp = await import('child_process');
+    const c = await mkChild();
+    c.pid = 999999999;
+    (cp.spawn as any).mockReturnValueOnce(c);
+    const jm = new JobManager();
+    const onSpend = vi.fn();
+    jm.onSpend = onSpend;
+    const job = jm.dispatch('claude', 'x');
+    c.stdout.emit('data', line(result));
+    const kill = vi.spyOn(process, 'kill').mockImplementation(() => true);
+    jm.cancel(job.id);
+    kill.mockRestore();
+    c.emit('close', null, 'SIGTERM');
+    expect(onSpend).toHaveBeenCalledTimes(1);
+  });
+
+  it('a Claude job with no result event records usage null', async () => {
+    const cp = await import('child_process');
+    const c = await mkChild();
+    (cp.spawn as any).mockReturnValueOnce(c);
+    const jm = new JobManager();
+    const onSpend = vi.fn();
+    jm.onSpend = onSpend;
+    jm.dispatch('claude', 'x');
+    c.emit('close', 1, null);
+    expect(onSpend).toHaveBeenCalledWith(expect.objectContaining({ usage: null }));
+  });
+
+  it('an agy job records the tokens of its result event, with an unknown cost', async () => {
+    const cp = await import('child_process');
+    const sp = await import('./system-path');
+    (sp.findExecutable as any).mockReturnValue('/bin/agy');
+    const c = await mkChild();
+    (cp.spawn as any).mockReturnValueOnce(c);
+    const jm = new JobManager();
+    const onSpend = vi.fn();
+    jm.onSpend = onSpend;
+    jm.dispatch('antigravity', 'x');
+    c.stdout.emit('data', line({ event: 'result', result: { status: 'SUCCESS', response: 'ok\n', usage: { input_tokens: 10880, output_tokens: 1, thinking_tokens: 0, cache_read_tokens: 0 } } }));
+    c.emit('close', 0, null);
+    expect(onSpend).toHaveBeenCalledTimes(1);
+    expect(onSpend.mock.calls[0][0]).toEqual(expect.objectContaining({
+      agent: 'antigravity', usage: { costUsd: null, tokensIn: 10880, tokensOut: 1, tokensCache: 0 },
+    }));
+    (sp.findExecutable as any).mockReturnValue(null);
   });
 });

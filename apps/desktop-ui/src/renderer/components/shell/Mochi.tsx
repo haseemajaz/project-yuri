@@ -89,7 +89,7 @@ export default function Mochi({ engaged = false, mode = 'stage', variant = 'clas
     const home = (): Target =>
       mode === 'mini'
         ? { x: w / 2, y: h / 2, r: Math.min(w, h) * 0.36 }
-        : target(w, h, engagedRef.current)
+        : target(w, h, engagedRef.current, true)
 
     let pos: Target | null = null
     let look = { x: 0, y: 0 }

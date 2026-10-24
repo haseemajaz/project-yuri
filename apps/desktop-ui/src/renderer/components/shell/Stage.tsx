@@ -5,8 +5,9 @@ import TopBar from './TopBar'
 import Home from './Home'
 import Dock from './Dock'
 import Doing from './Doing'
+import SpendPanel from '../home/SpendPanel'
 import {
-  ActivityView, ChatView, IntegrationsView, MemoryView, ModelsView, RoutinesView, ScreenView, SettingsView, ToolsView, UsageView,
+  ActivityView, ChatView, IntegrationsView, MemoryView, ModelsView, RoutinesView, SettingsView, ToolsView, UsageView,
 } from '../views'
 
 /**
@@ -22,15 +23,10 @@ import {
 export interface StageProps {
   displayState: DisplayState
   screenSharingActive: boolean
-  screenAnalysisPaused: boolean
-  visionProcessing: boolean
-  screenShareError: string | null
-  daemonState: string
   projectDirs: string[]
   onToggleConnection: () => void
   onStartScreenShare: () => void
   onStopScreenShare: () => void
-  onToggleScreenPause: () => void
   onSendText: (text: string) => void
   onCancelJob: (id: string) => void
   onOpenOpencode: (sessionId?: string, directory?: string) => void
@@ -90,18 +86,6 @@ export default function Stage(props: StageProps) {
         {/* Only the body scrolls, so the ✕ and each view's header stay put. */}
         <div className="vpanel-body scrollarea">
           {view === 'chat' && <ChatView send={props.onSend} />}
-          {view === 'screen' && (
-            <ScreenView
-              screenSharingActive={props.screenSharingActive}
-              screenAnalysisPaused={props.screenAnalysisPaused}
-              visionProcessing={props.visionProcessing}
-              screenShareError={props.screenShareError}
-              daemonState={props.daemonState}
-              onStartShare={props.onStartScreenShare}
-              onStopShare={props.onStopScreenShare}
-              onTogglePause={props.onToggleScreenPause}
-            />
-          )}
           {view === 'memory' && <MemoryView onSend={props.onSend} onRetry={props.onRetryLink} />}
           {view === 'tools' && (
             <ToolsView
@@ -141,6 +125,8 @@ export default function Stage(props: StageProps) {
         away={engaged}
         displayState={props.displayState}
         screenSharing={props.screenSharingActive}
+        onSend={props.onSend}
+        onSendText={props.onSendText}
       />
 
       {/* The orb is a canvas with pointer-events off, so returning home by
@@ -156,6 +142,8 @@ export default function Stage(props: StageProps) {
       >
         <span>Yuri</span>
       </button>
+
+      <SpendPanel onSend={props.onSend} />
 
       <Dock displayState={props.displayState} onSendText={props.onSendText} onCancelJob={props.onCancelJob} onOpenOpencode={props.onOpenOpencode} onOpenTerminal={props.onOpenTerminal} />
     </main>

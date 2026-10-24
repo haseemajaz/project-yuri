@@ -76,6 +76,9 @@ export interface ToolAgent {
   /** Wire the on-screen approval check run before every tool call. Resolves to null
    *  when the call may go ahead, or the reason it may not. */
   setApprovalGate(fn: (name: string, args: Record<string, unknown>) => Promise<string | null>): void;
+  /** Wire the over-budget check run before a think or a dispatched job starts. Resolves to
+   *  null when it may start, or the reason it may not. */
+  setSpendGate(fn: (label: string) => Promise<string | null>): void;
   /** Wire the connector hub behind find_connected_tools / use_connected_tool. */
   setConnectorHub(hub: VoiceHub | null): void;
   /** Wire the routine service behind create_routine & co. (null: they refuse honestly). */
@@ -222,6 +225,7 @@ export class ToolAgentImpl implements ToolAgent {
   private projectHooks: ProjectHooks | null = null;
   private projectDirsFn: (() => string[]) | null = null;
   private approvalGate: ((name: string, args: Record<string, unknown>) => Promise<string | null>) | null = null;
+  private spendGate: ((label: string) => Promise<string | null>) | null = null;
   private conversationModeFn: ((mode: string, bargeIn: string | undefined) => string) | null = null;
   private routineService: RoutineService | null = null;
 
@@ -300,6 +304,10 @@ export class ToolAgentImpl implements ToolAgent {
 
   setApprovalGate(fn: (name: string, args: Record<string, unknown>) => Promise<string | null>): void {
     this.approvalGate = fn;
+  }
+
+  setSpendGate(fn: (label: string) => Promise<string | null>): void {
+    this.spendGate = fn;
   }
 
   setConversationMode(fn: (mode: string, bargeIn: string | undefined) => string): void {
@@ -390,6 +398,9 @@ export class ToolAgentImpl implements ToolAgent {
           // Refused before any thinker call — no quota, no extra spoken turn later.
           const trivial = trivialThinkReason(String(task ?? ''), args.topic ? String(args.topic) : undefined);
           if (trivial) return { id: crypto.randomUUID(), name: 'think', success: false, error: trivial };
+          // Over today's budget: asks on screen before any thinker call.
+          const overBudget = await this.spendGate?.(args.topic ? String(args.topic) : String(task ?? ''));
+          if (overBudget) return { id: crypto.randomUUID(), name: 'think', success: false, error: overBudget };
           const context = await gatherContext(task);
           // The active project's memory rides along; think still runs in its neutral
           // workspace (a repo cwd makes opencode index the whole project and stall).
@@ -455,6 +466,9 @@ export class ToolAgentImpl implements ToolAgent {
           cwd = found.cwd ?? undefined;
           cwdReason = found.reason;
         }
+        // Over today's budget: asks on screen once the job is known to be valid, before it starts.
+        const overBudget = await this.spendGate?.(String(args.task ?? ''));
+        if (overBudget) return { id: crypto.randomUUID(), name: 'dispatch_subagent', success: false, error: overBudget };
         try {
           // Touch first so a brand-new folder has a project record (and so a brief) for this very job.
           this.touchProject(cwd);
