@@ -116,7 +116,7 @@ describe('JobManager routine jobs', () => {
   it('reopens the usage tally for a resumed session before the run starts', async () => {
     const order: string[] = [];
     reopenUsage.mockImplementation(() => { order.push('reopen'); });
-    runJob.mockImplementation(() => { order.push('run'); return Promise.resolve('ok'); });
+    runJob.mockImplementation((_p: string, _c: string, o: any) => { order.push('run'); o.onSession('ses_old'); return Promise.resolve('ok'); });
     takeUsage.mockReturnValue({ costUsd: 1, tokensIn: 1, tokensOut: 1, tokensCache: 0 });
     const onSpend = vi.fn();
     jm.onSpend = onSpend;
@@ -130,13 +130,26 @@ describe('JobManager routine jobs', () => {
   });
 
   it('reports spend for a failed routine run too', async () => {
-    runJob.mockRejectedValue(new Error('boom'));
+    runJob.mockImplementation((_p: string, _c: string, o: any) => { o.onSession('ses_r'); return Promise.reject(new Error('boom')); });
     const onSpend = vi.fn();
     jm.onSpend = onSpend;
     jm.dispatch('opencode', 'R', undefined, { prompt: 'P', origin: 'routine', onSettled: vi.fn() });
     await flush();
     expect(onSpend).toHaveBeenCalledTimes(1);
     expect(onSpend.mock.calls[0][0]).toMatchObject({ source: 'routine', usage: null });
+  });
+
+  it('records nothing for an opencode job cancelled before it had a session', async () => {
+    runJob.mockImplementation((_p: string, _c: string, o: any) => new Promise((_, rej) => {
+      o.signal.addEventListener('abort', () => rej(Object.assign(new Error('aborted'), { name: 'AbortError' })));
+    }));
+    const onSpend = vi.fn();
+    jm.onSpend = onSpend;
+    const job = jm.dispatch('opencode', 'never ran', undefined, { prompt: 'P' });
+    jm.cancel(job.id);
+    await flush();
+    expect(job.status).toBe('cancelled');
+    expect(onSpend).not.toHaveBeenCalled();
   });
 
   it('passes onSession through to runJob', () => {
@@ -555,6 +568,20 @@ describe('JobManager CLI job spend', () => {
     await p;
     expect(onSpend).toHaveBeenCalledTimes(1);
     expect(onSpend.mock.calls[0][0].source).toBe('delegated');
+  });
+
+  it('a CLI that failed to spawn records nothing', async () => {
+    const cp = await import('child_process');
+    const c = await mkChild();
+    (cp.spawn as any).mockReturnValueOnce(c);
+    const jm = new JobManager();
+    const onSpend = vi.fn();
+    jm.onSpend = onSpend;
+    const job = jm.dispatch('claude', 'x');
+    c.emit('error', Object.assign(new Error('spawn claude ENOENT'), { code: 'ENOENT' }));
+    c.emit('close', -2, null);
+    expect(job.status).toBe('failed');
+    expect(onSpend).not.toHaveBeenCalled();
   });
 
   it('a failed Claude job still records its tokens', async () => {

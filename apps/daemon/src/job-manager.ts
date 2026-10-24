@@ -107,9 +107,11 @@ export class JobManager {
   private settlers = new Map<string, (job: Job, text: string) => void>();
   /** Called when a dispatched job finishes (success/fail), with a short tail of its output. */
   public onComplete: ((job: Job, tail: string) => void) | null = null;
-  /** Called once when an opencode job settles (any outcome) with what it cost. */
   /** Jobs whose spend has gone to `onSpend`: a job is booked once, whichever path ends it. */
   private spendReported = new Set<string>();
+  /** Called once when any job that actually started (opencode, Claude Code, agy) settles, whatever
+   *  the outcome, with what it cost. A job that never started (no opencode session yet; a CLI that
+   *  failed to spawn) spent nothing and is not reported. */
   public onSpend: ((r: SpendRecord) => void) | null = null;
   /** Called when an Antigravity job ends (completed / failed / cancelled), so its per-job "Always" is dropped. */
   public onAgyJobEnd: ((jobId: string) => void) | null = null;
@@ -336,7 +338,10 @@ export class JobManager {
     // CRITICAL: without an 'error' listener, a failed spawn (e.g. the CLI missing
     // from PATH → ENOENT) becomes an unhandled 'error' event and CRASHES THE WHOLE
     // DAEMON. Catch it, fail the job, and let onComplete announce it to the user.
+    // Set when the process never started (no pid): such a job spent nothing and is not booked.
+    let spawnFailed = false;
     child.on('error', (err: NodeJS.ErrnoException) => {
+      if (child.pid === undefined) spawnFailed = true;
       const j = this.jobs.get(id);
       if (agy) this.agyEnded(id);
       if (!j || j.status !== 'running') return;
@@ -384,8 +389,9 @@ export class JobManager {
         this.agyEnded(id);
       }
       const finishedJob = this.jobs.get(id);
-      // Every outcome spent tokens (a cancelled or failed run too), so book it before the status check.
-      this.reportSpend(finishedJob);
+      // Every outcome spent tokens (a cancelled or failed run too), so book it before the status
+      // check — unless the process never started.
+      if (!spawnFailed) this.reportSpend(finishedJob);
       if (finishedJob && finishedJob.status === 'running') {
         // agy can exit 0 with a non-SUCCESS result, so its stream's verdict counts too.
         const failed = agy
@@ -451,11 +457,14 @@ export class JobManager {
     this.sdkAborts.set(id, controller);
 
     if (resume?.sessionId) opencodeBrain.reopenUsage(resume.sessionId);
+    // True once runJob has a session (new or resumed): before that nothing ran, so nothing is booked.
+    let started = false;
     opencodeBrain
       .runJob(prompt, cwd, {
         signal: controller.signal,
         onProgress: (t) => this.emit(id, t, 'replace'),
         onSession: (sid) => {
+          started = true;
           job.sessionId = sid; this.changed(job);
           try { opts.onSession?.(sid); } catch (e) { console.error('[YURI:jobs] onSession failed:', e); }
         },
@@ -469,7 +478,7 @@ export class JobManager {
       })
       .then((text) => {
         const j = this.jobs.get(id);
-        this.reportSpend(j);
+        if (started) this.reportSpend(j);
         if (!j || j.status !== 'running') return; // cancelled meanwhile
         j.status = 'completed';
         j.endTime = Date.now();
@@ -482,7 +491,7 @@ export class JobManager {
       })
       .catch((err: any) => {
         const j = this.jobs.get(id);
-        this.reportSpend(j);
+        if (started) this.reportSpend(j);
         if (!j || j.status !== 'running') return;
         const aborted = err?.name === 'AbortError';
         // The user rejected one of its approvals (S3): their choice, so cancelled, not failed —
