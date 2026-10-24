@@ -208,6 +208,24 @@ export class RoutineRunner {
     return { ok: true };
   }
 
+  /** Skips the one run still ahead today (the Home dial's "Skip today"): records a `skipped` run for
+   *  that slot and moves next_run_at past it. Reads the Mac's current zone, never a stored one. */
+  skipToday(routineId: string, now: number = this.now()): { ok: boolean; error?: string } {
+    const r = this.deps.store.get(routineId);
+    if (!r) return { ok: false, error: 'No such routine.' };
+    if (this.running.has(routineId) || this.queued.has(routineId)) return { ok: false, error: "It's already running" };
+    const tz = this.tz();
+    const slot = r.nextRunAt;
+    if (!r.enabled || slot == null || slot <= now || localDayKeyIn(slot, tz) !== localDayKeyIn(now, tz)) {
+      return { ok: false, error: 'Nothing left to skip today' };
+    }
+    // Advance from the slot itself so a later slot the same day (an `every` routine) is not lost.
+    this.recordSkip(r, slot, slot, tz, 'skipped for today');
+    this.deps.onChanged();
+    this.rearm();
+    return { ok: true };
+  }
+
   isRunning(routineId: string): boolean {
     return this.running.has(routineId);
   }

@@ -191,7 +191,7 @@ voice session up — only on daemon shutdown.
 
 **Routines messages** (`routines/ws-contract.ts`, handled by `handleRoutineMessage`). UI → daemon:
 `create_routine`, `update_routine`, `pause_routine`, `resume_routine`, `delete_routine`,
-`run_routine_now`, `preview_routine`, `get_routine_runs`, `stop_task`. Daemon → UI: `routines_state`
+`run_routine_now`, `skip_routine_today` (skips today's one remaining run), `preview_routine`, `get_routine_runs`, `stop_task`. Daemon → UI: `routines_state`
 (broadcast on join and debounced on change), `tasks_state` (running tasks), `routine_op_result`,
 `routine_preview`, `routine_runs` (these three answer the ASKING window only), `routine_result`
 (`{cards}`, BROADCAST — only the Dashboard mounts the card, so it opens once) and `notify`
