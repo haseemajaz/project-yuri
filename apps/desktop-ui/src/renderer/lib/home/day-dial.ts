@@ -69,7 +69,7 @@ export function hitDial(
   if (Math.abs(h - nowH) < 0.35) return items.find((i) => i.kind === 'now') ?? { kind: 'now', h: nowH }
   for (const i of items) if (i.kind === 'routine' && Math.abs(h - i.h) < 0.4) return i
   for (const i of items) if (i.kind === 'event' && h >= i.from - 0.1 && h <= i.to + 0.1) return i
-  return { kind: 'empty', h: Math.round(h * 4) / 4 }
+  return { kind: 'empty', h: (Math.round(h * 4) / 4) % 24 }
 }
 
 function localStamp(ms: number): string {
@@ -87,11 +87,18 @@ export function scheduleFor(h: number, now: number): { at: string; tomorrow: boo
   return { at: localStamp(tomorrow), tomorrow: true }
 }
 
+const NAME_MAX = 60
+
+function briefName(title: string): string {
+  const full = `Brief: ${title}`
+  return full.length <= NAME_MAX ? full : `${full.slice(0, NAME_MAX - 1)}…`
+}
+
 export function briefMeInput(e: CalendarEvent, now: number): RoutineInputUI | null {
   const when = e.start - 10 * MIN
   if (when <= now) return null
   return {
-    name: `Brief: ${e.title}`,
+    name: briefName(e.title),
     instruction: `Brief me for "${e.title}" at ${clock(e.start)}: who's in it and what I should know from my notes and recent email.`,
     schedule: { type: 'once', at: localStamp(when) },
     delivery: 'now',

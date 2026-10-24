@@ -82,11 +82,17 @@ describe('hitDial', () => {
     expect(hitDial(items, at_(11.1))).toEqual({ kind: 'empty', h: 11 })
     expect(hitDial(items, at_(11.2))).toEqual({ kind: 'empty', h: 11.25 })
   })
+  it('wraps the last quarter-hour back to 0, never 24', () => {
+    expect(hitDial(items, at_(23.95))).toEqual({ kind: 'empty', h: 0 })
+  })
 })
 
 describe('scheduleFor', () => {
   it('uses today for a later hour', () => {
     expect(scheduleFor(16.5, now)).toEqual({ at: `${ymd(0)}T16:30`, tomorrow: false })
+  })
+  it('treats hour 0 as tomorrow midnight', () => {
+    expect(scheduleFor(0, now)).toEqual({ at: `${ymd(1)}T00:00`, tomorrow: true })
   })
   it('rolls an earlier hour to tomorrow', () => {
     expect(scheduleFor(10.25, now)).toEqual({ at: `${ymd(1)}T10:15`, tomorrow: true })
@@ -94,6 +100,14 @@ describe('scheduleFor', () => {
 })
 
 describe('briefMeInput', () => {
+  it('keeps the whole name within 60 chars, ellipsis when cut, full title in the instruction', () => {
+    const long = 'T'.repeat(100)
+    const i = briefMeInput({ id: 'e', title: long, start: at(16), end: at(17) }, now)!
+    expect(i.name.length).toBeLessThanOrEqual(60)
+    expect(i.name.endsWith('…')).toBe(true)
+    expect(i.instruction).toContain(long)
+    expect(briefMeInput({ id: 'e', title: 'Short', start: at(16), end: at(17) }, now)!.name).toBe('Brief: Short')
+  })
   it('schedules 10 minutes before the start', () => {
     const e = { id: 'e', title: 'Design review', start: at(15, 30), end: at(16) }
     const i = briefMeInput(e, now)!
