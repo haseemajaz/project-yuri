@@ -4,7 +4,7 @@ import { useSpendStore, type SpendPeriod } from '../../stores/spend'
 import { useUsageStore } from '../../stores/usage'
 import { useConnectionStore } from '../../stores/connection'
 import { useUIStore } from '../../stores/ui'
-import { budgetLine, deltaText, fmtTokens, fmtUsd, freeTierPct, groupSources } from '../../lib/spend'
+import { budgetLine, deltaText, fmtTokens, fmtUsd, freeTierPct, groupSources, isOverBudget, topSourceLabel } from '../../lib/spend'
 
 const SWATCH = ['var(--acc)', 'var(--plan)', 'var(--warn)', 'var(--mut)', 'var(--dim)']
 const DAY_NAMES = ['Sun', 'Mon', 'Tue', 'Wed', 'Thu', 'Fri', 'Sat']
@@ -41,7 +41,7 @@ function Days({ days, budget }: { days: { day: string; costUsd: number }[]; budg
     <div className="days" ref={boxRef} aria-label="Spend per day">
       {days.map((d, i) => {
         const today = i === days.length - 1
-        const over = budget !== null && d.costUsd > budget
+        const over = isOverBudget(d.costUsd, budget)
         return (
           <div key={d.day} className={`d${today ? ' today' : ''}${over ? ' over' : ''}`}>
             <span className="v">{fmtUsd(d.costUsd)}</span>
@@ -84,7 +84,8 @@ function Sources({ p }: { p: SpendPeriod }) {
         <div className="srow">
           <span className="sw" style={{ background: 'var(--good)' }} />
           <div>
-            <div className="who">Voice and memory</div>
+            {/* Gemini usage is counted per quota day (the free tier's Pacific reset), not the local day. */}
+            <div className="who">Voice and memory · quota day</div>
             <div className="via">Gemini · Live, wake, classifier, memory</div>
           </div>
           <span className="tk">{fmtTokens(p.geminiTokens)}</span>
@@ -100,7 +101,8 @@ function BudgetEditor({ current, onSave, onCancel }: {
 }) {
   const [text, setText] = useState(current === null ? '' : current.toFixed(2))
   const n = text.trim() === '' ? null : Number(text)
-  const valid = n === null || (Number.isFinite(n) && n > 0)
+  // Same bounds as the daemon's update_spend: more than $0, at most $1000.
+  const valid = n === null || (Number.isFinite(n) && n > 0 && n <= 1000)
   return (
     <form
       className="budedit"
@@ -109,7 +111,7 @@ function BudgetEditor({ current, onSave, onCancel }: {
       <label>
         <span>Daily budget $</span>
         <input
-          type="number" min="0.01" step="0.01" inputMode="decimal" autoFocus
+          type="number" min="0.01" max={1000} step="0.01" inputMode="decimal" autoFocus
           value={text} placeholder="none" aria-label="Daily budget in US dollars"
           onChange={(e) => setText(e.target.value)}
         />
@@ -140,7 +142,7 @@ export default function SpendPanel({ onSend }: { onSend: (msg: Record<string, un
   const go = (view: 'routines' | 'usage') => { setOpen(false); useUIStore.getState().setView(view) }
 
   const p = state ? (period === 'day' ? state.today : state.week) : null
-  const todayOver = !!state && state.budgetUsd !== null && state.today.costUsd > state.budgetUsd
+  const todayOver = !!state && isOverBudget(state.today.costUsd, state.budgetUsd)
   const bl = state && p ? budgetLine(p.costUsd, state.budgetUsd, period) : null
   const unknown = !!p && p.unpriced > 0 && p.costUsd === 0
   const free = freeTierPct(usage)
@@ -191,7 +193,7 @@ export default function SpendPanel({ onSend }: { onSend: (msg: Record<string, un
             {p.top.map((t) => (
               <div className="r" key={t.refId}>
                 <b>{t.label}</b>
-                <span>{fmtUsd(t.costUsd)} · {t.source}</span>
+                <span>{fmtUsd(t.costUsd)} · {topSourceLabel(t.source, t.agent)}</span>
               </div>
             ))}
           </div>

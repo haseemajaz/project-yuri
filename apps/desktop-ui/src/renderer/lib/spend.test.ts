@@ -1,5 +1,5 @@
 import { describe, expect, it } from 'vitest'
-import { budgetLine, deltaText, fmtTokens, fmtUsd, freeTierPct, groupSources, sparkPoints } from './spend'
+import { budgetLine, deltaText, fmtTokens, fmtUsd, freeTierPct, groupSources, isOverBudget, sparkPoints, topSourceLabel } from './spend'
 import type { UsageSnapshot } from '../stores/usage'
 
 describe('fmtUsd', () => {
@@ -21,6 +21,9 @@ describe('fmtTokens', () => {
 describe('budgetLine', () => {
   it('flags over budget', () => {
     expect(budgetLine(3.4, 3, 'day').status).toBe('over budget')
+    expect(budgetLine(3, 3, 'day').status).toBe('over budget') // exactly at the budget = over, like the gate
+    expect(budgetLine(21, 3, 'week').status).toBe('over budget')
+    expect(budgetLine(2.99, 3, 'day').status).toBe('on track')
     expect(budgetLine(2.14, 3, 'day')).toMatchObject({ text: '$2.14 of your $3.00 daily budget', status: 'on track' })
   })
   it('weekly budget is daily x 7', () => {
@@ -93,5 +96,24 @@ describe('groupSources', () => {
   })
   it('flags partial pricing', () => {
     expect(groupSources([row('job', 'opencode', 0.5, 1)])[1]).toMatchObject({ costUsd: 0.5, partial: true })
+  })
+})
+
+describe('isOverBudget', () => {
+  it('is >= the budget, never with no budget', () => {
+    expect(isOverBudget(3, 3)).toBe(true)
+    expect(isOverBudget(2.99, 3)).toBe(false)
+    expect(isOverBudget(100, null)).toBe(false)
+  })
+})
+
+describe('topSourceLabel', () => {
+  it('names each source; a delegated run by its agent', () => {
+    expect(topSourceLabel('think')).toBe('Think')
+    expect(topSourceLabel('job', 'opencode')).toBe('Job')
+    expect(topSourceLabel('routine')).toBe('Routine')
+    expect(topSourceLabel('delegated', 'claude')).toBe('Claude Code')
+    expect(topSourceLabel('delegated', 'antigravity')).toBe('Antigravity')
+    expect(topSourceLabel('delegated')).toBe('Claude Code')
   })
 })

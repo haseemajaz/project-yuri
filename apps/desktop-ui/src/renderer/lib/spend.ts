@@ -19,13 +19,29 @@ export interface BudgetLine {
   pct: number
 }
 
+/** At the budget counts as over, like the daemon's gate (`>=`). */
+export function isOverBudget(spent: number, budget: number | null): boolean {
+  return budget !== null && budget > 0 && spent >= budget
+}
+
+const AGENT_LABEL: Record<string, string> = { claude: 'Claude Code', antigravity: 'Antigravity', opencode: 'opencode' }
+
+/** The panel's "Biggest" rows: a ledger source as words; a delegated run names its agent. */
+export function topSourceLabel(source: string, agent?: string): string {
+  if (source === 'think') return 'Think'
+  if (source === 'job') return 'Job'
+  if (source === 'routine') return 'Routine'
+  if (source === 'delegated') return (agent && AGENT_LABEL[agent]) || 'Claude Code'
+  return source
+}
+
 /** The weekly budget is the daily one × 7. */
 export function budgetLine(spent: number, budget: number | null, period: 'day' | 'week'): BudgetLine {
   if (budget === null || budget <= 0) return { text: 'No daily budget', status: null, pct: 0 }
   const limit = period === 'week' ? budget * 7 : budget
   return {
     text: `${fmtUsd(spent)} of your ${fmtUsd(limit)} ${period === 'week' ? 'weekly' : 'daily'} budget`,
-    status: spent > limit ? 'over budget' : 'on track',
+    status: isOverBudget(spent, limit) ? 'over budget' : 'on track',
     pct: Math.min(100, Math.round((spent / limit) * 100)),
   }
 }

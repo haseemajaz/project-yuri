@@ -16,6 +16,7 @@ export interface SpendTop {
   refId: string
   label: string
   source: SpendSource
+  agent?: string
   costUsd: number
 }
 
