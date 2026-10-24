@@ -23,7 +23,7 @@ export function inMotion(q: { jobs: JobInfo[]; sessions: NotchSession[]; now: nu
     if (j.status !== 'running') continue
     const mins = Math.max(0, Math.floor((q.now - j.startTime) / 60_000))
     rows.push({
-      id: j.id, initials: 'Y', name: j.brief ?? j.task,
+      id: j.id, initials: 'Y', name: j.task,
       sub: `Yuri · ${j.agent} job · ${mins}m`, tag: 'running', startedAt: j.startTime,
     })
   }

@@ -17,7 +17,7 @@ export function lately(q: { routines: RoutineViewUI[]; jobs: JobInfo[] }): Latel
   }
   for (const j of q.jobs) {
     if (j.status !== 'completed' || j.endTime == null) continue
-    items.push({ kind: 'Job', title: j.brief ?? j.task, when: j.endTime })
+    items.push({ kind: 'Job', title: j.task, when: j.endTime })
   }
   return items.sort((a, b) => b.when - a.when).slice(0, 3)
 }

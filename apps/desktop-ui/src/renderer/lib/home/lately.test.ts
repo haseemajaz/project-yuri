@@ -11,7 +11,7 @@ describe('lately', () => {
       ],
       jobs: [
         { id: '1', agent: 'x', task: 't1', status: 'completed', startTime: 0, endTime: 90 },
-        { id: '2', agent: 'x', task: 't2', brief: 'B2', status: 'completed', startTime: 0, endTime: 10 },
+        { id: '2', agent: 'x', task: 'B2', brief: 'ctx', status: 'completed', startTime: 0, endTime: 10 },
         { id: '3', agent: 'x', task: 't3', status: 'running', startTime: 0 },
         { id: '4', agent: 'x', task: 't4', status: 'failed', startTime: 0, endTime: 99 },
       ],

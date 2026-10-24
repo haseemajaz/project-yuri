@@ -18,10 +18,10 @@ describe('inMotion', () => {
     expect(rows[1]).toMatchObject({ id: 'j1', initials: 'Y', name: 'fix tests', sub: 'Yuri · opencode job · 7m', tag: 'running' })
     expect(rows[2]).toMatchObject({ initials: 'HM', tag: 'idle' })
   })
-  it('prefers the brief, skips finished jobs, yuri sessions and done sessions', () => {
+  it('names rows by task (never the brief), skips finished jobs, yuri sessions and done sessions', () => {
     const rows = inMotion({
       now: 0,
-      jobs: [job({ brief: 'Tidy repo' }), job({ id: 'j2', status: 'completed' })],
+      jobs: [job({ brief: 'Project context...', task: 'Tidy repo' }), job({ id: 'j2', status: 'completed' })],
       sessions: [session({ source: 'yuri' }), session({ state: 'done' })],
     })
     expect(rows.map((r) => r.name)).toEqual(['Tidy repo'])
