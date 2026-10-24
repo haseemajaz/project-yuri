@@ -381,6 +381,52 @@ describe("DaemonAgentWatch · the user's OpenCode v2 service", () => {
     expect(of('permission_request')).toHaveLength(0)
   })
 
+  it('T13.e: watch.opencode off → the watch on the user\'s service is never started; a later toggle starts and stops it', async () => {
+    writeSettings({ watch: { claude: true, opencode: false } })
+    const watch = makeWatch()
+    const { w, of } = setup({ watch })
+    await w.start()
+    expect(watch.start).not.toHaveBeenCalled()
+    writeSettings({ watch: { claude: true, opencode: true } })
+    await until(() => watch.start.mock.calls.length === 1, 4000)
+    watch.onPermission!(permEv())
+    watch.onSession!({ type: 'session.execution.started', sessionId: 'ses_run', directory: '/w', data: { sessionID: 'ses_run' } })
+    await until(() => of('permission_request').length === 1 && w.current().sessions.length === 2)
+    writeSettings({ watch: { claude: true, opencode: false } })
+    await until(() => watch.stop.mock.calls.length === 1, 4000)
+    // Its card and its rows go with it.
+    expect(of('permission_resolved')).toEqual([{ type: 'permission_resolved', id: of('permission_request')[0].request.id, reply: 'expired' }])
+    expect(w.current().sessions).toEqual([])
+    await until(() => (of('agent_sessions_state').at(-1)?.sessions ?? [null]).length === 0)
+    expect(watch.start).toHaveBeenCalledTimes(1)
+  }, 12_000)
+
+  it('T13.e: with OpenCode watching off a real OpencodeWatch never looks for the service', async () => {
+    const discover = vi.fn(async () => null)
+    const watch = new OpencodeWatch({ discover, make: () => { throw new Error('never') }, pollMs: 10 })
+    writeSettings({ watch: { claude: true, opencode: false } })
+    const { w } = setup({ watch })
+    await w.start()
+    await new Promise((r) => setTimeout(r, 60))
+    expect(discover).not.toHaveBeenCalled()
+    await w.stop()
+  })
+
+  it('T13.e: the whole notch off (enabled=false) also stops it and drops its rows', async () => {
+    writeSettings()
+    const watch = makeWatch()
+    const { w } = setup({ watch })
+    await w.start()
+    expect(watch.start).toHaveBeenCalledTimes(1)
+    watch.onSession!({ type: 'session.execution.started', sessionId: 'ses_run', directory: '/w', data: { sessionID: 'ses_run' } })
+    await until(() => w.current().sessions.length === 1)
+    writeSettings({ enabled: false })
+    await until(() => watch.stop.mock.calls.length === 1, 4000)
+    writeSettings()
+    await until(() => watch.start.mock.calls.length === 2, 4000)
+    expect(w.current().sessions).toEqual([]) // the old row did not come back
+  }, 12_000)
+
   it('start() starts the watch and attaches; stop() stops and detaches it', async () => {
     writeSettings()
     const watch = makeWatch()
@@ -485,13 +531,8 @@ describe('fix round 1', () => {
     await until(() => of('permission_request').length === 1)
     const id = of('permission_request')[0].request.id
     w.reply(id, 'once')
-    // watchFile takes its first stat asynchronously: under a loaded full run it can land after this
-    // write and never see it as a change. Write (a different file each time) until it notices.
-    for (let n = 0; of('permission_resolved').length === 0 && n < 8; n++) {
-      writeSettings({ holdSeconds: 10 + n, watch: { claude: false, opencode: false } })
-      await until(() => of('permission_resolved').length === 1, 1200).catch(() => {})
-    }
-    expect(of('permission_resolved')).toHaveLength(1)
+    writeSettings({ watch: { claude: false, opencode: false } })
+    await until(() => of('permission_resolved').length === 1, 4000)
     expect(updates.find(([r]) => r === `perm-${id}`)?.[1]).toMatchObject({ status: 'failed', detail: 'Could not send the answer' })
   }, 12_000)
 

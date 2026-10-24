@@ -24,6 +24,8 @@ export interface RequestQuestion {
   header?: string
   options: string[]
   multiSelect: boolean
+  /** Free text is allowed besides the options (opencode forms): the card adds an "Other…" field. */
+  custom?: boolean
 }
 
 /** Something a session is waiting on the user for. */

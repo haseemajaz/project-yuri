@@ -36,11 +36,19 @@ interface ReachRecord { createdFile: boolean; createdMcpKey: boolean; createdSer
 /**
  * opencode v2 keeps MCP servers under `mcp.servers.<name>` (with `disabled`, not `enabled`); v1 had
  * them directly under `mcp.<name>`. A v1 server could itself be called "servers", so `mcp.servers`
- * counts as the v2 map only when it is not a server entry (no `type`).
+ * counts as the v2 map only when it is not shaped like one server entry. A bare `type` key is not
+ * enough to tell: in the v2 map it is a server NAMED "type", whose value is an object.
  */
 function v2Servers(mcp: unknown): Record<string, unknown> | null {
-  if (!isObj(mcp) || !isObj(mcp.servers) || 'type' in mcp.servers) return null
+  if (!isObj(mcp) || !isObj(mcp.servers) || isServerEntry(mcp.servers)) return null
   return mcp.servers
+}
+
+/** One MCP server entry: a known transport in `type` plus that transport's required field. */
+function isServerEntry(o: Record<string, unknown>): boolean {
+  if (o.type === 'remote') return typeof o.url === 'string'
+  if (o.type === 'local') return Array.isArray(o.command)
+  return false
 }
 
 /** Where our entry is: the v2 map first, then the v1 shape a pre-v2 install left behind. */

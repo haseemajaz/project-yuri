@@ -108,6 +108,17 @@ export class SessionRegistry {
     })
   }
 
+  /** Every row of one agent goes (its watch was turned off), with the requests it held. */
+  dropAgent(agent: WatchedAgent): void {
+    this.mutate(() => {
+      for (const [key, s] of this.sessions) {
+        if (s.agent !== agent) continue
+        for (const id of s.requests) this.requestOwner.delete(id)
+        this.sessions.delete(key)
+      }
+    })
+  }
+
   list(): NotchSession[] {
     return [...this.sessions].map(([id, s]) => ({
       id,

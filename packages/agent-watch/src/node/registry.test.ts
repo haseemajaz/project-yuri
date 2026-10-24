@@ -203,6 +203,20 @@ describe('SessionRegistry', () => {
     expect(reg.list()).toHaveLength(1)
   })
 
+  it('dropAgent removes only that agent\'s rows and their requests, firing once', () => {
+    const { reg, cb } = setup()
+    reg.apply('opencode', sess('working'))
+    reg.apply('claude', sess('working'))
+    reg.addRequest('opencode', 's1', 'r1')
+    cb.mockClear()
+    reg.dropAgent('opencode')
+    expect(reg.list().map((s) => s.id)).toEqual(['claude:s1'])
+    expect(cb).toHaveBeenCalledTimes(1)
+    reg.removeRequest('r1') // its owner is gone: a no-op
+    reg.dropAgent('opencode')
+    expect(cb).toHaveBeenCalledTimes(1)
+  })
+
   it('maps waiting', () => {
     const { reg } = setup()
     reg.apply('claude', sess('waiting'))

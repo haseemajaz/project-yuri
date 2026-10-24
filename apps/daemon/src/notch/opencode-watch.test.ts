@@ -173,8 +173,9 @@ describe('OpencodeWatch · discovery (Review Focus 1)', () => {
 
 describe('OpencodeWatch · cards that outlive the service', () => {
   it('after a restart, a request the service no longer lists is gone (onGone)', async () => {
-    const a = fakeClient({ sessions: [userSession('ses_u')] })
-    const b = fakeClient({ sessions: [userSession('ses_u')], perms: [], forms: [] })
+    const formSession = userSession('ses_e9d7d0aebffemfdqC8FSlwUXPF')
+    const a = fakeClient({ sessions: [userSession('ses_u'), formSession] })
+    const b = fakeClient({ sessions: [userSession('ses_u'), formSession], perms: [], forms: [] })
     const discover = vi.fn().mockResolvedValueOnce(EP).mockResolvedValue({ ...EP, url: 'http://127.0.0.1:4200' })
     const w = watchWith({ discover, make: (url: string) => (url === EP.url ? a.client : b.client) as never })
     const perms: string[] = []
@@ -212,7 +213,7 @@ describe('OpencodeWatch · cards that outlive the service', () => {
     expect(perms).toEqual(['per_old']) // not shown twice either
   })
 
-  it('the service gone past the grace (one poll with no service) resolves every card', async () => {
+  it('the service gone past the grace (two polls in a row with no service) resolves every card', async () => {
     const a = fakeClient({ sessions: [userSession('ses_u')] })
     const discover = vi.fn().mockResolvedValueOnce(EP).mockResolvedValue(null)
     const w = watchWith({ discover, make: () => a.client as never, pollMs: 30 })
@@ -229,6 +230,188 @@ describe('OpencodeWatch · cards that outlive the service', () => {
     expect(gone).toEqual([]) // within the grace: kept
     await until(() => gone.length === 1)
     expect(gone).toEqual(['per_old'])
+  })
+})
+
+describe('OpencodeWatch · review fixes (T13)', () => {
+  it('T13.c: one failed discover (a slow restart) keeps the cards; they are neither dropped nor shown again', async () => {
+    const a = fakeClient({ sessions: [userSession('ses_u')] })
+    const b = fakeClient({ sessions: [userSession('ses_u')], perms: [permAsked('ses_u', 'per_old').data] })
+    const EP2 = { ...EP, url: 'http://127.0.0.1:4200' }
+    const discover = vi.fn().mockResolvedValueOnce(EP).mockResolvedValueOnce(null).mockResolvedValue(EP2)
+    const w = watchWith({ discover, make: (url: string) => (url === EP.url ? a.client : b.client) as never })
+    const perms: string[] = []
+    const gone: string[] = []
+    w.onPermission = (r) => perms.push(r.id)
+    w.onGone = (id) => gone.push(id)
+    w.start()
+    await until(() => a.streams.length === 1)
+    a.streams[0].push(permAsked('ses_u', 'per_old'))
+    await until(() => perms.length === 1)
+    a.streams[0].fail()
+    await until(() => b.client.permission.request.list.mock.calls.length >= 1)
+    await new Promise((r) => setTimeout(r, 40))
+    expect(gone).toEqual([])
+    expect(perms).toEqual(['per_old'])
+  })
+
+  it('T13.b: a card with no directory is left to dropAll, not judged by a location-less list', async () => {
+    const a = fakeClient({ sessions: [userSession('ses_u')] })
+    const b = fakeClient({ sessions: [userSession('ses_u')], perms: [] })
+    const discover = vi.fn().mockResolvedValueOnce(EP).mockResolvedValue({ ...EP, url: 'http://127.0.0.1:4200' })
+    const w = watchWith({ discover, make: (url: string) => (url === EP.url ? a.client : b.client) as never })
+    const perms: string[] = []
+    const gone: string[] = []
+    w.onPermission = (r) => perms.push(r.id)
+    w.onGone = (id) => gone.push(id)
+    w.start()
+    await until(() => a.streams.length === 1)
+    const { location: _l, ...noLocation } = permAsked('ses_u', 'per_bare')
+    a.streams[0].push(noLocation)
+    await until(() => perms.length === 1)
+    a.streams[0].fail()
+    await until(() => (b.client.session.active as any).mock.calls.length > 0)
+    expect(gone).toEqual([])
+    expect(b.client.permission.request.list).not.toHaveBeenCalledWith(undefined)
+  })
+
+  it('T13.b: a card whose folder was pushed out by the 50-folder cap is judged too', async () => {
+    const a = fakeClient({ sessions: [userSession('ses_u')] })
+    const b = fakeClient({ sessions: [userSession('ses_u')], perms: [] })
+    const discover = vi.fn().mockResolvedValueOnce(EP).mockResolvedValue({ ...EP, url: 'http://127.0.0.1:4200' })
+    const w = watchWith({ discover, make: (url: string) => (url === EP.url ? a.client : b.client) as never })
+    const perms: string[] = []
+    const gone: string[] = []
+    w.onPermission = (r) => perms.push(r.id)
+    w.onGone = (id) => gone.push(id)
+    w.start()
+    await until(() => a.streams.length === 1)
+    a.streams[0].push({ ...permAsked('ses_u', 'per_far'), location: { directory: '/far' } })
+    await until(() => perms.length === 1)
+    for (let i = 0; i < 60; i++) a.streams[0].push({ type: 'server.heartbeat', location: { directory: `/d${i}` }, data: {} })
+    await new Promise((r) => setTimeout(r, 30))
+    a.streams[0].fail()
+    await until(() => gone.length === 1)
+    expect(gone).toEqual(['per_far'])
+    expect(b.client.permission.request.list).toHaveBeenCalledWith({ location: { directory: '/far' } })
+  })
+
+  it('T13.d: a shape it cannot read before the stream is live does not redraw the row', async () => {
+    const fake = fakeClient()
+    fake.client.session.list.mockResolvedValue({ data: 'not a list' } as never)
+    const w = watchWith({ discover: async () => EP, make: () => fake.client as never, upAfterMs: 60_000 })
+    const changes = vi.fn()
+    w.onState = changes
+    w.start()
+    await until(() => fake.streams.length === 1)
+    await w.listSessions({ limit: 5 })
+    await new Promise((r) => setTimeout(r, 20))
+    expect(changes).not.toHaveBeenCalled()
+    fake.streams[0].push({ type: 'server.heartbeat', data: {} })
+    await until(() => w.state() === 'unsupported')
+    expect(changes).toHaveBeenCalledTimes(1)
+  })
+
+  it('T13.a: a failed parent lookup is unknown for the whole chain: no card yet, nothing cached, asked again', async () => {
+    // ses_job → ses_mid → ses_root (Yuri's). The first lookup of ses_mid fails.
+    const fake = fakeClient({ sessions: [yuriRoot, userSession('ses_mid', { parentID: 'ses_root' }), userSession('ses_job', { parentID: 'ses_mid' })] })
+    fake.client.session.list.mockResolvedValue({ data: [], cursor: {} }) // known only by session.get
+    const get = fake.client.session.get.getMockImplementation()!
+    let failMid = 1
+    fake.client.session.get.mockImplementation(async (i: { sessionID: string }) => {
+      if (i.sessionID === 'ses_mid' && failMid-- > 0) throw new Error('socket hang up')
+      return get(i)
+    })
+    const w = watchWith({ discover: async () => EP, make: () => fake.client as never, retryMs: 20 })
+    const perms: string[] = []
+    w.onPermission = (r) => perms.push(r.id)
+    w.start()
+    await until(() => fake.streams.length === 1)
+    fake.streams[0].push(permAsked('ses_job', 'per_job'))
+    // The retry asks again, finds the chain is Yuri's, and never shows it.
+    await until(() => fake.client.session.get.mock.calls.filter(([i]) => i.sessionID === 'ses_mid').length >= 2)
+    await new Promise((r) => setTimeout(r, 60))
+    expect(perms).toEqual([])
+    // Nothing on the chain was cached as the user's.
+    expect(await w.messages('ses_job', 5)).toEqual([])
+    expect(await w.messages('ses_mid', 5)).toEqual([])
+    expect(fake.client.message.list).not.toHaveBeenCalled()
+  })
+
+  it('T13.a: same through session.created (learn): the child is not cached as the user\'s', async () => {
+    const fake = fakeClient({ sessions: [yuriRoot, userSession('ses_mid', { parentID: 'ses_root' }), userSession('ses_new', { parentID: 'ses_mid' })] })
+    fake.client.session.list.mockResolvedValue({ data: [], cursor: {} }) // known only by session.get
+    const get = fake.client.session.get.getMockImplementation()!
+    let failMid = 1
+    fake.client.session.get.mockImplementation(async (i: { sessionID: string }) => {
+      if (i.sessionID === 'ses_mid' && failMid-- > 0) throw new Error('socket hang up')
+      return get(i)
+    })
+    const w = watchWith({ discover: async () => EP, make: () => fake.client as never, retryMs: 20 })
+    const perms: string[] = []
+    const sessions: string[] = []
+    w.onPermission = (r) => perms.push(r.id)
+    w.onSession = (e) => sessions.push(e.sessionId)
+    w.start()
+    await until(() => fake.streams.length === 1)
+    fake.streams[0].push({ type: 'session.created', location: { directory: '/w' }, data: { sessionID: 'ses_new', parentID: 'ses_mid' } })
+    fake.streams[0].push(permAsked('ses_new', 'per_new'))
+    await until(() => fake.client.session.get.mock.calls.filter(([i]) => i.sessionID === 'ses_mid').length >= 2)
+    await new Promise((r) => setTimeout(r, 60))
+    expect(perms).toEqual([])
+    expect(sessions).not.toContain('ses_new')
+  })
+
+  it('T13.a: an unknown user session becomes a card once the lookup works again', async () => {
+    const fake = fakeClient({ sessions: [userSession('ses_u')] })
+    const get = fake.client.session.get.getMockImplementation()!
+    let fail = 2
+    fake.client.session.get.mockImplementation(async (i: { sessionID: string }) => {
+      if (fail-- > 0) throw new Error('socket hang up')
+      return get(i)
+    })
+    const w = watchWith({ discover: async () => EP, make: () => fake.client as never, retryMs: 20 })
+    const perms: string[] = []
+    w.onPermission = (r) => perms.push(r.id)
+    w.start()
+    await until(() => fake.streams.length === 1)
+    fake.streams[0].push(permAsked('ses_u', 'per_u'))
+    await until(() => perms.length === 1)
+    expect(perms).toEqual(['per_u'])
+  })
+
+  it('T13.a: a retry is dropped when the request is answered meanwhile', async () => {
+    const fake = fakeClient({ sessions: [userSession('ses_u')] })
+    fake.client.session.list.mockResolvedValue({ data: [], cursor: {} })
+    fake.client.session.get.mockRejectedValue(new Error('socket hang up'))
+    const w = watchWith({ discover: async () => EP, make: () => fake.client as never, retryMs: 30 })
+    const perms: string[] = []
+    w.onPermission = (r) => perms.push(r.id)
+    w.start()
+    await until(() => fake.streams.length === 1)
+    fake.streams[0].push(permAsked('ses_u', 'per_u'))
+    await until(() => fake.client.session.get.mock.calls.length >= 1)
+    fake.streams[0].push({ type: 'permission.replied', location: { directory: '/w' }, data: { sessionID: 'ses_u', requestID: 'per_u', reply: 'once' } })
+    await new Promise((r) => setTimeout(r, 10))
+    fake.client.session.get.mockImplementation(async () => userSession('ses_u'))
+    await new Promise((r) => setTimeout(r, 120))
+    expect(perms).toEqual([])
+  })
+
+  it('T13.e: stop then start again runs one loop and shows a still-pending request again', async () => {
+    const fake = fakeClient({ sessions: [userSession('ses_u')], perms: [permAsked('ses_u', 'per_p').data] })
+    const discover = vi.fn(async () => EP)
+    const w = watchWith({ discover, make: () => fake.client as never })
+    const perms: string[] = []
+    w.onPermission = (r) => perms.push(r.id)
+    w.start()
+    await until(() => perms.length === 1)
+    w.stop()
+    w.start()
+    await until(() => perms.length === 2)
+    await new Promise((r) => setTimeout(r, 40))
+    expect(fake.streams.length).toBe(2)
+    expect(perms).toEqual(['per_p', 'per_p'])
   })
 })
 
@@ -335,7 +518,7 @@ describe('OpencodeWatch · history', () => {
   })
 
   it('messages come from message.list as transcript entries; nothing when the service is down', async () => {
-    const fake = fakeClient({ messages: [{ id: 'm2', type: 'assistant', time: { created: 2 }, content: [{ type: 'text', text: 'Done.' }] }, { id: 'm1', type: 'user', time: { created: 1 }, text: 'go' }] })
+    const fake = fakeClient({ sessions: [userSession('ses_u')], messages: [{ id: 'm2', type: 'assistant', time: { created: 2 }, content: [{ type: 'text', text: 'Done.' }] }, { id: 'm1', type: 'user', time: { created: 1 }, text: 'go' }] })
     const w = watchWith({ discover: async () => EP, make: () => fake.client as never })
     expect(await w.messages('ses_u', 10)).toEqual([])
     expect(await w.listSessions({ limit: 5 })).toEqual([])

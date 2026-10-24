@@ -316,6 +316,18 @@ describe('WatchEngine · fix round 1', () => {
     expect(resolved).toEqual([[requests[0].id, 'expired']])
   })
 
+  it('forget(agent) expires that agent\'s requests and drops its rows, leaving the others', async () => {
+    const { e, requests, resolved } = await startEngine()
+    e.external('opencode', { kind: 'approval', sessionId: 'ses_x', at: 1, title: 't', canAnswer: true, canAlways: false, nativeId: 'n', raw: {} }, async () => true)
+    e.external('opencode', { kind: 'session', sessionId: 'ses_y', at: 1, state: 'working' }, async () => false)
+    const held = post('claude', { session_id: 's1', cwd: '/tmp/p', hook_event_name: 'UserPromptSubmit' }, '1').done
+    await held
+    await until(() => e.sessions().some((s) => s.agent === 'claude'))
+    e.forget('opencode')
+    expect(resolved).toEqual([[requests[0].id, 'expired']])
+    expect(e.sessions().map((s) => s.agent)).toEqual(['claude'])
+  })
+
   it('M3: throttle bookkeeping does not grow without bound', async () => {
     let t = 1_000_000
     const { e } = await startEngine(settings(), { now: () => t })

@@ -74,7 +74,7 @@ export interface DaemonAgentWatchDeps {
   settingsPath?: string
   home?: string
   socketPath?: string
-  /** The user's own OpenCode v2 service. Started and stopped with this watch. */
+  /** The user's own OpenCode v2 service. Watched only while `watch.opencode` (and the notch) is on. */
   opencode?: UserOpencode
   /** The OpenCode row's state changed (the settings view re-reads agent_watch_status). */
   onStatusChange?(): void
@@ -119,6 +119,8 @@ export class DaemonAgentWatch {
   /** Requests an answer was sent for: an `expired` after that means the agent never got it. */
   private readonly answered = new Set<string>()
   private readonly unsubs: Array<() => void> = []
+  /** The watch on the user's service is running (it is only while OpenCode watching is on). */
+  private opencodeStarted = false
   private attached: { perm: (req: PermissionRequest) => void; form: (f: YuriForm) => void; ev: (e: WatchSessionEvent) => void; state: () => void; gone: (id: string) => void } | null = null
 
   constructor(private readonly deps: DaemonAgentWatchDeps) {
@@ -140,12 +142,14 @@ export class DaemonAgentWatch {
   // ---- lifecycle ----
 
   async start(): Promise<void> {
-    // Attached before it starts, so the first events of the user's service are not lost.
+    // Attached before it starts (apply() starts it when OpenCode watching is on), so the first
+    // events of the user's service are not lost.
     this.attachOpencode()
     try {
       const s = loadNotchSettings(this.deps.settingsPath)
       await this.queue(s)
-      this.stopWatching = watchNotchSettings((next) => { void this.queue(next) }, this.deps.settingsPath)
+      // The applied settings are the baseline: a change written between that load and the watch is not missed.
+      this.stopWatching = watchNotchSettings((next) => { void this.queue(next) }, this.deps.settingsPath, undefined, s)
     } catch (err) {
       this.fail('start', err)
     }
@@ -171,6 +175,14 @@ export class DaemonAgentWatch {
 
   private async apply(next: NotchSettings): Promise<void> {
     this.settings = next
+    try {
+      await this.applyEngine(next)
+    } finally {
+      this.syncOpencode()
+    }
+  }
+
+  private async applyEngine(next: NotchSettings): Promise<void> {
     const want = next.enabled && (next.watch.claude || next.watch.opencode || next.watch.antigravity || next.watch.hermes)
     if (!want) {
       if (this.running) await this.halt()
@@ -374,13 +386,31 @@ export class DaemonAgentWatch {
     w.onState = state
     w.onGone = gone
     this.attached = { perm, form, ev, state, gone }
-    try { w.start() } catch (err) { this.fail('opencode', err) }
+  }
+
+  /**
+   * The watch flag is the consent to connect at all: while OpenCode watching (or the whole notch) is
+   * off, nothing is discovered or subscribed on the user's service. Turned off, its cards and rows go.
+   */
+  private syncOpencode(): void {
+    const w = this.opencode
+    if (!w || !this.attached) return
+    const want = this.opencodeOn()
+    if (want && !this.opencodeStarted) {
+      this.opencodeStarted = true
+      try { w.start() } catch (err) { this.fail('opencode', err) }
+    } else if (!want && this.opencodeStarted) {
+      this.opencodeStarted = false
+      try { w.stop() } catch { /* already stopped */ }
+      this.engine.forget('opencode')
+    }
   }
 
   private detachOpencode(): void {
     const w = this.opencode
     const a = this.attached
     if (!w || !a) return
+    this.opencodeStarted = false
     try { w.stop() } catch { /* already stopped */ }
     if (w.onPermission === a.perm) w.onPermission = null
     if (w.onForm === a.form) w.onForm = null

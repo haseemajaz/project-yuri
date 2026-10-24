@@ -122,6 +122,22 @@ describe('opencode Reach Yuri', () => {
     expect(read()).toEqual({ theme: 'x', mcp: { other: { type: 'local', command: ['a'] } } })
   })
 
+  it('a v2 server literally named "type" is still the v2 map; a v1 server named "servers" is not', async () => {
+    const typeServer = { type: 'local', command: ['t'] }
+    write({ mcp: { servers: { type: typeServer } } })
+    const a = adapter()
+    await a.installReach!(home, reach)
+    expect(read().mcp).toEqual({ servers: { type: typeServer, 'yuri-notch': entry() } })
+    expect(await a.reachStatus!(home, URL)).toBe('installed')
+    await a.removeReach!(home)
+    expect(read().mcp).toEqual({ servers: { type: typeServer } })
+
+    const v1 = { mcp: { servers: { type: 'remote', url: 'https://x' } } }
+    write(v1)
+    await expect(a.installReach!(home, reach)).rejects.toThrow(/mcp\.servers/)
+    expect(read()).toEqual(v1)
+  })
+
   it('refuses an mcp.servers that is not the v2 map', async () => {
     write({ mcp: { servers: [1] } })
     await expect(adapter().installReach!(home, reach)).rejects.toThrow(/mcp\.servers/)

@@ -59,4 +59,28 @@ describe('watchNotchSettings', () => {
     await wait(300)
     expect(seen).toEqual([true])
   }, 15000)
+
+  it('a change between the caller\'s load and the watch is reported (the applied settings are the baseline)', async () => {
+    const p = join(tmp(), 'notch.json')
+    saveNotchSettings(DEFAULT_NOTCH_SETTINGS, p)
+    const applied = loadNotchSettings(p)
+    saveNotchSettings({ ...DEFAULT_NOTCH_SETTINGS, enabled: true }, p) // lands before the watch starts
+    const seen: boolean[] = []
+    const stop = watchNotchSettings((s) => seen.push(s.enabled), p, 50, applied)
+    await wait(300)
+    stop()
+    expect(seen).toEqual([true])
+  }, 15000)
+
+  it('a write right after the watch starts (before its first stat) is not missed', async () => {
+    const p = join(tmp(), 'notch.json')
+    saveNotchSettings(DEFAULT_NOTCH_SETTINGS, p)
+    const applied = loadNotchSettings(p)
+    const seen: boolean[] = []
+    const stop = watchNotchSettings((s) => seen.push(s.enabled), p, 50, applied)
+    saveNotchSettings({ ...DEFAULT_NOTCH_SETTINGS, enabled: true }, p)
+    await wait(300)
+    stop()
+    expect(seen).toEqual([true])
+  }, 15000)
 })

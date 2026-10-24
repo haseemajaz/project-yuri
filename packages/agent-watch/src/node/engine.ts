@@ -128,6 +128,14 @@ export class WatchEngine {
     }
   }
 
+  /** One agent is no longer watched: its requests expire and its rows are dropped. */
+  forget(agent: WatchedAgent): void {
+    for (const p of [...this.pendings.values()]) {
+      if (p.req.agent === agent) this.resolve(p, 'expired', null)
+    }
+    this.registry.dropAgent(agent)
+  }
+
   async stop(): Promise<void> {
     this.stopping = true
     for (const p of [...this.pendings.values()]) this.resolve(p, 'expired', null)
