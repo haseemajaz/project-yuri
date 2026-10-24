@@ -462,6 +462,28 @@ describe('think', () => {
     expect(b.takeUsage([steps[0].data.sessionID])).toBeNull();
   });
 
+  it('ignores step.ended from sessions that are not hers', () => {
+    const { brain: b } = makeBrain(fakeClient());
+    brain = b;
+    const stepEnd = (sid: string) => ({ type: 'session.step.ended', data: { sessionID: sid, cost: 1, tokens: { input: 1, output: 1 } } });
+    b.dispatchEvent(stepEnd('ses_users'));
+    expect(b.takeUsage(['ses_users'])).toBeNull();
+    expect((b as any).tally.size).toBe(0);
+  });
+
+  it('rolls a subagent child session up into the run session', () => {
+    const { brain: b } = makeBrain(fakeClient());
+    brain = b;
+    const stepEnd = (sid: string, input: number) => ({ type: 'session.step.ended', data: { sessionID: sid, cost: 1, tokens: { input, output: 0 } } });
+    b.dispatchEvent({ type: 'session.created', data: { sessionID: 'ses_root', metadata: { yuri: { owner: 'yuri', kind: 'root' } } } });
+    b.dispatchEvent({ type: 'session.created', data: { sessionID: 'ses_job', parentID: 'ses_root', metadata: { yuri: { owner: 'yuri', kind: 'job' } } } });
+    b.dispatchEvent({ type: 'session.created', data: { sessionID: 'ses_sub', parentID: 'ses_job' } });
+    b.dispatchEvent(stepEnd('ses_job', 10));
+    b.dispatchEvent(stepEnd('ses_sub', 5));
+    expect(b.takeUsage(['ses_job'])).toMatchObject({ costUsd: 2, tokensIn: 15 });
+    expect(b.takeUsage(['ses_sub'])).toBeNull();
+  });
+
   it('a think that fell back reports ONE spend record with both sessions summed', async () => {
     vi.useFakeTimers();
     const client = fakeClient();

@@ -683,6 +683,20 @@ export class OpencodeBrain {
     }
   }
 
+  /**
+   * The session a run's spend belongs to: a subagent's child session rolls up to the run's session,
+   * which is the topmost ancestor below her per-folder root (roots are never prompted).
+   */
+  private spendOwner(id: string): string {
+    let cur = id;
+    for (let depth = 0; depth < 16; depth++) {
+      const parent = this.parents.get(cur);
+      if (!parent || this.ownMeta.get(parent)?.kind === 'root') return cur;
+      cur = parent;
+    }
+    return cur;
+  }
+
   /** Whether Yuri created this session: in memory, by its metadata, or through a parent that is hers. */
   isOwnSession(id: string): boolean {
     let cur: string | undefined = id;
@@ -1065,9 +1079,10 @@ export class OpencodeBrain {
         }
       }
     }
-    if (type === 'session.step.ended' && typeof d.sessionID === 'string') {
+    // The DB is shared with the user's own sessions, which nobody takes: tally only hers.
+    if (type === 'session.step.ended' && typeof d.sessionID === 'string' && this.isOwnSession(d.sessionID)) {
       const u = fromOpencodeStep(d);
-      if (u) this.tally.add(d.sessionID, u);
+      if (u) this.tally.add(this.spendOwner(d.sessionID), u);
     }
     if (sid) {
       const feed = this.jobFeeds.get(sid);

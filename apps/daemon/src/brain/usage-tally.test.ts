@@ -19,4 +19,24 @@ describe('UsageTally', () => {
     t.add('s', u(null, 5, 1, 0));
     expect(t.take(['s'])?.costUsd).toBeNull();
   });
+
+  it('drops late adds for a taken id, then accepts the id again after the tombstone expires', () => {
+    let now = 0;
+    const t = new UsageTally(() => now);
+    t.add('s', u(1, 1, 1, 0));
+    expect(t.take(['s'])).not.toBeNull();
+    t.add('s', u(1, 1, 1, 0));
+    expect(t.size).toBe(0);
+    expect(t.take(['s'])).toBeNull();
+    now += 61_000;
+    t.add('s', u(2, 2, 2, 0));
+    expect(t.take(['s'])?.costUsd).toBe(2);
+  });
+
+  it('does not grow past its cap', () => {
+    const t = new UsageTally();
+    for (let i = 0; i < 2000; i++) t.add(`s${i}`, u(1, 1, 1, 0));
+    expect(t.size).toBeLessThanOrEqual(500);
+    expect(t.take(['s1999'])).not.toBeNull();
+  });
 });
