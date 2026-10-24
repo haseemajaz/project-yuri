@@ -1,0 +1,763 @@
+<!doctype html>
+<html lang="en">
+<head>
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width, initial-scale=1">
+<title>Yuri Home Dashboard</title>
+<link rel="preconnect" href="https://fonts.googleapis.com">
+<link href="https://fonts.googleapis.com/css2?family=Anton&family=Archivo:wght@400;500;600&display=swap" rel="stylesheet">
+<style>
+/* Mockup only. Tokens are copied from apps/desktop-ui/src/renderer/styles/base.css;
+   shell geometry (56px rail, 62px top bar, 432px dock at 18px, orb target())
+   follows shell.css, dock.css and lib/orb.ts. */
+:root {
+  --bg: #1a1917; --panel: #211f1d; --panel2: #272421;
+  --ink: #e9e3d8; --mut: #928c81; --dim: #6f6a61;
+  --acc: #dd8a6a; --acc-ink: #241813;
+  --line: #322f2b; --line2: #3c3833;
+  --good: #9cc7a4; --warn: #d8b07a; --danger: #d98a8a; --plan: #93a6c9;
+  --mono: ui-monospace, SFMono-Regular, "SF Mono", Menlo, monospace;
+  --disp: "Anton", "Arial Narrow", sans-serif;
+  --body: "Archivo", ui-sans-serif, system-ui, -apple-system, sans-serif;
+}
+* { box-sizing: border-box; }
+html, body { margin: 0; height: 100%; }
+body { background: var(--bg); color: var(--ink); font-family: var(--body); line-height: 1.55;
+  -webkit-font-smoothing: antialiased; overflow: hidden; user-select: none; }
+button { font-family: var(--body); cursor: pointer; }
+
+.shell { display: grid; grid-template-columns: 56px 1fr; height: 100vh; min-height: 560px; }
+.shell > * { min-width: 0; }
+.stage { position: relative; overflow: hidden; }
+
+/* ---- rail (unchanged) ---- */
+.rail { border-right: 1px solid var(--line); display: flex; flex-direction: column; align-items: center; padding: 14px 0; gap: 2px; }
+.rail-mark { width: 32px; height: 32px; margin-bottom: 16px; border: 0; padding: 0; background: none; border-radius: 8px; }
+.rail-mark img { width: 100%; height: 100%; display: block; }
+.ric { position: relative; width: 38px; height: 38px; border: 0; background: none; border-radius: 9px; color: var(--dim); display: grid; place-items: center; padding: 0; }
+.ric:hover { background: var(--panel2); color: var(--mut); }
+.ric[aria-current="true"] { color: var(--acc); background: var(--panel2); }
+.ric svg { width: 19px; height: 19px; fill: none; stroke: currentColor; stroke-width: 1.6; stroke-linecap: round; stroke-linejoin: round; }
+.rail-spacer { flex: 1; }
+.rail-version { font-family: var(--mono); font-size: 10px; color: var(--dim); padding: 6px 0 2px; }
+
+/* ---- top bar (unchanged, plus the quota pill) ---- */
+.top { position: absolute; top: 0; left: 0; right: 0; height: 62px; display: flex; align-items: center; gap: 16px; padding: 0 20px; z-index: 5; }
+.wordmark { font-family: var(--disp); font-size: 19px; letter-spacing: .16em; color: var(--acc); }
+.wordmark sup { font-size: 9px; letter-spacing: 0; opacity: .65; }
+.top-mid { flex: 1; display: flex; justify-content: center; gap: 8px; }
+.vpill, .vmute { display: inline-flex; align-items: center; gap: 9px; background: rgba(33,31,29,.82); border: 1px solid var(--line2); border-radius: 999px; padding: 7px 16px; font-size: 11.5px; letter-spacing: .13em; text-transform: uppercase; color: var(--mut); }
+.vmute { padding: 7px 13px; font-size: 10.5px; gap: 6px; }
+.vmute svg { width: 13px; height: 13px; fill: none; stroke: currentColor; stroke-width: 1.8; stroke-linecap: round; }
+.vpill .dot { width: 9px; height: 9px; border-radius: 50%; background: var(--good); }
+.clock { font-family: var(--mono); font-size: 12px; color: var(--dim); font-variant-numeric: tabular-nums; }
+/* New: the day's Gemini budget, one bar per model pool (gate, text, embeddings). */
+.qpill { display: inline-flex; align-items: center; gap: 9px; background: rgba(33,31,29,.82); border: 1px solid var(--line2); border-radius: 999px; padding: 6px 12px; color: var(--mut); }
+.qpill:hover { color: var(--ink); }
+.qk { font-size: 10.5px; letter-spacing: .11em; text-transform: uppercase; }
+.qbars { display: inline-flex; gap: 3px; align-items: flex-end; height: 14px; }
+.qbars i { width: 4px; height: 14px; border-radius: 2px; background: linear-gradient(to top, var(--c) calc(var(--v) * 100%), var(--line2) 0); }
+.qn { font-family: var(--mono); font-size: 10.5px; color: var(--dim); }
+.qpill[aria-expanded="true"] { border-color: color-mix(in srgb, var(--acc) 50%, var(--line2)); color: var(--ink); }
+.qpill .spark { width: 42px; height: 14px; color: var(--plan); }
+.qcost { font-family: var(--mono); font-size: 11.5px; color: var(--ink); font-variant-numeric: tabular-nums; }
+.qpill[data-over="true"] { border-color: color-mix(in srgb, var(--warn) 50%, var(--line2)); }
+.qpill[data-over="true"] .qcost, .qpill[data-over="true"] .spark { color: var(--warn); }
+
+/* ---- orb canvas + the day dial (new) ---- */
+#orb { position: absolute; inset: 0; width: 100%; height: 100%; z-index: 1; }
+#dial { position: absolute; left: 0; top: 0; z-index: 2; overflow: visible; pointer-events: none; transition: opacity .45s ease; }
+.stage[data-away="true"] #dial { opacity: 0; }
+.stage[data-ring="hot"] { cursor: pointer; }
+
+/* ---- her name and line (unchanged), quick actions under it (new) ---- */
+.naming { position: absolute; z-index: 4; display: flex; flex-direction: column; align-items: center; gap: 12px; transition: opacity .45s ease; transform: translateX(-50%); }
+.sname { font-family: var(--disp); font-size: 15px; letter-spacing: .42em; text-indent: .42em; opacity: .92; }
+.smeta { font-family: var(--mono); font-size: 11px; color: var(--dim); letter-spacing: .04em; text-align: center; }
+.chips { display: flex; gap: 6px; flex-wrap: wrap; justify-content: center; margin-top: 4px; width: max-content; max-width: 520px; }
+.chip { background: rgba(33,31,29,.82); border: 1px solid var(--line2); color: var(--mut); border-radius: 999px; padding: 6px 12px; font-size: 11.5px; display: inline-flex; gap: 7px; align-items: center; }
+.chip:hover { color: var(--ink); border-color: color-mix(in srgb, var(--acc) 45%, var(--line2)); }
+.chip .k { font-family: var(--mono); font-size: 9.5px; color: var(--dim); }
+.chip.add { color: var(--dim); padding: 6px 10px; }
+
+/* ---- glance cards (new) ---- */
+.glance { position: absolute; z-index: 4; display: flex; flex-direction: column; gap: 12px; transition: opacity .45s ease, transform .45s ease; }
+.stage[data-away="true"] .glance, .stage[data-away="true"] .naming { opacity: 0; pointer-events: none; }
+.stage[data-away="true"] .glance.left { transform: translateX(-14px); }
+.stage[data-away="true"] .glance.right { transform: translateY(-10px); }
+.glance.left { left: 26px; top: 80px; bottom: 26px; width: 304px; overflow-y: auto; scrollbar-width: none; }
+.glance.left::-webkit-scrollbar { width: 0; }
+.glance.right { right: 18px; top: 72px; width: 432px; }
+/* Narrow window: she must stay visible, so the right column goes (the notch and
+   the dock's Jobs tab already carry it) and the left one slims down. */
+.stage[data-compact="true"] .glance.right { display: none; }
+.stage[data-compact="true"] .glance.left { width: 272px; }
+.gcard { background: rgba(26,25,23,.93); border: 1px solid var(--line2); border-radius: 13px; overflow: hidden; flex: 0 0 auto; }
+.ghead { display: flex; align-items: center; gap: 8px; padding: 11px 14px 9px; font-size: 11px; letter-spacing: .1em; text-transform: uppercase; color: var(--dim); }
+.ghead b { color: var(--ink); font-weight: 500; }
+.ghead .count { background: var(--acc); color: var(--acc-ink); border-radius: 999px; font-size: 10px; font-weight: 600; letter-spacing: 0; padding: 0 6px; line-height: 16px; }
+.ghead .more { margin-left: auto; background: none; border: 0; color: var(--dim); font-size: 10.5px; letter-spacing: .1em; text-transform: uppercase; padding: 0; }
+.ghead .more:hover { color: var(--acc); }
+.gfoot { padding: 8px 14px 10px; border-top: 1px solid var(--line); font-family: var(--mono); font-size: 10.5px; color: var(--dim); display: flex; justify-content: space-between; gap: 8px; }
+
+/* Next up */
+.next { padding: 2px 14px 10px; }
+.next .when { font-family: var(--disp); font-size: 30px; line-height: 1; letter-spacing: .02em; color: var(--ink); }
+.next .when small { font-family: var(--mono); font-size: 11px; color: var(--acc); margin-left: 8px; letter-spacing: .02em; }
+.next .what { font-size: 14px; margin-top: 7px; }
+.next .where { font-size: 11.5px; color: var(--mut); }
+.later { list-style: none; margin: 0; padding: 0 14px 10px; }
+.later li { display: flex; gap: 12px; font-size: 12.5px; color: var(--mut); padding: 3px 0; }
+.later .t { font-family: var(--mono); font-size: 11px; color: var(--dim); width: 38px; flex: none; padding-top: 1px; }
+
+/* Needs you */
+.asks { list-style: none; margin: 0; padding: 0 8px 8px; }
+.ask { border-radius: 9px; padding: 8px 8px 8px 10px; display: grid; grid-template-columns: 8px 1fr; gap: 10px; }
+.ask:hover { background: var(--panel); }
+.ask .pip { width: 7px; height: 7px; border-radius: 50%; margin-top: 6px; }
+.ask .who { font-size: 10.5px; letter-spacing: .08em; text-transform: uppercase; color: var(--dim); }
+.ask .txt { font-size: 12.5px; color: var(--ink); }
+.ask code { font-family: var(--mono); font-size: 11.5px; color: var(--warn); }
+.ask .acts { display: flex; gap: 6px; margin-top: 7px; }
+.btn { border-radius: 999px; padding: 4px 11px; font-size: 11px; border: 1px solid var(--line2); background: none; color: var(--ink); }
+.btn.pri { background: var(--acc); color: var(--acc-ink); border-color: var(--acc); font-weight: 600; }
+.btn:hover { filter: brightness(1.08); }
+
+/* Routines today */
+.runs { list-style: none; margin: 0; padding: 0 14px 6px; position: relative; }
+.runs::before { content: ""; position: absolute; left: 57px; top: 6px; bottom: 14px; width: 1px; background: var(--line2); }
+.run { display: grid; grid-template-columns: 38px 12px 1fr; gap: 7px; align-items: start; padding: 4px 0; font-size: 12.5px; }
+.run .t { font-family: var(--mono); font-size: 11px; color: var(--dim); padding-top: 1px; }
+.run .n { width: 9px; height: 9px; border-radius: 50%; margin: 4px 0 0 1.5px; position: relative; z-index: 1; box-shadow: 0 0 0 3px var(--bg); }
+.run .name { color: var(--ink); }
+.run .st { font-size: 11px; color: var(--mut); }
+.run.now .t, .run.now .name { color: var(--acc); }
+
+/* In motion (right, above the dock) */
+.motion { list-style: none; margin: 0; padding: 0 8px 8px; }
+.mrow { display: grid; grid-template-columns: 28px 1fr auto; gap: 10px; align-items: center; padding: 6px 8px; border-radius: 9px; }
+.mrow:hover { background: var(--panel); }
+.av { width: 28px; height: 28px; border-radius: 8px; display: grid; place-items: center; font-family: var(--disp); font-size: 12px; letter-spacing: .04em; }
+.mrow .name { font-size: 12.5px; }
+.mrow .sub { font-size: 11px; color: var(--mut); font-family: var(--mono); }
+.bar { height: 3px; border-radius: 3px; background: var(--line2); margin-top: 5px; overflow: hidden; width: 100%; }
+.bar i { display: block; height: 100%; border-radius: 3px; background: var(--plan); }
+.tag { font-size: 10px; letter-spacing: .1em; text-transform: uppercase; border-radius: 999px; padding: 2px 8px; border: 1px solid var(--line2); color: var(--mut); white-space: nowrap; }
+.tag.attn { color: var(--warn); border-color: color-mix(in srgb, var(--warn) 45%, transparent); }
+.tag.run { color: var(--plan); border-color: color-mix(in srgb, var(--plan) 45%, transparent); }
+
+/* Lately (outputs shelf) */
+.shelf { display: flex; gap: 8px; padding: 0 14px 12px; overflow: hidden; }
+.out { flex: 1 1 0; min-width: 0; background: var(--panel); border: 1px solid var(--line); border-radius: 9px; padding: 8px 10px; }
+.out:hover { border-color: var(--line2); }
+.out .k { font-size: 9.5px; letter-spacing: .1em; text-transform: uppercase; color: var(--dim); }
+.out .ti { font-size: 12px; margin-top: 2px; white-space: nowrap; overflow: hidden; text-overflow: ellipsis; }
+.out .wh { font-family: var(--mono); font-size: 10px; color: var(--dim); margin-top: 2px; }
+
+/* ---- dock (unchanged) ---- */
+.dock { position: absolute; right: 18px; bottom: 18px; width: 432px; z-index: 7; background: rgba(26,25,23,.95); border: 1px solid var(--line2); border-radius: 13px; overflow: hidden; display: flex; flex-direction: column; }
+.dtabs { display: flex; gap: 2px; border-bottom: 1px solid var(--line); padding: 0 10px 0 6px; }
+.dtabs .tab { border: 0; background: none; color: var(--dim); font-size: 11px; letter-spacing: .1em; text-transform: uppercase; padding: 12px 9px; border-bottom: 2px solid transparent; margin-bottom: -1px; }
+.dtabs .tab[aria-selected="true"] { color: var(--ink); border-bottom-color: var(--acc); }
+.dstatus { font-size: 11.5px; color: var(--mut); padding: 8px 14px 0; }
+.dstatus b { color: var(--ink); font-weight: 600; }
+.thread { padding: 8px 14px; display: grid; gap: 10px; }
+.turn-who { font-size: 10px; letter-spacing: .12em; text-transform: uppercase; color: var(--dim); }
+.turn-text { font-size: 13px; }
+.turn.you .turn-text { color: var(--mut); }
+.composer { margin: 4px 10px 10px; border: 1px solid var(--line2); border-radius: 999px; padding: 9px 14px; font-size: 12.5px; color: var(--dim); display: flex; justify-content: space-between; }
+
+/* ---- a view, to show that everything yields (unchanged behaviour) ---- */
+.vpanel { position: absolute; left: 26px; top: 80px; width: min(620px, calc(100% - 500px)); bottom: 26px; z-index: 4; background: rgba(26,25,23,.93); border: 1px solid var(--line2); border-radius: 14px; padding: 20px 24px; opacity: 0; transform: translateX(-16px); pointer-events: none; transition: opacity .4s ease, transform .4s ease; }
+.stage[data-away="true"] .vpanel { opacity: 1; transform: none; pointer-events: auto; }
+.viewtitle { font-family: var(--disp); text-transform: uppercase; font-size: 19px; letter-spacing: .05em; font-weight: 400; margin: 0 0 4px; }
+.viewsub { font-size: 12.5px; color: var(--mut); margin: 0; }
+
+/* ---- popovers: quota, ring items, ring guide ---- */
+.pop { position: absolute; z-index: 9; background: rgba(26,25,23,.97); border: 1px solid var(--line2); border-radius: 13px; box-shadow: 0 18px 44px rgba(0,0,0,.45); opacity: 0; transform: translateY(-6px); pointer-events: none; transition: opacity .18s ease, transform .18s ease; }
+.pop[data-open="true"] { opacity: 1; transform: none; pointer-events: auto; }
+.pop .ghead { padding: 12px 14px 8px; }
+.pop .x { margin-left: auto; background: none; border: 0; color: var(--dim); font-size: 14px; padding: 0 2px; line-height: 1; }
+.pop .x:hover { color: var(--ink); }
+.pop-body { padding: 0 14px 12px; }
+.pop-acts { display: flex; flex-wrap: wrap; gap: 6px; padding: 10px 14px 12px; border-top: 1px solid var(--line); }
+.pop-note { padding: 0 14px 12px; font-size: 11px; color: var(--dim); line-height: 1.5; }
+
+/* quota popover */
+/* Spending opens as a right-side panel over the stage, above the dock. */
+#qpop { top: 0; right: 0; bottom: 0; width: min(440px, 100%); z-index: 11; border-radius: 0; border-width: 0 0 0 1px;
+  opacity: 1; transform: translateX(100%); transition: transform .28s cubic-bezier(.2,.7,.2,1); display: flex; flex-direction: column; box-shadow: -24px 0 60px rgba(0,0,0,.45); }
+#qpop[data-open="true"] { transform: none; }
+#qpop .dhead { display: flex; align-items: center; gap: 10px; padding: 22px 22px 14px; border-bottom: 1px solid var(--line); }
+#qpop .dhead .viewtitle { margin: 0; }
+#qpop .dhead .x { margin-left: auto; width: 28px; height: 28px; border-radius: 8px; display: grid; place-items: center; }
+#qpop .dhead .x:hover { background: var(--panel2); }
+#qpop .dbody { flex: 1; min-height: 0; overflow-y: auto; padding-top: 14px; scrollbar-width: thin; }
+#qpop .dfoot { border-top: 1px solid var(--line); }
+#qpop .total, #qpop .budget, #qpop .pop-body, #qpop .top3 { padding-left: 22px; padding-right: 22px; }
+#qpop .mix, #qpop .freeline, #qpop .qcool { margin-left: 22px; margin-right: 22px; }
+#qpop .pop-acts, #qpop .pop-note { padding-left: 22px; padding-right: 22px; }
+.dsec { font-size: 10px; letter-spacing: .1em; text-transform: uppercase; color: var(--dim); padding: 12px 22px 6px; }
+.scrim { position: absolute; inset: 0; z-index: 10; background: rgba(15,14,13,.5); opacity: 0; pointer-events: none; transition: opacity .28s ease; }
+#qpop[data-open="true"] + .scrim { opacity: 1; pointer-events: auto; }
+/* 7-day chart */
+.days { display: grid; grid-template-columns: repeat(7, 1fr); gap: 8px; align-items: end; height: 96px; padding: 0 22px; position: relative; }
+.days .d { display: flex; flex-direction: column; align-items: center; gap: 5px; height: 100%; justify-content: flex-end; }
+.days .b { width: 100%; max-width: 26px; border-radius: 4px 4px 2px 2px; background: var(--line2); position: relative; }
+.days .d.today .b { background: var(--acc); }
+.days .d.over .b { background: var(--warn); }
+.days .l { font-family: var(--mono); font-size: 9.5px; color: var(--dim); }
+.days .d.today .l { color: var(--acc); }
+.days .v { font-family: var(--mono); font-size: 9.5px; color: var(--mut); }
+.budline { position: absolute; left: 22px; right: 22px; border-top: 1px dashed color-mix(in srgb, var(--warn) 60%, transparent); }
+.budline span { position: absolute; right: 0; top: -15px; font-family: var(--mono); font-size: 9.5px; color: var(--warn); }
+.qpool { padding: 9px 0; border-top: 1px solid var(--line); }
+.qpool:first-child { border-top: 0; padding-top: 2px; }
+.qrow { display: flex; align-items: baseline; gap: 8px; }
+.qrow .role { font-size: 12.5px; color: var(--ink); }
+.qrow .for { font-size: 11px; color: var(--dim); flex: 1; }
+.qrow .num { font-family: var(--mono); font-size: 11px; color: var(--mut); }
+.qtrack { height: 4px; border-radius: 4px; background: var(--line2); margin: 6px 0 5px; overflow: hidden; display: flex; }
+.qtrack i { display: block; height: 100%; }
+.qcap { display: flex; justify-content: space-between; gap: 10px; font-family: var(--mono); font-size: 10.5px; color: var(--dim); }
+.qcap .ok { color: var(--good); }
+.qcap .lo { color: var(--warn); }
+.qflat { font-family: var(--mono); font-size: 10.5px; color: var(--dim); margin-top: 2px; }
+.qcool { display: none; margin: 0 14px 10px; padding: 8px 10px; border-radius: 9px; background: color-mix(in srgb, var(--warn) 9%, transparent); border: 1px solid color-mix(in srgb, var(--warn) 35%, transparent); font-size: 11.5px; color: var(--ink); }
+.qcool b { color: var(--warn); font-weight: 600; }
+#qpop[data-over="true"] .qcool { display: block; }
+
+/* spend popover */
+.seg2 { display: inline-flex; background: var(--panel); border: 1px solid var(--line2); border-radius: 999px; padding: 2px; margin-left: 6px; }
+.seg2 button { border: 0; background: none; color: var(--dim); font-size: 10px; letter-spacing: .1em; text-transform: uppercase; padding: 3px 9px; border-radius: 999px; }
+.seg2 button[aria-pressed="true"] { background: var(--panel2); color: var(--ink); }
+.total { display: flex; align-items: baseline; gap: 12px; padding: 0 14px 4px; }
+.total .usd { font-family: var(--disp); font-size: 34px; line-height: 1; letter-spacing: .02em; }
+.total .tok { font-family: var(--mono); font-size: 11.5px; color: var(--mut); }
+.total .delta { margin-left: auto; font-family: var(--mono); font-size: 10.5px; color: var(--dim); }
+.budget { padding: 6px 14px 10px; }
+.budget .qtrack { margin: 0 0 4px; }
+.mix { display: flex; height: 6px; border-radius: 6px; overflow: hidden; gap: 2px; margin: 4px 14px 10px; }
+.mix i { display: block; height: 100%; }
+.srow { display: grid; grid-template-columns: 8px 1fr auto 52px; gap: 9px; align-items: baseline; padding: 6px 0; border-top: 1px solid var(--line); }
+.srow:first-child { border-top: 0; }
+.srow .sw { width: 8px; height: 8px; border-radius: 2px; align-self: center; }
+.srow .who { font-size: 12.5px; }
+.srow .via { font-family: var(--mono); font-size: 10.5px; color: var(--dim); }
+.srow .tk { font-family: var(--mono); font-size: 11px; color: var(--mut); text-align: right; }
+.srow .usd { font-family: var(--mono); font-size: 11.5px; color: var(--ink); text-align: right; }
+.srow .usd.free { color: var(--good); }
+.top3 { padding: 2px 14px 10px; }
+.top3 .k { font-size: 10px; letter-spacing: .1em; text-transform: uppercase; color: var(--dim); margin-bottom: 3px; }
+.top3 .r { display: flex; justify-content: space-between; gap: 10px; font-size: 12px; color: var(--mut); padding: 2px 0; }
+.top3 .r b { font-weight: 400; color: var(--ink); }
+.top3 .r span:last-child { font-family: var(--mono); font-size: 11px; }
+.freeline { margin: 0 14px 10px; padding: 7px 10px; border-radius: 9px; background: var(--panel); font-size: 11.5px; color: var(--mut); display: flex; justify-content: space-between; gap: 10px; }
+.freeline b { color: var(--ink); font-weight: 500; }
+
+/* ring item popover */
+#rpop { width: 272px; }
+.rk { font-size: 10px; letter-spacing: .1em; text-transform: uppercase; color: var(--dim); }
+.rt { font-size: 14px; margin: 1px 0 2px; }
+.rs { font-size: 11.5px; color: var(--mut); }
+.rq { width: 100%; margin-top: 8px; background: var(--panel); border: 1px solid var(--line2); border-radius: 9px; padding: 8px 10px; color: var(--ink); font: 12.5px var(--body); outline: none; user-select: text; }
+.rq:focus { border-color: color-mix(in srgb, var(--acc) 55%, var(--line2)); }
+.rsugg { display: flex; flex-wrap: wrap; gap: 5px; margin-top: 8px; }
+.rsugg .chip { padding: 4px 9px; font-size: 11px; }
+
+/* ring guide */
+#guide { width: 300px; }
+.gl { list-style: none; margin: 0; padding: 0 14px 12px; display: grid; gap: 9px; }
+.gl li { display: grid; grid-template-columns: 22px 1fr; gap: 9px; font-size: 12px; color: var(--mut); }
+.gl b { color: var(--ink); font-weight: 500; }
+.gl svg { width: 22px; height: 14px; margin-top: 2px; }
+.ringhelp { position: absolute; z-index: 4; transform: translate(-50%, -50%); width: 22px; height: 22px; border-radius: 50%; border: 1px solid var(--line2); background: rgba(33,31,29,.82); color: var(--dim); font-size: 11px; display: grid; place-items: center; padding: 0; transition: opacity .45s ease; }
+.ringhelp:hover, .ringhelp[aria-expanded="true"] { color: var(--acc); border-color: color-mix(in srgb, var(--acc) 50%, var(--line2)); }
+.stage[data-away="true"] .ringhelp { opacity: 0; pointer-events: none; }
+
+/* ---- mockup-only switcher ---- */
+.demo { position: fixed; left: 50%; bottom: 10px; transform: translateX(-50%); z-index: 20; display: flex; gap: 3px; background: rgba(33,31,29,.9); border: 1px dashed var(--line2); border-radius: 999px; padding: 3px; }
+.demo button { border: 0; background: none; color: var(--dim); font-size: 10.5px; letter-spacing: .11em; text-transform: uppercase; padding: 5px 11px; border-radius: 999px; }
+.demo button[aria-pressed="true"] { background: var(--acc); color: var(--acc-ink); }
+</style>
+</head>
+<body>
+<div class="shell">
+  <nav class="rail" aria-label="Views">
+    <button class="rail-mark" aria-label="Yuri — home"><img src="data:image/png;base64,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" alt=""></button>
+    <button class="ric" aria-label="Conversation"><svg viewBox="0 0 24 24"><path d="M4 5h16v11H9l-5 4z"/></svg></button>
+    <button class="ric" aria-label="Screen sight"><svg viewBox="0 0 24 24"><rect x="3" y="4" width="18" height="12" rx="2"/><path d="M8 20h8M12 16v4"/></svg></button>
+    <button class="ric" aria-label="Memory"><svg viewBox="0 0 24 24"><circle cx="6" cy="7" r="2"/><circle cx="18" cy="6" r="2"/><circle cx="12" cy="17" r="2"/><path d="M8 7.5l8-1M7 9l4 6.5M17 8l-4 7.5"/></svg></button>
+    <button class="ric" aria-label="Tools"><svg viewBox="0 0 24 24"><path d="M14 6a4 4 0 0 0 5 5l-8 8-3-3 8-8a4 4 0 0 0-2-2z"/></svg></button>
+    <button class="ric" aria-label="Integrations"><svg viewBox="0 0 24 24"><path d="M9 7V3M15 7V3M7 7h10v4a5 5 0 0 1-10 0zM12 16v5"/></svg></button>
+    <button class="ric" aria-label="Routines" id="r-routines"><svg viewBox="0 0 24 24"><circle cx="12" cy="12" r="8"/><path d="M12 8v4l3 2"/></svg></button>
+    <button class="ric" aria-label="Activity"><svg viewBox="0 0 24 24"><path d="M3 12h4l3-7 4 14 3-7h4"/></svg></button>
+    <button class="ric" aria-label="Usage & quota"><svg viewBox="0 0 24 24"><path d="M4 19a8 8 0 1 1 16 0"/><path d="M12 19l4-6"/></svg></button>
+    <button class="ric" aria-label="Models & keys"><svg viewBox="0 0 24 24"><circle cx="8" cy="12" r="3.5"/><path d="M11.5 12H21M18 12v3M15 12v2"/></svg></button>
+    <span class="rail-spacer"></span>
+    <button class="ric" aria-label="Settings"><svg viewBox="0 0 24 24"><circle cx="12" cy="12" r="3"/><path d="M12 3v3M12 18v3M3 12h3M18 12h3M5.6 5.6l2.1 2.1M16.3 16.3l2.1 2.1M5.6 18.4l2.1-2.1M16.3 7.7l2.1-2.1"/></svg></button>
+    <span class="rail-version">v1.7.0</span>
+  </nav>
+
+  <main class="stage" id="stage" data-away="false">
+    <canvas id="orb"></canvas>
+    <svg id="dial" aria-hidden="true"></svg>
+
+    <header class="top">
+      <span class="wordmark">YURI<sup>OS</sup></span>
+      <div class="top-mid">
+        <span class="vpill"><span class="dot"></span>Listening</span>
+        <button class="vmute"><svg viewBox="0 0 24 24"><rect x="9" y="3" width="6" height="11" rx="3"/><path d="M5 11a7 7 0 0 0 14 0M12 18v3"/></svg>Mute</button>
+      </div>
+      <button class="qpill" id="qpill" aria-haspopup="dialog" aria-expanded="false" aria-label="Spending today">
+        <span class="qk">Spend</span>
+        <svg class="spark" viewBox="0 0 42 14" aria-hidden="true"><polyline id="spark" points="0,11 6,10 12,12 18,8 24,9 30,6 36,7 42,4" fill="none" stroke="currentColor" stroke-width="1.4" stroke-linejoin="round"/></svg>
+        <span class="qcost" id="qcost">$2.14</span>
+        <span class="qn" id="qn">1.92M</span>
+      </button>
+      <span class="clock">14:48</span>
+    </header>
+
+    <!-- LEFT: today, at a glance -->
+    <section class="glance left" aria-label="Today">
+      <article class="gcard">
+        <div class="ghead"><b>Next up</b><span>· Fri 24 Oct</span><button class="more">Calendar</button></div>
+        <div class="next">
+          <div class="when">15:30<small>in 42 min</small></div>
+          <div class="what">Design review — notch agents</div>
+          <div class="where">Google Meet · 3 people</div>
+        </div>
+        <ul class="later">
+          <li><span class="t">17:00</span>Team sync</li>
+          <li><span class="t">19:30</span>Gym</li>
+        </ul>
+      </article>
+
+      <article class="gcard">
+        <div class="ghead"><b>Needs you</b><span class="count">3</span><button class="more">All</button></div>
+        <ul class="asks">
+          <li class="ask"><span class="pip" style="background:var(--warn)"></span><div>
+            <div class="who">Claude Code · project-yuri</div>
+            <div class="txt">Wants to run <code>pnpm --filter @yuri/daemon test</code></div>
+            <div class="acts"><button class="btn pri">Allow once</button><button class="btn">Reject</button><button class="btn">Open</button></div>
+          </div></li>
+          <li class="ask"><span class="pip" style="background:var(--plan)"></span><div>
+            <div class="who">Yuri · job</div>
+            <div class="txt">"Which branch should the routine fix go on?"</div>
+          </div></li>
+          <li class="ask"><span class="pip" style="background:var(--acc)"></span><div>
+            <div class="who">Inbox digest · 08:02</div>
+            <div class="txt">2 emails flagged for a reply</div>
+          </div></li>
+        </ul>
+      </article>
+
+      <article class="gcard">
+        <div class="ghead"><b>Routines today</b><button class="more">Week</button></div>
+        <ul class="runs">
+          <li class="run"><span class="t">08:00</span><span class="n" style="background:var(--good)"></span><div><div class="name">Inbox digest</div><div class="st">Ready · 2 flagged</div></div></li>
+          <li class="run"><span class="t">12:00</span><span class="n" style="background:var(--dim)"></span><div><div class="name">Repo watch</div><div class="st">Checked · all normal</div></div></li>
+          <li class="run now"><span class="t">14:48</span><span class="n" style="background:var(--acc)"></span><div><div class="name">now</div></div></li>
+          <li class="run"><span class="t">18:00</span><span class="n" style="background:var(--bg);border:1.5px solid var(--warn)"></span><div><div class="name">Day wrap-up</div><div class="st">Next · in 3h 12m</div></div></li>
+        </ul>
+        <div class="gfoot"><span>4 active · 1 paused</span><span>this week $0.72</span></div>
+      </article>
+    </section>
+
+    <!-- CENTRE: her name, her line, things to ask her -->
+    <div class="naming" id="naming">
+      <div class="sname">YURI</div>
+      <div class="smeta" id="smeta">Listening · 412 memories · wake word armed</div>
+      <div class="chips">
+        <button class="chip">Brief me<span class="k">⌘1</span></button>
+        <button class="chip">What did I miss?<span class="k">⌘2</span></button>
+        <button class="chip">Plan my afternoon<span class="k">⌘3</span></button>
+        <button class="chip">Run Inbox digest</button>
+        <button class="chip add" aria-label="Add a quick action">+</button>
+      </div>
+    </div>
+
+    <!-- RIGHT, above the dock: what's moving, and what came out -->
+    <section class="glance right" aria-label="In motion">
+      <article class="gcard">
+        <div class="ghead"><b>In motion</b><span>· 3</span><button class="more">Notch</button></div>
+        <ul class="motion">
+          <li class="mrow"><span class="av" style="background:color-mix(in srgb,var(--plan) 18%,transparent);color:var(--plan)">Y</span>
+            <div><div class="name">Refactor the routine runner</div><div class="sub">Yuri · opencode job · 6m</div><div class="bar"><i style="width:58%"></i></div></div>
+            <span class="tag run">Step 4</span></li>
+          <li class="mrow"><span class="av" style="background:color-mix(in srgb,var(--warn) 16%,transparent);color:var(--warn)">CC</span>
+            <div><div class="name">project-yuri</div><div class="sub">Claude Code · iTerm 2</div></div>
+            <span class="tag attn">Waiting on you</span></li>
+          <li class="mrow"><span class="av" style="background:var(--panel2);color:var(--mut)">AG</span>
+            <div><div class="name">api-gateway</div><div class="sub">agy · idle 12m</div></div>
+            <span class="tag">Idle</span></li>
+        </ul>
+      </article>
+      <article class="gcard">
+        <div class="ghead"><b>Lately</b><button class="more">All outputs</button></div>
+        <div class="shelf">
+          <div class="out"><div class="k">Routine</div><div class="ti">Inbox digest</div><div class="wh">today 08:02</div></div>
+          <div class="out"><div class="k">Think</div><div class="ti">Kokoro vs Moshi for local voice</div><div class="wh">yesterday</div></div>
+          <div class="out"><div class="k">Job</div><div class="ti">Notch approval batching</div><div class="wh">Wed</div></div>
+        </div>
+      </article>
+    </section>
+
+    <section class="dock" aria-label="Live conversation">
+      <div class="dtabs"><button class="tab" aria-selected="true">Conversation</button><button class="tab">Jobs · 1</button></div>
+      <div class="dstatus"><b>Listening</b> — go ahead</div>
+      <div class="thread">
+        <div class="turn you"><div class="turn-who">You</div><div class="turn-text">Anything I should look at before the review?</div></div>
+        <div class="turn her"><div class="turn-who">Yuri</div><div class="turn-text">Claude Code is waiting on you in project-yuri, and two emails from this morning need a reply. The review is at half past three.</div></div>
+      </div>
+      <div class="composer"><span>Type to Yuri…</span><span>↵</span></div>
+    </section>
+
+    <!-- SPEND panel: tokens and cost by who spent them, against a daily budget -->
+    <section class="pop" id="qpop" role="dialog" aria-modal="true" aria-labelledby="spend-title" data-open="false" data-over="false">
+      <div class="dhead">
+        <h2 class="viewtitle" id="spend-title">Spending</h2>
+        <span class="seg2" role="group" aria-label="Period"><button id="p-day" aria-pressed="true">Today</button><button id="p-week" aria-pressed="false">7 days</button></span>
+        <button class="x" data-close="qpop" aria-label="Close">✕</button>
+      </div>
+      <div class="dbody">
+        <div class="total"><span class="usd" id="s-usd">$2.14</span><span class="tok" id="s-tok">1.92M tokens</span><span class="delta" id="s-delta">↑ 18% vs your usual day</span></div>
+        <div class="budget">
+          <div class="qtrack"><i id="s-bud" style="width:71%;background:var(--good)"></i></div>
+          <div class="qcap"><span id="s-budl">$2.14 of your $3.00 daily budget</span><span class="ok" id="s-fc">on track</span></div>
+        </div>
+        <div class="qcool"><b>Over today's $3.00 budget.</b> New thinks and jobs will ask before they start; routines keep running within their own caps.</div>
+
+        <div class="dsec">Last 7 days</div>
+        <div class="days" id="days" aria-label="Spend per day"></div>
+
+        <div class="dsec">By source</div>
+        <div class="mix" aria-hidden="true">
+          <i style="flex:.92;background:var(--acc)"></i><i style="flex:.46;background:var(--plan)"></i><i style="flex:.71;background:var(--warn)"></i><i style="flex:.05;background:var(--mut)"></i><i style="flex:.02;background:var(--good)"></i>
+        </div>
+        <div class="pop-body" id="s-rows"></div>
+
+        <div class="top3">
+          <div class="k">Biggest today</div>
+          <div class="r"><b>Refactor the routine runner</b><span>$0.41 · job</span></div>
+          <div class="r"><b>Notch approval batching</b><span>$0.38 · Claude Code</span></div>
+          <div class="r"><b>Kokoro vs Moshi</b><span>$0.22 · think</span></div>
+        </div>
+        <div class="freeline"><span>Gemini free tier · <b>62%</b> of today's wake-word and classifier requests used</span><span>resets 9h 42m</span></div>
+        <div class="pop-note">Costs are what opencode and Claude Code report for each run, at your providers' prices; Gemini on the free tier costs nothing. Estimates, not a bill.</div>
+      </div>
+      <div class="dfoot">
+        <div class="pop-acts">
+          <button class="btn pri" id="s-setbud">Change daily budget</button>
+          <button class="btn">Cap a routine…</button>
+          <button class="btn">Open Usage</button>
+        </div>
+      </div>
+    </section>
+    <div class="scrim" aria-hidden="true"></div>
+
+    <!-- RING popover: filled by script for a routine, an event, now, or an empty hour -->
+    <section class="pop" id="rpop" role="dialog" aria-label="Day dial" data-open="false"></section>
+
+    <!-- RING guide -->
+    <button class="ringhelp" id="ringhelp" aria-label="How the day dial works" aria-expanded="false">?</button>
+    <section class="pop" id="guide" role="dialog" aria-label="Day dial guide" data-open="false">
+      <div class="ghead"><b>The day dial</b><span>· 24 hours</span><button class="x" data-close="guide" aria-label="Close">✕</button></div>
+      <ul class="gl">
+        <li><svg viewBox="0 0 22 14"><line x1="11" y1="1" x2="11" y2="13" stroke="#dd8a6a" stroke-width="1.5"/><circle cx="11" cy="7" r="4" fill="#dd8a6a"/></svg><span><b>Now.</b> The faint orange arc is the day so far. Hover for what's next.</span></li>
+        <li><svg viewBox="0 0 22 14"><circle cx="5" cy="7" r="3.5" fill="#9cc7a4"/><circle cx="17" cy="7" r="3.5" fill="#1a1917" stroke="#d8b07a" stroke-width="1.5"/></svg><span><b>Routines.</b> Green ready, grey "all normal", hollow is still to come. Hover to read the result, run it now or pause it.</span></li>
+        <li><svg viewBox="0 0 22 14"><path d="M2 10 Q11 2 20 10" fill="none" stroke="#93a6c9" stroke-width="3" stroke-linecap="round"/></svg><span><b>Calendar.</b> Hover for details; "Brief me before" sets a one-off routine 10 minutes ahead.</span></li>
+        <li><svg viewBox="0 0 22 14"><circle cx="11" cy="7" r="4.5" fill="none" stroke="#928c81" stroke-dasharray="2 2"/></svg><span><b>Any empty hour.</b> Click to schedule something then, typed or said ("at 4:30, check the build").</span></li>
+        <li><svg viewBox="0 0 22 14"><rect x="1" y="2" width="20" height="10" rx="3" fill="none" stroke="#6f6a61"/></svg><span><b>Keyboard.</b> With a popover open, ← → step through items; Esc closes.</span></li>
+      </ul>
+    </section>
+
+    <aside class="vpanel" aria-label="Routines">
+      <h2 class="viewtitle">Routines</h2>
+      <p class="viewsub">Any view still opens beside her. The Home cards fade out and she moves to the corner, as she does today.</p>
+    </aside>
+  </main>
+</div>
+
+<div class="demo" role="group" aria-label="Mockup state">
+  <button id="d-home" aria-pressed="true">Home</button>
+  <button id="d-view" aria-pressed="false">A view open</button>
+  <button id="d-low" aria-pressed="false">Over budget</button>
+</div>
+
+<script>
+// Mockup only: a lightweight copy of her point-cloud sphere (lib/orb.ts hues,
+// target() placement) plus the proposed day dial around her.
+const stage = document.getElementById('stage')
+const cv = document.getElementById('orb'), ctx = cv.getContext('2d')
+const dial = document.getElementById('dial'), naming = document.getElementById('naming')
+const DOCK_W = 468, CORNER = { dx: 92, y: 130, r: 54 }
+const COMPACT_BELOW = 1180       // stage width
+let W = 0, H = 0, away = false, cur = null
+const leftCol = () => 26 + (W < COMPACT_BELOW ? 272 : 304) + 24   // the glance column, plus a gap
+
+function target(w, h) {
+  if (away) return { x: w - CORNER.dx, y: CORNER.y, r: CORNER.r }
+  // As orb.ts target(), but the free span now starts after the glance column.
+  const LEFT_COL = leftCol(), free = w - DOCK_W - LEFT_COL
+  const r = Math.max(40, Math.min(h * 0.22, free * 0.36))
+  return { x: LEFT_COL + free / 2, y: h * 0.42, r }
+}
+
+function resize() {
+  const b = stage.getBoundingClientRect(), dpr = Math.min(devicePixelRatio, 1.5)
+  W = b.width; H = b.height
+  cv.width = W * dpr; cv.height = H * dpr; ctx.setTransform(dpr, 0, 0, dpr, 0, 0)
+  stage.dataset.compact = String(W < COMPACT_BELOW)
+  // The chips wrap within her free span so they never slide under a column.
+  document.querySelector('.chips').style.maxWidth = Math.max(240, Math.min(520, W - DOCK_W - leftCol() - 16)) + 'px'
+  if (!cur) cur = target(W, H)
+}
+
+const N = 2600, pts = []
+for (let i = 0; i < N; i++) {
+  const y = 1 - (i / (N - 1)) * 2, rr = Math.sqrt(1 - y * y), th = i * 2.399963
+  pts.push([Math.cos(th) * rr, y, Math.sin(th) * rr])
+}
+
+// ---- day dial: 24h clock around her; routines as dots, events as arcs ----
+const NOW = 14 + 48 / 60
+const routines = [
+  { h: 8, fill: '#9cc7a4', name: 'Inbox digest', state: 'ready' },
+  { h: 12, fill: '#6f6a61', name: 'Repo watch', state: 'quiet' },
+  { h: 18, ring: '#d8b07a', name: 'Day wrap-up', state: 'next' },
+]
+const events = [
+  { a: 15.5, b: 16.5, title: 'Design review — notch agents', where: 'Google Meet · 3 people' },
+  { a: 17, b: 17.5, title: 'Team sync', where: 'Google Meet · 6 people' },
+  { a: 19.5, b: 20.5, title: 'Gym', where: 'No location' },
+]
+let hover = null      // { kind, item?, h } under the pointer
+let pinned = null     // the item whose popover is open
+const ang = (h) => (h / 24) * Math.PI * 2 - Math.PI / 2
+const pt = (cx, cy, r, h) => [cx + Math.cos(ang(h)) * r, cy + Math.sin(ang(h)) * r]
+function arc(cx, cy, r, a, b) {
+  const [x1, y1] = pt(cx, cy, r, a), [x2, y2] = pt(cx, cy, r, b)
+  return `M${x1} ${y1} A${r} ${r} 0 ${b - a > 12 ? 1 : 0} 1 ${x2} ${y2}`
+}
+const fmt = (h) => { const m = Math.round((h % 1) * 60), hh = Math.floor(h) + (m === 60 ? 1 : 0); return `${String(hh % 24).padStart(2, '0')}:${String(m % 60).padStart(2, '0')}` }
+const until = (h) => { const m = Math.round((h - NOW) * 60); return m < 60 ? `${m} min` : `${Math.floor(m / 60)}h ${m % 60}m` }
+
+function drawDial(t) {
+  const { x, y, r } = t, R = r * 1.32
+  dial.setAttribute('width', W); dial.setAttribute('height', H)
+  let s = ''
+  for (let h = 0; h < 24; h++) {
+    const major = h % 6 === 0, [ax, ay] = pt(x, y, R - (major ? 7 : 3), h), [bx, by] = pt(x, y, R + 3, h)
+    s += `<line x1="${ax}" y1="${ay}" x2="${bx}" y2="${by}" stroke="${major ? '#6f6a61' : '#3c3833'}" stroke-width="1.2"/>`
+    if (major) { const [lx, ly] = pt(x, y, R + 17, h); s += `<text x="${lx}" y="${ly + 3.5}" fill="#6f6a61" font-family="ui-monospace,Menlo,monospace" font-size="9.5" text-anchor="middle">${String(h).padStart(2, '0')}</text>` }
+  }
+  // the part of the day already gone, faintly filled
+  s += `<path d="${arc(x, y, R, 0.001, NOW)}" fill="none" stroke="#dd8a6a" stroke-opacity=".2" stroke-width="2"/>`
+  for (const e of events) s += `<path d="${arc(x, y, R + 8, e.a, e.b)}" fill="none" stroke="#93a6c9" stroke-opacity=".8" stroke-width="3" stroke-linecap="round"/>`
+  const focus = pinned || hover
+  for (const e of events) if (focus && focus.item === e)
+    s += `<path d="${arc(x, y, R + 8, e.a, e.b)}" fill="none" stroke="#93a6c9" stroke-width="6" stroke-linecap="round"/>`
+  for (const ro of routines) {
+    const [px, py] = pt(x, y, R, ro.h), big = focus && focus.item === ro, rr = big ? 6 : 4
+    s += ro.ring ? `<circle cx="${px}" cy="${py}" r="${rr}" fill="#1a1917" stroke="${ro.ring}" stroke-width="1.5"/>`
+                 : `<circle cx="${px}" cy="${py}" r="${rr}" fill="${ro.fill}"/>`
+  }
+  // An empty hour under the pointer: a dashed ghost and its time, snapped to 15 min.
+  if (focus && focus.kind === 'empty') {
+    const [gx, gy] = pt(x, y, R, focus.h), [lx, ly] = pt(x, y, R - 22, focus.h)
+    s += `<circle cx="${gx}" cy="${gy}" r="6" fill="none" stroke="#928c81" stroke-dasharray="2 2"/>`
+    s += `<text x="${lx}" y="${ly + 3.5}" fill="#e9e3d8" font-family="ui-monospace,Menlo,monospace" font-size="10.5" text-anchor="middle">${fmt(focus.h)}</text>`
+  }
+  const [nx, ny] = pt(x, y, R, NOW), [ix, iy] = pt(x, y, R - 14, NOW)
+  s += `<line x1="${ix}" y1="${iy}" x2="${nx}" y2="${ny}" stroke="#dd8a6a" stroke-width="1.5"/><circle cx="${nx}" cy="${ny}" r="5" fill="#dd8a6a"/>`
+  const [tx, ty] = pt(x, y, R + 22, NOW)
+  s += `<text x="${tx}" y="${ty + 4}" fill="#dd8a6a" font-family="ui-monospace,Menlo,monospace" font-size="10.5" text-anchor="start">now</text>`
+  dial.innerHTML = s
+}
+
+// ---- day dial interaction ----
+const rpop = document.getElementById('rpop'), ringhelp = document.getElementById('ringhelp')
+
+function hit(ev) {
+  if (away || !cur) return null
+  const b = stage.getBoundingClientRect(), px = ev.clientX - b.left, py = ev.clientY - b.top
+  const R = cur.r * 1.32, d = Math.hypot(px - cur.x, py - cur.y)
+  if (Math.abs(d - (R + 4)) > 16) return null
+  let h = ((Math.atan2(py - cur.y, px - cur.x) + Math.PI / 2) / (Math.PI * 2)) * 24
+  h = (h + 24) % 24
+  if (Math.abs(h - NOW) < 0.35) return { kind: 'now', item: 'now', h: NOW }
+  for (const ro of routines) if (Math.abs(h - ro.h) < 0.4) return { kind: 'routine', item: ro, h: ro.h }
+  for (const e of events) if (h >= e.a - 0.1 && h <= e.b + 0.1) return { kind: 'event', item: e, h: (e.a + e.b) / 2 }
+  return { kind: 'empty', h: Math.round(h * 4) / 4 }
+}
+
+function content(t) {
+  const acts = (...b) => `<div class="pop-acts">${b.map((x, i) => `<button class="btn${i === 0 ? ' pri' : ''}">${x}</button>`).join('')}</div>`
+  const head = (k, title, sub) => `<div class="ghead"><span class="rk">${k}</span><button class="x" data-close="rpop" aria-label="Close">✕</button></div><div class="pop-body"><div class="rt">${title}</div><div class="rs">${sub}</div>`
+  if (t.kind === 'now') return head('Now · 14:48', `Next: ${events[0].title.split(' — ')[0]} in ${until(events[0].a)}`, 'Then Team sync at 17:00 and Day wrap-up at 18:00.') + '</div>' + acts('Brief me', 'What did I miss?')
+  if (t.kind === 'routine') {
+    const r = t.item
+    if (r.state === 'ready') return head(`Routine · daily ${fmt(r.h)}`, r.name, 'Ready at 08:02 · 2 emails flagged for a reply · 18k tokens · $0.03') + '</div>' + acts('Open result', 'Run now', 'Pause')
+    if (r.state === 'quiet') return head(`Routine · weekdays ${fmt(r.h)}`, r.name, 'Checked at 12:01 · all normal, so it stayed quiet · 6k tokens · $0.01') + '</div>' + acts('Open run log', 'Run now', 'Pause')
+    return head(`Routine · weekdays ${fmt(r.h)}`, r.name, `Next run in ${until(r.h)} · tells you at the next greeting`) + '</div>' + acts('Run now', 'Skip today', 'Edit')
+  }
+  if (t.kind === 'event') {
+    const e = t.item
+    return head(`Calendar · ${fmt(e.a)}–${fmt(e.b)}`, e.title, `${e.where} · starts in ${until(e.a)}`) + '</div>' + acts(`Brief me at ${fmt(e.a - 1 / 6)}`, 'Open in Calendar')
+  }
+  const tomorrow = t.h < NOW
+  return `<div class="ghead"><span class="rk">Schedule · ${tomorrow ? 'tomorrow' : 'today'} ${fmt(t.h)}</span><button class="x" data-close="rpop" aria-label="Close">✕</button></div>
+    <div class="pop-body"><div class="rt">What should Yuri do then?</div>
+      <input class="rq" placeholder="e.g. check the build and tell me" aria-label="What Yuri should do">
+      <div class="rsugg"><button class="chip">Remind me…</button><button class="chip">Check my inbox</button><button class="chip">Summarise my day</button></div>
+      <div class="rs" style="margin-top:8px">Saved as a one-off routine. Read-only unless you allow changes.</div></div>` + acts('Schedule', 'Repeat daily…')
+}
+
+function openRing(t) {
+  pinned = t
+  rpop.innerHTML = content(t)
+  const R = cur.r * 1.32, [px, py] = pt(cur.x, cur.y, R + 22, t.h)
+  const w = 272, right = px >= cur.x
+  rpop.style.left = Math.max(12, Math.min(W - w - 12, right ? px + 10 : px - w - 10)) + 'px'
+  rpop.style.top = Math.max(70, Math.min(H - 230, py - 50)) + 'px'
+  rpop.dataset.open = 'true'
+  const q = rpop.querySelector('.rq'); if (q) q.focus()
+}
+function closeRing() { pinned = null; rpop.dataset.open = 'false' }
+
+stage.addEventListener('pointermove', (ev) => {
+  if (ev.target.closest('.gcard,.pop,.dock,.top,.naming,.ringhelp,.scrim')) { hover = null; stage.dataset.ring = ''; return }
+  hover = hit(ev); stage.dataset.ring = hover ? 'hot' : ''
+})
+stage.addEventListener('click', (ev) => {
+  if (ev.target.closest('.pop,.gcard,.dock,.top,.naming,.ringhelp,.vpanel,.scrim')) return
+  const t = hit(ev)
+  if (t) openRing(t); else closeRing()
+})
+// With a popover open, ← → step through the dial's items in time order.
+const order = () => [...routines.map((r) => ({ kind: 'routine', item: r, h: r.h })), ...events.map((e) => ({ kind: 'event', item: e, h: (e.a + e.b) / 2 })), { kind: 'now', item: 'now', h: NOW }].sort((a, b) => a.h - b.h)
+addEventListener('keydown', (ev) => {
+  if (ev.key === 'Escape') { closeRing(); closeAllPops() }
+  if (!pinned || !['ArrowLeft', 'ArrowRight'].includes(ev.key) || ev.target.tagName === 'INPUT') return
+  const list = order(), i = list.findIndex((x) => x.item === pinned.item)
+  openRing(list[(i + (ev.key === 'ArrowRight' ? 1 : list.length - 1)) % list.length])
+})
+
+// ---- quota popover, guide, closing ----
+const qpill = document.getElementById('qpill'), qpop = document.getElementById('qpop'), guide = document.getElementById('guide')
+function closeAllPops() {
+  qpop.dataset.open = 'false'; qpill.setAttribute('aria-expanded', 'false')
+  guide.dataset.open = 'false'; ringhelp.setAttribute('aria-expanded', 'false')
+}
+qpill.onclick = (ev) => { ev.stopPropagation(); const o = qpop.dataset.open !== 'true'; closeAllPops(); qpop.dataset.open = String(o); qpill.setAttribute('aria-expanded', String(o)); if (o) qpop.querySelector('.x').focus() }
+ringhelp.onclick = (ev) => {
+  ev.stopPropagation(); const o = guide.dataset.open !== 'true'; closeAllPops(); closeRing()
+  const b = ringhelp.getBoundingClientRect(), s = stage.getBoundingClientRect()
+  guide.style.left = Math.min(W - 312, b.right - s.left + 10) + 'px'; guide.style.top = Math.max(70, b.top - s.top - 140) + 'px'
+  guide.dataset.open = String(o); ringhelp.setAttribute('aria-expanded', String(o))
+}
+document.addEventListener('click', (ev) => {
+  const c = ev.target.closest('[data-close]')
+  if (c) { if (c.dataset.close === 'rpop') closeRing(); else closeAllPops(); return }
+  if (!ev.target.closest('.pop,#qpill,#ringhelp')) closeAllPops()
+})
+// ---- spend popover: period, budget, over-budget state ----
+const PERIOD = {
+  day: { usd: '$2.14', tok: '1.92M tokens', delta: '↑ 18% vs your usual day', budget: 3, spent: 2.14,
+    rows: [['Thinks', 'opencode · your provider · 9 runs', '640k', '$0.92'], ['Jobs', 'opencode · 2 runs', '410k', '$0.46'],
+      ['Claude Code jobs', 'delegated · 2 runs', '290k', '$0.71'], ['Routines', 'opencode · 2 runs today', '24k', '$0.05'],
+      ['Voice and memory', 'Gemini · Live, wake, classifier, memory', '556k', 'free']] },
+  week: { usd: '$11.80', tok: '10.4M tokens', delta: '↓ 6% vs last week', budget: 21, spent: 11.8,
+    rows: [['Thinks', 'opencode · your provider · 41 runs', '3.1M', '$4.65'], ['Jobs', 'opencode · 9 runs', '2.2M', '$2.48'],
+      ['Claude Code jobs', 'delegated · 6 runs', '1.4M', '$3.95'], ['Routines', 'opencode · 14 runs', '0.4M', '$0.72'],
+      ['Voice and memory', 'Gemini · Live, wake, classifier, memory', '3.3M', 'free']] },
+}
+const SW = ['var(--acc)', 'var(--plan)', 'var(--warn)', 'var(--mut)', 'var(--good)']
+let period = 'day', over = false
+// The chart: one bar per day, today in her colour (amber when over), the budget as a dashed line.
+const WEEK = [['Sat', .9], ['Sun', .4], ['Mon', 1.8], ['Tue', 2.6], ['Wed', 1.6], ['Thu', 2.4], ['Fri', 2.14]]
+function renderDays() {
+  const vals = WEEK.map(([d, v], i) => [d, i === 6 && over ? 3.4 : v]), max = 3.8, el = document.getElementById('days'), H = 70
+  el.innerHTML = vals.map(([d, v], i) => '<div class="d' + (i === 6 ? ' today' : '') + (v > 3 ? ' over' : '') + '"><span class="v">$' + v.toFixed(2) + '</span><div class="b" style="height:' + Math.round(v / max * H) + 'px"></div><span class="l">' + (i === 6 ? 'today' : d) + '</span></div>').join('')
+    + '<div class="budline"><span>$3 budget</span></div>'
+  // Place the line from the bars' real baseline, so label sizes cannot shift it.
+  const base = el.querySelector('.b').getBoundingClientRect().bottom, box = el.getBoundingClientRect().bottom
+  el.querySelector('.budline').style.bottom = (box - base + 3 / max * H) + 'px'
+}
+function renderSpend() {
+  const p = PERIOD[period], spent = over && period === 'day' ? 3.4 : p.spent, budget = p.budget
+  const usd = over && period === 'day' ? '$3.40' : p.usd
+  document.getElementById('p-day').setAttribute('aria-pressed', String(period === 'day'))
+  document.getElementById('p-week').setAttribute('aria-pressed', String(period === 'week'))
+  document.getElementById('s-usd').textContent = usd
+  document.getElementById('s-tok').textContent = over && period === 'day' ? '2.71M tokens' : p.tok
+  document.getElementById('s-delta').textContent = over && period === 'day' ? '↑ 66% vs your usual day' : p.delta
+  const pct = Math.min(100, Math.round((spent / budget) * 100)), bar = document.getElementById('s-bud')
+  bar.style.width = pct + '%'; bar.style.background = spent > budget ? 'var(--warn)' : 'var(--good)'
+  document.getElementById('s-budl').textContent = `${usd} of your $${budget.toFixed(2)} ${period === 'day' ? 'daily' : 'weekly'} budget`
+  const fc = document.getElementById('s-fc'); fc.className = spent > budget ? 'lo' : 'ok'
+  fc.textContent = spent > budget ? 'over budget' : (period === 'day' ? 'on track' : 'on track for the week')
+  document.getElementById('s-rows').innerHTML = p.rows.map((r, i) => `<div class="srow"><span class="sw" style="background:${SW[i]}"></span><div><div class="who">${r[0]}</div><div class="via">${r[1]}</div></div><span class="tk">${r[2]}</span><span class="usd${r[3] === 'free' ? ' free' : ''}">${r[3]}</span></div>`).join('')
+  document.querySelector('.top3 .k').textContent = period === 'day' ? 'Biggest today' : 'Biggest this week'
+  qpop.dataset.over = String(over && period === 'day')
+  qpill.dataset.over = String(over)
+  document.getElementById('qcost').textContent = over ? '$3.40' : '$2.14'
+  document.getElementById('qn').textContent = over ? '2.71M' : '1.92M'
+  renderDays()
+  document.getElementById('spark').setAttribute('points', over ? '0,11 6,10 12,12 18,8 24,9 30,6 36,3 42,1' : '0,11 6,10 12,12 18,8 24,9 30,6 36,7 42,4')
+}
+document.getElementById('p-day').onclick = (ev) => { ev.stopPropagation(); period = 'day'; renderSpend() }
+document.getElementById('p-week').onclick = (ev) => { ev.stopPropagation(); period = 'week'; renderSpend() }
+function setOver(v) {
+  over = v; period = 'day'
+  document.getElementById('d-low').setAttribute('aria-pressed', String(v))
+  renderSpend()
+}
+document.getElementById('d-low').onclick = (ev) => { ev.stopPropagation(); setOver(!over); if (over) { closeAllPops(); qpop.dataset.open = 'true'; qpill.setAttribute('aria-expanded', 'true') } }
+renderSpend()
+
+// ---- her canvas ----
+let last = performance.now(), rot = 0
+function frame(now) {
+  const dt = Math.min(4, (now - last) / (1000 / 60)); last = now
+  const tg = target(W, H), k = 1 - Math.pow(1 - 0.075, dt)
+  cur.x += (tg.x - cur.x) * k; cur.y += (tg.y - cur.y) * k; cur.r += (tg.r - cur.r) * k
+  ctx.fillStyle = `rgba(26,25,23,${1 - Math.pow(0.55, dt)})`; ctx.fillRect(0, 0, W, H)
+  rot += 0.0028 * dt
+  const cr = Math.cos(rot), sr = Math.sin(rot), tilt = 0.32, ct = Math.cos(tilt), st = Math.sin(tilt)
+  const breathe = 1 + Math.sin(now / 900) * 0.012
+  ctx.fillStyle = '#f0bd78'
+  for (const [px, py, pz] of pts) {
+    const x1 = px * cr + pz * sr, z1 = -px * sr + pz * cr
+    const y2 = py * ct - z1 * st, z2 = py * st + z1 * ct
+    const depth = (z2 + 1) / 2
+    ctx.globalAlpha = 0.12 + depth * 0.7
+    const sz = depth > 0.6 ? 1.6 : 1
+    ctx.fillRect(cur.x + x1 * cur.r * breathe, cur.y + y2 * cur.r * breathe, sz, sz)
+  }
+  ctx.globalAlpha = 1
+  drawDial(cur)
+  naming.style.left = cur.x + 'px'
+  naming.style.top = (cur.y + cur.r * 1.32 + 30) + 'px'
+  const [hx, hy] = pt(cur.x, cur.y, cur.r * 1.32 + 30, 3)
+  ringhelp.style.left = hx + 'px'; ringhelp.style.top = hy + 'px'
+  requestAnimationFrame(frame)
+}
+
+function setAway(v) {
+  away = v; stage.dataset.away = String(v)
+  if (v) { closeRing(); closeAllPops() }
+  document.getElementById('d-home').setAttribute('aria-pressed', String(!v))
+  document.getElementById('d-view').setAttribute('aria-pressed', String(v))
+  document.getElementById('r-routines').setAttribute('aria-current', String(v))
+}
+document.getElementById('d-home').onclick = () => setAway(false)
+document.getElementById('d-view').onclick = () => setAway(true)
+document.getElementById('r-routines').onclick = () => setAway(!away)
+document.querySelector('.rail-mark').onclick = () => setAway(false)
+
+addEventListener('resize', resize); resize(); requestAnimationFrame(frame)
+</script>
+</body>
+</html>
