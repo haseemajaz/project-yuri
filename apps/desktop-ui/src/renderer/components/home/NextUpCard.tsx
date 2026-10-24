@@ -7,20 +7,26 @@ import type { CalendarEvent } from '../../lib/home/types'
 
 const whereText = (e: CalendarEvent) => [e.where, e.people ? `${e.people} people` : ''].filter(Boolean).join(' · ')
 
-/** The next thing on today's calendar, and up to two after it. */
-export default function NextUpCard({ now }: { now: number }) {
+/** The next thing on today's calendar, and up to two after it; tomorrow's first when today is done. */
+export default function NextUpCard({ now, onSend }: { now: number; onSend: (msg: Record<string, unknown>) => void }) {
   const glance = useCalendarStore((s) => s.glance)
   const setView = useUIStore((s) => s.setView)
   const ok = glance?.status === 'ok'
   const events = ok ? glance.events : null
-  const { next, later, inText } = useMemo(() => nextUp(events ?? [], now), [events, now])
+  const { next, later, inText, tomorrow } = useMemo(() => nextUp(events ?? [], now), [events, now])
 
   return (
     <article className="gcard">
-      <div className="ghead"><b>Next up</b><span>· {dayLabel(now)}</span></div>
-      {!ok ? (
+      <div className="ghead"><b>Next up</b><span>· {tomorrow ? 'Tomorrow' : dayLabel(now)}</span></div>
+      {glance?.status === 'error' ? (
         <div className="next">
-          {glance?.status === 'error' && <div className="where">Couldn&apos;t read your calendar.</div>}
+          <div className="where">Couldn&apos;t read your calendar.</div>
+          <button type="button" className="hbtn connect" onClick={() => onSend({ type: 'get_calendar_glance' })}>
+            Try again
+          </button>
+        </div>
+      ) : !ok ? (
+        <div className="next">
           <button type="button" className="hbtn hbtn-pri connect" onClick={() => setView('integrations')}>
             Connect Google Calendar
           </button>

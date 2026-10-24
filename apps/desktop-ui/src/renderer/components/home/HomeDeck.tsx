@@ -13,7 +13,7 @@ interface HomeDeckProps {
 export default function HomeDeck({ away, compact, now, onSend }: HomeDeckProps) {
   return (
     <section className="glance left" data-away={away} data-compact={compact} aria-hidden={away} inert={away} aria-label="Today">
-      <NextUpCard now={now} />
+      <NextUpCard now={now} onSend={onSend} />
       <NeedsYouCard now={now} onSend={onSend} />
       <RoutinesTodayCard now={now} />
     </section>
