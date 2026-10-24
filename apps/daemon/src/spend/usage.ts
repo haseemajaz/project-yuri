@@ -68,3 +68,19 @@ export function fromClaudeResult(evt: unknown): Usage | null {
     tokensCache: tokens(u.cache_read_input_tokens) + tokens(u.cache_creation_input_tokens),
   }
 }
+
+/**
+ * agy `--output-format stream-json` final `result` event (inspected with a real run, fixture
+ * `__fixtures__/agy-stream-sample.jsonl`): it carries token counts but no price, so cost stays
+ * null. Thinking tokens bill as output.
+ */
+export function fromAgyResult(evt: unknown): Usage | null {
+  if (!isObject(evt) || evt.event !== 'result' || !isObject(evt.result) || !isObject(evt.result.usage)) return null
+  const u = evt.result.usage
+  return {
+    costUsd: null,
+    tokensIn: tokens(u.input_tokens),
+    tokensOut: tokens(u.output_tokens) + tokens(u.thinking_tokens),
+    tokensCache: tokens(u.cache_read_tokens),
+  }
+}

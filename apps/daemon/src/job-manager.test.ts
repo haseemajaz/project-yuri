@@ -513,3 +513,110 @@ describe('JobManager dispatchAndWait', () => {
     await p;
   });
 });
+
+describe('JobManager CLI job spend', () => {
+  const mkChild = async () => {
+    const { EventEmitter } = await import('events');
+    const c: any = new EventEmitter();
+    c.stdout = new EventEmitter(); c.stderr = new EventEmitter(); c.pid = undefined; c.unref = () => {};
+    return c;
+  };
+  const line = (o: unknown) => Buffer.from(JSON.stringify(o) + '\n');
+  const result = { type: 'result', subtype: 'success', result: 'done', total_cost_usd: 0.38, usage: { input_tokens: 100, output_tokens: 50 } };
+
+  it('a Claude job reports its result usage once on close, labelled by the task first line', async () => {
+    const cp = await import('child_process');
+    const c = await mkChild();
+    (cp.spawn as any).mockReturnValueOnce(c);
+    const jm = new JobManager();
+    const onSpend = vi.fn();
+    jm.onSpend = onSpend;
+    const job = jm.dispatch('claude', 'Tidy the repo\nmore detail', undefined, { brief: 'PROJECT CONTEXT' });
+    c.stdout.emit('data', line(result));
+    c.emit('close', 0, null);
+    c.emit('close', 0, null);
+    expect(onSpend).toHaveBeenCalledTimes(1);
+    expect(onSpend).toHaveBeenCalledWith(expect.objectContaining({
+      source: 'job', agent: 'claude', refId: job.id, label: 'Tidy the repo',
+      usage: { costUsd: 0.38, tokensIn: 100, tokensOut: 50, tokensCache: 0 },
+    }));
+  });
+
+  it('a delegated job records source delegated', async () => {
+    const cp = await import('child_process');
+    const c = await mkChild();
+    (cp.spawn as any).mockReturnValueOnce(c);
+    const jm = new JobManager();
+    const onSpend = vi.fn();
+    jm.onSpend = onSpend;
+    const p = jm.dispatchAndWait('claude', 'tidy', { parentSessionId: 'ses_9' });
+    c.stdout.emit('data', line(result));
+    c.emit('close', 0, null);
+    await p;
+    expect(onSpend).toHaveBeenCalledTimes(1);
+    expect(onSpend.mock.calls[0][0].source).toBe('delegated');
+  });
+
+  it('a failed Claude job still records its tokens', async () => {
+    const cp = await import('child_process');
+    const c = await mkChild();
+    (cp.spawn as any).mockReturnValueOnce(c);
+    const jm = new JobManager();
+    const onSpend = vi.fn();
+    jm.onSpend = onSpend;
+    const job = jm.dispatch('claude', 'x');
+    c.stdout.emit('data', line({ ...result, is_error: true }));
+    c.emit('close', 1, null);
+    expect(job.status).toBe('failed');
+    expect(onSpend).toHaveBeenCalledTimes(1);
+    expect(onSpend.mock.calls[0][0].usage.costUsd).toBe(0.38);
+  });
+
+  it('a cancelled job (already settled before close) is reported once', async () => {
+    const cp = await import('child_process');
+    const c = await mkChild();
+    c.pid = 999999999;
+    (cp.spawn as any).mockReturnValueOnce(c);
+    const jm = new JobManager();
+    const onSpend = vi.fn();
+    jm.onSpend = onSpend;
+    const job = jm.dispatch('claude', 'x');
+    c.stdout.emit('data', line(result));
+    const kill = vi.spyOn(process, 'kill').mockImplementation(() => true);
+    jm.cancel(job.id);
+    kill.mockRestore();
+    c.emit('close', null, 'SIGTERM');
+    expect(onSpend).toHaveBeenCalledTimes(1);
+  });
+
+  it('a Claude job with no result event records usage null', async () => {
+    const cp = await import('child_process');
+    const c = await mkChild();
+    (cp.spawn as any).mockReturnValueOnce(c);
+    const jm = new JobManager();
+    const onSpend = vi.fn();
+    jm.onSpend = onSpend;
+    jm.dispatch('claude', 'x');
+    c.emit('close', 1, null);
+    expect(onSpend).toHaveBeenCalledWith(expect.objectContaining({ usage: null }));
+  });
+
+  it('an agy job records the tokens of its result event, with an unknown cost', async () => {
+    const cp = await import('child_process');
+    const sp = await import('./system-path');
+    (sp.findExecutable as any).mockReturnValue('/bin/agy');
+    const c = await mkChild();
+    (cp.spawn as any).mockReturnValueOnce(c);
+    const jm = new JobManager();
+    const onSpend = vi.fn();
+    jm.onSpend = onSpend;
+    jm.dispatch('antigravity', 'x');
+    c.stdout.emit('data', line({ event: 'result', result: { status: 'SUCCESS', response: 'ok\n', usage: { input_tokens: 10880, output_tokens: 1, thinking_tokens: 0, cache_read_tokens: 0 } } }));
+    c.emit('close', 0, null);
+    expect(onSpend).toHaveBeenCalledTimes(1);
+    expect(onSpend.mock.calls[0][0]).toEqual(expect.objectContaining({
+      agent: 'antigravity', usage: { costUsd: null, tokensIn: 10880, tokensOut: 1, tokensCache: 0 },
+    }));
+    (sp.findExecutable as any).mockReturnValue(null);
+  });
+});

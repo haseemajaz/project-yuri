@@ -12,6 +12,7 @@ import { claudeJobEnv, claudeMcpArgs, currentAgentMcp } from './connectors/consu
 import { isInstalled as agyHookInstalled } from './agy/approval-hook';
 import { changedSince, gitStatusEntries } from './tools/git-tools';
 import type { SpendRecord } from './spend/ledger';
+import { fromAgyResult, fromClaudeResult, type Usage } from './spend/usage';
 
 const formatWait = (ms: number): string => {
   const m = Math.floor(ms / 60_000);
@@ -48,9 +49,15 @@ export interface Job {
   error?: string;
   /** Set for a scheduled routine's run: it owns its own delivery, so no generic "job finished" announcement. */
   origin?: 'routine';
+  /** Run for an opencode session (dispatchAndWait): its spend is booked as `delegated`. */
+  delegated?: boolean;
+  /** What a CLI agent reported at the end of its run (opencode jobs read the brain's tally instead). */
+  usage?: Usage;
 }
 
 export interface DispatchOpts {
+  /** Set by dispatchAndWait: books the job's spend as `delegated`. */
+  delegated?: boolean;
   model?: string;
   resume?: { sessionId: string; fromJob: string };
   brief?: string;
@@ -101,6 +108,8 @@ export class JobManager {
   /** Called when a dispatched job finishes (success/fail), with a short tail of its output. */
   public onComplete: ((job: Job, tail: string) => void) | null = null;
   /** Called once when an opencode job settles (any outcome) with what it cost. */
+  /** Jobs whose spend has gone to `onSpend`: a job is booked once, whichever path ends it. */
+  private spendReported = new Set<string>();
   public onSpend: ((r: SpendRecord) => void) | null = null;
   /** Called when an Antigravity job ends (completed / failed / cancelled), so its per-job "Always" is dropped. */
   public onAgyJobEnd: ((jobId: string) => void) | null = null;
@@ -272,6 +281,8 @@ export class JobManager {
           for (const t of agy.push(evt)) write(t);
           const j = this.jobs.get(id);
           if (j && agy.sessionId && j.sessionId !== agy.sessionId) { j.sessionId = agy.sessionId; this.changed(j); }
+          const u = fromAgyResult(evt);
+          if (j && u) j.usage = u;
           return;
         }
         // Claude Code names its session in the first event; keep it so this
@@ -281,6 +292,11 @@ export class JobManager {
           if (j && j.sessionId !== evt.session_id) { j.sessionId = evt.session_id; this.changed(j); }
         }
         if (evt?.type === 'result' && typeof evt.result === 'string') claudeResult = evt.result.trim();
+        if (evt?.type === 'result') {
+          const j = this.jobs.get(id);
+          const u = fromClaudeResult(evt);
+          if (j && u) j.usage = u;
+        }
         text = formatClaudeEvent(evt);
       } catch {
         /* not JSON — keep the raw line (and remember it: agy may report sign-in etc. in plain text) */
@@ -353,6 +369,7 @@ export class JobManager {
       model: opts.model,
       sessionId: opts.resume?.sessionId,
       continuedFrom: opts.resume?.fromJob,
+      delegated: opts.delegated,
     };
 
     this.jobs.set(id, job);
@@ -367,6 +384,8 @@ export class JobManager {
         this.agyEnded(id);
       }
       const finishedJob = this.jobs.get(id);
+      // Every outcome spent tokens (a cancelled or failed run too), so book it before the status check.
+      this.reportSpend(finishedJob);
       if (finishedJob && finishedJob.status === 'running') {
         // agy can exit 0 with a non-SUCCESS result, so its stream's verdict counts too.
         const failed = agy
@@ -491,17 +510,23 @@ export class JobManager {
     return job;
   }
 
-  /** Hands an opencode job's spend to `onSpend`; a cancelled one still cost what it ran. */
+  /**
+   * Hands a job's spend to `onSpend`, once: an opencode job reads the brain's tally, a CLI job
+   * what its stream reported. A cancelled or failed one still cost what it ran.
+   */
   private reportSpend(j: Job | undefined): void {
-    if (!j || !this.onSpend) return;
+    if (!j || !this.onSpend || this.spendReported.has(j.id)) return;
+    this.spendReported.add(j.id);
     try {
       this.onSpend({
-        source: j.origin === 'routine' ? 'routine' : 'job',
-        agent: 'opencode',
+        source: j.origin === 'routine' ? 'routine' : j.delegated ? 'delegated' : 'job',
+        agent: j.agent,
         refId: j.id,
         label: j.task.split('\n')[0],
         model: j.model,
-        usage: j.sessionId ? opencodeBrain.takeUsage([j.sessionId]) : null,
+        usage: j.agent === 'opencode'
+          ? (j.sessionId ? opencodeBrain.takeUsage([j.sessionId]) : null)
+          : j.usage ?? null,
       });
     } catch (e) { console.error('[YURI:jobs] onSpend failed:', e); }
   }
@@ -541,6 +566,7 @@ export class JobManager {
       try {
         const job = this.dispatch(agent, task, cwd, {
           ...dispatchOpts,
+          delegated: true,
           onSettled: (j, text) => {
             try { dispatchOpts.onSettled?.(j, text); } catch (e) { console.error('[YURI:jobs] onSettled failed:', e); }
             if (j.status === 'completed') finish({ ok: true, text: text || '(it finished without a written answer)' });

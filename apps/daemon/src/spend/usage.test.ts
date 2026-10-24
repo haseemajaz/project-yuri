@@ -1,5 +1,7 @@
 import { describe, it, expect } from 'vitest'
-import { fromOpencodeStep, fromClaudeResult, addUsage, ZERO_USAGE } from './usage'
+import * as fs from 'fs'
+import * as path from 'path'
+import { fromOpencodeStep, fromClaudeResult, fromAgyResult, addUsage, ZERO_USAGE } from './usage'
 
 describe('fromOpencodeStep', () => {
   it('reads cost, folds reasoning into out and cache read+write into cache', () => {
@@ -30,5 +32,24 @@ describe('addUsage', () => {
   it('a known cost wins over an unknown one', () => {
     expect(addUsage({ ...ZERO_USAGE, costUsd: null, tokensIn: 1 }, { ...ZERO_USAGE, costUsd: 0.5 }).costUsd).toBe(0.5)
     expect(addUsage({ ...ZERO_USAGE, costUsd: null }, { ...ZERO_USAGE, costUsd: null }).costUsd).toBeNull()
+  })
+})
+
+describe('fromAgyResult', () => {
+  it('reads the result event usage; no price is reported, thinking tokens bill as output', () => {
+    expect(fromAgyResult({ event: 'result', result: { usage: { input_tokens: 10880, output_tokens: 1, thinking_tokens: 4, cache_read_tokens: 7 } } }))
+      .toEqual({ costUsd: null, tokensIn: 10880, tokensOut: 5, tokensCache: 7 })
+  })
+  it('ignores other events and results without usage', () => {
+    expect(fromAgyResult({ event: 'step_update', step_update: { usage: { input_tokens: 1 } } })).toBeNull()
+    expect(fromAgyResult({ event: 'result', result: { status: 'SUCCESS' } })).toBeNull()
+  })
+})
+
+describe('fromAgyResult on a real agy stream', () => {
+  it('finds exactly one usage, on the result event', () => {
+    const lines = fs.readFileSync(path.join(__dirname, '../__fixtures__/agy-stream-sample.jsonl'), 'utf8').trim().split('\n')
+    const found = lines.map((l) => fromAgyResult(JSON.parse(l))).filter(Boolean)
+    expect(found).toEqual([{ costUsd: null, tokensIn: 10880, tokensOut: 1, tokensCache: 0 }])
   })
 })
