@@ -8,3 +8,12 @@ export interface CalendarEvent {
   people?: number
   link?: string
 }
+
+/** What `create_routine` takes (mirrors the daemon's RoutineInput; `once.at` is local wall time, no zone). */
+export interface RoutineInputUI {
+  name: string
+  instruction: string
+  schedule: { type: 'once'; at: string } | { type: 'daily'; time: string }
+  delivery: 'now' | 'next_greeting' | 'quiet'
+  allowChanges: boolean
+}
