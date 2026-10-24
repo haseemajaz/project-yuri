@@ -42,7 +42,7 @@ async function main(): Promise<void> {
   // Warm once saved connections are up (bounded), so opencode's first tool list has them.
   void server.whenConnectorsSettled().then(() => orchestrator.warmThinker());
   // Routines likewise: a run caught up at launch must see the connectors (mail, calendar).
-  void server.whenConnectorsSettled().then(() => server.startRoutines());
+  void server.whenConnectorsSettled().then(() => { server.startRoutines(); server.startHome(); });
 
   const shutdown = async () => {
     console.log('[YURI:daemon] Shutting down...');

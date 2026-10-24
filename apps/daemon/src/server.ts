@@ -27,6 +27,7 @@ import { createSpeakerIdentifier, type SpeakerIdentifier } from '@yuri/voice-eng
 import { activityLog, describeError } from './activity-log';
 import { UsageMeter } from './usage-meter';
 import { SpendLedger } from './spend/ledger';
+import { CalendarGlance } from './home/calendar-glance';
 import { OVER_BUDGET_REFUSAL, SpendGuard, overBudgetAction, parseDailyBudget } from './spend/guard';
 import type { TextProvider, StructuredRequest, StructuredResult } from './providers/text-provider';
 import { findExecutable } from './system-path';
@@ -390,6 +391,8 @@ export class DaemonServer {
   private connectorsSettled: Promise<void> = Promise.resolve();
   private readonly connectorErrors = new ErrorDeduper(CONNECTOR_ERROR_WINDOW_MS);
   private connectorsStateTimer: ReturnType<typeof setTimeout> | null = null;
+  /** Today's/tomorrow's events for Home (via the calendar connector; no Gemini). Started by startHome(). */
+  private calendarGlance: CalendarGlance | null = null;
   /** Run-scoped auto-approval tokens for "allow changes" routines. A field initializer, so it
    *  exists before startConnectors() hands the hub its autoApprove. */
   private readonly routineGrants = new RoutineGrants();
@@ -680,6 +683,25 @@ export class DaemonServer {
 
   /** Start the routine runner (catch-up included). index.ts calls this after connectors settle,
    *  so a run due at launch can reach the user's mail and calendar. */
+  /** Start the Home calendar glance. index.ts calls this after connectors settle (needs the hub). */
+  startHome(): void {
+    const hub = this.connectorHub;
+    if (!hub || this.calendarGlance) return;
+    try {
+      this.calendarGlance = new CalendarGlance(hub, (glance) => this.broadcast({ type: 'calendar_glance', glance }));
+      this.calendarGlance.start();
+    } catch (err) {
+      console.error('[YURI:daemon] Calendar glance failed to start:', err);
+    }
+  }
+
+  private calendarGlanceMessage(): Record<string, unknown> {
+    return {
+      type: 'calendar_glance',
+      glance: this.calendarGlance?.current() ?? { status: 'not_connected', events: [], fetchedAt: null },
+    };
+  }
+
   startRoutines(): void {
     try {
       this.routines.start();
@@ -1365,6 +1387,7 @@ export class DaemonServer {
         { type: 'permission_snapshot', requests: [...opencodeBrain.listPermissions().map((r) => this.withJob(r)), ...this.approvals.list(), ...this.agentWatch.current().requests, ...this.connectorApprovals.list().map((r) => this.connectorCard(r))] },
         this.connectorsStateMessage(),
         this.routinesStateMessage(),
+        this.calendarGlanceMessage(),
         this.tasksStateMessage(),
         { type: 'mcp_servers_update', servers: this.mcpManager.getStatus() },
         { type: 'project_dirs', dirs: this.config.projectDirs || [] },
@@ -1734,7 +1757,7 @@ export class DaemonServer {
       logos: createLogoCache({ dir: LOGO_CACHE_DIR }),
       builtinClients: builtinClients(),
     });
-    const unsubscribe = hub.onChange(() => { this.scheduleConnectorsState(); this.scheduleConnectorsNotice(); });
+    const unsubscribe = hub.onChange(() => { this.scheduleConnectorsState(); this.scheduleConnectorsNotice(); void this.calendarGlance?.connectorsChanged(); });
     const pluginToken = randomBytes(32).toString('hex');
     // Her opencode server's `yuri` MCP bearer: the only one the endpoint treats as `opencode`, so
     // only her server's sessions can carry a routine grant (the shared one is in Claude Code jobs' files).
@@ -3204,9 +3227,11 @@ ${agentsPromptBlock(agents)}` }] }],
           // The entry said "thinking in background" since dispatch; settle it now,
           // or a think that timed out stays green forever. The model-by-model
           // trace of WHY is recorded by the brain itself ("think · …" entry).
+          // A think the over-budget gate declined is the user's choice, not a failure (no error toast).
+          const declined = !result.success && result.error === OVER_BUDGET_REFUSAL;
           activityLog.update(id, {
-            status: failed ? 'failed' : 'ok',
-            detail: failed ? `Did not finish: ${text.slice(0, 120)}` : `Finished thinking about "${topic}"`,
+            status: failed && !declined ? 'failed' : 'ok',
+            detail: declined ? 'Not started (over budget)' : failed ? `Did not finish: ${text.slice(0, 120)}` : `Finished thinking about "${topic}"`,
             debug: {
               ...(failed ? { error: text } : { output: text }),
               facts: { duration: `${((Date.now() - toolStart) / 1000).toFixed(1)}s` },
@@ -3519,6 +3544,11 @@ ${agentsPromptBlock(agents)}` }] }],
 
       case 'get_usage':
         this.send(ws, { type: 'usage_snapshot', snapshot: this.buildUsageSnapshot() });
+        break;
+
+      case 'get_calendar_glance':
+        if (this.calendarGlance) void this.calendarGlance.refresh();
+        this.send(ws, this.calendarGlanceMessage());
         break;
 
       case 'get_spend':
@@ -4605,6 +4635,7 @@ ${agentsPromptBlock(agents)}` }] }],
     if (this.backfillTimer) { clearInterval(this.backfillTimer); this.backfillTimer = null; }
     this.compactor.stop();
     this.spendLedger.dispose();
+    this.calendarGlance?.stop();
     this.closeSession();
     if (this.wss) {
       this.wss.close();

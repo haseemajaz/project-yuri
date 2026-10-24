@@ -50,9 +50,9 @@ export class SpendGuard {
   }
 }
 
-/** The approval card's question, e.g. "You're over today's $3.00 budget. Start this anyway?" */
+/** The approval card's action; cards render "<who> <action>", so it is a verb phrase. */
 export function overBudgetAction(budgetUsd: number): string {
-  return `You're over today's $${budgetUsd.toFixed(2)} budget. Start this anyway?`
+  return `wants to start this, but you're over today's $${budgetUsd.toFixed(2)} budget`
 }
 
 /** What the think / dispatch tool returns when the user says no (or does not answer). */

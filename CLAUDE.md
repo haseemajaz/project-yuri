@@ -81,6 +81,7 @@ Quick local typecheck of one app without turbo overhead:
 | The `yuri` opencode plugin (loaded only by Yuri's server: tools, context hook, evaluate hook, `execute.before` session stamp; bundled to `dist/index.js` + `dist/package.json`, loaded as that DIRECTORY) | `packages/opencode-plugin/src/*` |
 | Voice connector tools | `apps/daemon/src/connectors/voice-tools.ts` |
 | Integrations view | `apps/desktop-ui/src/renderer/components/views/{IntegrationsView,ConnectorPanel,AddConnectorForm,connector-ui}.tsx`, `stores/integrations.ts` |
+| Home calendar glance (today/tomorrow events via the `google-calendar` connector's `get_events`; no Gemini; `__fixtures__/get-events.txt` is derived from workspace-mcp 2.1.0 source, not a live capture) | `apps/daemon/src/home/calendar-glance.ts`; started by `server.ts startHome()` after connectors settle |
 | Background tasks | `apps/daemon/src/tasks/task-scheduler.ts` |
 | Spending: per-agent usage adapters (`fromOpencodeStep`, `fromClaudeResult`, …), the ledger + `SpendState`, the daily-budget gate (`SpendGuard`, kv `spend_ack_day`) | `apps/daemon/src/spend/{usage,ledger,guard}.ts`; store `packages/memory-engine/src/spend-store.ts`; wired in `server.ts` (`overBudgetGate`, `spendChanged`) |
 | Per-session opencode usage tally (sums `session.step.ended` cost/tokens for her thinks and jobs) | `apps/daemon/src/brain/usage-tally.ts` |
@@ -207,6 +208,11 @@ jobs never ask.
 `routine_preview`, `routine_runs` (these three answer the ASKING window only), `routine_result`
 (`{cards}`, BROADCAST — only the Dashboard mounts the card, so it opens once) and `notify`
 (`sendToPrimary` only, or every window raises its own notification).
+
+**Calendar glance messages.** UI → daemon: `get_calendar_glance` (refreshes, answers the asker). Daemon → UI:
+`calendar_glance` (`{glance: {status: 'ok'|'not_connected'|'error', events, fetchedAt, error?}}`; BROADCAST on every
+refresh — every 10 min, when `google-calendar` becomes connected, or on request — and in the join snapshot). A failed
+refresh keeps the previous events with `status: 'error'`. Renderer: `useCalendarStore.setGlance`.
 
 **Approvals share one channel.** `permission_request` / `permission_reply` / `permission_resolved`
 carry both opencode's approvals and Yuri's own (`approvals.ts`, ids prefixed `yuri-`, `who: 'Yuri'`,

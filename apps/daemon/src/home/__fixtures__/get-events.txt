@@ -1,0 +1,10 @@
+# DERIVED FROM SOURCE, NOT A LIVE CAPTURE. Built by hand from gcalendar/calendar_tools.py get_events
+# (workspace-mcp 2.1.0, basic output, detailed=False) with placeholder titles, emails and links.
+# The maintainer still owes one live check. Lines starting with "#" are stripped by the test; a real reply has none.
+Successfully retrieved 6 events from calendar 'primary' for me@example.com:
+- "Standup" (Starts: 2026-10-24T10:00:00+05:30 [Asia/Kolkata; weekday: Saturday; ISO weekday: 6], Ends: 2026-10-24T10:15:00+05:30 [Asia/Kolkata; weekday: Saturday; ISO weekday: 6]) Meeting: https://meet.example.com/abc-defg-hij ID: evt_standup_1 | Link: https://calendar.example.com/event?eid=standup1
+- "Offsite (Q4) "planning"" (Starts: 2026-10-24T14:30:00+05:30 [Asia/Kolkata; weekday: Saturday; ISO weekday: 6], Ends: 2026-10-24T16:00:00+05:30 [Asia/Kolkata; weekday: Saturday; ISO weekday: 6]) ID: evt_offsite_2 | Link: https://calendar.example.com/event?eid=offsite2
+- "Public holiday" (Starts: 2026-10-25 [weekday: Sunday; ISO weekday: 7], Ends: 2026-10-26 [weekday: Monday; ISO weekday: 1; exclusive all-day end]) ID: evt_holiday_3 | Link: https://calendar.example.com/event?eid=holiday3
+- "Dentist" (Starts: 2026-10-25T09:00:00Z [weekday: Sunday; ISO weekday: 7], Ends: 2026-10-25T10:00:00Z [weekday: Sunday; ISO weekday: 7]) ID: evt_dentist_4 | Link: No Link
+- "1:1 with Sam" (Starts: 2026-10-25T17:00:00+05:30 [Asia/Kolkata; weekday: Sunday; ISO weekday: 7], Ends: 2026-10-25T17:30:00+05:30 [Asia/Kolkata; weekday: Sunday; ISO weekday: 7]) Meeting: https://meet.example.com/zzz-yyyy-xxx ID: evt_sam_5 | Link: https://calendar.example.com/event?eid=sam5
+- "No Title" (Starts: Unavailable, Ends: Unavailable) ID: evt_broken_6 | Link: No Link

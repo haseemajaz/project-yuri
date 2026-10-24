@@ -52,6 +52,17 @@ describe('SpendLedger', () => {
     expect(s.today.tokens).toBe(3 * 16)
   })
 
+  it('a record after dispose() schedules nothing', () => {
+    vi.useFakeTimers()
+    const { ledger } = setup()
+    const fn = vi.fn()
+    ledger.onChange(fn)
+    ledger.dispose()
+    ledger.record({ source: 'job', agent: 'claude', refId: 'late', label: 'late', usage: u(1), at: NOW })
+    vi.advanceTimersByTime(10_000)
+    expect(fn).not.toHaveBeenCalled()
+  })
+
   it('onChange fires once, 2s after the last of several records', () => {
     vi.useFakeTimers()
     const { ledger } = setup()

@@ -82,6 +82,7 @@ export function buildSpendState(q: {
 export class SpendLedger {
   private listeners = new Set<() => void>()
   private timer: ReturnType<typeof setTimeout> | null = null
+  private disposed = false
 
   constructor(
     private store: SpendStore,
@@ -118,11 +119,13 @@ export class SpendLedger {
 
   /** Drops a pending change notice (daemon shutdown). */
   dispose(): void {
+    this.disposed = true
     if (this.timer) clearTimeout(this.timer)
     this.timer = null
   }
 
   private scheduleChange(): void {
+    if (this.disposed) return
     if (this.timer) clearTimeout(this.timer)
     this.timer = setTimeout(() => {
       this.timer = null

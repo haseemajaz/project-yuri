@@ -109,7 +109,7 @@ describe('SpendLedger listeners', () => {
 
 describe('budget helpers', () => {
   it('formats the card question', () => {
-    expect(overBudgetAction(3)).toBe("You're over today's $3.00 budget. Start this anyway?")
+    expect(overBudgetAction(3)).toBe("wants to start this, but you're over today's $3.00 budget")
   })
 
   it('accepts null or (0, 1000], rejects the rest', () => {
