@@ -26,8 +26,13 @@ describe('parseEvents', () => {
       title: 'Standup',
       start: Date.parse('2026-10-24T10:00:00+05:30'),
       end: Date.parse('2026-10-24T10:15:00+05:30'),
-      link: 'https://meet.example.com/abc-defg-hij',
+      link: 'https://meet.google.com/abc-defg-hij',
+      where: 'Google Meet',
+      people: 3,
     })
+    expect(ev[1]).toMatchObject({ where: 'Room 4, Example HQ' })
+    expect(ev[1].people).toBeUndefined()
+    expect(ev[3]).toMatchObject({ where: 'Zoom', people: 2 })
     expect(ev[1].title).toBe('Offsite (Q4) "planning"')
     expect(ev[1].link).toBe('https://calendar.example.com/event?eid=offsite2')
     expect(ev[2].link).toBeUndefined() // "No Link"
@@ -36,6 +41,16 @@ describe('parseEvents', () => {
   it('returns [] for garbage and for "no events"', () => {
     expect(parseEvents('lol nothing')).toEqual([])
     expect(parseEvents("No events found in calendar 'primary' for me@example.com for the specified time range.")).toEqual([])
+  })
+})
+
+describe('parseEvents (basic, detailed=false)', () => {
+  it('still reads the one-line format', () => {
+    const basic = `Successfully retrieved 1 events from calendar 'primary' for me@example.com:
+- "Standup" (Starts: 2026-10-24T10:00:00+05:30 [Asia/Kolkata; weekday: Saturday; ISO weekday: 6], Ends: 2026-10-24T10:15:00+05:30 [Asia/Kolkata; weekday: Saturday; ISO weekday: 6]) Meeting: https://meet.google.com/a-b-c ID: e1 | Link: No Link`
+    expect(parseEvents(basic)).toEqual([
+      { id: 'e1', title: 'Standup', start: Date.parse('2026-10-24T10:00:00+05:30'), end: Date.parse('2026-10-24T10:15:00+05:30'), where: 'Google Meet', link: 'https://meet.google.com/a-b-c' },
+    ])
   })
 })
 
@@ -106,6 +121,30 @@ describe('CalendarGlance', () => {
     await g.connectorsChanged()
     await g.connectorsChanged()
     expect(callTool).toHaveBeenCalledTimes(1)
+  })
+
+  it('a connect that lands mid-refresh triggers one more refresh; nothing emits after stop()', async () => {
+    let status = 'connected'
+    let release: () => void = () => {}
+    const gate = new Promise<void>((r) => { release = r })
+    const callTool = vi.fn()
+      .mockImplementationOnce(async () => { await gate; return { ok: true, text: fixture } })
+      .mockImplementation(async () => ({ ok: true, text: fixture }))
+    const hub = { callTool, views: () => [{ manifest: { id: 'google-calendar' }, status }], tools: () => [] } as never
+    const seen: CalendarGlanceState[] = []
+    const g = new CalendarGlance(hub, (s) => seen.push(s), now)
+    const first = g.refresh()
+    status = 'connecting'
+    await g.connectorsChanged()
+    status = 'connected'
+    const second = g.connectorsChanged() // connected while the first read is in flight
+    release()
+    await Promise.all([first, second])
+    expect(callTool).toHaveBeenCalledTimes(2)
+    g.stop()
+    const n = seen.length
+    await g.refresh()
+    expect(seen.length).toBe(n)
   })
 
   it('start() refreshes once and every 10 minutes; stop() ends it', async () => {

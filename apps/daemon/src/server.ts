@@ -681,8 +681,6 @@ export class DaemonServer {
     return { jobId: job.id, done };
   }
 
-  /** Start the routine runner (catch-up included). index.ts calls this after connectors settle,
-   *  so a run due at launch can reach the user's mail and calendar. */
   /** Start the Home calendar glance. index.ts calls this after connectors settle (needs the hub). */
   startHome(): void {
     const hub = this.connectorHub;
@@ -702,6 +700,8 @@ export class DaemonServer {
     };
   }
 
+  /** Start the routine runner (catch-up included). index.ts calls this after connectors settle,
+   *  so a run due at launch can reach the user's mail and calendar. */
   startRoutines(): void {
     try {
       this.routines.start();
@@ -3233,7 +3233,7 @@ ${agentsPromptBlock(agents)}` }] }],
             status: failed && !declined ? 'failed' : 'ok',
             detail: declined ? 'Not started (over budget)' : failed ? `Did not finish: ${text.slice(0, 120)}` : `Finished thinking about "${topic}"`,
             debug: {
-              ...(failed ? { error: text } : { output: text }),
+              ...(declined ? {} : failed ? { error: text } : { output: text }),
               facts: { duration: `${((Date.now() - toolStart) / 1000).toFixed(1)}s` },
             },
           });

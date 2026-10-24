@@ -82,6 +82,7 @@ describe('SpendLedger listeners', () => {
     const db = openDb(':memory:')
     const ledger = new SpendLedger(new SpendStore(db), new UsageStore(db), () => null)
     vi.useFakeTimers()
+    const logged = vi.spyOn(console, 'error').mockImplementation(() => {}) // the ledger logs the throw
     try {
       const good = vi.fn()
       ledger.onChange(() => { throw new Error('boom') })
@@ -89,7 +90,8 @@ describe('SpendLedger listeners', () => {
       ledger.record({ source: 'think', agent: 'opencode', refId: 'a', label: 'x', usage: null, at: NOW })
       vi.advanceTimersByTime(2000)
       expect(good).toHaveBeenCalledTimes(1)
-    } finally { vi.useRealTimers() }
+      expect(logged).toHaveBeenCalledTimes(1)
+    } finally { vi.useRealTimers(); logged.mockRestore() }
   })
 
   it('dispose() cancels a pending change', () => {
