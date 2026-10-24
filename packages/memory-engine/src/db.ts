@@ -189,6 +189,21 @@ function migrate(db: DB): void {
     );
     CREATE INDEX IF NOT EXISTS idx_work_log_started ON work_log(started_at);
 
+    -- The Activity log, kept 7 days so it survives restarts. The daemon's
+    -- in-memory ring stays the source for live updates; this is best-effort.
+    CREATE TABLE IF NOT EXISTS activity_events (
+      id         TEXT PRIMARY KEY,
+      ts         INTEGER NOT NULL,
+      kind       TEXT,
+      title      TEXT,
+      detail     TEXT,
+      status     TEXT,
+      ref_id     TEXT,
+      debug_json TEXT
+    );
+    CREATE INDEX IF NOT EXISTS idx_activity_ts ON activity_events(ts);
+    CREATE INDEX IF NOT EXISTS idx_activity_ref ON activity_events(ref_id);
+
     -- Code projects the user works on with her. The prose (stack, rules, open
     -- tasks) lives in ~/.yuri/projects/<slug>.md; this is what finds it — by
     -- folder — and what says which one is current.
@@ -239,6 +254,17 @@ function migrate(db: DB): void {
       message_count INTEGER,
       compacted_at  INTEGER,
       source        TEXT
+    );
+    -- Weeks/months rolled up from day summaries (period: '2026-W42' or '2026-09').
+    CREATE TABLE IF NOT EXISTS period_summaries (
+      period     TEXT PRIMARY KEY,
+      kind       TEXT NOT NULL,
+      start_day  TEXT NOT NULL,
+      end_day    TEXT NOT NULL,
+      summary    TEXT NOT NULL,
+      day_count  INTEGER NOT NULL,
+      created_at INTEGER NOT NULL,
+      source     TEXT NOT NULL
     );
     CREATE TABLE IF NOT EXISTS session_summaries (
       id      TEXT PRIMARY KEY,

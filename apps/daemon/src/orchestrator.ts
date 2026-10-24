@@ -63,8 +63,8 @@ export class AgentOrchestrator {
    * index.ts AFTER the connector endpoint is registered: warming starts opencode's
    * server, and its MCP config (the connector hub) is fixed at that moment.
    */
-  warmThinker(): void {
-    void opencodeBrain.warm();
+  warmThinker(): Promise<void> {
+    return opencodeBrain.warm();
   }
 
   async shutdown(): Promise<void> {

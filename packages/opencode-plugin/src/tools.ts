@@ -44,7 +44,7 @@ export const TOOLS: YuriTool[] = [
       required: ['content', 'type'],
     },
     method: 'remember',
-    body: (i) => ({ content: s(i.content), type: s(i.type) }),
+    body: (i, ctx) => ({ sessionID: ctx.sessionID, content: s(i.content), type: s(i.type) }),
   },
   {
     name: 'person',
@@ -79,7 +79,7 @@ export const TOOLS: YuriTool[] = [
       required: ['path', 'bullets'],
     },
     method: 'note.update',
-    body: (i) => ({ path: s(i.path), bullets: Array.isArray(i.bullets) ? i.bullets.map(s) : [] }),
+    body: (i, ctx) => ({ sessionID: ctx.sessionID, path: s(i.path), bullets: Array.isArray(i.bullets) ? i.bullets.map(s) : [] }),
   },
   {
     name: 'notify',

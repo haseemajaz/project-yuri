@@ -1,5 +1,7 @@
 import { useEffect, useRef, useState } from 'react'
 import type { ForceGraph3DInstance, LinkObject, NodeObject } from '3d-force-graph'
+import type { Sprite, Texture } from 'three'
+import { GlowTextureCache, nodeLook, spriteScale } from '../../lib/glow-sprite'
 import type { GraphLink, GraphNode, MemoryGraph } from '../../stores/memoryGraph'
 
 /** What the simulation holds: our node plus the x/y/z it writes, and links whose
@@ -13,6 +15,8 @@ const TYPE_TOKEN: Record<GraphNode['type'], string> = {
   conversation: '--dim', fact: '--ink', preference: '--danger', task: '--warn',
 }
 const TYPE_SIZE: Partial<Record<GraphNode['type'], number>> = { yuri: 14, project: 6 }
+const REL_SIZE = 3
+const valOf = (n: GraphNode) => TYPE_SIZE[n.type] ?? 1 + Math.min(4, n.weight / 4)
 
 export function webglAvailable(): boolean {
   try { const c = document.createElement('canvas'); return !!(c.getContext('webgl2') || c.getContext('webgl')) } catch { return false }
@@ -26,15 +30,18 @@ const endId = (e: unknown) => (typeof e === 'object' && e ? (e as { id: string }
  * frees its WebGL context. Colours come from the design tokens, so the graph
  * follows the theme.
  */
-export default function MemoryGraphCanvas({ graph, focusId, onSelect }: {
+export default function MemoryGraphCanvas({ graph, focusId, onSelect, selectedId, matches }: {
   graph: MemoryGraph; focusId: string | null; onSelect: (id: string) => void
+  selectedId?: string; matches?: Set<string>
 }) {
   const host = useRef<HTMLDivElement>(null)
   const fg = useRef<Graph | null>(null)
   const hover = useRef<{ node: string | null; near: Set<string> }>({ node: null, near: new Set() })
   // The graph is built once; read the latest props through refs so its callbacks never go stale.
-  const latest = useRef({ graph, onSelect })
-  latest.current = { graph, onSelect }
+  const latest = useRef({ graph, onSelect, selectedId, matches })
+  latest.current = { graph, onSelect, selectedId, matches }
+  // Re-applies each sprite's brightness/size; set once the graph exists.
+  const refreshLook = useRef<() => void>(() => {})
   const [failed, setFailed] = useState(false)
 
   useEffect(() => {
@@ -42,7 +49,9 @@ export default function MemoryGraphCanvas({ graph, focusId, onSelect }: {
     let ro: ResizeObserver | null = null
     // Re-frame after every layout settle until the user moves the camera themselves.
     let userMoved = false
-    void import('3d-force-graph').then(({ default: ForceGraph3D }) => {
+    let cache: GlowTextureCache<Texture> | null = null
+    const sprites = new Map<string, Sprite>()
+    void Promise.all([import('3d-force-graph'), import('three')]).then(([{ default: ForceGraph3D }, THREE]) => {
       if (disposed || !host.current) return
       const el = host.current
       const css = getComputedStyle(document.documentElement)
@@ -57,6 +66,38 @@ export default function MemoryGraphCanvas({ graph, focusId, onSelect }: {
         const h = hover.current.node
         return !!h && (endId(l.source) === h || endId(l.target) === h)
       }
+      // A soft radial glow, one texture per colour: the token colour fading to transparent.
+      const tex = new GlowTextureCache<Texture>((c) => {
+        const cv = document.createElement('canvas')
+        cv.width = cv.height = 64
+        const ctx = cv.getContext('2d')
+        if (ctx) {
+          const gr = ctx.createRadialGradient(32, 32, 0, 32, 32, 32)
+          gr.addColorStop(0, c)
+          gr.addColorStop(0.35, c)
+          gr.addColorStop(1, 'rgba(0,0,0,0)')
+          ctx.fillStyle = gr
+          ctx.fillRect(0, 0, 64, 64)
+        }
+        return new THREE.CanvasTexture(cv)
+      })
+      cache = tex
+      const isDimmed = (id: string) => { const h = hover.current; return !!h.node && !h.near.has(id) }
+      const look = (n: SimNode, sp: Sprite) => {
+        const { selectedId: sel, matches: m } = latest.current
+        const dimmed = isDimmed(n.id)
+        const { opacity, scaleMul } = nodeLook({ selected: n.id === sel, match: !!m?.has(n.id), dimmed })
+        const mat = sp.material
+        const map = tex.get(dimmed ? dim : color(n))
+        // A new map needs the program rebuilt; opacity alone is a uniform and does not.
+        if (mat.map !== map) { mat.map = map; mat.needsUpdate = true }
+        mat.opacity = opacity
+        const d = spriteScale(valOf(n), REL_SIZE) * scaleMul
+        sp.scale.set(d, d, 1)
+      }
+      refreshLook.current = () => {
+        for (const n of g.graphData().nodes) { const sp = sprites.get(n.id); if (sp) look(n, sp) }
+      }
       const g = (new ForceGraph3D(el, { controlType: 'orbit' }) as unknown as Graph)
         .backgroundColor('rgba(0,0,0,0)')
         .showNavInfo(false)
@@ -67,14 +108,19 @@ export default function MemoryGraphCanvas({ graph, focusId, onSelect }: {
         .enableNodeDrag(false)
         .nodeId('id')
         .nodeLabel((n) => n.label)
-        .nodeVal((n) => TYPE_SIZE[n.type] ?? 1 + Math.min(4, n.weight / 4))
-        .nodeColor((n) => {
-          const h = hover.current
-          return !h.node || h.near.has(n.id) ? color(n) : dim
+        .nodeVal(valOf)
+        .nodeRelSize(REL_SIZE)
+        // Sprites are raycast like any mesh, so hover and click picking keep working.
+        // Not "extend": the sprite replaces the default sphere.
+        .nodeThreeObject((n) => {
+          const sp = new THREE.Sprite(new THREE.SpriteMaterial({
+            map: tex.get(color(n)), transparent: true, depthWrite: false, blending: THREE.AdditiveBlending,
+          }))
+          sprites.set(n.id, sp)
+          look(n, sp)
+          return sp
         })
-        .nodeOpacity(0.92)
-        .nodeRelSize(3)
-        .nodeResolution(16)
+        .nodeThreeObjectExtend(false)
         .linkColor((l) => (isHot(l) ? hot : link))
         .linkOpacity(0.5)
         .linkWidth((l) => (isHot(l) ? 1.2 : 0))
@@ -101,7 +147,8 @@ export default function MemoryGraphCanvas({ graph, focusId, onSelect }: {
           hover.current = { node: n?.id ?? null, near }
           el.style.cursor = n ? 'pointer' : 'grab'
           // Re-setting the same accessors makes the graph re-evaluate them.
-          g.nodeColor(g.nodeColor()).linkColor(g.linkColor()).linkWidth(g.linkWidth())
+          refreshLook.current()
+          g.linkColor(g.linkColor()).linkWidth(g.linkWidth())
         })
       fg.current = g
       // Once the user orbits or zooms, stop re-framing over their view.
@@ -115,11 +162,19 @@ export default function MemoryGraphCanvas({ graph, focusId, onSelect }: {
     }).catch((err) => { console.error('[memory graph] failed to load:', err); setFailed(true) })
     return () => {
       disposed = true
+      refreshLook.current = () => {}
       ro?.disconnect()
       try { fg.current?._destructor() } catch { /* already gone */ }
       fg.current = null
+      for (const sp of sprites.values()) sp.material.dispose()
+      sprites.clear()
+      for (const t of cache?.values() ?? []) t.dispose()
+      cache?.clear()
     }
   }, [])
+
+  // Selection or search matches changed: re-brighten in place, no rebuild.
+  useEffect(() => { refreshLook.current() }, [selectedId, matches])
 
   // New data: keep positions of nodes that already exist so the layout does not jump.
   useEffect(() => {

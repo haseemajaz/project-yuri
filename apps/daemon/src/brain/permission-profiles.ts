@@ -5,7 +5,7 @@
 // `ask` earlier in the list must never re-ask for the hub's own tools.
 import { YURI_MCP_ALLOW } from './brain-config'
 
-export type ProfileName = 'readonly' | 'default' | 'routine-allow'
+export type ProfileName = 'readonly' | 'default' | 'routine-allow' | 'summary'
 
 export interface PermissionRule {
   action: string
@@ -38,6 +38,10 @@ export function profileRules(p: ProfileName): PermissionRule[] {
     // Allow mode: edits still ask; the routine auto-approver answers them (once), never a blanket allow.
     case 'routine-allow':
       return readonlyBase('ask')
+    // A roll-up of day summaries reads only its prompt. Every tool is denied, YURI_MCP_ALLOW
+    // included (it is not appended), so it can neither act nor put an approval card on screen.
+    case 'summary':
+      return [{ action: '*', resource: '*', effect: 'deny' }]
     case 'default':
       return [
         { action: 'external_directory', resource: '*', effect: 'ask' },

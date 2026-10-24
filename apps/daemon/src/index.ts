@@ -40,7 +40,8 @@ async function main(): Promise<void> {
   // Before the thinker warms: its foreign-session callbacks must be set when the first event lands.
   await server.startAgentWatch();
   // Warm once saved connections are up (bounded), so opencode's first tool list has them.
-  void server.whenConnectorsSettled().then(() => orchestrator.warmThinker());
+  // The period roller after it (warm never throws): its first check needs a ready thinker.
+  void server.whenConnectorsSettled().then(() => orchestrator.warmThinker()).then(() => server.startPeriodRoller());
   // Routines likewise: a run caught up at launch must see the connectors (mail, calendar).
   void server.whenConnectorsSettled().then(() => server.startRoutines());
 

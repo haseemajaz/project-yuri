@@ -4,10 +4,11 @@
 // today word for word, then the working note. Pure: the caller loads the rows, this only fits them
 // into the character budgets.
 
-import type { StoredMessage } from '@yuri/memory-engine';
+import { addDays, type PeriodSummary, type StoredMessage } from '@yuri/memory-engine';
 import { buildWorkingStateBlock } from '../system-instruction';
 import { RAW_BUDGET_CHARS, SUMMARY_BUDGET_CHARS } from '../brain/conversation-budget';
 import { dayLabel } from './day-label';
+import { coverageLines, summaryLine } from './summary-coverage';
 
 export { SUMMARY_BUDGET_CHARS, RAW_BUDGET_CHARS, dayLabel };
 
@@ -26,6 +27,8 @@ export interface SoFarInput {
   /** Unarchived user/assistant messages of yesterday + today, ascending. */
   recent: StoredMessage[];
   workingNote?: { text?: string; updatedAt?: number };
+  /** Week and month roll-ups. With none, the summaries are day lines only, exactly as before they existed. */
+  periods?: PeriodSummary[];
   now: number;
   summaryBudget?: number;
   rawBudget?: number;
@@ -95,14 +98,6 @@ export function promptDialogue(messages: StoredMessage[]): StoredMessage[] {
   return messages.filter((m) => (m.role === 'user' || m.role === 'assistant') && !isPassive(m));
 }
 
-/** The summary line an older day contributes, or null if it has none (then it may be a raw fallback). */
-function summaryLine(d: OlderDay): string | null {
-  const day = d.summary?.trim();
-  if (day) return `- ${dayLabel(d.day)}: ${day}`;
-  const sessions = d.sessionSummaries.map((s) => s.trim()).filter(Boolean);
-  return sessions.length ? `- ${dayLabel(d.day)} (not yet summarized): ${sessions.join(' ')}` : null;
-}
-
 export interface OlderDaySource {
   daySummary(day: string): string | undefined;
   sessionSummaries(day: string): string[];
@@ -113,22 +108,37 @@ export interface OlderDaySource {
 export const MAX_RAW_FALLBACK_DAYS = 3;
 
 /**
- * Reads only the older days the block can show, newest first: it stops once their summary lines fill
- * the summary budget (the assembler would drop anything older), and reads raw rows for at most
- * `maxRawDays` unsummarized days. A session start then costs a few rows, not the whole history.
+ * How far back (calendar days before the newest older day) day summaries are read past the summary budget.
+ * 8,000 chars of month lines reach ~16 months at the 500-char target, so nothing older could be shown.
+ */
+export const SUMMARY_HORIZON_DAYS = 500;
+
+/**
+ * Reads the older days newest first. Until their summary lines fill the summary budget it reads each
+ * day's summary, session summaries and (for at most `maxRawDays` unsummarized days) raw rows; past that
+ * only the day summary, one keyed row per day back to `horizonDays` before the newest, so week/month
+ * coverage can still see the older days. Session summaries and raw rows of days the budget cannot show
+ * are never read.
  */
 export function loadOlderDays(
   days: string[],
   src: OlderDaySource,
   summaryBudget = SUMMARY_BUDGET_CHARS,
   maxRawDays = MAX_RAW_FALLBACK_DAYS,
+  horizonDays = SUMMARY_HORIZON_DAYS,
 ): OlderDay[] {
   const out: OlderDay[] = [];
+  const horizon = days.length ? addDays(days[days.length - 1], -horizonDays) : '';
   let used = 0;
   let rawDays = 0;
-  for (let i = days.length - 1; i >= 0 && used < summaryBudget; i--) {
+  for (let i = days.length - 1; i >= 0; i--) {
     const day = days[i];
+    if (used >= summaryBudget && day < horizon) break;
     const summary = src.daySummary(day);
+    if (used >= summaryBudget) {
+      out.unshift({ day, summary, sessionSummaries: [], messages: [] });
+      continue;
+    }
     const sessionSummaries = src.sessionSummaries(day);
     const d: OlderDay = { day, summary, sessionSummaries, messages: [] };
     const line = summaryLine(d);
@@ -158,7 +168,10 @@ export function buildConversationSoFar(i: SoFarInput): SoFar {
     if (line) summaryLines.push(line);
     else if (d.messages.some(isChat)) rawFallback.push(d);
   }
-  const summaries = fitNewest(summaryLines, (l) => l, summaryBudget, cutText).kept;
+  // With week/month roll-ups, older days are covered by the finest line each share affords.
+  const summaries = i.periods?.length
+    ? coverageLines(i.olderDays, i.periods, summaryBudget, i.yesterday)
+    : fitNewest(summaryLines, (l) => l, summaryBudget, cutText).kept;
   if (summaries.length) parts.push(summaries.join('\n'));
 
   // 2. Yesterday + today word for word, oldest dropped first.

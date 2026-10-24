@@ -42,6 +42,7 @@ export default function MemoryView({ onSend, onRetry }: {
   const shown = useMemo(() => (graph ? visibleGraph(graph, filters) : null), [graph, filters])
   const projects = useMemo(() => graph?.nodes.filter((n) => n.type === 'project') ?? [], [graph])
   const matches = useMemo(() => (graph ? searchNodes(graph.nodes, filters.query) : []), [graph, filters.query])
+  const matchIds = useMemo(() => new Set(filters.query.trim() ? matches.map((m) => m.id) : []), [matches, filters.query])
   const detail = selectedId ? details[selectedId] : undefined
   const yuri = (window as any).yuri
   const effectiveMode = canWebgl ? mode : 'list'
@@ -101,7 +102,7 @@ export default function MemoryView({ onSend, onRetry }: {
             <p className="memstate-sub">Talk to her, or work on a project together — memories appear here as she keeps them.</p>
           </div>
         )
-        : effectiveMode === 'graph' ? <MemoryGraphCanvas graph={shown} focusId={focusId} onSelect={open} />
+        : effectiveMode === 'graph' ? <MemoryGraphCanvas graph={shown} focusId={focusId} onSelect={open} selectedId={selectedId ?? undefined} matches={matchIds} />
           : (
             <ul className="memlist scrollarea">
               {[...shown.nodes].filter((n) => n.type !== 'yuri').sort((a, b) => (b.updatedAt ?? 0) - (a.updatedAt ?? 0)).map((n) => (

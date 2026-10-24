@@ -525,6 +525,9 @@ export function useDaemonSocket(port = 9600, onProjectDirs?: ProjectDirsCallback
           case 'activity':
             if (payload.event) useActivityStore.getState().upsertEvent(payload.event);
             break;
+          case 'activity_page':
+            if (Array.isArray(payload.events)) useActivityStore.getState().applyPage({ events: payload.events, hasMore: !!payload.hasMore, request: payload.request });
+            break;
           case 'activity_snapshot':
             if (payload.events) useActivityStore.getState().setSnapshot(payload.events);
             break;

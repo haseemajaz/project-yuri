@@ -28,4 +28,8 @@ describe('profileRules', () => {
     expect(r).toEqual(ro('ask'))
     expect(r.filter((x) => x.effect === 'deny')).toEqual([])
   })
+  test('summary profile denies every action', () => {
+    // A roll-up reads only the text it is given: no tool, no MCP, so no card can ever ask.
+    expect(profileRules('summary')).toEqual([{ action: '*', resource: '*', effect: 'deny' }])
+  })
 })
