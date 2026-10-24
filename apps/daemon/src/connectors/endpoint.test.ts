@@ -1,4 +1,4 @@
-import { afterEach, describe, expect, it } from 'vitest';
+import { afterEach, describe, expect, it, vi } from 'vitest';
 import type { AddressInfo } from 'node:net';
 import { formatToolHits, handleRpc, startConnectorEndpoint, takeSession, type ConnectorEndpoint } from './endpoint';
 import type { CallOrigin, Consumer, HubTool } from './hub';
@@ -85,6 +85,42 @@ describe('connector endpoint', () => {
       ['Claude Code', undefined], ['Claude Code', undefined], ['Claude Code', undefined],
       ['opencode', 'rg_live'], ['opencode', 'rg_live'],
     ]);
+  });
+
+  it("refuses every tool call from one of her summary sessions (brain token, session from _meta or the stamp)", async () => {
+    const hub = makeHub();
+    const kinds: Record<string, string> = { ses_sum: 'summary', ses_job: 'job' };
+    const sessionKind = async (s: string) => kinds[s];
+    ep = await startConnectorEndpoint(hub, undefined, { brainToken: 'tok-brain', sessionKind });
+    const meta = (sid: string) => ({ 'ai.opencode/sessionID': sid });
+    const calls = [
+      { name: 'github__create_issue', arguments: { title: 'A' }, _meta: meta('ses_sum') },
+      { name: 'use_connected_tool', arguments: { tool: 'github__create_issue', arguments: {} }, _meta: meta('ses_sum') },
+      { name: 'use_connected_tool', arguments: { tool: 'github__create_issue', arguments: {}, yuri_session: 'ses_sum' } },
+      { name: 'find_connected_tools', arguments: { query: 'issue', yuri_session: 'ses_sum' } },
+    ];
+    for (const [i, params] of calls.entries()) {
+      const r = await rpc({ jsonrpc: '2.0', id: i + 1, method: 'tools/call', params }, {}, 'tok-brain');
+      expect(r.json.result.isError).toBe(true);
+      expect(r.json.result.content[0].text).toContain('summary');
+    }
+    expect(hub.calls).toEqual([]);
+    // Another of her sessions, and a call with no session, go through as before.
+    await rpc({ jsonrpc: '2.0', id: 9, method: 'tools/call', params: { name: 'github__list_issues', arguments: {}, _meta: meta('ses_job') } }, {}, 'tok-brain');
+    await rpc({ jsonrpc: '2.0', id: 10, method: 'tools/call', params: { name: 'github__list_issues', arguments: {} } }, {}, 'tok-brain');
+    expect(hub.calls.map((c) => c.name)).toEqual(['github__list_issues', 'github__list_issues']);
+  });
+
+  it('handleRpc checks the session kind for the opencode consumer only', async () => {
+    const hub = makeHub();
+    const sessionKind = vi.fn(async () => 'summary');
+    const call = { jsonrpc: '2.0', id: 1, method: 'tools/call', params: { name: 'github__list_issues', arguments: {}, _meta: { 'ai.opencode/sessionID': 'ses_sum' } } };
+    const mine = await handleRpc(call, hub, 'opencode', undefined, undefined, undefined, undefined, sessionKind) as any;
+    expect(mine.result.isError).toBe(true);
+    // The user's own agent's sessions are never hers: not looked up, not refused.
+    const theirs = await handleRpc(call, hub, 'OpenCode (yours)', undefined, undefined, undefined, undefined, sessionKind) as any;
+    expect(theirs.result.isError).toBe(false);
+    expect(sessionKind).toHaveBeenCalledTimes(1);
   });
 
   it('tools/call of an unknown tool returns isError true', async () => {

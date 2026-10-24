@@ -10,7 +10,7 @@ import { GeminiKeyPool } from './providers/gemini-key-pool';
 import type { ProjectHooks, ToolAgent } from './agents/tool-agent';
 import { randomBytes } from 'node:crypto';
 import type { MCPServerManager } from './mcp/server-manager';
-import { persistentMemory, addDays, ConversationStore, MAIN_CONVERSATION_ID, migrateToMainThread, getDb, localDayKey, localDayBounds, PersonStore, ProjectStore, RoutineStore, ThreadStore, VaultIndex, UsageStore, WorkLogStore, createGeminiEmbedder, type Embedder, type ProjectRecord, type StoredMessage } from '@yuri/memory-engine';
+import { persistentMemory, addDays, ConversationStore, MAIN_CONVERSATION_ID, migrateToMainThread, getDb, localDayKey, localDayBounds, PersonStore, ProjectStore, RoutineStore, ThreadStore, VaultIndex, UsageStore, WorkLogStore, ActivityStore, PeriodStore, createGeminiEmbedder, type Embedder, type ProjectRecord, type StoredMessage } from '@yuri/memory-engine';
 import { findProjectRoot } from './projects/project-context';
 import { VaultService, VaultWriteError } from './vault/vault-service';
 import { obsidianUri, resolveVaultRoots, toWriteRel } from './vault/vault-roots';
@@ -24,7 +24,8 @@ import { detectObsidianVaults, moveYuriNotes, obsidianConfigPath } from './vault
 import { ProjectMemory } from './projects/project-memory';
 import { matchProject } from './projects/match-project';
 import { createSpeakerIdentifier, type SpeakerIdentifier } from '@yuri/voice-engine';
-import { activityLog, describeError } from './activity-log';
+import { activityLog, describeError, activityStoreAdapter } from './activity-log';
+import { parseActivityPageRequest } from './activity-page';
 import { UsageMeter } from './usage-meter';
 import type { TextProvider, StructuredRequest, StructuredResult } from './providers/text-provider';
 import { findExecutable } from './system-path';
@@ -86,6 +87,8 @@ import { buildConversationSoFar, loadOlderDays, promptDialogue } from './thread/
 import { parseThreadRequest } from './thread/thread-request';
 import { compactDay } from './thread/compact-day';
 import { COMPACTION_QUOTA_TITLE, DayCompactor } from './thread/day-compactor';
+import { PeriodRoller, ROLLUP_TIMEOUT_MS } from './thread/period-roller';
+import type { DayInfo } from './thread/periods';
 import { RoutineGrants } from './routines/grants';
 import { RoutineService, type PendingGreeting } from './routines/service';
 import { ContinuousGreetingHandoff } from './routines/greeting-handoff';
@@ -206,6 +209,8 @@ export class DaemonServer {
   private conversationStore = new ConversationStore();
   /** Day bookkeeping for the one thread: the extraction watermark and session summaries. */
   private threadStore = new ThreadStore();
+  /** The persisted Activity log, for paging; set at the top of start(). */
+  private activityStore?: ActivityStore;
   /** Messages older than this were not in her prompt at connect, so recall may surface them. */
   private recallFloorTs = 0;
   /** Ids of the raw messages already in her prompt; recall must not repeat them. */
@@ -213,7 +218,28 @@ export class DaemonServer {
   private vaultIndex = new VaultIndex();
   private vault!: VaultService;
   private backfillTimer: NodeJS.Timeout | null = null;
+  private activityPruneTimer: NodeJS.Timeout | null = null;
   private backfillPausedDay = '';
+  /** Week / month roll-ups of day summaries (thread/period-roller.ts); started by startPeriodRoller(). */
+  private periodStore = new PeriodStore();
+  private periodRoller = new PeriodRoller({
+    now: () => Date.now(),
+    today: () => localDayKey(Date.now()),
+    days: () => this.periodDays(),
+    existing: () => this.periodStore.list(),
+    put: (p) => this.periodStore.put(p),
+    summarise: (text, max) => opencodeBrain.summarise(text, max, { timeoutMs: ROLLUP_TIMEOUT_MS }),
+    thinkerReady: () => opencodeBrain.status.state === 'ready',
+    brainBusy: () => this.brainBusy(),
+    record: (a) => (a.status === 'running'
+      ? activityLog.record({ kind: 'think', status: 'running', title: a.title, detail: a.detail, refId: a.refId })
+      : activityLog.update(a.refId, { status: a.status, detail: a.detail })),
+  });
+  private periodRollerTimer: NodeJS.Timeout | null = null;
+  /** Set by stop(): a thinker warm that finishes during shutdown must not start the roller. */
+  private stopped = false;
+  /** Project studies run on her opencode outside the job manager; a roll-up waits for them too. */
+  private bootstrapsRunning = 0;
 
   /** Embed the user's notes a batch at a time (every 2 min), within the daily cap.
    *  Her own notes are embedded right after each write instead. */
@@ -665,6 +691,33 @@ export class DaemonServer {
     return { jobId: job.id, done };
   }
 
+  /**
+   * Every day row the periods can cover: each day with dialogue (as the compactor counts it), plus
+   * any day whose summary outlived its rows. The full history, never a recent window, or a period
+   * would read as complete with days missing.
+   */
+  private periodDays(): DayInfo[] {
+    const summaries = new Map(this.threadStore.listDaySummaries().filter((d) => d.summary.trim()).map((d) => [d.day, d]));
+    const days = new Set(this.threadStore.dayStats().filter((d) => d.total > 0).map((d) => d.day));
+    for (const day of summaries.keys()) days.add(day);
+    return [...days].map((day) => {
+      const s = summaries.get(day);
+      return { day, hasDialogue: true, ...(s ? { summary: s.summary, summarizedAt: s.compactedAt } : {}) };
+    });
+  }
+
+  /** A think, a job (routine runs are jobs) or a project study is using her opencode. */
+  private brainBusy(): boolean {
+    return this.inflightThinks.size > 0 || this.bootstrapsRunning > 0 || jobManager.list().some((j) => j.status === 'running');
+  }
+
+  /** Check for ready roll-ups now, then hourly. index.ts calls this once the thinker has warmed. */
+  startPeriodRoller(): void {
+    if (this.stopped || this.periodRollerTimer) return;
+    void this.periodRoller.tick();
+    this.periodRollerTimer = setInterval(() => { void this.periodRoller.tick(); }, 60 * 60 * 1000);
+  }
+
   /** Start the routine runner (catch-up included). index.ts calls this after connectors settle,
    *  so a run due at launch can reach the user's mail and calendar. */
   startRoutines(): void {
@@ -1028,7 +1081,11 @@ export class DaemonServer {
     // unattempted study runs on a later touch once the brain is up.
     if (brainCanRun(opencodeBrain.status)) {
       // 'plan' is opencode's read-only agent: studying a repo nobody asked her to touch must not edit it.
-      void this.projectMemory.maybeBootstrap(record, (prompt, cwd) => opencodeBrain.runJob(prompt, cwd, { timeoutMs: 10 * 60_000, agent: 'plan', profile: 'readonly', kind: 'bootstrap' }))
+      void this.projectMemory.maybeBootstrap(record, (prompt, cwd) => {
+        this.bootstrapsRunning++;
+        return opencodeBrain.runJob(prompt, cwd, { timeoutMs: 10 * 60_000, agent: 'plan', profile: 'readonly', kind: 'bootstrap' })
+          .finally(() => { this.bootstrapsRunning--; });
+      })
         .then((r) => {
           if (r === 'done') activityLog.record({ kind: 'system', status: 'ok', title: 'project · studied', detail: `Wrote first notes for ${record.name}` });
           if (r === 'failed') activityLog.record({ kind: 'error', status: 'failed', title: 'project · study failed', detail: `${record.name}: the answer had no architecture section — will retry tomorrow` });
@@ -1268,6 +1325,13 @@ export class DaemonServer {
     const host = this.config.server.host;
     this.socketAuth = auth;
 
+    // First thing: startup failures below (vault, history merge) are recorded as activity,
+    // and must land in the store. attachStore also keeps anything recorded before it.
+    try {
+      this.activityStore = new ActivityStore();
+      activityLog.attachStore(activityStoreAdapter(this.activityStore));
+    } catch (err) { console.error('[YURI:daemon] Activity history unavailable:', err); }
+
     // Vault: move pre-vault project files in, then index what is on disk — BEFORE any
     // client can connect. A noteProject arriving first would create a fresh hub, and
     // migrateLegacy skips any project that already has one, stranding its legacy file.
@@ -1324,6 +1388,8 @@ export class DaemonServer {
     });
 
     persistentMemory.onChange = () => this.memoryGraphChanged();
+
+    this.activityPruneTimer = setInterval(() => activityLog.prune(), 60 * 60 * 1000);
 
     activityLog.onChange = (event) => {
       this.broadcast({ type: 'activity', event });
@@ -1694,6 +1760,8 @@ export class DaemonServer {
         // The `yuri` plugin in Yuri's own opencode server: its own bearer, fresh per daemon process.
         pluginToken,
         plugin: this.pluginRouteDeps(),
+        // A roll-up (summary) session's connector calls are refused (connectors/endpoint.ts).
+        sessionKind: (sid) => opencodeBrain.sessionKind(sid),
         onPluginUnauthorized: () => {
           activityLog.record({ kind: 'error', status: 'failed', title: 'opencode plugin · unauthorized', detail: "Yuri's opencode plugin called with a wrong token, so its memory tools and approvals fail. Restart Yuri so her opencode server gets the current one." });
         },
@@ -1751,6 +1819,7 @@ export class DaemonServer {
         limits: this.reachLimits,
       },
       sessionWorkers: (sid) => opencodeBrain.sessionWorkers(sid),
+      sessionKind: (sid) => opencodeBrain.sessionKind(sid),
       runDelegate: (sid, worker, task, directory, signal) => this.delegateToWorker(sid, worker, task, directory, signal),
       grants: this.routineGrants,
       record: (e) => activityLog.record(e),
@@ -3554,6 +3623,15 @@ ${agentsPromptBlock(agents)}` }] }],
         break;
       }
 
+      // Older Activity entries, to the asking window only; `request` is echoed so it can drop stale pages.
+      case 'get_activity_page': {
+        const { seq, query } = parseActivityPageRequest(payload.request);
+        let page: { events: unknown[]; hasMore: boolean } = { events: [], hasMore: false };
+        try { if (this.activityStore) page = this.activityStore.page(query); } catch (err) { console.error('[YURI:daemon] Activity page failed:', err); }
+        this.send(ws, { type: 'activity_page', events: page.events, hasMore: page.hasMore, request: { ...query, seq } });
+        break;
+      }
+
       default:
         console.log('[YURI:daemon] Unknown message type:', payload.type);
     }
@@ -4396,7 +4474,7 @@ ${agentsPromptBlock(agents)}` }] }],
     activityLog.record({ kind: 'system', status: 'info', title: 'memory · quota', detail });
   }
 
-  /** The CONVERSATION SO FAR block: summaries of older days, yesterday and today verbatim, the working note. */
+  /** The CONVERSATION SO FAR block: older days as day/week/month summaries, yesterday and today verbatim, the working note. */
   private conversationSoFar(): { text: string; inContextSince: number | null; inContextIds: Set<string> } {
     const now = Date.now();
     const today = localDayKey(now);
@@ -4413,6 +4491,7 @@ ${agentsPromptBlock(agents)}` }] }],
       olderDays: older,
       recent,
       workingNote: this.readWorkingState(),
+      periods: this.periodStore.list(),
       now,
     });
   }
@@ -4520,11 +4599,14 @@ ${agentsPromptBlock(agents)}` }] }],
   }
 
   stop(): void {
+    this.stopped = true;
     if (this.connectorsStateTimer) { clearTimeout(this.connectorsStateTimer); this.connectorsStateTimer = null; }
     // Running routine jobs are not cancelled here; a run still `running` is failed as interrupted on next start.
     this.routines.stop();
     if (this.routinesStateTimer) { clearTimeout(this.routinesStateTimer); this.routinesStateTimer = null; }
     if (this.backfillTimer) { clearInterval(this.backfillTimer); this.backfillTimer = null; }
+    if (this.activityPruneTimer) { clearInterval(this.activityPruneTimer); this.activityPruneTimer = null; }
+    if (this.periodRollerTimer) { clearInterval(this.periodRollerTimer); this.periodRollerTimer = null; }
     this.compactor.stop();
     this.closeSession();
     if (this.wss) {

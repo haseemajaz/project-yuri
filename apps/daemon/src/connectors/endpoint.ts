@@ -68,6 +68,8 @@ export interface EndpointOptions {
    * a header claim must not be able to borrow a live routine's grant.
    */
   brainToken?: string;
+  /** Her opencode session's `metadata.yuri.kind` (opencodeBrain.sessionKind); a `summary` session's calls are refused. */
+  sessionKind?: SessionKindFn;
   /**
    * Answers Yuri's own Claude Code jobs' permission prompts (`approval_prompt`, their
    * --permission-prompt-tool) with a card on screen. Offered to the shared-bearer `Claude Code`
@@ -181,9 +183,12 @@ export function takeSession(args: Record<string, unknown>, meta?: Record<string,
 
 const isYours = (who: Consumer): boolean => who.endsWith(' (yours)');
 
+export type SessionKindFn = (sessionId: string) => Promise<string | undefined>;
+const SUMMARY_REFUSAL = 'This is a summary session: it only writes the summary of the text it was given, and has no tools.';
+
 export async function handleRpc(
   msg: unknown, hub: HubLike, who: Consumer, reach?: ReachDeps, signal?: AbortSignal, grants?: Pick<RoutineGrants, 'forSession'>,
-  prompts?: ClaudePromptDeps,
+  prompts?: ClaudePromptDeps, sessionKind?: SessionKindFn,
 ): Promise<object | null> {
   if (!isObject(msg) || typeof msg.method !== 'string') return rpcError(isObject(msg) ? msg.id : null, -32600, 'Invalid request');
   const { method, id } = msg;
@@ -228,6 +233,12 @@ export async function handleRpc(
       const name = params.name;
       if (typeof name !== 'string') return rpcError(id, -32602, 'tools/call needs a tool name');
       const args = isObject(params.arguments) ? params.arguments : {};
+      // A roll-up session must never reach a connector, even if v2's rule order let a call through
+      // its deny-only permissions. Only her own server's sessions can be hers (brain token only).
+      const caller = takeSession(args, meta).sessionId;
+      if (caller && who === 'opencode' && sessionKind && (await sessionKind(caller).catch(() => undefined)) === 'summary') {
+        return rpcResult(id, textResult(SUMMARY_REFUSAL, true));
+      }
       // Agent-only tools: for any other caller they simply do not exist (and never fall through to the hub).
       if (isReachTool(name)) {
         if (!reach || !isYours(who)) return rpcResult(id, textResult(`Unknown tool "${name}".`, true));
@@ -377,7 +388,7 @@ export function startConnectorEndpoint(hub: HubLike, agyApprove?: AgyApproveHand
       // A client that hangs up (agent cancelled) aborts its pending ask.
       const ac = new AbortController();
       res.on('close', () => { if (!res.writableFinished) ac.abort(); });
-      const out = await handleRpc(msg, hub, who, opts.reach, ac.signal, opts.grants, { claudeApprove: opts.claudeApprove, jobHint });
+      const out = await handleRpc(msg, hub, who, opts.reach, ac.signal, opts.grants, { claudeApprove: opts.claudeApprove, jobHint }, opts.sessionKind);
       if (out === null) return send(res, 202);
       send(res, 200, out);
     })().catch(() => {

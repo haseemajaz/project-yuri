@@ -106,6 +106,16 @@ describe('yuri opencode plugin', () => {
     expect(fetch.calls[0].body).toEqual({ sessionID: SES, worker: 'claude', task: 'fix the test', directory: '/repo' });
   });
 
+  it('remember and note_update pass sessionID so the daemon can refuse a summary session', async () => {
+    const { tools, fetch } = await setup({ remember: 'Saved.', 'note.update': 'Updated.' });
+    await tools.find((t) => t.name === 'remember')!.execute({ content: 'likes tea', type: 'preference' }, toolCtx);
+    await tools.find((t) => t.name === 'note_update')!.execute({ path: 'a.md', bullets: ['x'] }, toolCtx);
+    expect(fetch.calls.map((c) => c.body)).toEqual([
+      { sessionID: SES, content: 'likes tea', type: 'preference' },
+      { sessionID: SES, path: 'a.md', bullets: ['x'] },
+    ]);
+  });
+
   it("returns the daemon's refusal text when it answers with an error", async () => {
     const refuse = vi.fn(async () => new Response(JSON.stringify({ error: "The user didn't ask for Claude Code on this task." }), { status: 403 }));
     const { tools } = await setup({}, refuse as any);
