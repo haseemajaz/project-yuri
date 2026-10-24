@@ -71,6 +71,20 @@ describe('RoutineRunner', () => {
       expect(t.onChanged).toHaveBeenCalled();
     });
 
+    it('records the skip as finished now and advances from the skipped slot', () => {
+      vi.setSystemTime(at(14, 48));
+      const t = setup();
+      t.store.save(routine({ schedule: { type: 'every', minutes: 60 }, anchorAt: at(9), nextRunAt: at(15) }));
+      expect(t.runner.skipToday('r1')).toEqual({ ok: true });
+      const [run] = t.runsOf();
+      expect(run).toMatchObject({ status: 'skipped', scheduledFor: at(15) });
+      expect(run.finishedAt!).toBeLessThanOrEqual(Date.now());
+      expect(run.deliveredAt!).toBeLessThanOrEqual(Date.now());
+      expect(t.store.get('r1')!.nextRunAt).toBe(at(16));
+      const entry = t.record.mock.calls.map((c) => c[0]).find((e) => e.refId === run.id);
+      expect(entry.detail).toBe("you skipped today's run");
+    });
+
     it('refuses when no run is left today', () => {
       vi.setSystemTime(at(14, 48));
       const t = setup();

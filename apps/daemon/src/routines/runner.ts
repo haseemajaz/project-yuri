@@ -28,6 +28,7 @@ const TIMED_OUT = 'took longer than 10 minutes';
 const EMPTY_REPLY = 'the thinker returned nothing';
 const STILL_GOING = 'previous run still going';
 const MISSED = "missed while Yuri wasn't running";
+const SKIPPED_BY_USER = "you skipped today's run";
 const NOT_STARTED = 'Routines are still starting — try again in a moment.';
 
 export interface RoutineJobHandle { jobId: string; done: Promise<string> }
@@ -219,8 +220,9 @@ export class RoutineRunner {
     if (!r.enabled || slot == null || slot <= now || localDayKeyIn(slot, tz) !== localDayKeyIn(now, tz)) {
       return { ok: false, error: 'Nothing left to skip today' };
     }
-    // Advance from the slot itself so a later slot the same day (an `every` routine) is not lost.
-    this.recordSkip(r, slot, slot, tz, 'skipped for today');
+    // Recorded as finished now (never a future time, or Lately would date it ahead), but advanced
+    // from the slot itself so a later slot the same day (an `every` routine) is not lost.
+    this.recordSkip(r, slot, now, tz, SKIPPED_BY_USER, { advanceFrom: slot, detail: SKIPPED_BY_USER });
     this.deps.onChanged();
     this.rearm();
     return { ok: true };
@@ -318,16 +320,21 @@ export class RoutineRunner {
     return slot;
   }
 
-  private recordSkip(r: Routine, scheduledFor: number, now: number, tz: string, reason: string): void {
+  /** `advanceFrom` is where the next slot is searched from (default `now`); `detail` replaces the
+   *  activity line's "skipped — <reason>" when the reason already says it was skipped. */
+  private recordSkip(
+    r: Routine, scheduledFor: number, now: number, tz: string, reason: string,
+    opts: { advanceFrom?: number; detail?: string } = {},
+  ): void {
     const id = randomUUID();
     this.deps.store.insertRun({
       id, routineId: r.id, scheduledFor, late: false, startedAt: null, finishedAt: now, status: 'skipped',
       summary: null, detailsMd: null, error: reason, jobId: null, deliveredAt: now, deliveredVia: null,
     });
-    const next = this.advance(r, now, tz);
+    const next = this.advance(r, opts.advanceFrom ?? now, tz);
     this.deps.store.save({ ...r, nextRunAt: next, enabled: next === null && r.schedule.type === 'once' ? false : r.enabled });
     this.deps.activityLog.record({
-      kind: 'task', status: 'info', title: `routine · ${r.name}`, detail: `skipped — ${reason}`, refId: id,
+      kind: 'task', status: 'info', title: `routine · ${r.name}`, detail: opts.detail ?? `skipped — ${reason}`, refId: id,
     });
   }
 
