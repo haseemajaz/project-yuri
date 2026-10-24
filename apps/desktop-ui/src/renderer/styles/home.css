@@ -74,3 +74,8 @@
 .budedit { display: flex; flex-wrap: wrap; align-items: center; gap: 8px; padding: 10px 0 12px; }
 .budedit label { display: inline-flex; align-items: center; gap: 6px; font-size: 11.5px; color: var(--mut); }
 .budedit input { width: 90px; background: var(--panel2); border: 1px solid var(--line2); border-radius: 8px; color: var(--ink); font-family: var(--mono); font-size: 12px; padding: 6px 8px; }
+
+/* Above the dock (z 7), over a dimmed stage. Scoped: the shared .sidepanel stays at 6 for Memory. */
+.sidepanel.spendside { z-index: 11; }
+.spend-scrim { position: absolute; inset: 0; z-index: 10; background: color-mix(in srgb, var(--bg) 55%, transparent); opacity: 0; pointer-events: none; transition: opacity .22s ease; }
+.spend-scrim[data-open="true"] { opacity: 1; pointer-events: auto; }

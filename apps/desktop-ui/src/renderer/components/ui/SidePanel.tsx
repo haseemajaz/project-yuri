@@ -3,8 +3,8 @@ import { Icon } from '.'
 
 /** A panel that slides in from the right over the stage — reading something
  *  without leaving the view behind it. Escape or ✕ closes it. */
-export default function SidePanel({ open, title, subtitle, badge, actions, onClose, children }: {
-  open: boolean; title: string; subtitle?: string; badge?: string; actions?: ReactNode; onClose: () => void; children: ReactNode
+export default function SidePanel({ open, title, subtitle, badge, actions, onClose, className, children }: {
+  open: boolean; className?: string; title: string; subtitle?: string; badge?: string; actions?: ReactNode; onClose: () => void; children: ReactNode
 }) {
   useEffect(() => {
     if (!open) return
@@ -14,7 +14,7 @@ export default function SidePanel({ open, title, subtitle, badge, actions, onClo
   }, [open, onClose])
 
   return (
-    <aside className="sidepanel" data-open={open} aria-hidden={!open} inert={!open} aria-label={title}>
+    <aside className={className ? `sidepanel ${className}` : 'sidepanel'} data-open={open} aria-hidden={!open} inert={!open} aria-label={title}>
       <header className="sidepanel-head">
         <div>
           {badge && <span className="sidepanel-badge">{badge}</span>}

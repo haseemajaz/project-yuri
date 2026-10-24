@@ -1,5 +1,5 @@
 import { describe, expect, it } from 'vitest'
-import { budgetLine, deltaText, fmtTokens, fmtUsd, freeTierPct, sparkPoints } from './spend'
+import { budgetLine, deltaText, fmtTokens, fmtUsd, freeTierPct, groupSources, sparkPoints } from './spend'
 import type { UsageSnapshot } from '../stores/usage'
 
 describe('fmtUsd', () => {
@@ -76,8 +76,6 @@ describe('sparkPoints', () => {
     expect(sparkPoints([])).toBe('')
   })
 })
-
-import { groupSources } from './spend'
 
 describe('groupSources', () => {
   const row = (source: string, agent: string, costUsd: number, unpriced = 0) =>

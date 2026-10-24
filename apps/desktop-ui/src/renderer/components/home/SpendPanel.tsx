@@ -7,7 +7,6 @@ import { useUIStore } from '../../stores/ui'
 import { budgetLine, deltaText, fmtTokens, fmtUsd, freeTierPct, groupSources } from '../../lib/spend'
 
 const SWATCH = ['var(--acc)', 'var(--plan)', 'var(--warn)', 'var(--mut)', 'var(--dim)']
-const SOURCE_NOTE: Record<string, string> = { think: 'think', job: 'job', routine: 'routine', delegated: 'delegated' }
 const DAY_NAMES = ['Sun', 'Mon', 'Tue', 'Wed', 'Thu', 'Fri', 'Sat']
 const BAR_H = 70
 
@@ -25,10 +24,17 @@ function Days({ days, budget }: { days: { day: string; costUsd: number }[]; budg
   // Place the budget line from the bars' measured baseline, so label sizes cannot shift it.
   useLayoutEffect(() => {
     const box = boxRef.current
-    const bar = box?.querySelector('.b')
-    if (!box || !bar || budget === null) { setLineBottom(null); return }
-    const base = bar.getBoundingClientRect().bottom
-    setLineBottom(box.getBoundingClientRect().bottom - base + (budget / max) * BAR_H)
+    if (!box || budget === null) { setLineBottom(null); return }
+    const measure = () => {
+      const bar = box.querySelector('.b')
+      if (!bar) return
+      setLineBottom(box.getBoundingClientRect().bottom - bar.getBoundingClientRect().bottom + (budget / max) * BAR_H)
+    }
+    measure()
+    // The panel slides in and can resize; re-measure when the box does.
+    const ro = new ResizeObserver(measure)
+    ro.observe(box)
+    return () => ro.disconnect()
   }, [days, budget, max])
 
   return (
@@ -147,7 +153,9 @@ export default function SpendPanel({ onSend }: { onSend: (msg: Record<string, un
   )
 
   return (
-    <SidePanel open={open} title="Spending" actions={actions} onClose={close}>
+    <>
+    <div className="spend-scrim" data-open={open} aria-hidden="true" onClick={close} />
+    <SidePanel open={open} className="spendside" title="Spending" actions={actions} onClose={close}>
       {!state || !p || !bl ? (
         <p className="pop-note">Waiting for Yuri…</p>
       ) : (
@@ -183,7 +191,7 @@ export default function SpendPanel({ onSend }: { onSend: (msg: Record<string, un
             {p.top.map((t) => (
               <div className="r" key={t.refId}>
                 <b>{t.label}</b>
-                <span>{fmtUsd(t.costUsd)} · {SOURCE_NOTE[t.source] ?? t.source}</span>
+                <span>{fmtUsd(t.costUsd)} · {t.source}</span>
               </div>
             ))}
           </div>
@@ -215,5 +223,6 @@ export default function SpendPanel({ onSend }: { onSend: (msg: Record<string, un
         </div>
       )}
     </SidePanel>
+    </>
   )
 }
