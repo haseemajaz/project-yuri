@@ -1,0 +1,18 @@
+{
+  "_note": "streamed assistant text",
+  "_source": "opencode 2.1.2 spike server, 2026-10-22",
+  "value": {
+    "id": "evt_162827473001qUH5yHMyF5mCQW",
+    "created": 1792654079091,
+    "type": "session.text.delta",
+    "location": {
+      "directory": "/private/tmp/claude-501/oc-spike/work"
+    },
+    "data": {
+      "sessionID": "ses_e9d7deab5ffevK1tVe686WfiTS",
+      "assistantMessageID": "msg_1628257a1001K7l54OPx3n8HL3",
+      "ordinal": 0,
+      "delta": "Output:\n\n```\nhi\n```"
+    }
+  }
+}

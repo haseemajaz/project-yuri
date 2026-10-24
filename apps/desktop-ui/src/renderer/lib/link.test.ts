@@ -1,5 +1,16 @@
 import { describe, it, expect } from 'vitest'
-import { enqueue, linkRetryDelayMs, linkStateAfterFailure, voiceAfterLinkDrop } from './link'
+import { daemonSocketUrl, enqueue, linkRetryDelayMs, linkStateAfterFailure, voiceAfterLinkDrop } from './link'
+
+describe('daemonSocketUrl', () => {
+  it('carries the token the daemon checks, alongside any other parameters', () => {
+    expect(daemonSocketUrl(9600, 'abc')).toBe('ws://localhost:9600/?token=abc')
+    const u = new URL(daemonSocketUrl(9700, 'a+b/c', { mode: 'wake', enabled: 'true' }))
+    expect(u.port).toBe('9700')
+    expect(u.searchParams.get('mode')).toBe('wake')
+    expect(u.searchParams.get('enabled')).toBe('true')
+    expect(u.searchParams.get('token')).toBe('a+b/c')
+  })
+})
 
 describe('linkRetryDelayMs', () => {
   it('retries quickly at first — the daemon is usually just starting up', () => {

@@ -1,7 +1,7 @@
 import fs from 'node:fs'
 import { homedir } from 'node:os'
 import path from 'node:path'
-import type { TranscriptDb } from './transcripts.js'
+import type { OpencodeHistory, TranscriptDb } from './transcripts.js'
 import type { WatchedAgent } from './adapters/types.js'
 
 export interface RecentSession {
@@ -19,6 +19,8 @@ export interface RecentOpts {
   /** Most rows returned (default 200). */
   limit?: number
   openDb?: (p: string) => unknown
+  /** OpenCode's sessions (the user's v2 service); without it OpenCode is absent. */
+  opencode?: OpencodeHistory
   now?: () => number
 }
 
@@ -151,19 +153,15 @@ function openIfPresent(file: string, openDb?: (p: string) => unknown): Transcrip
   return (openDb(file) as TranscriptDb | null) ?? null
 }
 
-function opencodeRecent(home: string, cutoff: number, limit: number, openDb?: (p: string) => unknown): RecentSession[] {
-  const db = openIfPresent(path.join(home, '.local', 'share', 'opencode', 'opencode.db'), openDb)
-  if (!db) return []
-  const rows = db
-    .prepare('SELECT id, title, directory, time_updated FROM session WHERE parent_id IS NULL AND time_updated >= ? ORDER BY time_updated DESC LIMIT ?')
-    .all(cutoff, limit)
+/** The history lists top-level sessions without Yuri's own, newest first. */
+async function opencodeRecent(cutoff: number, limit: number, history?: OpencodeHistory): Promise<RecentSession[]> {
+  if (!history) return []
   const out: RecentSession[] = []
-  for (const r of rows) {
-    const row = obj(r)
-    const t = Number(row?.time_updated)
-    if (!row || !safeId(row.id) || !Number.isFinite(t) || t < cutoff) continue
-    const cwd = str(row.directory)
-    out.push({ agent: 'opencode', sessionId: row.id, title: title(str(row.title)), ...(cwd ? { cwd } : {}), updatedAt: t })
+  for (const r of await history.listSessions({ limit })) {
+    const t = Number(r?.updated)
+    if (!r || !safeId(r.id) || !Number.isFinite(t) || t < cutoff) continue
+    const cwd = str(r.directory)
+    out.push({ agent: 'opencode', sessionId: r.id, title: title(str(r.title)), ...(cwd ? { cwd } : {}), updatedAt: t })
   }
   return out
 }
@@ -235,9 +233,9 @@ function hermesRecent(home: string, cutoff: number, limit: number, openDb?: (p: 
 
 /**
  * Past sessions of all four agents, newest first (default: last 30 days, at most 200). Read-only;
- * an agent whose files or database are missing or locked is simply absent. Never throws.
+ * an agent whose files, database or service are missing or locked is simply absent. Never rejects.
  */
-export function listRecentSessions(opts: RecentOpts = {}): RecentSession[] {
+export async function listRecentSessions(opts: RecentOpts = {}): Promise<RecentSession[]> {
   const home = opts.home ?? homedir()
   const limit = Math.max(1, opts.limit ?? 200)
   const cutoff = (opts.now ?? Date.now)() - (opts.days ?? 30) * DAY_MS
@@ -250,9 +248,13 @@ export function listRecentSessions(opts: RecentOpts = {}): RecentSession[] {
     }
   }
   attempt(() => claudeRecent(home, cutoff, limit))
-  attempt(() => opencodeRecent(home, cutoff, limit, opts.openDb))
   attempt(() => agyRecent(home, cutoff, opts.openDb))
   attempt(() => hermesRecent(home, cutoff, limit, opts.openDb))
+  try {
+    all.push(...(await opencodeRecent(cutoff, limit, opts.opencode)))
+  } catch {
+    /* OpenCode's service is not running: its rows are just absent */
+  }
   all.sort((a, b) => b.updatedAt - a.updatedAt)
   return all.slice(0, limit)
 }

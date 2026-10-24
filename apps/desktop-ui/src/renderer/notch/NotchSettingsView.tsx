@@ -58,7 +58,12 @@ const AGENT_ROWS: Array<{ id: WatchAgentId; label: string; letter: string }> = [
   { id: 'hermes', label: 'Hermes', letter: 'H' },
 ]
 
-const INSTALL_LABEL = { installed: '● installed', outdated: '● needs an update', not_installed: '○ not installed' } as const
+const INSTALL_LABEL = {
+  installed: '● installed', outdated: '● needs an update', not_installed: '○ not installed',
+  'built-in': '● built in', not_running: '○ not running', unsupported: '● partly supported',
+} as const
+/** Watched with nothing to install (OpenCode v2 reads the user's own service). */
+const BUILT_IN: ReadonlySet<string> = new Set(['built-in', 'not_running', 'unsupported'])
 
 /** One agent: detected/installed state, Install…/Remove, and the watch switch. */
 function AgentRow({ host, agent, confirming, onConfirm, onCancel, onAskInstall }: {
@@ -71,7 +76,8 @@ function AgentRow({ host, agent, confirming, onConfirm, onCancel, onAskInstall }
 }) {
   const agents = host.agents!
   const st = agents.status?.[agent.id]
-  const installed = st?.installed === 'installed'
+  const builtIn = !!st && BUILT_IN.has(st.installed)
+  const installed = st?.installed === 'installed' || builtIn
   const on = host.settings.watch[agent.id]
   const plan = agents.plan(agent.id)
   const setWatch = (v: boolean) => { void host.setSettings({ watch: { ...host.settings.watch, [agent.id]: v } }) }
@@ -81,9 +87,11 @@ function AgentRow({ host, agent, confirming, onConfirm, onCancel, onAskInstall }
         <span className={`notch-agent ${agent.id}`}>{agent.letter}</span>
         <div className="notch-opt-main">
           <div>{agent.label} <span className={`notch-inst ${installed ? 'on' : ''}`}>{st ? INSTALL_LABEL[st.installed] : 'checking…'}</span></div>
-          <div className="notch-opt-sub">{st ? (st.detected ? `Found${st.version ? ` ${st.version}` : ''}` : 'Not found on this Mac') : ' '}</div>
+          <div className="notch-opt-sub">{st ? (st.detected ? `Found${st.version ? ` ${st.version}` : ''}` : 'Not found on this Mac') : ' '}{st?.note ? ` · ${st.note}` : ''}</div>
         </div>
-        {installed
+        {builtIn
+          ? st?.oldPlugin && <button type="button" className="notch-btn" onClick={() => onAskInstall(false)}>Remove old plugin…</button>
+          : installed
           ? <button type="button" className="notch-btn" onClick={() => agents.remove(agent.id)}>Remove</button>
           : <button type="button" className="notch-btn" onClick={() => onAskInstall(false)}>{st?.installed === 'outdated' ? 'Update…' : 'Install…'}</button>}
         <button
@@ -97,7 +105,7 @@ function AgentRow({ host, agent, confirming, onConfirm, onCancel, onAskInstall }
           <div>{installConfirmModel(plan).heading}</div>
           <ul>{installConfirmModel(plan).lines.map((l, i) => <li key={`${i}-${l}`}>{l}</li>)}</ul>
           <div className="notch-card-btns">
-            <button type="button" className="notch-btn pri" disabled={!installConfirmModel(plan).canInstall} onClick={onConfirm}>Install</button>
+            <button type="button" className="notch-btn pri" disabled={!installConfirmModel(plan).canInstall} onClick={onConfirm}>{builtIn ? 'Remove' : 'Install'}</button>
             <button type="button" className="notch-btn" onClick={onCancel}>Cancel</button>
           </div>
         </div>

@@ -13,6 +13,7 @@ export type ConnectorMessage =
   | { type: 'connector_connect'; id: string; fields: Record<string, string> }
   | { type: 'connector_disconnect'; id: string }
   | { type: 'connector_add_custom'; manifest: unknown }
+  | { type: 'connector_update_custom'; id: string; manifest: unknown }
   | { type: 'connector_remove_custom'; id: string }
   | { type: 'connector_tool_mode'; id: string; tool: string; mode: ToolMode };
 
@@ -45,6 +46,10 @@ export function parseConnectorMessage(payload: unknown): ConnectorMessage | null
       return isId(payload.id) ? { type: 'connector_remove_custom', id: payload.id } : null;
     case 'connector_add_custom':
       return payload.manifest === undefined ? null : { type: 'connector_add_custom', manifest: payload.manifest };
+    case 'connector_update_custom':
+      return isId(payload.id) && payload.manifest !== undefined
+        ? { type: 'connector_update_custom', id: payload.id, manifest: payload.manifest }
+        : null;
     case 'connector_tool_mode':
       return isId(payload.id) && isId(payload.tool) && (payload.mode === 'free' || payload.mode === 'ask')
         ? { type: 'connector_tool_mode', id: payload.id, tool: payload.tool, mode: payload.mode }

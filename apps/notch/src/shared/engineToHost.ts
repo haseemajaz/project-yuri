@@ -24,9 +24,11 @@ export interface WireRequest {
 }
 
 export interface WireAgentStatus {
-  installed: 'installed' | 'not_installed' | 'outdated'
+  installed: 'installed' | 'not_installed' | 'outdated' | 'built-in' | 'not_running' | 'unsupported'
   detected: boolean
   version?: string
+  note?: string
+  oldPlugin?: boolean
   capabilities?: AgentCapabilities
 }
 export type WireStatus = Record<AgentId, WireAgentStatus>
@@ -91,6 +93,14 @@ export function attachRequests(sessions: NotchSession[], requests: WireRequest[]
   }
   for (const s of out) s.pending.sort((a, b) => a.askedAt - b.askedAt)
   return out
+}
+
+/**
+ * This app runs the WatchEngine alone. OpenCode v2 is watched by the daemon's OpencodeWatch (its
+ * events come from the user's service, not the hook socket), so here OpenCode is never "built in".
+ */
+export function standaloneStatus(s: WireStatus): WireStatus {
+  return { ...s, opencode: { ...s.opencode, installed: 'not_running', note: 'OpenCode is watched only inside Yuri' } }
 }
 
 export function statusToHost(s: WireStatus): Record<AgentId, HostAgentStatus> {

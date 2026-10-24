@@ -79,3 +79,18 @@ export function resolveJobCwd(input: JobCwdInput): { cwd: string | null; reason:
   if (p) return { cwd: p, reason: 'path_in_task' };
   return { cwd: null, reason: 'none' };
 }
+
+export const isDirectory = (p: string): boolean => { try { return fs.statSync(p).isDirectory(); } catch { return false; } };
+
+/**
+ * Where a job an opencode session delegates should run: the folder the model gave when it exists
+ * (the same check the voice path makes), else the session's own folder, else whatever the task
+ * names; undefined means the default workspace.
+ */
+export function delegateCwd(input: JobCwdInput & { directory?: string; sessionDir?: string }): string | undefined {
+  const { directory, sessionDir, ...rest } = input;
+  const found = resolveJobCwd({ ...rest, cwd: directory });
+  if (found.reason === 'given') return found.cwd ?? undefined;
+  if (sessionDir && rest.exists(sessionDir)) return sessionDir;
+  return found.cwd ?? undefined;
+}

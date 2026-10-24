@@ -65,6 +65,12 @@ module.exports = {
     {
       "from": "resources/daemon-deps/node_modules",
       "to": "daemon/node_modules"
+    },
+    // Yuri's opencode plugin (staged by the same script): her brain's server loads it from
+    // here, beside daemon/dist — resolvePluginPath() in the daemon looks there first.
+    {
+      "from": "resources/daemon-deps/opencode-plugin",
+      "to": "daemon/opencode-plugin"
     }
   ]
 };

@@ -6,7 +6,7 @@
 // closeSession(): background agents and pending cards outlive the voice session.
 import type { NotchSession, NotchSettings } from '@yuri/agent-watch'
 import {
-  agentCapabilities, listRecentSessions, readTranscript, type RecentSession, type AgentAdapter, type TranscriptEntry, type WatchedAgent, type createITerm,
+  agentCapabilities, listRecentSessions, readTranscript, type OpencodeHistory, type RecentSession, type AgentAdapter, type TranscriptEntry, type WatchedAgent, type createITerm,
 } from '@yuri/agent-watch/node'
 import type { activityLog } from '../activity-log'
 import { ActionBroker, type AgentAction } from './actions'
@@ -30,11 +30,14 @@ export interface AgentPluginsDeps {
   settings(): NotchSettings | null
   watchStatus(): Promise<WatchStatus>
   iterm: ReturnType<typeof createITerm>
-  promptServer(sessionId: string, directory: string, text: string): Promise<boolean>
-  /** A read-only sqlite opener (OpenCode transcripts); null when the file is missing. */
+  /** Send into a session on the user's OpenCode v2 service (OpencodeWatch.prompt). */
+  promptServer(sessionId: string, text: string): Promise<boolean>
+  /** A read-only sqlite opener (agy / Hermes history); null when the file is missing. */
   openDb(path: string): { prepare(sql: string): { all(...a: unknown[]): unknown[]; get(...a: unknown[]): unknown }; close?(): void } | null
+  /** OpenCode's past sessions and transcripts, from the user's v2 service (OpencodeWatch). */
+  opencode?: OpencodeHistory
   /** Past sessions of all agents (read-only); defaults to listRecentSessions over home. */
-  listRecent?(): RecentSession[]
+  listRecent?(): RecentSession[] | Promise<RecentSession[]>
   home: string
   exists(path: string): boolean
   writeTaskFile(text: string): string
@@ -62,6 +65,8 @@ export interface AgentPluginsDeps {
 const SWEEP_MS = 5_000
 const DETECT_CACHE_MS = 10_000
 const RECENT_CACHE_MS = 30_000
+/** A hand-off's source transcript, read ahead of its propose: longer than ACTION_TTL_MS so the confirm re-check finds it. */
+const HANDOFF_READ_MS = 2 * 60_000
 const ITERM_PERMISSION_CACHE_MS = 30_000
 const AGENTS: readonly WatchedAgent[] = ['claude', 'opencode', 'antigravity', 'hermes']
 const isObj = (v: unknown): v is Record<string, unknown> => typeof v === 'object' && v !== null && !Array.isArray(v)
@@ -82,6 +87,8 @@ export class AgentPlugins {
   private disposed = false
   private detectedAt = -Infinity
   private recent: { at: number; rows: RecentSession[] } | null = null
+  /** Session key → its transcript, read before a hand-off is proposed (the broker's checks are synchronous). */
+  private readonly handoffReads = new Map<string, { at: number; entries: TranscriptEntry[] }>()
   /** R6: the Automation probe is an osascript run; status is rebuilt often (join, refresh, reach). */
   private itermPermission: { at: number; value: 'granted' | 'denied' | 'unknown' } | null = null
 
@@ -91,7 +98,7 @@ export class AgentPlugins {
       sessions: () => this.userSessions(),
       settings: d.settings,
       promptServer: d.promptServer,
-      transcript: (s) => this.transcriptOf(s, 200),
+      transcript: (s) => this.transcriptOf(s),
       exists: d.exists,
       writeTaskFile: d.writeTaskFile,
       discardTaskFile: d.discardTaskFile,
@@ -144,7 +151,8 @@ export class AgentPlugins {
         const go = () => this.propose(p.action, reply)
         // A throw here (a dead socket in reply, say) must not become an unhandled rejection: nothing catches those.
         const failed = () => { try { reply(refuse("That didn't work.")) } catch { /* the asker is gone */ } }
-        if (t === 'start' || t === 'resume' || t === 'handoff') this.refreshDetection().then(go).catch(failed)
+        if (t === 'handoff') this.refreshDetection().then(() => this.readHandoffSource(p.action)).then(go).catch(failed)
+        else if (t === 'start' || t === 'resume') this.refreshDetection().then(go).catch(failed)
         else go()
         return true
       }
@@ -168,16 +176,17 @@ export class AgentPlugins {
           const ok = typeof agent === 'string' && PAST_AGENTS.includes(agent) && typeof sessionId === 'string' && PAST_ID.test(sessionId)
             && sessionId !== '.' && sessionId !== '..' && typeof cwd === 'string' && cwd.startsWith('/') && !PAST_BAD_PATH.test(cwd)
           const key = ok ? `${agent}:${sessionId}` : ''
-          reply({ type: 'agent_transcript', sessionKey: key, entries: ok ? this.pastTranscript(agent as WatchedAgent, sessionId, cwd, limit) : [] })
+          const entries = ok ? this.pastTranscript(agent as WatchedAgent, sessionId, cwd, limit) : Promise.resolve([])
+          void entries.then((e) => reply({ type: 'agent_transcript', sessionKey: key, entries: e })).catch(() => undefined)
           return true
         }
         const key = typeof p.sessionKey === 'string' ? p.sessionKey : ''
         const s = this.userSessions().find((x) => x.id === key)
-        reply({ type: 'agent_transcript', sessionKey: key, entries: s ? this.transcriptOf(s, limit) : [] })
+        void this.liveTranscript(s, limit).then((entries) => reply({ type: 'agent_transcript', sessionKey: key, entries })).catch(() => undefined)
         return true
       }
       case 'agent_recent_get':
-        reply({ type: 'agent_recent', sessions: this.recentSessions() })
+        void this.recentSessions().then((sessions) => reply({ type: 'agent_recent', sessions })).catch(() => undefined)
         return true
       case 'agent_ask_reply':
         if (typeof p.id === 'string' && typeof p.text === 'string') this.queue.replyFromNotch(p.id, p.text)
@@ -190,15 +199,18 @@ export class AgentPlugins {
   }
 
   /** All recent rows (the UI filters); cached 30 s so a typing user does not rescan the disk. */
-  private recentSessions(): RecentSession[] {
+  private async recentSessions(): Promise<RecentSession[]> {
     const t = (this.d.now ?? Date.now)()
     if (this.recent && t - this.recent.at < RECENT_CACHE_MS) return this.recent.rows
     let rows: RecentSession[] = []
     const opened: Array<{ close?(): void }> = [] // listRecentSessions leaves its handles to the caller
     try {
       rows = this.d.listRecent
-        ? this.d.listRecent()
-        : listRecentSessions({ home: this.d.home, openDb: (p) => { const db = this.d.openDb(p); if (db) opened.push(db); return db } })
+        ? await this.d.listRecent()
+        : await listRecentSessions({
+          home: this.d.home, ...(this.d.opencode ? { opencode: this.d.opencode } : {}), ...(this.d.now ? { now: this.d.now } : {}),
+          openDb: (p) => { const db = this.d.openDb(p); if (db) opened.push(db); return db },
+        })
     } catch { rows = [] }
     for (const db of opened) { try { db.close?.() } catch { /* already closed */ } }
     this.recent = { at: t, rows }
@@ -231,17 +243,33 @@ export class AgentPlugins {
 
   // ---- transcripts ----
 
-  private transcriptOf(s: NotchSession, limit: number): TranscriptEntry[] {
-    if (s.agent === 'yuri' || !s.sessionId) return []
+  /** For the broker's synchronous hand-off checks: what readHandoffSource read for this session. */
+  private transcriptOf(s: NotchSession): TranscriptEntry[] {
+    const r = this.handoffReads.get(s.id)
+    return r && (this.d.now ?? Date.now)() - r.at < HANDOFF_READ_MS ? r.entries : []
+  }
+
+  /** Reads the source of a proposed hand-off ahead of propose (and keeps it for the confirm's re-check). */
+  private async readHandoffSource(action: unknown): Promise<void> {
+    if (!isObj(action) || typeof action.fromKey !== 'string') return
+    const s = this.userSessions().find((x) => x.id === action.fromKey)
+    const t = (this.d.now ?? Date.now)()
+    for (const [k, r] of this.handoffReads) if (t - r.at >= HANDOFF_READ_MS) this.handoffReads.delete(k)
+    if (!s) return
+    this.handoffReads.set(s.id, { at: t, entries: await this.liveTranscript(s, 200) })
+  }
+
+  private liveTranscript(s: NotchSession | undefined, limit: number): Promise<TranscriptEntry[]> {
+    if (!s || s.agent === 'yuri' || !s.sessionId) return Promise.resolve([])
     return this.pastTranscript(s.agent, s.sessionId, s.cwd, limit)
   }
 
-  /** Read-only transcript of any named session; readTranscript re-validates the id and never throws. */
-  private pastTranscript(agent: WatchedAgent, sessionId: string, cwd: string | undefined, limit: number): TranscriptEntry[] {
+  /** Read-only transcript of any named session; readTranscript re-validates the id and never rejects. */
+  private async pastTranscript(agent: WatchedAgent, sessionId: string, cwd: string | undefined, limit: number): Promise<TranscriptEntry[]> {
     const opened: Array<{ close?(): void }> = []
     try {
-      return readTranscript(agent, sessionId, {
-        home: this.d.home, limit, ...(cwd ? { cwd } : {}),
+      return await readTranscript(agent, sessionId, {
+        home: this.d.home, limit, ...(cwd ? { cwd } : {}), ...(this.d.opencode ? { opencode: this.d.opencode } : {}),
         openDb: (p) => { const db = this.d.openDb(p); if (db) opened.push(db); return db },
       })
     } finally {

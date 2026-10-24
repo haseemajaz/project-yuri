@@ -3,19 +3,19 @@ import { AgentOrchestrator } from './orchestrator';
 import { DaemonServer } from './server';
 import { installSystemPath } from './system-path';
 import { builtinClients } from './connectors/builtin-clients';
+import { takeSocketAuth } from './socket-auth';
 
 // Yuri's own agents must not show up in the user's notch plugin as the user's sessions. Every
 // child inherits this: job-manager's spawned agents (claude, opencode, antigravity/agy),
-// consultViaCli, and the shared opencode server spawned by opencode-server.ts spawnServer
-// (which also passes it explicitly, since that server outlives the daemon).
+// consultViaCli, and Yuri's own opencode server (brain-config.ts also sets it in that server's
+// env explicitly: the server is spawned detached and may outlive a crashed daemon).
 process.env.AGENT_WATCH_SKIP = '1';
 
 async function main(): Promise<void> {
   console.log('[YURI:daemon] Starting...');
 
-  // Before anything spawns. A Finder-launched app inherits a minimal PATH, and
-  // the opencode SDK spawns the CLI itself with no way to be handed an env — so
-  // widening our own is the only thing that reaches it.
+  // Before anything spawns. A Finder-launched app inherits a minimal PATH, and every
+  // agent and server the daemon starts inherits ours, so widening it here reaches them all.
   installSystemPath();
 
   const config = loadConfig();
@@ -23,6 +23,8 @@ async function main(): Promise<void> {
   // orchestrator can start MCP servers): take the built-in OAuth client out of the
   // environment so no child process inherits its secret.
   builtinClients();
+  // Likewise the socket token (socket-auth.ts): taken out of the environment before anything spawns.
+  const socketAuth = takeSocketAuth(process.env);
   console.log(`[YURI:daemon] AI provider: ${config.ai.primary}`);
 
   const orchestrator = new AgentOrchestrator(config);
@@ -34,7 +36,7 @@ async function main(): Promise<void> {
   // when its server starts. Never throws; without it Yuri runs without integrations.
   await server.startConnectors();
   await orchestrator.restoreTasks();
-  server.start(config.server.port);
+  server.start(config.server.port, socketAuth);
   // Before the thinker warms: its foreign-session callbacks must be set when the first event lands.
   await server.startAgentWatch();
   // Warm once saved connections are up (bounded), so opencode's first tool list has them.

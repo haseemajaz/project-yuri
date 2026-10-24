@@ -49,6 +49,8 @@ export default function IntegrationsView({ onSend }: IntegrationsViewProps) {
   const selectedId = useIntegrationsStore((s) => s.selectedId)
   const { setTab, setCategory, setQuery, select } = useIntegrationsStore.getState()
   const [adding, setAdding] = useState(false)
+  /** The custom connector whose edit form is open (its panel is closed meanwhile). */
+  const [editingId, setEditingId] = useState<string | null>(null)
 
   // Counts follow the tab, so a chip never promises cards the grid will not show.
   const inTab = tab === 'connected' ? connectors.filter(isSetUp) : connectors
@@ -56,6 +58,7 @@ export default function IntegrationsView({ onSend }: IntegrationsViewProps) {
   const connectedCount = connectors.filter(isSetUp).length
   const cards = visibleConnectors({ connectors, tab, category, query })
   const selected = connectors.find((c) => c.manifest.id === selectedId) ?? null
+  const editing = connectors.find((c) => c.manifest.id === editingId && c.manifest.custom) ?? null
   const chips = ['all', ...CATEGORIES.filter((k) => (counts[k] ?? 0) > 0)]
 
   return (
@@ -127,7 +130,22 @@ export default function IntegrationsView({ onSend }: IntegrationsViewProps) {
         </>
       )}
 
-      {selected && <ConnectorPanel c={selected} onSend={onSend} onClose={() => select(null)} />}
+      {selected && (
+        <ConnectorPanel
+          c={selected} onSend={onSend} onClose={() => select(null)}
+          onEdit={() => { setEditingId(selected.manifest.id); select(null) }}
+        />
+      )}
+      {editing && (
+        <AddConnectorForm
+          key={editing.manifest.id}
+          editing={editing}
+          onSend={onSend}
+          // Back to its panel either way.
+          onClose={() => { setEditingId(null); select(editing.manifest.id) }}
+          onAdded={(id) => { setEditingId(null); select(id) }}
+        />
+      )}
       {adding && (
         <AddConnectorForm
           onSend={onSend}

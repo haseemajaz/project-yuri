@@ -45,9 +45,7 @@ export class AgentOrchestrator {
 
     // The model is an explicit opencode pin (+ its fallbacks) or the opencode default.
     const thinkerModels = resolveThinkerModels(this.config);
-    // The configured port must be set before the first warm, which starts the shared
-    // server; until now it was only applied on a later model switch, so it was ignored.
-    opencodeBrain.setServerPort(this.config.opencode?.port);
+    // The opencode port is read from config.json by the brain at each server start.
     opencodeBrain.configure(thinkerModels[0], thinkerModels.slice(1));
   }
 

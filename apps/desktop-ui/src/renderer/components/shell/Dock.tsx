@@ -23,6 +23,7 @@ interface DockProps {
   onSendText: (text: string) => void
   onCancelJob: (id: string) => void
   onOpenOpencode: (sessionId?: string, directory?: string) => void
+  onOpenTerminal: (sessionId: string, directory?: string) => void
 }
 
 /** Friendly present-tense label for what Yuri is doing. */
@@ -66,7 +67,7 @@ function statusLine(display: DisplayState, muted: boolean, busy: number, error: 
   return { cls: '', lead: 'Listening', task: 'go ahead' }
 }
 
-export default function Dock({ displayState, onSendText, onCancelJob, onOpenOpencode }: DockProps) {
+export default function Dock({ displayState, onSendText, onCancelJob, onOpenOpencode, onOpenTerminal }: DockProps) {
   const messages = useConversationStore((s) => s.messages)
   const userTranscript = useConversationStore((s) => s.userTranscript)
   const yuriTranscript = useConversationStore((s) => s.yuriTranscript)
@@ -192,7 +193,7 @@ export default function Dock({ displayState, onSendText, onCancelJob, onOpenOpen
           }}
         >
           {activeJob ? (
-            <JobPanel job={activeJob} onCancel={onCancelJob} onOpenOpencode={(j) => onOpenOpencode(j.sessionId, j.cwd)} />
+            <JobPanel job={activeJob} onCancel={onCancelJob} onOpenOpencode={(j) => onOpenOpencode(j.sessionId, j.cwd)} onOpenTerminal={(j) => j.sessionId && onOpenTerminal(j.sessionId, j.cwd)} />
           ) : tab === 'thread' ? (
             empty ? (
               <div className="dthread-empty">

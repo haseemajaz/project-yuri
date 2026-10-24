@@ -1,5 +1,5 @@
 import { describe, it, expect } from 'vitest';
-import { resolveJobCwd } from './job-cwd';
+import { resolveJobCwd, delegateCwd } from './job-cwd';
 
 const home = '/Users/ankur';
 const tree: Record<string, string[]> = {
@@ -76,5 +76,19 @@ describe('resolveJobCwd', () => {
   it('rejects a path whose real location is outside home', () => {
     const r = resolveJobCwd({ ...base, realpath: (p) => (p === '/Users/ankur/Work/bar' ? '/etc' : p), task: 'look at /Users/ankur/Work/bar' });
     expect(r).toEqual({ cwd: null, reason: 'none' });
+  });
+});
+
+describe('delegateCwd', () => {
+  const base = { task: 'tidy it', projectDirs: [] as string[], home, exists: (p: string) => dirs.has(p), listDir: () => [] as string[] };
+  it('uses the model-given directory when it exists', () => {
+    expect(delegateCwd({ ...base, directory: '/Users/ankur/Work/bar', sessionDir: '/Users/ankur/Projects/creamy' })).toBe('/Users/ankur/Work/bar');
+  });
+  it('a nonexistent directory falls back to the session directory', () => {
+    expect(delegateCwd({ ...base, directory: '/nope/missing', sessionDir: '/Users/ankur/Projects/creamy' })).toBe('/Users/ankur/Projects/creamy');
+  });
+  it('with neither, undefined (the default workspace)', () => {
+    expect(delegateCwd({ ...base, directory: '/nope', sessionDir: '/also/missing' })).toBeUndefined();
+    expect(delegateCwd({ ...base })).toBeUndefined();
   });
 });

@@ -68,24 +68,28 @@ describe('buildRunPrompt', () => {
     expect(p).toContain('DETAILS:');
     expect(p).toContain('Monday 19 Oct 2026');
   });
-  it('allow-mode prompt carries the grant', () => {
-    const p = buildRunPrompt({ ...base, allowChanges: true, grant: 'rg_abc' });
-    expect(p).toContain('"yuri_grant": "rg_abc"');
-    // Direct connected tools with strict schemas may drop an unknown key: writes go through
-    // use_connected_tool with the grant inside its `arguments`.
-    expect(p).toMatch(/make every change through use_connected_tool/i);
-    expect(p).toContain('inside its "arguments"');
+  it('allow-mode prompt asks for a list of changes and no retries', () => {
+    const p = buildRunPrompt({ ...base, allowChanges: true });
+    expect(p).toContain('Only make the changes the instruction asks for.');
     expect(p).toContain('Changes made');
     expect(p).toContain('do not retry');
     expect(p).toContain('Not done');
     expect(p).not.toContain('Do not send, post or change anything');
   });
-  it('allow mode without a grant is a programming error', () => {
-    expect(() => buildRunPrompt({ ...base, allowChanges: true })).toThrow();
+  it('allow-mode prompt says what goes through and that subagents do not', () => {
+    const p = buildRunPrompt({ ...base, allowChanges: true });
+    expect(p).toContain('File edits, writes to connected platforms');
+    expect(p).toContain('go through without asking');
+    expect(p).toContain('Shell commands are not pre-approved');
+    expect(p).toContain('Do not start subagents');
   });
-  it('read-only prompt never contains a grant', () => {
-    expect(buildRunPrompt({ ...base, grant: 'rg_abc' })).not.toContain('yuri_grant');
-    expect(buildRunPrompt({ ...base, grant: 'rg_abc' })).not.toContain('rg_abc');
+  it('buildRunPrompt never mentions yuri_grant', () => {
+    // The run's grant is bound to its session by the daemon; the model never holds it.
+    for (const allowChanges of [true, false]) {
+      const p = buildRunPrompt({ ...base, allowChanges });
+      expect(p).not.toContain('yuri_grant');
+      expect(p).not.toMatch(/\brg_/);
+    }
   });
   it('late prompt names the due time', () => {
     const p = buildRunPrompt({

@@ -1,0 +1,31 @@
+{
+  "_note": "accepted reply: answer keyed by field.key, value = option value (string); 204 No Content; then form.replied",
+  "_source": "opencode 2.1.2 spike server, 2026-10-22",
+  "value": {
+    "request": {
+      "method": "POST",
+      "path": "/api/session/{sessionID}/form/{formID}/reply",
+      "body": {
+        "answer": {
+          "q0": "Blue"
+        }
+      }
+    },
+    "responseStatus": 204,
+    "event": {
+      "id": "evt_16287dd41001dcVZQ5D0yfubXf",
+      "created": 1792654433601,
+      "type": "form.replied",
+      "location": {
+        "directory": "/private/tmp/claude-501/oc-spike/work"
+      },
+      "data": {
+        "id": "frm_162838127001Pzfr0mN1TbBeTX",
+        "sessionID": "ses_e9d7d0aebffemfdqC8FSlwUXPF",
+        "answer": {
+          "q0": "Blue"
+        }
+      }
+    }
+  }
+}

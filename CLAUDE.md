@@ -57,9 +57,15 @@ Quick local typecheck of one app without turbo overhead:
 | Live system prompt assembly | `apps/daemon/src/system-instruction.ts` |
 | Voice-callable tools | `apps/daemon/src/agents/tool-agent.ts` |
 | The "thinker" brain | `apps/daemon/src/brain/opencode-brain.ts` |
-| Shared opencode server (start/reuse/stop, state + password files, attach command) | `apps/daemon/src/brain/opencode-server.ts` |
-| Leaked opencode server sweep (old per-run servers, orphaned shared-server instances) | `apps/daemon/src/brain/opencode-leaks.ts` |
-| Yuri's own opencode session ids, persisted across restarts | `apps/daemon/src/brain/own-sessions.ts` |
+| Pinned opencode binary (`OPENCODE_VERSION`, npm tarball URLs + sha256, fetch into `~/.yuri/opencode/<version>/`) | `apps/daemon/src/brain/opencode-binary.ts` |
+| Yuri's private opencode server (spawn/reuse/stop, ownership proof, schema check, state/password/root files, retiring the v1 shared server) | `apps/daemon/src/brain/opencode-runtime.ts` |
+| That server's config + env (`OPENCODE_CONFIG_CONTENT`: plugin, `yuri` MCP, disabled `yuri-notch`; `OPENCODE_DB`; isolated XDG dirs) | `apps/daemon/src/brain/brain-config.ts` |
+| v2 client with HTTP Basic auth | `apps/daemon/src/brain/opencode-client.ts` |
+| Per-session permission rules (`readonly`, `default`, `routine-allow`) | `apps/daemon/src/brain/permission-profiles.ts` |
+| v2 `permission.*` events → `PermissionRequest` (cards, toasts, readback) | `apps/daemon/src/brain/permissions.ts` |
+| v2 forms (questions from her own sessions) → `agent_question` cards and replies | `apps/daemon/src/brain/forms.ts` |
+| "Open in terminal" (pinned binary on one of her sessions in a new iTerm tab; password via a 0600 file) | `apps/daemon/src/brain/open-terminal.ts` |
+| Workers an opencode session may delegate to (names, labels) | `apps/daemon/src/brain/workers.ts` |
 | Memory extraction (post-conversation) | `apps/daemon/src/brain/extract-memory.ts` |
 | SQLite stores + schema | `packages/memory-engine/src/{db,conversation-store,person-store,…}.ts` |
 | The one continuous thread (day rows, summaries, kv watermark, one-time migration) | `packages/memory-engine/src/{thread-store,thread-migration,day-key}.ts` |
@@ -70,7 +76,9 @@ Quick local typecheck of one app without turbo overhead:
 | MCP lifecycle in daemon | `apps/daemon/src/mcp/server-manager.ts` |
 | Connector hub (Integrations: platform servers, Keychain secrets, OAuth, write approvals) | `apps/daemon/src/connectors/{hub,secret-store,oauth-flow,local-process,sign-in,tool-index}.ts`; wired in `server.ts startConnectors()` |
 | Pure connector logic (catalog, manifests, write policy, OAuth/PKCE, summaries) | `packages/connectors/src/*` (`@yuri/connectors`) |
-| Agent MCP endpoint + consumers (loopback `find_connected_tools`/`use_connected_tool`; per-run configs for opencode and Claude Code; none for the Antigravity CLI (agy), whose headless mode denies MCP) | `apps/daemon/src/connectors/{endpoint,consumers}.ts` |
+| Loopback endpoint (the `yuri` MCP for opencode and Claude Code, `/plugin/*`, `/agy/approve`, Reach) + Claude Code's per-run `--mcp-config` (none for the Antigravity CLI (agy), whose headless mode denies MCP) | `apps/daemon/src/connectors/{endpoint,consumers}.ts` |
+| The `yuri` plugin's calls into the daemon (brief, memory, notes, notify/ask, delegate, `grant.check`) | `apps/daemon/src/connectors/plugin-routes.ts` |
+| The `yuri` opencode plugin (loaded only by Yuri's server: tools, context hook, evaluate hook, `execute.before` session stamp; bundled to `dist/index.js` + `dist/package.json`, loaded as that DIRECTORY) | `packages/opencode-plugin/src/*` |
 | Voice connector tools | `apps/daemon/src/connectors/voice-tools.ts` |
 | Integrations view | `apps/desktop-ui/src/renderer/components/views/{IntegrationsView,ConnectorPanel,AddConnectorForm,connector-ui}.tsx`, `stores/integrations.ts` |
 | Background tasks | `apps/daemon/src/tasks/task-scheduler.ts` |
@@ -90,8 +98,10 @@ Quick local typecheck of one app without turbo overhead:
 | Renderer state / transport | `apps/desktop-ui/src/renderer/{hooks,stores,lib}` |
 | Mic → daemon socket | `apps/desktop-ui/src/renderer/hooks/useDaemonSocket.ts` |
 | Utterance segmentation / audio | `apps/desktop-ui/src/renderer/lib/audio.ts` |
-| Agent watch, Node-only entry `@yuri/agent-watch/node` (hook server on Unix socket `~/Library/Application Support/AgentNotch/hook.sock`, sh bridge `bin/agent-notch-hook`, JSON-hooks installer, adapters claude/antigravity/opencode + the OpenCode plugin file, session registry, `WatchEngine`) | `packages/agent-watch/src/node/*` |
-| `DaemonAgentWatch` (hosts the engine; `aw-` requests on the permission channel; foreign sessions on Yuri's shared OpenCode server; H8 own-child drop) | `apps/daemon/src/notch/agent-watch.ts` |
+| Agent watch, Node-only entry `@yuri/agent-watch/node` (hook server on Unix socket `~/Library/Application Support/AgentNotch/hook.sock`, sh bridge `bin/agent-notch-hook`, JSON-hooks installer, adapters claude/antigravity/hermes and opencode (which only removes the old v1 plugin file), session registry, `WatchEngine`) | `packages/agent-watch/src/node/*` |
+| `DaemonAgentWatch` (hosts the engine; `aw-` requests on the permission channel; the user's OpenCode sessions fed in by `OpencodeWatch`) | `apps/daemon/src/notch/agent-watch.ts` |
+| `OpencodeWatch` (the user's own v2 background service via `Service.discover`, never started: rows, approvals, forms, sends, Recent, transcripts) | `apps/daemon/src/notch/opencode-watch.ts` |
+| Read-only SQLite opener for Antigravity / Hermes history | `apps/daemon/src/notch/readonly-db.ts` |
 | Voice approval (owner-only `answer_approval` rules) | `apps/daemon/src/notch/voice-approval.ts` |
 | Agent-watch renderer state / the user's own sessions in the notch | `apps/desktop-ui/src/renderer/stores/agent-watch.ts`, `notch/user-sessions.ts` |
 | Agent reach, Node side: iTerm AppleScript (`typeIntoITerm` sends, `openTab`, focus, `promptState`), transcript readers, launch/resume/hand-off commands, per-agent capabilities, Recent (past sessions per agent), Hermes adapter | `packages/agent-watch/src/node/{iterm,transcripts,launch,capabilities,recent}.ts`, `adapters/hermes.ts` |
@@ -123,6 +133,18 @@ Renderer → daemon voice messages: `utterance` (gated modes), `audio` (raw stre
 only), `user_interrupted` (barge-in), `audio_route` (`{headphones}`). History requests:
 `get_thread` (paged, answered by `thread`) and `get_day_archive` (answered by `day_archive`).
 
+**Thinker messages.** Daemon → UI: `thinker_status` (`{status}`, on join and on every change; `state` is
+`ready` | `idle` | `downloading` (first fetch of the pinned binary) | `version_mismatch` (`{found, schema}`:
+`schema: true` = the user's opencode migrated the shared DB past the pin) | `failed` (`{detail?}`)). UI →
+daemon: `brain_open_terminal` (`{sessionId, directory}`), answered to the ASKING window only by
+`brain_open_terminal_result` (`{ok, error?}`). Questions from Yuri's OWN opencode sessions (v2 forms) ride
+the agent-question messages: `agent_question` with `who: 'Yuri'` and an id prefixed `yuri-form-`
+(broadcast, and replayed in the join snapshot; a question may carry `custom: true`, which adds an "Other…"
+field, and `askedAt` stays fixed across snapshots so a half-filled card is not remounted),
+`agent_question_reply` (answers may be `string[]` for `yuri-form-` ids; the daemon joins them for every other id)
+routed by that prefix to `session.form.reply` on her server, then `agent_question_resolved`. A reply that does not land is logged
+once and the card re-sent so it unlocks.
+
 **The socket is a data link; voice is a separate session.** Every window opens its socket at launch
 (no mic) and keeps it, reopening with backoff if it drops (`lib/link.ts`), so every page loads with
 voice off. Connecting NEVER starts Gemini — opening the app costs no quota. `start_session` makes
@@ -142,11 +164,26 @@ composer); `connection.link` (`down|connecting|up`) is the socket — pages that
 on `link`, never on `status`. `link` reads `down` only after 3 failed attempts in a row or 5s of
 them, so a daemon still starting does not flicker.
 
+**Only the renderer may open the socket** (`socket-auth.ts`, ws `verifyClient`): any web page can reach
+loopback. An upgrade needs an allowed Origin (`file://` packaged — what Electron sends; loopback http(s)
+in dev; never `null`) AND this launch's token as `?token=`. Main generates the token and forks the
+daemon with `YURI_DAEMON_TOKEN` + `YURI_ALLOWED_ORIGINS=file://`; the daemon deletes it from its env
+before spawning anything. A daemon without one (dev: turbo starts it) makes its own. Either way it
+writes it to `~/.yuri/daemon-token` (0600) once listening, which is where main's `readDaemonToken`
+finds it when it did not fork that daemon. Windows ask `getDaemonToken()` on EVERY (re)connect
+(`lib/link.ts daemonUrl`) — a restarted daemon has a new token. A new socket client must use `daemonUrl`.
+
 **Integrations messages.** Daemon → UI: `connectors_state` (the hub's views; sent on join and, debounced,
 on every change) and `connector_custom_result` (`{ok, errors?}` answer to adding a custom connector).
 UI → daemon: `connector_connect`, `connector_disconnect`, `connector_add_custom`,
+`connector_update_custom` (`{id, manifest}`, answered by the same `connector_custom_result`),
 `connector_remove_custom`, `connector_tool_mode` (handled in `server.ts`, parsed by
-`parseConnectorMessage`). Connector writes ask on screen through a SECOND `ApprovalBroker`
+`parseConnectorMessage`). Views never carry a custom connector's static header values or literal env
+values (`''`; a bare `{{token}}`-style env template is shown); `hub.updateCustom` reads a `''` back as
+"keep the saved value" (`restoreMasked`). The id is fixed. An edit that changes the transport, account or
+auth drops the saved sign-in (never sent to the new endpoint); one with `auth: none` is then reconnected
+with its tool modes and label kept, any other waits for a new Connect. A cosmetic edit leaves the
+connection alone. Connector writes ask on screen through a SECOND `ApprovalBroker`
 (`connectorApprovals`, ids prefixed `yuri-conn-`) that rides the same `permission_*` messages;
 `handlePermissionReply` routes it by the `yuri-` prefix. It is deliberately NOT reset in
 `closeSession()` — background agents (opencode, Claude Code) hit connectors with no
@@ -164,8 +201,18 @@ voice session up — only on daemon shutdown.
 carry both opencode's approvals and Yuri's own (`approvals.ts`, ids prefixed `yuri-`, `who: 'Yuri'`,
 empty `sessionId`). `handlePermissionReply` routes by prefix — keep it that way, or a click on one
 of hers is sent to opencode and the tool call waits out its 2-minute timeout. The order is `aw-` first
-(the agent-watch engine, for the user's own Claude Code / OpenCode / agy sessions), then `yuri-` (the
-brokers), else opencode; an `aw-` id sent to opencode would wait out the same timeout.
+(the agent-watch engine, for the user's own Claude Code / OpenCode / agy sessions; OpenCode's are
+answered on the user's own service), then `yuri-` (the brokers), else Yuri's opencode server
+(`session.permission.reply`); an `aw-` id sent to her server would wait out the same timeout.
+Pending approvals are drawn ONE card per asking session (`approvalGroupKey`: `who` + session, else the
+card's job id; a `yuri-conn-` card with neither, and the deliberate-yes kinds `routine_allow_changes` /
+`destructive_shell`, by their own id, never grouped; else `who`). Renderer `lib/approval-groups.ts`, notch
+`notch/approval-batch.ts`, daemon `approval-burst.ts` (duplicated; both asserted against
+`lib/approval-group-keys.fixture.ts` — change all three). Connector-write cards carry their caller's origin
+(`CallOrigin`: her opencode `_meta` session, or the Claude Code `X-Yuri-Job` hint), display only. Allow all N /
+Reject all N sit BELOW the list, answer `once` each (never `always`) and only the ids in view when enabled
+(`lib/bulk-gate.ts`: list fits or was scrolled to its end; 750 ms off after a row joins). The daemon sends one
+`notify` and at most one spoken note per group per 3 s burst; the `permission_request` cards still go out at once.
 
 **Agent watch messages** (notch Phase 2; `handleAgentWatchMessage`, `voice_owner_*` in `handleMessage`).
 UI → daemon: `agent_watch_install` / `agent_watch_remove` / `agent_watch_plan` (`{agent}`),
@@ -273,14 +320,41 @@ Gemini key and microphone permission; everything else is offered and never gates
 
 ### Integrations (connectors)
 
-- **`uv`/`uvx` is a user-installed prerequisite for the Gmail/Calendar connector**, like opencode:
-  Yuri never installs it. Without it on PATH the cards show `not_installed` with a hint. The Google
+- **One hub, three consumers.** The hub owns every connection, sign-in, Keychain token, tool mode and
+  write approval; each connector is connected once, by the hub. The **voice** model calls it directly
+  (`voice-tools.ts`, the fast path). **Claude Code jobs** get the loopback endpoint through a per-run
+  `--mcp-config` (`consumers.ts claudeMcpArgs`, consumer `Claude Code`), plus `--permission-prompt-tool
+  mcp__yuri__approval_prompt` (no `--permission-prompts host`: it is the default, and older CLIs reject the
+  flag): the endpoint's `approval_prompt` (listed for consumer `Claude Code` only) turns each prompt into a
+  once-only `yuri-conn-` card (`server.ts askClaudeApproval`, `connectors/claude-approval.ts`; no window →
+  deny at once; a target too long to show in full is denied, never cut; other tools show their input as
+  JSON; a job that hangs up withdraws its card as `expired`). The job is named by `X-Yuri-Job`, expanded by
+  Claude Code from the job's `YURI_JOB_ID` env — a label only, used when it is a running Claude job. **Yuri's opencode** gets it as
+  the single `yuri` MCP server in her server's `OPENCODE_CONFIG_CONTENT` (`brain-config.ts`), set once at
+  spawn — never per directory, never in the user's `opencode.json`. It carries its OWN bearer (`brainToken`,
+  fresh per daemon process): that token alone makes a caller consumer `opencode`, the only consumer whose
+  calling session is looked up for a routine grant. The shared bearer (in Claude Code jobs' `--mcp-config`)
+  can name itself `Yuri` or `Claude Code` by `X-Yuri-Consumer` but never `opencode` (anything else reads as
+  `Claude Code`), so a header claim cannot borrow a live routine's grant. Her
+  sessions allow `yuri_*` without opencode's own prompt (`YURI_MCP_ALLOW`, last in every profile), so the
+  hub's approval is the only one. The user's own `yuri-notch` Reach entry is `{disabled: true}` inside her
+  server, or the tools would appear twice under the always-asking "(yours)" consumer.
+- **The calling session comes from `_meta`.** opencode stamps `params._meta["ai.opencode/sessionID"]` on
+  every MCP call; the endpoint reads that first and falls back to the plugin's `yuri_session` argument
+  stamp (`execute.before`, on `yuri_use_connected_tool` / `yuri_find_connected_tools` only — direct hub
+  tools keep the platform's strict schema and rely on `_meta`). `takeSession` strips `yuri_session` and any stray `yuri_grant` before the hub
+  sees the arguments; the model only controls arguments, so neither is trusted over `_meta`.
+- The legacy Settings MCP servers (`mcp/server-manager.ts`, `mcp:<server>` tools) still run:
+  `migrate-mcp.ts` moves them into Integrations once, but an entry it cannot convert stays in Settings.
+- **`uv`/`uvx` is a user-installed prerequisite for the Gmail/Calendar connector**: Yuri never
+  installs it. Without it on PATH the cards show `not_installed` with a hint. The Google
   server is pinned (`workspace-mcp==2.1.0` in `packages/connectors/src/catalog.ts`) — don't float it.
 - Platform tokens live in the Keychain (`KeychainSecretStore`), never in `config.json`, the temp MCP
   dir, or logs. The agent configs written to `yuri-mcp-*` in the OS temp dir hold only the loopback
   endpoint bearer and are removed on exit.
-- The hub starts BEFORE the WebSocket server and the thinker warm (opencode's MCP config is fixed at
-  its server start); it never throws — a failed start runs Yuri without integrations.
+- The hub starts BEFORE the WebSocket server and the thinker warm (her opencode's MCP config is fixed at
+  its spawn; a start waits up to 10 s for the endpoint, then goes without it); it never throws — a failed
+  start runs Yuri without integrations.
 - **Logos are fetched by the daemon, not bundled** (`connectors/logo-cache.ts`): `manifest.logoUrl`, else
   the icon on `manifest.homepage` (apple-touch-icon, icon, `/favicon.ico`), https-only and size/time-capped,
   cached as data URIs in `~/.yuri/connectors/logos/<id>.json` (30 days; misses 1 day) and sent as
@@ -289,9 +363,23 @@ Gemini key and microphone permission; everything else is offered and never gates
 ### Agent watch (notch Phase 2)
 
 - **`AGENT_WATCH_SKIP=1` is set at daemon start** (`index.ts`) and inherited by every agent Yuri spawns,
-  so the user's installed hooks/plugin stay silent for HER runs. The shared OpenCode server records
-  `agentWatchSkip` in its state file; one started without it is restarted once (its plugin would
-  otherwise report her sessions to the notch).
+  so the user's installed hooks stay silent for HER runs. Her Claude Code jobs also get `ECC_GATEGUARD=off`
+  (`consumers.ts claudeJobEnv`): the user's GateGuard hook would block a headless job's first edit before
+  her approval card can ask. Her opencode server also gets it explicitly
+  (`brain-config.ts`): it reads the user's config dir and so loads their plugins.
+- **OpenCode needs no plugin.** `OpencodeWatch` (`notch/opencode-watch.ts`) attaches to the user's own v2
+  background service through `Service.discover` (any 2.x) and **never starts it**; it re-discovers every
+  10 s while the service is down. It feeds `DaemonAgentWatch`: session rows, `permission.asked` → `aw-`
+  cards answered with `session.permission.reply`, forms → agent questions answered with
+  `session.form.reply`, plus sends, Recent and transcripts from the API (no SQL). The DB is shared, so
+  Yuri's own sessions (`metadata.yuri.owner`, or a parent that is hers) are left out of all of it.
+  The OpenCode row reads `built-in` while the service is up, `not_running` without it, and `unsupported`
+  ("OpenCode <version> isn't fully supported yet — update Yuri") when a call or event fails to parse; the
+  rest of the notch keeps working. Sessions started with `--standalone` are not shown. "Install" became
+  **Remove old plugin…**: it deletes only our v1 `agent-notch` plugin file (first line
+  `// agent-notch plugin v1`, also in `plugins-v1-disabled/`). Reach Yuri for OpenCode writes v2's shape,
+  `mcp.servers["yuri-notch"] = {type:'remote', url, headers}` (no `enabled`; v2 has `disabled`); a v1-era
+  `mcp["yuri-notch"]` reads `outdated` and is moved by a reinstall, and remove deletes either.
 - **agy named hooks need FLAT lists** for `SessionStart` / `PreInvocation` / `Stop`; the
   `{matcher,hooks}` group form makes agy drop the whole hook. They coexist with `yuri-approvals`
   (only our tagged entries are ever touched). `PreToolUse` is the exception: GROUP form
@@ -344,67 +432,130 @@ Gemini key and microphone permission; everything else is offered and never gates
 
 ### The thinker (opencode)
 
-opencode is a **third-party CLI the user installs and owns** — Yuri drives *their* install through
-`@opencode-ai/sdk`, so their providers, models, agents and MCP config all apply. She never bundles
-or auto-installs it.
+The brain is **Yuri's own pinned opencode v2 server**, separate from anything the user runs. The user's
+own `opencode` is still theirs: Yuri never runs or updates it, and only watches their background service
+for the notch (Agent watch above).
 
-- **One shared, long-lived server.** Yuri does not spawn a private server per run. `ensureSharedServer()`
-  (`brain/opencode-server.ts`) starts (or reuses) one `opencode serve` on port **4196** (4096 is the
-  user's own default; `opencode.port` overrides), detached so it outlives the daemon, and records it in
-  `~/.yuri/opencode-server.json` (0600; password in `opencode-server.password`; the recorded pid is the
-  LISTENING one, in case `opencode` is a wrapper). A daemon restart reuses it only when it is proven ours
-  (instance env marker + listening on the recorded port) and healthy on a matching version — health alone
-  is not proof (unauthenticated opencode answers any password). Ours but wedged, upgraded, or with its
-  password file gone → stopped and restarted on the same port, never a second server beside it; a port
-  held by anything that is not ours moves Yuri to a free port (logged). It is never stopped on daemon
-  shutdown — only the event stream is. Users attach with `OPENCODE_SERVER_PASSWORD="$(cat
-  ~/.yuri/opencode-server.password)" opencode attach <url> --dir "$PWD"` (`attachCommand`; the env keeps
-  the password out of argv). A one-off sweep per daemon process stops servers leaked by the old per-run
-  design and orphaned shared servers of another Yuri instance (`brain/opencode-leaks.ts`).
-- **Auth.** opencode 1.18.34 only *warns* without a password (older 1.18.x exited with `ServeError`), but
-  Yuri always sets one: a persistent random `OPENCODE_SERVER_PASSWORD`, given to the spawned server's env
-  ONLY — never to `process.env`. The brain keeps it in a private field (`webAccess()` hands it to the
-  opencode window).
-- **Don't use `createOpencode()`.** It builds its client with a `baseUrl` and nothing else, so it
-  cannot authenticate and every call comes back a bare 401. Use `createOpencodeClient()` with HTTP Basic,
-  username **`opencode`**, and that password. This is NOT a version-skew workaround — it was re-checked
-  with the SDK pinned to exactly the CLI's version (1.18.29) and `createOpencode()` is byte-for-byte the
-  same there. Don't "simplify" it back on a future bump without re-testing an actual `session.create`.
-- **The server is shared with the user, so Yuri only handles her own sessions.** `ownSessions` holds every
-  session she created (thinks, jobs). A permission or session event for any other session (the user's
-  `opencode attach`) never reaches `onPermission`, a toast, or routine auto-approval — it goes to
-  `onForeignPermission` / `onForeignEvent` (wired by `notch/agent-watch.ts`). Own session ids persist in
-  `~/.yuri/opencode-own-sessions.json` (0600, capped, 7 days) so a job from before a daemon restart is
-  still hers. The `yuri` connector MCP is added per directory with `client.mcp.add` (`ensureYuriMcp`, in
-  memory only, re-sent when its status is `failed` or it is absent), not through server config.
-- **The event stream is supervised.** `superviseEvents()` resubscribes after a stream error or clean end
-  (re-ensuring the server, 2 s → 30 s backoff) and then reconciles pending own-session permissions
-  (`GET /permission`) asked while it was not listening. A job polls through the CURRENT client; if the
-  server was replaced mid-job it fails ("opencode was upgraded or restarted…"), and a failed status poll
-  is unknown, not idle.
-- **PATH.** A Finder-launched app inherits `/usr/bin:/bin:/usr/sbin:/sbin`, so `opencode` ENOENTs
-  even though it works in your terminal. `installSystemPath()` (src/system-path.ts) widens the
-  daemon's OWN `process.env.PATH` at startup (the shared server is spawned from it too). That module
-  is the single source for this; it had drifted into three copies.
-- **"Not installed" is its own state, not a failure.** `findExecutable('opencode')` is checked
-  before each start attempt (so installing it mid-session needs no restart), and the UI offers the
-  download instead of showing a stack trace — see `ThinkerStatus` and the Tools view.
+- **One version constant.** `OPENCODE_VERSION` (`brain/opencode-binary.ts`, `2.1.2`) pins the binary, and
+  `@opencode/client` / `@opencode/plugin` are pinned to the same exact version (the v2 API is labelled
+  experimental, so client and server must match). After a start, `GET /api/info` must report that
+  version or it is `version_mismatch`. **To bump:** change `OPENCODE_VERSION`, the two sha256 values in
+  `OPENCODE_ARTIFACTS`, `KNOWN_NEWEST_MIGRATION` (`opencode-runtime.ts`, the newest `migration` id the new
+  build writes), and the `@opencode/*` versions in `apps/daemon` and `packages/opencode-plugin`; re-check the
+  v2 fixtures (`brain/__fixtures__/v2/`) against the new build.
+- **The binary is fetched, not bundled.** v2 has no GitHub release, so it is the npm tarball
+  `@opencode/cli-darwin-{arm64,x64}@<version>` (inner `package/bin/opencode`), checked against the pinned
+  sha256 and unpacked into `~/.yuri/opencode/<version>/opencode` on first use (`downloading`). x64-baseline
+  (no AVX2) Macs are not supported. `OPENCODE_DISABLE_AUTOUPDATE=1` keeps it at the pin.
+- **The private server** (`ensureBrainServer`, `brain/opencode-runtime.ts`): `opencode serve --hostname
+  127.0.0.1 --port <port>`, spawned detached with cwd = the home dir, on port **4196** (4096 is the user's own
+  default; `opencode.port` in `config.json` overrides; a port held by anything not ours moves her to a free
+  one, logged). Recorded in `~/.yuri/opencode-brain.json` (0600), password in `opencode-brain.password`, log
+  in `~/.yuri/logs/opencode-brain.log`. A daemon restart reuses it only when it is PROVEN ours (alive, or the
+  port's listener, carrying our `YURI_OPENCODE_INSTANCE` env marker), that pid is the port's listener,
+  `/api/info` reports the pinned version, and its recorded `configHash` (sha256 of `OPENCODE_CONFIG_CONTENT`
+  + `OPENCODE_DB`) matches today's — health alone is not proof, and the plugin/MCP bearers are fresh per
+  daemon process, so a server left by an unclean exit would get 401s. Otherwise → stopped and restarted on
+  its port. Unlike v1 it is **stopped on daemon shutdown**: nobody else uses it. A 503 from `/api/info` means
+  "not ready yet" and is polled, not failed. `stopLegacyV1Server` runs first and stops the old v1 shared
+  server (`opencode-server.json`) if proven ours, then deletes its files.
+- **Shared setup, shared DB.** Its config dir is NOT isolated, so it reads the user's `~/.config/opencode`
+  (providers, agents, skills, MCP, plugins). Logins live in opencode's database, so `OPENCODE_DB` points at
+  the user's `~/.local/share/opencode/opencode.db`; only `XDG_DATA/STATE/CACHE_HOME` are isolated under
+  `~/.yuri/opencode-home/`. `OPENCODE_SERVER_PASSWORD` and `OPENCODE_CONFIG_DIR` are removed from its env.
+  Her sessions therefore show in the user's opencode lists (titled `Yuri · …`; finished thinks are
+  archived), and the user's saved "always" permissions apply to her work. The user's own plugins and
+  skills (e.g. superpowers, ~11k input tokens per think) load into her sessions too — the user's
+  choice (ruling 13), not something to filter out.
+- **Schema check before every spawn.** 2.1.2 runs silently on a newer schema, so Yuri reads the DB's
+  `migration` table read-only first and refuses with `version_mismatch {schema: true}` when its newest id is
+  past `KNOWN_NEWEST_MIGRATION` (latched 10 min). It runs again before every new session and job
+  (`assertBrainSchema`, a pass cached 30 s): a mismatch then stops her server and refuses new sessions. That
+  means the user's opencode is newer than the pin: the fix is a Yuri update (bump above), not a retry.
+- **A failed start is retried, not latched forever.** The broken latch expires after 60 s
+  (`BROKEN_RETRY_MS`); the next think or job starts again (a first start that failed has no event watcher to
+  retry it). The binary download fails instead of hanging: no response in 30 s, no bytes for 60 s, or past
+  15 min overall (`downloadTo`). A start that shutdown cut short spawns nothing (or stops what it spawned).
+- **The Yuri root sessions — one per folder.** The user's `serve --service` resumes suspended TOP-LEVEL
+  sessions, so a top-level Yuri job would run twice. Every session she creates is therefore a child of a
+  never-prompted root (`metadata.yuri.kind: 'root'`) — one root PER FOLDER (`ensureRoot(client, directory)`,
+  memoized per folder), because a v2 child runs in its PARENT's folder whatever `location` it is created
+  with, and `session.move` on a child silently leaves it there (one shared root once put every think, job and
+  project study in `~/.yuri/workspace`). Recorded in `~/.yuri/opencode-brain-root.json`
+  (`{db, roots: {<folder>: id}}`, 0600, kept across server stops; an old `{rootSessionId}` record is read as
+  the think folder's root). A recorded or listed root is reused only if it is still her top-level,
+  unarchived root IN that folder; otherwise it is looked up by metadata + folder, else created there.
+  Folders are `path.resolve`d, never realpath'd.
+- **Her extensions ride `OPENCODE_CONFIG_CONTENT`** (`buildBrainConfig`), layered over the user's config for
+  her server only: the `yuri` plugin (`packages/opencode-plugin`, its own `/plugin/*` bearer), the `yuri` MCP,
+  a FULL disabled `yuri-notch` entry (`DISABLED_REACH`; 2.1.2 drops a partial `{disabled: true}` as malformed and
+  keeps the user's entry), and `YURI_MCP_ALLOW` (merged into every agent's ruleset). After a start, a failed `yuri` plugin
+  (`plugin.list`) or a `yuri` MCP that is not connected (`mcp.list`) is reported once in the activity log;
+  think and jobs keep running without them. `resolvePluginPath` returns a DIRECTORY (2.1.2 refuses a
+  file: "configured plugin path must be a directory", then loads `<dir>/server.js` or `<dir>/index.js`;
+  `exports` is not read): `Resources/daemon/opencode-plugin` in the packaged app (staged by
+  `scripts/stage-daemon-deps.mjs` `stagePlugin`, shipped by `extraResources`), else the workspace build
+  `packages/opencode-plugin/dist`, so build that package before the daemon. The live check is
+  `brain/opencode-brain.integration.test.ts` (`YURI_OPENCODE_IT=1`; temp HOME, DB copy, free model only).
+- **Auth.** A persistent random `OPENCODE_PASSWORD`, given to the spawned server's env ONLY — never
+  `process.env`, argv or a log. `makeBrainClient` (`opencode-client.ts`) sends HTTP Basic, username
+  **`opencode`**. The brain keeps the password private (`webAccess()` hands it to the opencode window, which
+  pairs through `/auth/connect/<code>` with the Basic login handler as fallback).
+- **Own sessions by metadata.** Every session she creates carries `metadata.yuri = {owner: 'yuri', kind:
+  'think'|'job'|'routine'|'bootstrap', jobId?, routineRunId?, workers?}` and explicit permission rules
+  (`permission-profiles.ts`: `readonly` for thinks, `plan` jobs and bootstrap — v2's `plan` agent allows
+  shell; `default` for other jobs; `routine-allow` for allow-mode runs), never v2's defaults. `readonly` is
+  `* * allow` (v1 parity: MCP and plugin tools ran unasked in v1's default agent and `plan`), then
+  edit/write/subagent denied (`routine-allow`: ask), then shell, `external_directory` and `read *.env*` ask,
+  then `YURI_MCP_ALLOW` last.
+  `isOwnSession` checks the in-memory set, then the metadata, then a parent that is hers. Only her sessions'
+  permissions and forms reach her cards; the DB is shared, so "on her server" does not mean "hers".
+- **Waiting on runs.** Think and job completion come from `session.execution.*` events, never a blocking
+  `session.wait` (a plain fetch dies at undici's 300 s). v2 is silent for 20–40 s before a model's first
+  chunk, so a think attempt's 35 s idle cap counts only after its first `session.step.started`; before that
+  only the hard deadline applies. A job also re-reads `message.list` every 5 s behind the stream, and a session
+  that vanished (the server came back without it) fails the job.
+- **A plain `reject` ends the run** (`session.execution.interrupted`): a think or job whose last reply was
+  `reject` ends as "You declined, so I stopped.", not as an error. Questions from her own sessions (forms)
+  become an on-screen card plus a spoken "it needs you" through the speech gate (§4 Thinker messages).
+- **The event stream is supervised.** `event.subscribe()` has no replay or reconnect: `superviseEvents()`
+  resubscribes after an error or clean end (re-ensuring the server, 2 s → 30 s backoff), and every
+  (re)subscribe reconciles pending permissions and forms (per directory) and runs that ended unseen.
+- **Workers only when named.** The plugin's `delegate` tool runs a Claude Code or agy job through the job
+  manager, refused unless the session's `metadata.yuri.workers` lists that worker (set only when the user
+  named it: the `workers` param plus `namedWorkers(task)`, which matches requests only — "use/have/ask/
+  delegate to … Claude Code|agy|Antigravity", "the Claude Code subagent" — not mentions, not a negated ask,
+  never a bare "claude"). The plugin brief then says: if the user asked for it, hand that part to
+  `yuri_delegate`. Aborting the parent turn cancels the delegated job. A job still running at the wait cap is
+  returned as a normal value, not an error, so the model does not start it twice.
+- **Open in terminal** (`brain_open_terminal`) runs the pinned binary as `--server <url> -s <session>` in a
+  new iTerm tab; the password goes through a 0600 temp file read inside a subshell that `exec`s opencode, so
+  neither the command text nor the tab's shell holds it. Not gated by `typeIntoITerm` (it launches her own
+  work, it types into nothing of the user's).
+- **PATH.** A Finder-launched app inherits `/usr/bin:/bin:/usr/sbin:/sbin`. `installSystemPath()`
+  (src/system-path.ts) widens the daemon's OWN `process.env.PATH` at startup, and everything it spawns
+  inherits it. That module is the single source for this; it had drifted into three copies.
 
 ### Routines
 
 Scheduled/one-off jobs (`routines/*`), created by voice (`create_routine`) or the Routines page.
 
-- **A run is an opencode job** via the job manager (`origin: 'routine'`), on the read-only `plan`
-  agent by default. At most 2 run at once (rest queue FIFO); each is capped at 10 minutes, with a
-  watchdog behind the cap. No new `generateContent` calls anywhere in this feature (§6).
-- **Allow mode (`allowChanges`)** = a per-run grant token (`yuri_grant`) the agent passes inside
-  `use_connected_tool`'s `arguments` (a direct tool's strict schema may drop it) — stripped by the
-  endpoint/hub before any platform call — plus session-scoped opencode auto-approval (`grants.ts`,
-  `auto-approve.ts`). Only `once`, never `always`; logged as `auto-approved` with `refId` = the run
-  id (not "done"); revoked on every terminal state. Anything else asks on screen. Each
-  auto-approval is also recorded on the grant, and the runner appends "## Changes Yuri approved
-  automatically" to the run's details (failed runs too) — the record never rests on the agent's
-  own "Changes made". The grant token is redacted from job transcripts (`job-progress.ts`).
+- **A run is an opencode job** via the job manager (`origin: 'routine'`), on the `readonly` profile by
+  default (`routine-allow` in allow mode; `routineJobOptions`). At most 2 run at once (rest queue FIFO);
+  each is capped at 10 minutes, with a watchdog behind the cap. No new `generateContent` calls anywhere in this feature (§6).
+- **Allow mode (`allowChanges`)** = a per-run grant bound to the run's **session id**
+  (`grants.bindSession` as the job creates its session; Yuri knows the id because she created it). No
+  token is in any prompt. Two places consult it: the plugin's permission `evaluate` hook asks
+  `/plugin/grant.check` (`plugin-routes.ts`), which raises EVERY `ask` of that session to `allow` except
+  `subagent` (v2 subagents run with their own permissions, so a child is never bound to the grant) and
+  `shell` (a command inherits her server's env — its password and the endpoint tokens — so an unattended
+  one could answer her cards itself; shell always asks on screen), and a deny is never lifted; and a connector write from that session (session from `_meta`, see Integrations)
+  is auto-approved by the hub. Only once, never `always`; logged as `auto-approved` with `refId` = the run
+  id (not "done"); revoked on every terminal state. Anything else asks on screen. Each auto-approval is
+  also recorded on the grant, and the runner appends "## Changes Yuri approved automatically" to the run's
+  details (failed runs too) — the record never rests on the agent's own "Changes made". A stray
+  `yuri_grant` argument is still stripped (endpoint, hub) and grant-shaped text redacted from job output
+  (`job-progress.ts`), in case an older session replays one.
 - **Turning allow mode on BY VOICE needs an on-screen yes** (`approvalNeeded` →
   `routine_allow_changes`): `create_routine` with `allowChanges: true`, `update_routine` flipping it
   on, or rewriting the instruction of a routine that already has it. Rejected/timeout/no window →

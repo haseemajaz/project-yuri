@@ -53,3 +53,10 @@ describe('attemptStalled', () => {
     expect(attemptStalled({ now: 120_000, attemptStart: 100_000, lastActivity: 10_000, idleMs })).toBe(false);
   });
 });
+
+describe('eventSessionId (v2)', () => {
+  it('reads data.sessionID and data.form.sessionID', () => {
+    expect(eventSessionId({ type: 'permission.asked', data: { sessionID: 'ses_v2' } })).toBe('ses_v2');
+    expect(eventSessionId({ type: 'form.created', data: { form: { sessionID: 'ses_f' } } })).toBe('ses_f');
+  });
+});

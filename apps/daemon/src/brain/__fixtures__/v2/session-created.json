@@ -1,0 +1,47 @@
+{
+  "_note": "session.created as streamed on /api/event",
+  "_source": "opencode 2.1.2 spike server, 2026-10-22",
+  "value": {
+    "id": "evt_162821550001xs36iJdU0xTyqV",
+    "created": 1792654054736,
+    "type": "session.created",
+    "location": {
+      "directory": "/private/tmp/claude-501/oc-spike/work"
+    },
+    "data": {
+      "sessionID": "ses_e9d7deab5ffevK1tVe686WfiTS",
+      "slug": "brave-cabin",
+      "version": "2.1.2",
+      "projectID": "b2dcfec770a8ab9f44bd6baa858df07bb683e08b",
+      "location": {
+        "directory": "/private/tmp/claude-501/oc-spike/work"
+      },
+      "subpath": "",
+      "title": "Yuri \u00b7 spike shell",
+      "agent": "build",
+      "metadata": {
+        "yuri": {
+          "owner": "yuri",
+          "kind": "think"
+        },
+        "spike": "shell"
+      },
+      "permissions": [
+        {
+          "action": "shell",
+          "resource": "*",
+          "effect": "ask"
+        }
+      ],
+      "model": {
+        "id": "deepseek-v4.1-flash-free",
+        "providerID": "opencode"
+      }
+    },
+    "durable": {
+      "aggregateID": "ses_e9d7deab5ffevK1tVe686WfiTS",
+      "seq": 0,
+      "version": 1
+    }
+  }
+}

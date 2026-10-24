@@ -153,7 +153,7 @@ export function ThinkerSettings({ onSave, settings, onSend }: Props & { onSend: 
             ]}
           />
           <span className="fhint">
-            From your opencode&apos;s providers.{' '}
+            From the providers Yuri&apos;s opencode offers.{' '}
             <button type="button" className="linkbtn" onClick={() => onSend({ type: 'get_thinker_models' })}>Refresh list</button>
           </span>
         </div>

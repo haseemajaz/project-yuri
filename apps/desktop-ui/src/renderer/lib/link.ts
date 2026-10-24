@@ -6,6 +6,21 @@
  * forks it at the same moment the windows load — so the first retries are quick;
  * after that it backs off so a daemon that is really gone is not hammered.
  */
+/**
+ * The daemon socket URL, carrying this launch's token: the daemon refuses an
+ * upgrade without it (its socket-auth.ts — any web page can reach loopback).
+ */
+export function daemonSocketUrl(port: number, token: string, params: Record<string, string> = {}): string {
+  const q = new URLSearchParams({ ...params, token })
+  return `ws://localhost:${port}/?${q.toString()}`
+}
+
+/** daemonSocketUrl with the token asked of main now, so a reconnect picks up a restarted daemon's new one. */
+export function daemonUrl(port: number, params: Record<string, string> = {}): string {
+  const token = (window as { yuri?: { getDaemonToken?: () => string } }).yuri?.getDaemonToken?.() ?? ''
+  return daemonSocketUrl(port, token, params)
+}
+
 export function linkRetryDelayMs(attempt: number): number {
   const n = Number.isFinite(attempt) && attempt > 0 ? Math.floor(attempt) : 0
   return Math.min(500 * 2 ** n, 10_000)

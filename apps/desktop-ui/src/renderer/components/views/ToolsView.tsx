@@ -1,5 +1,5 @@
 import { useMCPServersStore, type MCPServerInfo } from '../../stores/mcp-servers'
-import { useThinkerStore } from '../../stores/thinker'
+import { thinkerStatusCopy, useThinkerStore } from '../../stores/thinker'
 import { useAgentsStore, type AgentSettings, type KnownAgent } from '../../stores/agents'
 import { Fragment, useEffect, useState } from 'react'
 import { useToolsStore, type ToolCallLog } from '../../stores/tools'
@@ -31,63 +31,33 @@ function callTone(status: ToolCallLog['status']): 'good' | 'warn' | 'bad' {
 }
 
 /**
- * The command that joins Yuri's shared opencode server from the user's terminal.
- * It holds `$(cat ~/.yuri/opencode-server.password)` on purpose: their shell reads
- * the password (into attach's env, not its argv), so the app never shows or copies it.
- */
-function AttachCommand({ command }: { command: string }) {
-  const [copied, setCopied] = useState(false)
-  useEffect(() => {
-    if (!copied) return
-    const t = setTimeout(() => setCopied(false), 1500)
-    return () => clearTimeout(t)
-  }, [copied])
-  const copy = () => {
-    void navigator.clipboard.writeText(command).then(() => setCopied(true), () => {})
-  }
-  return (
-    <>
-      <div className="row-title">Open in your terminal</div>
-      <pre className="code selectable">{command}</pre>
-      <div className="frow">
-        <button type="button" className="btn" onClick={copy}>
-          <Icon name="copy" /> {copied ? 'Copied' : 'Copy'}
-        </button>
-        <span className="row-sub">Run it inside a project folder to join Yuri's opencode sessions.</span>
-      </div>
-    </>
-  )
-}
-
-/**
- * The thinker: the user's own opencode CLI, which Yuri drives through its SDK.
+ * The thinker: Yuri's own pinned opencode, which she fetches and drives herself.
  *
- * It gets its own section because it is the one dependency the user has to
- * install themselves, and until they do, `think` and background agents silently
- * do nothing useful. When it is missing this is a prompt, not an error report.
+ * It gets its own section because deep thinking and background agents depend on it:
+ * the first start downloads it, and a newer opencode on the user's machine can need a Yuri update.
  */
 function Thinker({ onOpen }: { onOpen: () => void }) {
   const status = useThinkerStore((s) => s.status)
-  const attach = useThinkerStore((s) => s.attach)
+  const copy = thinkerStatusCopy(status)
 
-  if (status.state === 'not-installed') {
+  if (status.state === 'downloading') {
+    return (
+      <div className="row">
+        <div className="row-main">
+          <div className="row-title">
+            <span className="dotmark" aria-hidden="true" /> {copy}
+          </div>
+        </div>
+      </div>
+    )
+  }
+
+  if (status.state === 'version_mismatch') {
     return (
       <div className="row" data-tone="warn">
         <div className="row-main">
-          <div className="row-title">opencode isn't installed</div>
-          <div className="row-sub">
-            Yuri drives your own opencode CLI for deep thinking and background agents, so your
-            providers, models and MCP config all apply. She never installs it for you.
-            Once it's on your machine she picks it up — no restart.
-          </div>
-          <div className="frow">
-            <button
-              type="button"
-              className="btn primary"
-              onClick={() => window.open(status.installUrl, '_blank')}
-            >
-              <Icon name="external" /> Get opencode
-            </button>
+          <div className="row-title">
+            <span className="dotmark warn" aria-hidden="true" /> {copy}
           </div>
         </div>
       </div>
@@ -117,15 +87,14 @@ function Thinker({ onOpen }: { onOpen: () => void }) {
           {' '}opencode {ready ? 'connected' : 'ready to connect'}
         </div>
         <div className="row-sub mono">
-          {status.binary ?? 'found on PATH when she next needs it'}
+          {status.binary ?? "Yuri's own opencode, started when she next needs it"}
         </div>
         <div className="frow">
           <button type="button" className="btn" onClick={onOpen}>
             <Icon name="external" /> Open opencode
           </button>
-          <span className="row-sub">Every session she and her background agents run, live — you can join any of them.</span>
+          <span className="row-sub">Every session she and her background agents run, live. Open any job in a terminal from the dock.</span>
         </div>
-        {attach && <AttachCommand command={attach} />}
       </div>
     </div>
   )

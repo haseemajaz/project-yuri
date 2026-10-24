@@ -249,17 +249,11 @@ export default function SetupGate({ onVerifyKey, onSaveKey, onDownloadModel }: S
           <div className="step-main">
             <h3>Let her think deeply</h3>
             <p className="muted-line">
-              Long reasoning and background agents run in opencode — your own install, so your
-              providers and models apply. She never installs it for you.
+              Long reasoning and background agents run in opencode. Yuri fetches her own copy the
+              first time she needs it, so there is nothing for you to install.
               {thinker.state === 'ready' && ' Already connected.'}
+              {thinker.state === 'downloading' && " Getting Yuri's opencode ready…"}
             </p>
-            {thinker.state !== 'ready' && (
-              <div className="frow">
-                <button type="button" className="btn" onClick={() => window.open('https://opencode.ai/docs/', '_blank')}>
-                  <Icon name="external" /> Get opencode
-                </button>
-              </div>
-            )}
           </div>
         </section>
       </div>

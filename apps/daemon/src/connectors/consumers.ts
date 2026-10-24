@@ -1,10 +1,9 @@
 // apps/daemon/src/connectors/consumers.ts
 //
-// Points the coding agents (opencode, Claude Code) at the daemon's loopback
-// connector endpoint WITHOUT touching the user's own configs (~/.claude.json,
-// opencode config). Each agent takes a per-run override:
-//   - opencode:    `POST /mcp` (client.mcp.add) per directory on the shared server (in-memory)
-//   - Claude Code: `--mcp-config <file>` (additive; the user's servers still load)
+// Points Claude Code jobs at the daemon's loopback connector endpoint WITHOUT
+// touching the user's own ~/.claude.json: `--mcp-config <file>` is additive, so the
+// user's servers still load. (Yuri's opencode server gets the same endpoint as its
+// `yuri` MCP through OPENCODE_CONFIG_CONTENT — see brain/brain-config.ts.)
 // The files live in a private temp dir (0700, files 0600) that holds only the endpoint
 // bearer — never a platform token — and is removed when the daemon exits.
 
@@ -15,17 +14,19 @@ import type { ConnectorEndpoint } from './endpoint';
 
 const SERVER_NAME = 'yuri';
 
-function headers(ep: ConnectorEndpoint, consumer: 'opencode' | 'Claude Code'): Record<string, string> {
-  return { Authorization: `Bearer ${ep.token}`, 'X-Yuri-Consumer': consumer };
+/** Expanded by Claude Code from each job's own env (job-manager sets it), so one shared file still
+ *  tells the endpoint which job a permission prompt comes from. */
+export const JOB_ID_ENV = 'YURI_JOB_ID';
+
+/** Env for one Claude Code job. The user's GateGuard hook (ECC) is turned off for HER jobs only:
+ *  its fact-forcing step blocks a headless job's first edit before Yuri's approval card can ask,
+ *  and the card is the check for her jobs. The user's own sessions keep it. */
+export function claudeJobEnv(jobId: string): Record<string, string> {
+  return { [JOB_ID_ENV]: jobId, ECC_GATEGUARD: 'off' };
 }
 
-/** opencode's `Config` (verified against @opencode-ai/sdk McpRemoteConfig). */
-export function opencodeMcpConfig(ep: ConnectorEndpoint): { mcp: Record<string, unknown> } {
-  return {
-    mcp: {
-      [SERVER_NAME]: { type: 'remote', url: ep.url, enabled: true, headers: headers(ep, 'opencode') },
-    },
-  };
+function headers(ep: ConnectorEndpoint, consumer: 'Claude Code'): Record<string, string> {
+  return { Authorization: `Bearer ${ep.token}`, 'X-Yuri-Consumer': consumer, 'X-Yuri-Job': `\${${JOB_ID_ENV}:-none}` };
 }
 
 function writePrivate(file: string, body: unknown): void {
@@ -41,9 +42,17 @@ export function writeAgentMcpFiles(ep: ConnectorEndpoint, dir: string): { claude
   return { claudeConfig };
 }
 
-/** `--allowedTools mcp__yuri` allows every tool of the server: headless runs cannot answer prompts. */
+/**
+ * `--allowedTools mcp__yuri` allows every tool of the server unasked. Any other prompt (a Write,
+ * a Bash command) goes to the server's `approval_prompt` — a card on Yuri's screen — instead of
+ * being denied because a headless run has nobody to ask.
+ */
 export function claudeMcpArgs(claudeConfigPath: string): string[] {
-  return ['--mcp-config', claudeConfigPath, '--allowedTools', `mcp__${SERVER_NAME}`];
+  return [
+    '--mcp-config', claudeConfigPath, '--allowedTools', `mcp__${SERVER_NAME}`,
+    // No `--permission-prompts host`: it is the default, and an older CLI would reject the flag.
+    '--permission-prompt-tool', `mcp__${SERVER_NAME}__approval_prompt`,
+  ];
 }
 
 interface AgentMcp { endpoint: ConnectorEndpoint; claudeConfig: string }

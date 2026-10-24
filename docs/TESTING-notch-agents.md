@@ -30,11 +30,19 @@ What only a person at the keyboard can prove. Work top to bottom; each check say
 - **Do:** ask Claude "ask me a multiple-choice question about which database to use".
 - **Expect:** the question shows in the notch with one button per option; clicking one continues Claude.
 
-### A4. OpenCode attached to Yuri's server
-- **Do:** in a new iTerm2 tab, in a scratch folder:
-  `OPENCODE_SERVER_PASSWORD="$(cat ~/.yuri/opencode-server.password)" opencode attach http://127.0.0.1:4097 --dir "$PWD"`
-  then ask it to create a file outside the folder (e.g. `/tmp/notch-a4.txt`).
-- **Expect:** the permission appears in the notch; answering there clears the TUI prompt.
+### A4. Your own OpenCode (v2 background service)
+The notch watches YOUR opencode v2 background service (found through its registration, never
+started by Yuri). Yuri's thinker is a separate private server on port 4196 with its own password;
+it plays no part here, and nothing is attached to it.
+- **Do:** with your opencode service running (settings → OpenCode reads `built-in`), in a new
+  iTerm2 tab in a scratch folder run plain `opencode` (not `--standalone`, whose sessions are not
+  shown) and ask it to create a file outside the folder (e.g. `/tmp/notch-a4.txt`).
+- **Expect:** its session row appears in the notch; the permission appears there too, and
+  answering it in the notch clears the TUI prompt (the reply goes to your service).
+- **Do:** stop your opencode service. **Expect:** within ~10 s the OpenCode row reads
+  `not_running` and its cards go; Yuri does not start it. Start it again → `built-in` within ~10 s.
+- **Expect:** Yuri's own sessions (titled `Yuri · …`, they share your opencode DB) never show as
+  rows or cards in your notch.
 
 ### A5. Voice approval (owner only)
 - **Do:** settings → **This is me** → pick yourself. Trigger a Claude approval (A2), say "approve".
@@ -137,8 +145,8 @@ The open notch is now wider (two panes: your sessions left, the chosen one right
   tab opens running Claude with that text as its first prompt.
 
 ### B7. OpenCode attached to Yuri's server (no typing)
-- **Do:** with an `opencode attach` session (A4), send it a message from the notch.
-- **Expect:** it arrives in that TUI via the server (works even if you're typing in that tab).
+- **Do:** with an `opencode` session on your service (A4), send it a message from the notch.
+- **Expect:** it arrives in that TUI via your service (works even if you're typing in that tab).
 
 ### B8. Reach Yuri (your agents can reach Yuri)
 - **Do:** settings → Claude Code → **Reach Yuri → Install…** → confirm (the plan shows

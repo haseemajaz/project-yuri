@@ -1,5 +1,6 @@
 import { describe, it, expect, vi, afterEach } from 'vitest';
-import { ApprovalBroker, approvalNeeded, connectorApprovalNeed, isDestructiveShell, noWindowReply, APPROVAL_TIMEOUT_MS } from './approvals';
+import { ApprovalBroker, approvalNeeded, connectorApprovalNeed, isDestructiveShell, noWindowReply, withCallerSession, APPROVAL_TIMEOUT_MS } from './approvals';
+import { approvalGroupKey } from './approval-burst';
 
 const ctx = { projectDirs: ['/Users/u/Projects/app'], home: '/Users/u' };
 
@@ -136,6 +137,23 @@ describe('ApprovalBroker', () => {
     expect(b.isAllowed(once)).toBe(false);
   });
 
+  it('withdraws a request when its signal aborts (the asker went away), and an aborted signal never opens one', async () => {
+    const b = new ApprovalBroker();
+    const ac = new AbortController();
+    const opened: string[] = [];
+    const p = b.request(need, (r) => opened.push(r.id), 'Claude Code', ac.signal);
+    expect(b.list()).toHaveLength(1);
+    ac.abort();
+    await expect(p).resolves.toBe('reject');
+    expect(b.list()).toHaveLength(0);
+    expect(b.reply(opened[0], 'once')).toBe(false);
+    const gone = new AbortController();
+    gone.abort();
+    const late: string[] = [];
+    await expect(b.request(need, (r) => late.push(r.id), 'Claude Code', gone.signal)).resolves.toBe('reject');
+    expect(late).toEqual([]);
+  });
+
   it('denies an unanswered request after the timeout', async () => {
     vi.useFakeTimers();
     const b = new ApprovalBroker(1000);
@@ -221,5 +239,27 @@ describe('connector approvals', () => {
   it('connectorApprove refuses with no window', () => {
     expect(noWindowReply(0)).toBe('reject');
     expect(noWindowReply(1)).toBeNull();
+  });
+});
+
+describe('withCallerSession', () => {
+  const card = { id: 'yuri-conn-1', sessionId: '', directory: '', kind: 'connector_write', patterns: [], always: [], action: 'wants to use Gmail send', askedAt: 1, who: 'opencode' };
+  const jobs = [{ id: 'job_a', agent: 'opencode', task: 'triage mail', sessionId: 'ses_job' }];
+
+  it('puts the calling session on the card, and the job that session belongs to', () => {
+    const r = withCallerSession(card, 'ses_job', jobs);
+    expect(r).toMatchObject({ sessionId: 'ses_job', job: { id: 'job_a', agent: 'opencode', task: 'triage mail' } });
+    // Same group as that session's own asks (an opencode permission carries no who).
+    expect(approvalGroupKey(r)).toBe(approvalGroupKey({ id: 'per_1', sessionId: 'ses_job', job: { id: 'job_a' } }));
+  });
+
+  it('a session that is no job of hers (a think) gets the session only', () => {
+    const r = withCallerSession(card, 'ses_think', jobs);
+    expect(r.sessionId).toBe('ses_think');
+    expect(r.job).toBeUndefined();
+  });
+
+  it('no session leaves the card as it was', () => {
+    expect(withCallerSession(card, undefined, jobs)).toBe(card);
   });
 });

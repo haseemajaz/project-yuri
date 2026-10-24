@@ -25,13 +25,19 @@ export function saveNotchSettings(s: NotchSettings, path = NOTCH_SETTINGS_PATH):
 /**
  * Calls `onChange` with the parsed settings when the file changes to a value different
  * from the last one seen (a rewrite with identical content is silent). Returns a stop fn.
+ *
+ * `applied` is what the caller already acted on (its own load): it is the baseline, so a change
+ * that lands between that load and this call is reported. watchFile also takes its first stat
+ * asynchronously, and a write before that stat becomes its baseline and never fires, so the file is
+ * read once more after one interval.
  */
 export function watchNotchSettings(
   onChange: (s: NotchSettings) => void,
   path = NOTCH_SETTINGS_PATH,
   intervalMs = 1000,
+  applied?: NotchSettings,
 ): () => void {
-  let last = JSON.stringify(loadNotchSettings(path))
+  let last = JSON.stringify(applied ?? loadNotchSettings(path))
   const listener = (): void => {
     const next = loadNotchSettings(path)
     const key = JSON.stringify(next)
@@ -40,5 +46,11 @@ export function watchNotchSettings(
     onChange(next)
   }
   watchFile(path, { interval: intervalMs }, listener)
-  return () => unwatchFile(path, listener)
+  const catchUp = setTimeout(listener, intervalMs)
+  catchUp.unref?.()
+  if (applied) listener()
+  return () => {
+    clearTimeout(catchUp)
+    unwatchFile(path, listener)
+  }
 }

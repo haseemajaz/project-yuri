@@ -81,7 +81,6 @@ const claudePerm = (extra: Record<string, unknown> = {}) => ({
 })
 const ALLOW = { hookSpecificOutput: { hookEventName: 'PermissionRequest', decision: { behavior: 'allow' } } }
 const ocAsk = { type: 'permission.asked', directory: '/tmp/oc', properties: { id: 'per_1', sessionID: 'ses_1', permission: 'bash', patterns: ['ls'], always: ['ls*'] } }
-const ocReplied = { type: 'permission.replied', directory: '/tmp/oc', properties: { sessionID: 'ses_1', requestID: 'per_1', reply: 'once' } }
 
 describe('WatchEngine · Claude', () => {
   it('no answer within holdSeconds → empty in ~1 s, resolved expired, no leaked ids', async () => {
@@ -317,6 +316,18 @@ describe('WatchEngine · fix round 1', () => {
     expect(resolved).toEqual([[requests[0].id, 'expired']])
   })
 
+  it('forget(agent) expires that agent\'s requests and drops its rows, leaving the others', async () => {
+    const { e, requests, resolved } = await startEngine()
+    e.external('opencode', { kind: 'approval', sessionId: 'ses_x', at: 1, title: 't', canAnswer: true, canAlways: false, nativeId: 'n', raw: {} }, async () => true)
+    e.external('opencode', { kind: 'session', sessionId: 'ses_y', at: 1, state: 'working' }, async () => false)
+    const held = post('claude', { session_id: 's1', cwd: '/tmp/p', hook_event_name: 'UserPromptSubmit' }, '1').done
+    await held
+    await until(() => e.sessions().some((s) => s.agent === 'claude'))
+    e.forget('opencode')
+    expect(resolved).toEqual([[requests[0].id, 'expired']])
+    expect(e.sessions().map((s) => s.agent)).toEqual(['claude'])
+  })
+
   it('M3: throttle bookkeeping does not grow without bound', async () => {
     let t = 1_000_000
     const { e } = await startEngine(settings(), { now: () => t })
@@ -338,33 +349,12 @@ describe('WatchEngine · fix round 1', () => {
   })
 })
 
-describe('WatchEngine · OpenCode (Review Focus 3)', () => {
-  it('held approval answered in the TUI → first POST empty, expired, late answer false', async () => {
-    const { e, requests, resolved } = await startEngine()
-    const held = post('opencode', ocAsk, '600')
-    await until(() => requests.length === 1)
-    const r = requests[0]
-    expect(r).toMatchObject({ agent: 'opencode', sessionId: 'ses_1', cwd: '/tmp/oc', kind: 'approval', title: 'bash', detail: 'ls', canAlways: true })
-    // holdSeconds (1 s) does not apply to OpenCode
-    await new Promise((res) => setTimeout(res, 1200))
-    expect(e.pending()).toHaveLength(1)
-    expect((await post('opencode', ocReplied, '1').done).body).toBe('')
-    expect((await held.done).body).toBe('')
-    expect(resolved).toEqual([[r.id, 'expired']])
-    expect(e.answer(r.id, { reply: 'once' })).toBe(false)
-    expect(e.sessions()[0].state).not.toBe('asks')
-  })
-
-  it('held approval answered from the notch → {reply}, resolved', async () => {
-    const { e, requests, resolved } = await startEngine()
-    const held = post('opencode', ocAsk, '600')
-    await until(() => requests.length === 1)
-    expect(e.answer(requests[0].id, { reply: 'always' })).toBe(true)
-    expect(JSON.parse((await held.done).body)).toEqual({ reply: 'always' })
-    expect(resolved).toEqual([[requests[0].id, 'always']])
-    // the plugin's own permission.replied that follows is a no-op
-    await post('opencode', ocReplied, '1').done
-    expect(resolved).toHaveLength(1)
+describe('WatchEngine · OpenCode', () => {
+  it('a hook call from an old v1 plugin still loaded is ignored: empty at once, no card, no row', async () => {
+    const { e, requests } = await startEngine()
+    expect((await post('opencode', ocAsk, '600').done).body).toBe('')
+    expect(requests).toEqual([])
+    expect(e.sessions()).toEqual([])
   })
 })
 

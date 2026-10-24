@@ -1,0 +1,129 @@
+{
+  "_note": "GET /api/session/{sessionID}/message after the shell run (newest first; includes idle, assistant with tool content, user)",
+  "_source": "opencode 2.1.2 spike server, 2026-10-22",
+  "value": {
+    "data": [
+      {
+        "id": "msg_16282747b001hYprZ4kcqb6yNV",
+        "time": {
+          "created": 1792654079099
+        },
+        "type": "idle",
+        "outcome": "succeeded"
+      },
+      {
+        "id": "msg_1628257a1001K7l54OPx3n8HL3",
+        "time": {
+          "created": 1792654071728,
+          "streamed": 1792654079094,
+          "completed": 1792654079096
+        },
+        "type": "assistant",
+        "agent": "build",
+        "model": {
+          "id": "deepseek-v4.1-flash-free",
+          "providerID": "opencode",
+          "variant": "default"
+        },
+        "content": [
+          {
+            "type": "text",
+            "text": "Output:\n\n```\nhi\n```"
+          }
+        ],
+        "finish": "stop",
+        "rawFinish": "stop",
+        "cost": 0,
+        "tokens": {
+          "input": 11053,
+          "output": 7,
+          "reasoning": 0,
+          "cache": {
+            "read": 0,
+            "write": 0
+          }
+        }
+      },
+      {
+        "id": "msg_16282156b0019LACJ6X8P7tx20",
+        "time": {
+          "created": 1792654054769,
+          "streamed": 1792654071519,
+          "completed": 1792654071693
+        },
+        "type": "assistant",
+        "agent": "build",
+        "model": {
+          "id": "deepseek-v4.1-flash-free",
+          "providerID": "opencode",
+          "variant": "default"
+        },
+        "content": [
+          {
+            "type": "reasoning",
+            "text": "The user wants me to run exactly `echo hi` once. But there's a tool `echo`... they said shell command. Use shell tool.\n\nSkill check: nothing applies meaningfully. Just run it.",
+            "native": {
+              "reasoningField": "reasoning_content"
+            },
+            "time": {
+              "created": 1792654071112,
+              "completed": 1792654071511
+            }
+          },
+          {
+            "type": "tool",
+            "id": "call_00_hwtyv7qdogxmlx0cz1pyfxap",
+            "name": "shell",
+            "executed": false,
+            "state": {
+              "status": "completed",
+              "input": {
+                "command": "echo hi"
+              },
+              "content": [
+                {
+                  "type": "text",
+                  "text": "hi\n"
+                }
+              ],
+              "metadata": {
+                "status": "completed",
+                "truncated": false,
+                "exit": 0
+              }
+            },
+            "time": {
+              "created": 1792654071416,
+              "ran": 1792654071516,
+              "completed": 1792654071691
+            }
+          }
+        ],
+        "finish": "tool-calls",
+        "rawFinish": "tool_calls",
+        "cost": 0,
+        "tokens": {
+          "input": 10445,
+          "output": 38,
+          "reasoning": 43,
+          "cache": {
+            "read": 512,
+            "write": 0
+          }
+        }
+      },
+      {
+        "id": "msg_1628215580010xfiPSZOTzNxdk",
+        "time": {
+          "created": 1792654054758
+        },
+        "text": "Run exactly this shell command once and nothing else: echo hi. Then reply with its output.",
+        "type": "user"
+      }
+    ],
+    "cursor": {
+      "previous": "eyJpZCI6Im1zZ18xNjI4Mjc0N2IwMDFoWXByWjRrY3FiNnlOViIsIm9yZGVyIjoiZGVzYyIsImRpcmVjdGlvbiI6InByZXZpb3VzIn0",
+      "next": "eyJpZCI6Im1zZ18xNjI4MjE1NTgwMDEweGZpUFNaT1R6TnhkayIsIm9yZGVyIjoiZGVzYyIsImRpcmVjdGlvbiI6Im5leHQifQ"
+    }
+  }
+}

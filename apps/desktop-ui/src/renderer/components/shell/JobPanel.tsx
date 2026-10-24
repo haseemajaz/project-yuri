@@ -1,5 +1,6 @@
 import { useEffect, useState } from 'react'
 import type { JobView } from '../../stores/jobs'
+import { useThinkerStore } from '../../stores/thinker'
 
 /** "1m 04s" — a running job's age, or how long a finished one took. */
 export function elapsed(job: Pick<JobView, 'startTime' | 'endTime'>, now: number): string {
@@ -23,12 +24,15 @@ export function jobTone(status: JobView['status']): 'warn' | 'good' | 'bad' | ''
  * it happens. The body is the dock's scroll area, so the transcript follows the
  * newest line the same way the conversation does.
  */
-export default function JobPanel({ job, onCancel, onOpenOpencode }: {
+export default function JobPanel({ job, onCancel, onOpenOpencode, onOpenTerminal }: {
   job: JobView
   onCancel: (id: string) => void
   /** Open this job's session in the opencode window. */
   onOpenOpencode: (job: JobView) => void
+  /** Open this job's session in a new terminal tab, on Yuri's pinned opencode. */
+  onOpenTerminal: (job: JobView) => void
 }) {
+  const terminal = useThinkerStore((s) => (s.terminalFor === job.sessionId ? s.terminal : null))
   const running = job.status === 'running'
   const [now, setNow] = useState(() => Date.now())
   // Tick only while it runs; a finished job's duration is fixed.
@@ -53,6 +57,11 @@ export default function JobPanel({ job, onCancel, onOpenOpencode }: {
               Open in opencode
             </button>
           )}
+          {job.agent === 'opencode' && job.sessionId && (
+            <button type="button" className="btn" onClick={() => onOpenTerminal(job)} title="Join this session from a new iTerm tab">
+              Open in terminal
+            </button>
+          )}
           {running && (
             <button type="button" className="btn danger" onClick={() => onCancel(job.id)}>
               Cancel
@@ -60,6 +69,7 @@ export default function JobPanel({ job, onCancel, onOpenOpencode }: {
           )}
         </span>
       </div>
+      {terminal && !terminal.ok && terminal.error && <p className="jobpanel-cwd">{terminal.error}</p>}
       {job.continuedFrom && (
         <p className="jobpanel-cwd mono">continues {job.continuedFrom} in the same session</p>
       )}

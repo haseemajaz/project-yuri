@@ -1,0 +1,35 @@
+{
+  "_note": "MCP tool call (server 'echo', tool 'echo') under session rule {action:'*',resource:'*',effect:'ask'}. action = '<server>_<tool>', resources ['*'].",
+  "_source": "opencode 2.1.2 spike server, 2026-10-22",
+  "value": {
+    "id": "evt_162817d42001CU8cdLa0B3RzwZ",
+    "created": 1792654015810,
+    "type": "permission.asked",
+    "location": {
+      "directory": "/private/tmp/claude-501/oc-spike/work"
+    },
+    "data": {
+      "id": "per_162817d41001GYDczTTcoOusgg",
+      "sessionID": "ses_e9d7ed465ffe3ad9nI630Eo6td",
+      "action": "echo_echo",
+      "resources": [
+        "*"
+      ],
+      "save": [
+        "*"
+      ],
+      "metadata": {
+        "input": {
+          "text": "hi",
+          "yuri_session": "ses_e9d7ed465ffe3ad9nI630Eo6td",
+          "stamped_by": "plugin"
+        }
+      },
+      "source": {
+        "type": "tool",
+        "messageID": "msg_162812c5d001jmm9HhijH2PT3a",
+        "id": "call_00_5HbmxOwjBbGCJMYDxQWO0750"
+      }
+    }
+  }
+}

@@ -1,0 +1,47 @@
+{
+  "_note": "question tool -> form.created; sessionID is data.form.sessionID (NOT data.sessionID)",
+  "_source": "opencode 2.1.2 spike server, 2026-10-22",
+  "value": {
+    "id": "evt_162838128001ZkMCFWBYKxl5tr",
+    "created": 1792654147880,
+    "type": "form.created",
+    "location": {
+      "directory": "/private/tmp/claude-501/oc-spike/work"
+    },
+    "data": {
+      "form": {
+        "id": "frm_162838127001Pzfr0mN1TbBeTX",
+        "sessionID": "ses_e9d7d0aebffemfdqC8FSlwUXPF",
+        "title": "Questions",
+        "metadata": {
+          "kind": "question",
+          "tool": {
+            "messageID": "msg_16282f54c001gL3cTSCCDZHQnI",
+            "id": "call_00_7m3p2fe4dgoghcj3l3ucmyuw"
+          }
+        },
+        "fields": [
+          {
+            "key": "q0",
+            "title": "Color preference",
+            "description": "Which color do you prefer, red or blue?",
+            "type": "string",
+            "options": [
+              {
+                "value": "Red",
+                "label": "Red",
+                "description": "You prefer the color red."
+              },
+              {
+                "value": "Blue",
+                "label": "Blue",
+                "description": "You prefer the color blue."
+              }
+            ],
+            "custom": true
+          }
+        ]
+      }
+    }
+  }
+}

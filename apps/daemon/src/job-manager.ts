@@ -1,14 +1,25 @@
-import { spawn } from 'child_process';
+import { spawn, type ChildProcessByStdio } from 'child_process';
+import type { Readable } from 'stream';
 import * as fs from 'fs';
 import * as path from 'path';
 import * as os from 'os';
-import { opencodeBrain } from './brain/opencode-brain';
+import { opencodeBrain, type Worker } from './brain/opencode-brain';
+import type { ProfileName } from './brain/permission-profiles';
 import { expandedPath, findExecutable } from './system-path';
-import { AgyEventFormatter, agyArgs, agyBlockedMessage, agyEndedBlocked, agyEnv, agyCloseMessage, agyDeniedTools, agyFailureMessage, agyRunFailed, formatClaudeEvent, LineSplitter, quotaError } from './job-progress';
+import { AgyEventFormatter, DECLINED_TEXT, agyArgs, agyBlockedMessage, agyEndedBlocked, agyEnv, agyCloseMessage, agyDeniedTools, agyFailureMessage, agyRunFailed, formatClaudeEvent, LineSplitter, quotaError } from './job-progress';
 import { composeAgentPrompt } from './projects/agent-brief';
-import { claudeMcpArgs, currentAgentMcp } from './connectors/consumers';
+import { claudeJobEnv, claudeMcpArgs, currentAgentMcp } from './connectors/consumers';
 import { isInstalled as agyHookInstalled } from './agy/approval-hook';
 import { changedSince, gitStatusEntries } from './tools/git-tools';
+
+const formatWait = (ms: number): string => {
+  const m = Math.floor(ms / 60_000);
+  const sec = Math.round((ms % 60_000) / 1000);
+  return [m ? `${m} min` : '', sec || !m ? `${sec} s` : ''].filter(Boolean).join(' ');
+};
+
+/** Under the plugin client's 10 min 30 s wait, with room for the answer to travel back. */
+const DELEGATE_WAIT_MS = 9 * 60_000 + 30_000;
 
 export interface Job {
   id: string;
@@ -44,15 +55,39 @@ export interface DispatchOpts {
   brief?: string;
   /** What the agent receives instead of composeAgentPrompt(task, brief); `task` stays the display label. */
   prompt?: string;
-  /** opencode agent to run as (e.g. 'plan', its read-only one). opencode jobs only. */
+  /** opencode agent to run as (e.g. 'plan'). opencode jobs only. */
   opencodeAgent?: string;
+  /** Permission profile for the job's session; wins over the one `opencodeAgent` implies
+   *  (plan → readonly, else default). opencode jobs only. */
+  profile?: ProfileName;
+  /** Background CLIs the opencode session may hand work to. opencode jobs only. */
+  workers?: Worker[];
+  /** The routine run this job is (tagged on its session, which is then a `routine` session). opencode jobs only. */
+  routineRunId?: string;
   /** Hard cap on the run, passed to opencode's runJob. opencode jobs only. */
   timeoutMs?: number;
   origin?: 'routine';
-  /** Called once when the job ends (completed / failed / cancelled), with its FULL text — '' unless completed. */
+  /** Called once when the job ends (completed / failed / cancelled), with its FULL text — '' unless
+   *  completed, except a job the user declined, which gets DECLINED_TEXT (see jobDeclined). */
   onSettled?: (job: Job, text: string) => void;
   /** The opencode session the run lands in, as soon as it exists. opencode jobs only. */
   onSession?: (sessionId: string) => void;
+}
+
+/** A job that stopped because the user rejected one of its approvals (status cancelled). */
+export function jobDeclined(job: Pick<Job, 'status' | 'error'>): boolean {
+  return job.status === 'cancelled' && job.error === DECLINED_TEXT;
+}
+
+/**
+ * How a routine run's job ended, for the routine bridge: completed → its text; declined →
+ * DECLINED_TEXT as an ordinary result (the user's choice, so a `ready` run, not a failed run
+ * with an error toast); anything else → the error.
+ */
+export function routineJobOutcome(job: Pick<Job, 'status' | 'error'>, text: string): { ok: true; text: string } | { ok: false; error: string } {
+  if (job.status === 'completed') return { ok: true, text };
+  if (jobDeclined(job)) return { ok: true, text: DECLINED_TEXT };
+  return { ok: false, error: job.error ?? job.status };
 }
 
 export class JobManager {
@@ -156,8 +191,8 @@ export class JobManager {
     // source of `spawn opencode ENOENT`). Each job gets its own session.
     if (opts.resume) fs.appendFileSync(logFile, `Continuing ${opts.resume.fromJob} in session ${opts.resume.sessionId}\n`);
     this.snapshotGit(id, cwd || defaultWorkspace);
+    if (opts.onSettled) this.settlers.set(id, opts.onSettled);
     if (agent === 'opencode') {
-      if (opts.onSettled) this.settlers.set(id, opts.onSettled);
       return this.dispatchViaSdk(id, task, prompt, cwd || defaultWorkspace, logFile, opts);
     }
 
@@ -189,9 +224,10 @@ export class JobManager {
       cmd = 'agy';
       // Checked up front (PATH is re-resolved on every spawn): otherwise Yuri announces a
       // job that then dies with ENOENT a moment later.
-      if (!findExecutable(cmd)) throw new Error("agy isn't installed (or not on PATH).");
+      if (!findExecutable(cmd)) { this.settlers.delete(id); throw new Error("agy isn't installed (or not on PATH)."); }
       args = agyArgs(prompt, { model: opts.model, resume: opts.resume?.sessionId });
     } else {
+      this.settlers.delete(id);
       throw new Error(`Unknown agent: ${agent}`);
     }
 
@@ -203,14 +239,23 @@ export class JobManager {
       }
     }
 
-    const child = spawn(cmd, args, {
-      cwd: cwd || defaultWorkspace,
-      env: { ...process.env, PATH: expandedPath(), FORCE_COLOR: '0', ...(agy ? agyEnv(id, agentMcp?.endpoint) : {}) }, // force raw text
-      detached: true,
-      stdio: ['ignore', 'pipe', 'pipe']
-    });
+    let child: ChildProcessByStdio<null, Readable, Readable>;
+    try {
+      child = spawn(cmd, args, {
+        cwd: cwd || defaultWorkspace,
+        // force raw text; a Claude Code job's id names it on its approval cards (X-Yuri-Job, consumers.ts)
+        env: { ...process.env, PATH: expandedPath(), FORCE_COLOR: '0', ...(agy ? agyEnv(id, agentMcp?.endpoint) : {}), ...(agent === 'claude' ? claudeJobEnv(id) : {}) },
+        detached: true,
+        stdio: ['ignore', 'pipe', 'pipe']
+      });
+    } catch (e) {
+      this.settlers.delete(id);
+      throw e;
+    }
 
     let stdoutTail = '';
+    /** Claude Code's `result` text: the final answer a delegating caller waits for. */
+    let claudeResult = '';
     const lines = new LineSplitter();
     const write = (text: string) => {
       fs.appendFileSync(logFile, `${text}\n`);
@@ -232,6 +277,7 @@ export class JobManager {
           const j = this.jobs.get(id);
           if (j && j.sessionId !== evt.session_id) { j.sessionId = evt.session_id; this.changed(j); }
         }
+        if (evt?.type === 'result' && typeof evt.result === 'string') claudeResult = evt.result.trim();
         text = formatClaudeEvent(evt);
       } catch {
         /* not JSON — keep the raw line (and remember it: agy may report sign-in etc. in plain text) */
@@ -288,6 +334,7 @@ export class JobManager {
       this.changed(j);
       console.error(`[YURI:jobs] ${agent} job ${id} failed to start:`, err.message);
       try { this.onComplete?.(j, `Could not start the ${agent} agent: ${hint}`); } catch (e) { console.error('[YURI:jobs] onComplete failed:', e); }
+      this.settle(j, '');
     });
 
     const job: Job = {
@@ -349,6 +396,7 @@ export class JobManager {
         let tail = '';
         try { tail = fs.readFileSync(logFile, 'utf8').slice(-800); } catch { /* ok */ }
         try { this.onComplete?.(finishedJob, tail); } catch (e) { console.error('[YURI:jobs] onComplete failed:', e); }
+        this.settle(finishedJob, finishedJob.status === 'completed' ? (agy ? agy.finalText : claudeResult) : '');
       }
     });
 
@@ -357,7 +405,7 @@ export class JobManager {
     return job;
   }
 
-  /** Run an opencode job through the embedded SDK server (no child process, no PID). */
+  /** Run an opencode job on Yuri's own opencode server (no child process, no PID). */
   private dispatchViaSdk(id: string, task: string, prompt: string, cwd: string, logFile: string, opts: DispatchOpts): Job {
     const { resume, brief } = opts;
     const job: Job = {
@@ -375,7 +423,7 @@ export class JobManager {
     };
     this.jobs.set(id, job);
     this.changed(job);
-    fs.appendFileSync(logFile, '[via embedded opencode SDK server — no CLI]\n');
+    fs.appendFileSync(logFile, "[via Yuri's opencode server]\n");
 
     const controller = new AbortController();
     this.sdkAborts.set(id, controller);
@@ -390,7 +438,11 @@ export class JobManager {
         },
         resumeSessionId: resume?.sessionId,
         ...(opts.opencodeAgent ? { agent: opts.opencodeAgent } : {}),
+        ...(opts.profile ? { profile: opts.profile } : {}),
+        ...(opts.workers?.length ? { workers: opts.workers } : {}),
+        ...(opts.routineRunId ? { routineRunId: opts.routineRunId } : {}),
         ...(opts.timeoutMs ? { timeoutMs: opts.timeoutMs } : {}),
+        jobId: id,
       })
       .then((text) => {
         const j = this.jobs.get(id);
@@ -408,24 +460,82 @@ export class JobManager {
         const j = this.jobs.get(id);
         if (!j || j.status !== 'running') return;
         const aborted = err?.name === 'AbortError';
-        j.status = aborted ? 'cancelled' : 'failed';
+        // The user rejected one of its approvals (S3): their choice, so cancelled, not failed —
+        // but still said, since they answered a card and may not connect it to this job.
+        const declined = err?.name === 'JobDeclined';
+        j.status = aborted || declined ? 'cancelled' : 'failed';
         const msg = aborted ? 'Cancelled (or timed out).' : (err?.message || String(err));
         j.endTime = Date.now();
         j.error = msg;
         fs.appendFileSync(logFile, `\n--- ${j.status}: ${msg} ---\n`);
-        this.emit(id, `✗ ${j.status}: ${msg}`, 'append');
+        this.emit(id, declined ? `■ ${msg}` : `✗ ${j.status}: ${msg}`, 'append');
         this.changed(j);
-        console.error(`[YURI:jobs] opencode SDK job ${id} ${j.status}:`, msg);
+        if (declined) console.log(`[YURI:jobs] opencode job ${id} declined`);
+        else console.error(`[YURI:jobs] opencode job ${id} ${j.status}:`, msg);
         if (!aborted && j.origin !== 'routine') {
-          try { this.onComplete?.(j, `The opencode job failed: ${msg.slice(0, 400)}`); } catch (e) { console.error('[YURI:jobs] onComplete failed:', e); }
+          const tail = declined ? msg : `The opencode job failed: ${msg.slice(0, 400)}`;
+          try { this.onComplete?.(j, tail); } catch (e) { console.error('[YURI:jobs] onComplete failed:', e); }
         }
-        this.settle(j, '');
+        this.settle(j, declined ? msg : '');
       })
       .finally(() => {
         this.sdkAborts.delete(id);
       });
 
     return job;
+  }
+
+  /**
+   * Dispatch a Claude Code / agy job on behalf of an opencode session and wait for it: the same
+   * job voice dispatch makes (snapshot, logs, progress, announcement), plus its final text.
+   * The wait is capped (the plugin's client gives up after 10 min 30 s); a job that outlives the
+   * cap keeps running and the caller is told so rather than left hanging.
+   */
+  public dispatchAndWait(
+    agent: Worker,
+    task: string,
+    opts: DispatchOpts & {
+      parentSessionId: string; cwd?: string; waitMs?: number; signal?: AbortSignal;
+      /** The job, once it exists (not called when the dispatch itself throws). */
+      onDispatched?: (job: Job) => void;
+    },
+  ): Promise<{ ok: boolean; running?: boolean; text: string; jobId: string }> {
+    const { parentSessionId, cwd, waitMs = DELEGATE_WAIT_MS, signal, onDispatched, ...dispatchOpts } = opts;
+    return new Promise((resolve) => {
+      let jobId = '';
+      let timer: ReturnType<typeof setTimeout> | undefined;
+      let done = false;
+      const finish = (r: { ok: boolean; running?: boolean; text: string }) => {
+        if (done) return;
+        done = true;
+        if (timer) clearTimeout(timer);
+        signal?.removeEventListener('abort', onAbort);
+        resolve({ ...r, jobId });
+      };
+      // The opencode turn was cancelled: nobody is waiting for this any more, so stop the work too.
+      const onAbort = () => {
+        if (jobId) this.cancel(jobId);
+        finish({ ok: false, text: `The ${agent} job${jobId ? ` (${jobId})` : ''} was cancelled with the turn that asked for it.` });
+      };
+      try {
+        const job = this.dispatch(agent, task, cwd, {
+          ...dispatchOpts,
+          onSettled: (j, text) => {
+            try { dispatchOpts.onSettled?.(j, text); } catch (e) { console.error('[YURI:jobs] onSettled failed:', e); }
+            if (j.status === 'completed') finish({ ok: true, text: text || '(it finished without a written answer)' });
+            else finish({ ok: false, text: jobDeclined(j) ? DECLINED_TEXT : `The ${agent} job ${j.status}${j.error ? `: ${j.error}` : ''}` });
+          },
+        });
+        jobId = job.id;
+        try { fs.appendFileSync(job.logFile, `delegated from opencode session ${parentSessionId}\n`); } catch { /* the log is a courtesy */ }
+        try { onDispatched?.(job); } catch (e) { console.error('[YURI:jobs] onDispatched failed:', e); }
+        if (signal?.aborted) return onAbort();
+        signal?.addEventListener('abort', onAbort, { once: true });
+        timer = setTimeout(() => finish({ ok: true, running: true, text: `The ${agent} job ${jobId} is still running after ${formatWait(waitMs)}.` }), waitMs);
+      } catch (err) {
+        finish({ ok: false, text: err instanceof Error ? err.message : String(err) });
+      }
+    });
   }
 
   /** Fire the job's `onSettled` once; later calls are no-ops. */
@@ -478,6 +588,7 @@ export class JobManager {
         if (job.agent === 'antigravity') this.agyEnded(id);
         this.emit(id, '■ cancelled', 'append');
         this.changed(job);
+        this.settle(job, '');
         return true;
       } catch (e) {
         try {
@@ -487,6 +598,7 @@ export class JobManager {
           if (job.agent === 'antigravity') this.agyEnded(id);
           this.emit(id, '■ cancelled', 'append');
           this.changed(job);
+          this.settle(job, '');
           return true;
         } catch (err) {}
       }

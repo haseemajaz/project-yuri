@@ -4,7 +4,9 @@ import http from 'node:http'
 import path from 'node:path'
 import { DEFAULT_NOTCH_SETTINGS, type NotchSettings } from '@yuri/agent-watch'
 import { startHookServer, type WatchedRequest } from '@yuri/agent-watch/node'
-import { DaemonAgentWatch, isWatchedId, openReadonlyDb, watchedToPermissionRequest, watchedToQuestionMessage, watchMessageAgent, type DaemonAgentWatchDeps, type ForeignBrain } from './agent-watch'
+import { DaemonAgentWatch, isWatchedId, watchedToPermissionRequest, watchedToQuestionMessage, watchMessageAgent, type DaemonAgentWatchDeps, type UserOpencode } from './agent-watch'
+import { OpencodeWatch } from './opencode-watch'
+import { openReadonlyDb } from './readonly-db'
 
 let dir: string
 let sock: string
@@ -36,19 +38,26 @@ const until = async (cond: () => boolean, ms = 3000) => {
   }
 }
 
-function makeBrain(over: Partial<ForeignBrain> = {}) {
-  const brain = {
-    onForeignPermission: null,
-    onForeignEvent: null,
-    replyForeignPermission: vi.fn(async () => true),
-    replyForeignQuestion: vi.fn(async () => true),
-    isOwnSession: vi.fn((id: string) => id === 'ses_own'),
+/** A stand-in for OpencodeWatch (the user's v2 service); `emit*` play its callbacks. */
+function makeWatch(over: Partial<UserOpencode> = {}) {
+  const watch = {
+    onPermission: null,
+    onForm: null,
+    onSession: null,
+    onState: null,
+    onGone: null,
+    start: vi.fn(),
+    stop: vi.fn(),
+    state: vi.fn(() => 'up'),
+    version: vi.fn(() => '2.1.2'),
+    replyPermission: vi.fn(async () => true),
+    replyForm: vi.fn(async () => true),
     ...over,
-  } as unknown as ForeignBrain & { replyForeignPermission: ReturnType<typeof vi.fn>; replyForeignQuestion: ReturnType<typeof vi.fn> }
-  return brain
+  } as unknown as UserOpencode & { [k in 'replyPermission' | 'replyForm' | 'start' | 'stop' | 'state' | 'version']: ReturnType<typeof vi.fn> }
+  return watch
 }
 
-function setup(opts: { brain?: ForeignBrain; openDb?: (p: string) => unknown; extra?: Partial<DaemonAgentWatchDeps> } = {}) {
+function setup(opts: { watch?: UserOpencode; openDb?: (p: string) => unknown; extra?: Partial<DaemonAgentWatchDeps> } = {}) {
   const sent: Array<Record<string, any>> = []
   const records: Array<Record<string, any>> = []
   const updates: Array<[string, Record<string, any>]> = []
@@ -60,7 +69,7 @@ function setup(opts: { brain?: ForeignBrain; openDb?: (p: string) => unknown; ex
     // Never run the real claude / agy / opencode for detection.
     run: async () => ({ stdout: '', code: 1 }),
     settingsPath, home: dir, socketPath: sock,
-    ...(opts.brain ? { brain: opts.brain } : {}),
+    ...(opts.watch ? { opencode: opts.watch } : {}),
     ...(opts.extra ?? {}),
   }
   const w = new DaemonAgentWatch(deps)
@@ -188,12 +197,12 @@ describe('DaemonAgentWatch · hooks', () => {
     await expect(post('claude', claudePerm)).rejects.toBeTruthy()
   })
 
-  it('a socket owned by a live foreign server → one error record, no throw, foreign path still works', async () => {
+  it('a socket owned by a live foreign server → one error record, no throw, the OpenCode service path still works', async () => {
     const other = await startHookServer(sock, async () => null)
     try {
       writeSettings()
-      const brain = makeBrain()
-      const { w, records, of } = setup({ brain })
+      const watch = makeWatch()
+      const { w, records, of } = setup({ watch })
       await expect(w.start()).resolves.toBeUndefined()
       expect(records.filter((r) => r.kind === 'error')).toEqual([
         { kind: 'error', status: 'failed', title: 'agent watch · unavailable', detail: 'Another app is already watching your agents.' },
@@ -202,7 +211,7 @@ describe('DaemonAgentWatch · hooks', () => {
       writeSettings({ holdSeconds: 20 })
       await new Promise((r) => setTimeout(r, 1300))
       expect(records.filter((r) => r.kind === 'error')).toHaveLength(1)
-      brain.onForeignPermission!({ id: 'per_1', sessionId: 'ses_u', directory: '/w', kind: 'bash', patterns: ['ls'], always: [], action: 'x', askedAt: 1 })
+      watch.onPermission!({ id: 'per_1', sessionId: 'ses_u', directory: '/w', kind: 'bash', patterns: ['ls'], always: [], action: 'x', askedAt: 1 })
       await until(() => of('permission_request').length === 1)
     } finally {
       await other.close()
@@ -210,141 +219,268 @@ describe('DaemonAgentWatch · hooks', () => {
   })
 })
 
-describe('DaemonAgentWatch · shared OpenCode server (foreign)', () => {
-  const permEv = (over: Record<string, unknown> = {}) => ({ id: 'per_1', sessionId: 'ses_u', directory: '/w', kind: 'bash', patterns: ['ls -la'], always: ['ls*'], action: 'a', askedAt: 7, ...over })
+/** A YuriForm as OpencodeWatch hands it on (two choice fields). */
+const form = (over: Record<string, unknown> = {}) => ({
+  id: 'frm_1', sessionId: 'ses_u', directory: '/w', title: 'Questions',
+  fields: [
+    { name: 'q0', label: 'First?', kind: 'choice', options: ['a', 'b'] },
+    { name: 'q1', label: 'Second?', kind: 'choice', options: ['x', 'y'] },
+  ],
+  ...over,
+}) as never
 
-  it('foreign approval → aw- card who OpenCode; answering calls replyForeignPermission', async () => {
+describe("DaemonAgentWatch · the user's OpenCode v2 service", () => {
+  const permEv = (over: Record<string, unknown> = {}) => ({ id: 'per_1', sessionId: 'ses_u', directory: '/w', kind: 'bash', patterns: ['ls -la'], always: ['ls*'], action: 'a', askedAt: 7, ...over }) as never
+
+  it('maps permission.asked to an aw- request and replies with session.permission.reply', async () => {
+    // A real OpencodeWatch over a fake client of the user's service.
+    let push: (ev: unknown) => void = () => {}
+    const reply = vi.fn(async (_i: unknown) => undefined)
+    const client = {
+      event: { subscribe: () => ({ async *[Symbol.asyncIterator]() {
+        const q: unknown[] = []
+        let wake: (() => void) | null = null
+        push = (ev) => { q.push(ev); wake?.() }
+        for (;;) { while (!q.length) await new Promise<void>((r) => { wake = r }); yield q.shift() }
+      } }) },
+      permission: { request: { list: async () => ({ data: [] }) }, reply },
+      form: { list: async () => ({ data: [] }) },
+      session: { list: async () => ({ data: [{ id: 'ses_u', location: { directory: '/w' }, time: { updated: 1 } }] }), get: async () => ({ id: 'ses_u' }), active: async () => ({}) },
+    }
+    const watch = new OpencodeWatch({ discover: async () => ({ url: 'http://127.0.0.1:1', headers: {}, version: '2.1.2' }), make: () => client as never, pollMs: 10, upAfterMs: 5 })
     writeSettings({ watch: { claude: false, opencode: true } })
-    const brain = makeBrain()
-    const { w, of } = setup({ brain })
+    const { w, of } = setup({ watch })
     await w.start()
-    brain.onForeignPermission!(permEv() as never)
+    await until(() => watch.state() === 'up')
+    await new Promise((r) => setTimeout(r, 20))
+    push({ type: 'permission.asked', location: { directory: '/w' }, data: { id: 'per_9', sessionID: 'ses_u', action: 'shell', resources: ['echo hi'], save: ['echo *'] } })
     await until(() => of('permission_request').length === 1)
     const req = of('permission_request')[0].request
-    expect(req).toMatchObject({ who: 'OpenCode', sessionId: 'ses_u', directory: '/w', watched: true })
-    expect(w.reply(req.id, 'once')).toBe(true)
+    expect(isWatchedId(req.id)).toBe(true)
+    expect(req).toMatchObject({ who: 'OpenCode', sessionId: 'ses_u', directory: '/w', watched: true, patterns: ['echo hi'], always: ['echo hi'] })
+    expect(w.reply(req.id, 'always')).toBe(true)
     await until(() => of('permission_resolved').length === 1)
-    expect(brain.replyForeignPermission).toHaveBeenCalledWith({ id: 'per_1', sessionId: 'ses_u', directory: '/w' }, 'once')
-    expect(of('permission_resolved')[0]).toEqual({ type: 'permission_resolved', id: req.id, reply: 'once' })
+    expect(reply).toHaveBeenCalledWith({ sessionID: 'ses_u', requestID: 'per_9', decision: 'always' })
+    expect(of('permission_resolved')[0]).toEqual({ type: 'permission_resolved', id: req.id, reply: 'always' })
+    expect((await w.snapshot()).sessions[0]).toMatchObject({ id: 'opencode:ses_u', viaServer: true })
   })
 
-  it('external answer false → permission_resolved expired and the record failed (P9)', async () => {
+  /** A fake of the user's service: `streams[n]` is the n-th subscription; `perms` is what request.list answers. */
+  function service(perms: unknown[] = []) {
+    const streams: Array<{ push(ev: unknown): void; fail(): void }> = []
+    const client = {
+      perms,
+      event: { subscribe: () => {
+        const q: Array<{ ev?: unknown; err?: Error }> = []
+        let wake: (() => void) | null = null
+        streams.push({ push: (ev) => { q.push({ ev }); wake?.() }, fail: () => { q.push({ err: new Error('gone') }); wake?.() } })
+        return { async *[Symbol.asyncIterator]() {
+          for (;;) {
+            while (!q.length) await new Promise<void>((r) => { wake = r })
+            const x = q.shift()!
+            if (x.err) throw x.err
+            yield x.ev
+          }
+        } }
+      } },
+      permission: { request: { list: async () => ({ data: client.perms }) }, reply: vi.fn(async (_i: unknown) => undefined) },
+      form: { list: async () => ({ data: [] }) },
+      session: { list: async () => ({ data: [{ id: 'ses_u', location: { directory: '/w' }, time: { updated: 1 } }] }), get: async () => ({ id: 'ses_u' }), active: async () => ({}) },
+    }
+    return { client, streams }
+  }
+  const asked = { type: 'permission.asked', location: { directory: '/w' }, data: { id: 'per_9', sessionID: 'ses_u', action: 'shell', resources: ['echo hi'], save: ['echo *'] } }
+
+  it('a card is resolved when the restarted service no longer lists its request', async () => {
+    const svc = service()
+    const watch = new OpencodeWatch({ discover: async () => ({ url: 'http://127.0.0.1:1', headers: {}, version: '2.1.2' }), make: () => svc.client as never, pollMs: 10, upAfterMs: 5 })
     writeSettings({ watch: { claude: false, opencode: true } })
-    const brain = makeBrain({ replyForeignPermission: vi.fn(async () => false) } as never)
-    const { w, of, updates } = setup({ brain })
+    const { w, of } = setup({ watch })
     await w.start()
-    brain.onForeignPermission!(permEv() as never)
+    await until(() => svc.streams.length === 1)
+    svc.streams[0].push(asked)
     await until(() => of('permission_request').length === 1)
-    const id = of('permission_request')[0].request.id
-    w.reply(id, 'once')
+    svc.streams[0].fail() // the service restarted; its new instance has nothing pending
     await until(() => of('permission_resolved').length === 1)
-    expect(of('permission_resolved')[0]).toEqual({ type: 'permission_resolved', id, reply: 'expired' })
-    expect(updates.find(([r]) => r === `perm-${id}`)?.[1]).toMatchObject({ status: 'failed' })
+    expect(of('permission_resolved')[0]).toEqual({ type: 'permission_resolved', id: of('permission_request')[0].request.id, reply: 'expired' })
   })
 
-  it('a thrown answer also resolves expired', async () => {
+  it('a card is resolved when the service is gone past the grace (one poll interval)', async () => {
+    const svc = service()
+    let up = true
+    const watch = new OpencodeWatch({ discover: async () => (up ? { url: 'http://127.0.0.1:1', headers: {}, version: '2.1.2' } : null), make: () => svc.client as never, pollMs: 40, upAfterMs: 5 })
     writeSettings({ watch: { claude: false, opencode: true } })
-    const brain = makeBrain({ replyForeignPermission: vi.fn(async () => { throw new Error('boom') }) } as never)
-    const { w, of } = setup({ brain })
+    const { w, of } = setup({ watch })
     await w.start()
-    brain.onForeignPermission!(permEv() as never)
+    await until(() => svc.streams.length === 1)
+    svc.streams[0].push(asked)
     await until(() => of('permission_request').length === 1)
-    w.reply(of('permission_request')[0].request.id, 'reject')
+    up = false
+    svc.streams[0].fail()
+    await new Promise((r) => setTimeout(r, 15))
+    expect(of('permission_resolved')).toHaveLength(0) // within the grace
     await until(() => of('permission_resolved').length === 1)
-    expect(of('permission_resolved')[0].reply).toBe('expired')
   })
 
-  it('H8: a foreign permission from a child of an own session is dropped; a user session is not', async () => {
-    writeSettings({ watch: { claude: false, opencode: true } })
-    const brain = makeBrain()
-    const prepared: string[] = []
-    const openDb = vi.fn(() => ({
-      prepare: (sql: string) => ({
-        get: (id: string) => {
-          prepared.push(`${sql}|${id}`)
-          return id === 'ses_child' ? { parent_id: 'ses_own' } : id === 'ses_u' ? { parent_id: null } : undefined
-        },
-      }),
-    }))
-    const { w, of } = setup({ brain, openDb })
-    await w.start()
-    brain.onForeignPermission!(permEv({ id: 'per_c', sessionId: 'ses_child' }) as never)
-    brain.onForeignPermission!(permEv({ id: 'per_u', sessionId: 'ses_u' }) as never)
-    await until(() => of('permission_request').length === 1)
-    await new Promise((r) => setTimeout(r, 50))
-    expect(of('permission_request')).toHaveLength(1)
-    expect(of('permission_request')[0].request.sessionId).toBe('ses_u')
-    expect(prepared[0]).toBe('SELECT parent_id FROM session WHERE id = ?|ses_child')
-    expect(openDb).toHaveBeenCalledWith(path.join(dir, '.local', 'share', 'opencode', 'opencode.db'))
-    expect(openDb).toHaveBeenCalledTimes(1) // handle cached
-    await expect(w.snapshot()).resolves.toBeTruthy()
+  it('a failed or thrown reply → permission_resolved expired and the record failed (P9)', async () => {
+    for (const replyPermission of [vi.fn(async () => false), vi.fn(async () => { throw new Error('boom') })]) {
+      writeSettings({ watch: { claude: false, opencode: true } })
+      const watch = makeWatch({ replyPermission } as never)
+      const { w, of, updates } = setup({ watch })
+      await w.start()
+      watch.onPermission!(permEv())
+      await until(() => of('permission_request').length === 1)
+      const id = of('permission_request')[0].request.id
+      w.reply(id, 'once')
+      await until(() => of('permission_resolved').length === 1)
+      expect(of('permission_resolved')[0]).toEqual({ type: 'permission_resolved', id, reply: 'expired' })
+      expect(updates.find(([r]) => r === `perm-${id}`)?.[1]).toMatchObject({ status: 'failed' })
+      await w.stop()
+    }
   })
 
-  it('foreign question → agent_question; answers go in question order to replyForeignQuestion; session status maps', async () => {
+  it('a form → agent_question; answers are mapped to field keys for session.form.reply; runs map to row states', async () => {
     writeSettings({ watch: { claude: false, opencode: true } })
-    const brain = makeBrain()
-    const { w, of } = setup({ brain })
+    const watch = makeWatch()
+    const { w, of } = setup({ watch })
     await w.start()
-    brain.onForeignEvent!({ type: 'session.status', sessionId: 'ses_u', directory: '/w', properties: { sessionID: 'ses_u', status: { type: 'busy' } } })
-    brain.onForeignEvent!({
-      type: 'question.asked', sessionId: 'ses_u', directory: '/w',
-      properties: { id: 'que_1', sessionID: 'ses_u', questions: [
-        { question: 'First?', options: [{ label: 'a' }, { label: 'b' }] },
-        { question: 'Second?', options: [{ label: 'x' }, { label: 'y' }], multiple: false },
-      ] },
-    })
+    watch.onSession!({ type: 'session.execution.started', sessionId: 'ses_u', directory: '/w', data: { sessionID: 'ses_u' } })
+    watch.onForm!(form())
     await until(() => of('agent_question').length === 1)
     const q = of('agent_question')[0].request
-    expect(q).toMatchObject({ who: 'OpenCode', kind: 'question', sessionId: 'ses_u' })
+    expect(q).toMatchObject({ who: 'OpenCode', kind: 'question', sessionId: 'ses_u', questions: [{ question: 'First?', options: ['a', 'b'] }, { question: 'Second?' }] })
     expect((await w.snapshot()).sessions[0]).toMatchObject({ id: 'opencode:ses_u', state: 'asks' })
     expect(w.answerQuestion(q.id, { 'Second?': 'y', 'First?': 'a' })).toBe(true)
     await until(() => of('agent_question_resolved').length === 1)
-    expect(brain.replyForeignQuestion).toHaveBeenCalledWith({ id: 'que_1', sessionId: 'ses_u', directory: '/w' }, [['a'], ['y']])
-    expect(of('agent_question_resolved')[0]).toEqual({ type: 'agent_question_resolved', id: q.id })
+    expect(watch.replyForm).toHaveBeenCalledWith(expect.objectContaining({ id: 'frm_1' }), { q0: 'a', q1: 'y' })
+    watch.onSession!({ type: 'session.execution.succeeded', sessionId: 'ses_u', directory: '', data: { sessionID: 'ses_u' } })
+    await until(() => (w.current().sessions[0]?.state as string) === 'idle')
   })
 
-  it('permission.replied / question.rejected from the TUI resolve the card', async () => {
+  it('permission.replied / form.replied from the TUI resolve the card', async () => {
     writeSettings({ watch: { claude: false, opencode: true } })
-    const brain = makeBrain()
-    const { w, of } = setup({ brain })
+    const watch = makeWatch()
+    const { w, of } = setup({ watch })
     await w.start()
-    brain.onForeignPermission!(permEv() as never)
-    await until(() => of('permission_request').length === 1)
-    brain.onForeignEvent!({ type: 'permission.replied', sessionId: 'ses_u', directory: '/w', properties: { sessionID: 'ses_u', requestID: 'per_1', reply: 'once' } })
-    await until(() => of('permission_resolved').length === 1)
+    watch.onPermission!(permEv())
+    watch.onForm!(form())
+    await until(() => of('permission_request').length === 1 && of('agent_question').length === 1)
+    watch.onSession!({ type: 'permission.replied', sessionId: 'ses_u', directory: '/w', data: { sessionID: 'ses_u', requestID: 'per_1', reply: 'once' } })
+    watch.onSession!({ type: 'form.cancelled', sessionId: 'ses_u', directory: '/w', data: { id: 'frm_1', sessionID: 'ses_u' } })
+    await until(() => of('permission_resolved').length === 1 && of('agent_question_resolved').length === 1)
     expect(of('permission_resolved')[0].reply).toBe('expired')
   })
 
   it('gated by watch.opencode: off → nothing surfaces', async () => {
     writeSettings({ watch: { claude: true, opencode: false } })
-    const brain = makeBrain()
-    const { w, of } = setup({ brain })
+    const watch = makeWatch()
+    const { w, of } = setup({ watch })
     await w.start()
-    brain.onForeignPermission!(permEv() as never)
+    watch.onPermission!(permEv())
     await new Promise((r) => setTimeout(r, 60))
     expect(of('permission_request')).toHaveLength(0)
   })
 
-  it('stop() detaches the brain callbacks', async () => {
-    writeSettings()
-    const brain = makeBrain()
-    const { w } = setup({ brain })
+  it('T13.e: watch.opencode off → the watch on the user\'s service is never started; a later toggle starts and stops it', async () => {
+    writeSettings({ watch: { claude: true, opencode: false } })
+    const watch = makeWatch()
+    const { w, of } = setup({ watch })
     await w.start()
-    expect(brain.onForeignPermission).toBeTypeOf('function')
+    expect(watch.start).not.toHaveBeenCalled()
+    writeSettings({ watch: { claude: true, opencode: true } })
+    await until(() => watch.start.mock.calls.length === 1, 4000)
+    watch.onPermission!(permEv())
+    watch.onSession!({ type: 'session.execution.started', sessionId: 'ses_run', directory: '/w', data: { sessionID: 'ses_run' } })
+    await until(() => of('permission_request').length === 1 && w.current().sessions.length === 2)
+    writeSettings({ watch: { claude: true, opencode: false } })
+    await until(() => watch.stop.mock.calls.length === 1, 4000)
+    // Its card and its rows go with it.
+    expect(of('permission_resolved')).toEqual([{ type: 'permission_resolved', id: of('permission_request')[0].request.id, reply: 'expired' }])
+    expect(w.current().sessions).toEqual([])
+    await until(() => (of('agent_sessions_state').at(-1)?.sessions ?? [null]).length === 0)
+    expect(watch.start).toHaveBeenCalledTimes(1)
+  }, 12_000)
+
+  it('T13.e: with OpenCode watching off a real OpencodeWatch never looks for the service', async () => {
+    const discover = vi.fn(async () => null)
+    const watch = new OpencodeWatch({ discover, make: () => { throw new Error('never') }, pollMs: 10 })
+    writeSettings({ watch: { claude: true, opencode: false } })
+    const { w } = setup({ watch })
+    await w.start()
+    await new Promise((r) => setTimeout(r, 60))
+    expect(discover).not.toHaveBeenCalled()
     await w.stop()
-    expect(brain.onForeignPermission).toBeNull()
-    expect(brain.onForeignEvent).toBeNull()
+  })
+
+  it('T13.e: the whole notch off (enabled=false) also stops it and drops its rows', async () => {
+    writeSettings()
+    const watch = makeWatch()
+    const { w } = setup({ watch })
+    await w.start()
+    expect(watch.start).toHaveBeenCalledTimes(1)
+    watch.onSession!({ type: 'session.execution.started', sessionId: 'ses_run', directory: '/w', data: { sessionID: 'ses_run' } })
+    await until(() => w.current().sessions.length === 1)
+    writeSettings({ enabled: false })
+    await until(() => watch.stop.mock.calls.length === 1, 4000)
+    writeSettings()
+    await until(() => watch.start.mock.calls.length === 2, 4000)
+    expect(w.current().sessions).toEqual([]) // the old row did not come back
+  }, 12_000)
+
+  it('start() starts the watch and attaches; stop() stops and detaches it', async () => {
+    writeSettings()
+    const watch = makeWatch()
+    const { w } = setup({ watch })
+    await w.start()
+    expect(watch.start).toHaveBeenCalledTimes(1)
+    expect(watch.onPermission).toBeTypeOf('function')
+    await w.stop()
+    expect(watch.stop).toHaveBeenCalledTimes(1)
+    expect(watch.onPermission).toBeNull()
+    expect(watch.onForm).toBeNull()
+    expect(watch.onSession).toBeNull()
+    expect(watch.onGone).toBeNull()
+  })
+
+  it("status: OpenCode reads built-in / not_running / unsupported with the row's text; the other agents are untouched", async () => {
+    writeSettings()
+    const watch = makeWatch()
+    const { w } = setup({ watch })
+    await w.start()
+    expect((await w.status()).opencode).toMatchObject({ installed: 'built-in', oldPlugin: false })
+    watch.state.mockReturnValue('not_running')
+    expect((await w.status()).opencode).toMatchObject({ installed: 'not_running', note: "OpenCode isn't running" })
+    watch.state.mockReturnValue('unsupported')
+    watch.version.mockReturnValue('2.4.0')
+    const st = await w.status()
+    expect(st.opencode).toMatchObject({ installed: 'unsupported', note: "OpenCode 2.4.0 isn't fully supported yet — update Yuri" })
+    expect(st.claude.installed).toBe('not_installed')
+    // A Claude hook still makes a card while OpenCode is degraded.
+    const held = post('claude', claudePerm)
+    await until(() => w.current().requests.length === 1)
+    w.reply(w.current().requests[0].id, 'once')
+    expect(JSON.parse((await held).body)).toBeTruthy()
+  })
+
+  it('a watch state change is reported (the settings row is redrawn)', async () => {
+    writeSettings()
+    const watch = makeWatch()
+    const onStatusChange = vi.fn()
+    const { w } = setup({ watch, extra: { onStatusChange } })
+    await w.start()
+    watch.onState!()
+    expect(onStatusChange).toHaveBeenCalledTimes(1)
   })
 })
 
 describe('DaemonAgentWatch · snapshot', () => {
   it('has sessions, aw- approvals, questions and status', async () => {
     writeSettings()
-    const brain = makeBrain()
-    const { w, of } = setup({ brain })
+    const watch = makeWatch()
+    const { w, of } = setup({ watch })
     await w.start()
-    brain.onForeignPermission!({ id: 'per_1', sessionId: 'ses_u', directory: '/w', kind: 'bash', patterns: ['ls'], always: [], action: 'x', askedAt: 1 })
-    brain.onForeignEvent!({ type: 'question.asked', sessionId: 'ses_v', directory: '/w', properties: { id: 'que_1', sessionID: 'ses_v', questions: [{ question: 'Q?', options: [{ label: 'a' }] }] } })
+    watch.onPermission!({ id: 'per_1', sessionId: 'ses_u', directory: '/w', kind: 'bash', patterns: ['ls'], always: [], action: 'x', askedAt: 1 })
+    watch.onForm!(form({ sessionId: 'ses_v' }))
     await until(() => of('permission_request').length === 1 && of('agent_question').length === 1)
     const s = await w.snapshot()
     expect(s.requests).toHaveLength(1)
@@ -381,50 +517,6 @@ describe('DaemonAgentWatch · install/remove', () => {
 
 describe('fix round 1', () => {
   const perm = (over: Record<string, unknown> = {}) => ({ id: 'per_1', sessionId: 'ses_new', directory: '/w', kind: 'bash', patterns: ['ls'], always: [], action: 'a', askedAt: 1, ...over }) as never
-  const dbWith = (rows: Record<string, unknown>) => () => ({ prepare: () => ({ get: (id: string) => rows[id] }) })
-
-  it('P2.2: a missing row is retried once after the delay before surfacing (child of own → dropped)', async () => {
-    writeSettings({ watch: { claude: false, opencode: true } })
-    const brain = makeBrain()
-    const rows: Record<string, unknown> = {}
-    const { w, of } = setup({ brain, openDb: dbWith(rows), extra: { retryDelayMs: 40 } as never })
-    await w.start()
-    brain.onForeignPermission!(perm())
-    setTimeout(() => { rows.ses_new = { parent_id: 'ses_own' } }, 15)
-    await new Promise((r) => setTimeout(r, 200))
-    expect(of('permission_request')).toHaveLength(0)
-  })
-
-  it('P2.2: still missing after the retry → surfaces', async () => {
-    writeSettings({ watch: { claude: false, opencode: true } })
-    const brain = makeBrain()
-    const { w, of } = setup({ brain, openDb: dbWith({}), extra: { retryDelayMs: 20 } as never })
-    await w.start()
-    brain.onForeignPermission!(perm())
-    await until(() => of('permission_request').length === 1)
-  })
-
-  it('P2.8: fail-open when openDb is null or throws', async () => {
-    for (const openDb of [() => null, () => { throw new Error('x') }]) {
-      writeSettings({ watch: { claude: false, opencode: true } })
-      const brain = makeBrain()
-      const { w, of } = setup({ brain, openDb, extra: { retryDelayMs: 5 } as never })
-      await w.start()
-      brain.onForeignPermission!(perm())
-      await until(() => of('permission_request').length === 1)
-      await w.stop()
-    }
-  })
-
-  it('P2.8: a two-level parent chain to an own session is dropped', async () => {
-    writeSettings({ watch: { claude: false, opencode: true } })
-    const brain = makeBrain()
-    const { w, of } = setup({ brain, openDb: dbWith({ ses_gc: { parent_id: 'ses_c' }, ses_c: { parent_id: 'ses_own' } }), extra: { retryDelayMs: 5 } as never })
-    await w.start()
-    brain.onForeignPermission!(perm({ sessionId: 'ses_gc' }))
-    await new Promise((r) => setTimeout(r, 100))
-    expect(of('permission_request')).toHaveLength(0)
-  })
 
   it('P2.8: openReadonlyDb returns null for a missing file', () => {
     expect(openReadonlyDb(path.join(dir, 'nope.db'))).toBeNull()
@@ -432,17 +524,17 @@ describe('fix round 1', () => {
 
   it('P2.4: stop() records an in-flight answer as could-not-send', async () => {
     writeSettings({ watch: { claude: false, opencode: true } })
-    const brain = makeBrain({ replyForeignPermission: vi.fn(() => new Promise<boolean>(() => {})) } as never)
-    const { w, of, updates } = setup({ brain })
+    const watch = makeWatch({ replyPermission: vi.fn(() => new Promise<boolean>(() => {})) } as never)
+    const { w, of, updates } = setup({ watch })
     await w.start()
-    brain.onForeignPermission!(perm({ sessionId: 'ses_u' }))
+    watch.onPermission!(perm({ sessionId: 'ses_u' }))
     await until(() => of('permission_request').length === 1)
     const id = of('permission_request')[0].request.id
     w.reply(id, 'once')
     writeSettings({ watch: { claude: false, opencode: false } })
-    await until(() => of('permission_resolved').length === 1)
+    await until(() => of('permission_resolved').length === 1, 4000)
     expect(updates.find(([r]) => r === `perm-${id}`)?.[1]).toMatchObject({ status: 'failed', detail: 'Could not send the answer' })
-  })
+  }, 12_000)
 
   it('P2.5: busy bind is retried and recovers; the error is recorded once; timer cleared on stop', async () => {
     const other = await startHookServer(sock, async () => null)
@@ -457,5 +549,13 @@ describe('fix round 1', () => {
     expect(records.filter((r) => r.kind === 'error')).toHaveLength(1)
     await w.stop()
     expect(fs.existsSync(sock)).toBe(false)
+  })
+})
+
+describe('opencodeRowNote', () => {
+  it('says what the OpenCode row is waiting on', async () => {
+    const { opencodeRowNote } = await import('./agent-watch')
+    expect(opencodeRowNote('not_running', null)).toBe("OpenCode isn't running")
+    expect(opencodeRowNote('unsupported', '2.9.0')).toBe("OpenCode 2.9.0 isn't fully supported yet — update Yuri")
   })
 })

@@ -3,28 +3,46 @@ import { create } from 'zustand'
 /**
  * Whether Yuri's "thinker" can run.
  *
- * The thinker is the user's OWN opencode CLI, driven through its SDK — Yuri does
- * not ship or install it, so their providers, models, agents and MCP config all
- * apply. That makes `not-installed` a genuinely different state from `failed`:
- * one is a one-step install the UI can offer, the other is a fault to report.
+ * The thinker is a pinned opencode that Yuri fetches and runs herself, so there is no
+ * "not installed": the first start is `downloading`, and a user's opencode that migrated the
+ * shared database past what the pin understands is `version_mismatch` (fixed by updating Yuri).
  */
 export type ThinkerStatus =
   | { state: 'ready'; binary: string | null }
   | { state: 'idle'; binary: string | null }
-  | { state: 'not-installed'; binary: null; installUrl: string }
+  | { state: 'downloading' }
+  | { state: 'version_mismatch'; found: string | null; schema: boolean }
   | { state: 'failed'; binary: string | null; detail?: string }
+
+/** The one line the UI shows for the states that are not ready/idle/failed. */
+export function thinkerStatusCopy(status: ThinkerStatus): string | null {
+  if (status.state === 'downloading') return "Getting Yuri's opencode ready…"
+  if (status.state === 'version_mismatch') {
+    return status.schema
+      ? "Your opencode is newer than Yuri's. Yuri needs an update."
+      : `Yuri's opencode didn't start (version ${status.found ?? 'unknown'}).`
+  }
+  return null
+}
 
 interface ThinkerState {
   status: ThinkerStatus
-  /** Shell command that joins Yuri's shared opencode server; absent until that server is up. */
-  attach: string | null
-  setStatus: (status: ThinkerStatus, attach?: string) => void
+  /** Answer to the last "Open in terminal" click; null while none is pending or shown. */
+  terminal: { ok: boolean; error?: string } | null
+  /** The session the last "Open in terminal" click was for, so another job's panel doesn't show its error. */
+  terminalFor: string | null
+  setStatus: (status: ThinkerStatus) => void
+  setTerminal: (result: { ok: boolean; error?: string } | null) => void
+  askTerminal: (sessionId: string) => void
 }
 
 export const useThinkerStore = create<ThinkerState>((set) => ({
-  // Assume idle until the daemon says otherwise: claiming "not installed" before
-  // the snapshot arrives would flash a scary, wrong prompt on every connect.
+  // Assume idle until the daemon says otherwise: claiming a fault before the snapshot
+  // arrives would flash a scary, wrong prompt on every connect.
   status: { state: 'idle', binary: null },
-  attach: null,
-  setStatus: (status, attach) => set({ status, attach: attach ?? null }),
+  terminal: null,
+  terminalFor: null,
+  setStatus: (status) => set({ status }),
+  setTerminal: (terminal) => set({ terminal }),
+  askTerminal: (sessionId) => set({ terminal: null, terminalFor: sessionId }),
 }))

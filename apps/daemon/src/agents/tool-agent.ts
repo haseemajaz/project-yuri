@@ -2,13 +2,14 @@ import { PermissionTier } from '@yuri/shared-types';
 import type { ToolResult, AgentsConfig } from '@yuri/shared-types';
 import fs from 'fs';
 import os from 'os';
-import { resolveJobCwd } from './job-cwd';
+import { isDirectory, resolveJobCwd } from './job-cwd';
 import { checkDispatch, dispatchToolText, resolveContinuation, type PastJob } from './agent-policy';
 
 import { jobManager } from '../job-manager';
 import { persistentMemory, type TaskAction } from '@yuri/memory-engine';
 import { activityLog } from '../activity-log';
 import { opencodeBrain } from '../brain/opencode-brain';
+import { WORKERS, namedWorkers, type Worker } from '../brain/workers';
 import { gatherContext } from '../brain/recall';
 import { trivialThinkReason } from '../brain/think-guard';
 import { ToolRegistry } from '@yuri/tool-system';
@@ -33,6 +34,7 @@ import { gitDiff, runProjectTests } from '../tools/git-tools';
 import type { RoutineService } from '../routines/service';
 import { describeDelivery } from '../routines/schedule';
 import { saveMemoryFor } from './save-memory';
+import { recordDispatchedJob } from './job-record';
 
 export interface ToolAgent {
   readonly name: string;
@@ -91,8 +93,8 @@ export interface ProjectHooks {
   briefFor?(dir: string | undefined, task: string): Promise<string | undefined>;
   /** Search the memory vault. scope: Yuri's own notes, the user's, or both. Returns a text listing. */
   searchNotes?(query: string, scope: 'yuri' | 'mine' | 'all', project?: string): Promise<string>;
-  /** Read one indexed note by the path search_notes gave. "Error: ..." when unknown. */
-  readNote?(path: string): string;
+  /** Read one indexed note by the path search_notes gave; `{error}` when unknown. */
+  readNote?(path: string): string | { error: string };
   /** Make the project the user named the active one. "Error: ..." when unknown. */
   setActive?(query: string): string;
 }
@@ -101,6 +103,29 @@ function param(type: ToolParameter['type'], description: string, required = fals
   const p: ToolParameter = { type, description, required }
   if (items) p.items = items
   return p
+}
+
+/** dispatch_subagent / think: which of the user's CLI agents the opencode session may hand work to.
+ *  Tagged on the session; the plugin refuses a delegation to any other. */
+function workersParam(): ToolParameter {
+  return {
+    type: 'array', required: false,
+    description: 'Only when the user named Claude Code or agy for this task: the background agents it may hand work to ("claude" = Claude Code, "antigravity" = agy). Omit otherwise.',
+    items: { type: 'string', description: 'a background agent', enum: [...WORKERS] },
+  }
+}
+
+/** The named workers, known ones only, each once (Gemini may repeat or invent values). */
+function parseWorkers(v: unknown): Worker[] {
+  if (!Array.isArray(v)) return []
+  return WORKERS.filter((w) => v.includes(w))
+}
+
+/** The `workers` param plus any worker the task text names: Gemini often leaves the param out
+ *  even when the task says "use Claude Code", and the session would then refuse the delegation. */
+function taskWorkers(param: unknown, task: string): Worker[] {
+  const named = new Set([...parseWorkers(param), ...namedWorkers(task)])
+  return WORKERS.filter((w) => named.has(w))
 }
 
 /**
@@ -176,7 +201,6 @@ const TOOL_CATEGORIES: Record<string, string> = {
   switch_model: 'system',
 };
 
-const isDirectory = (p: string): boolean => { try { return fs.statSync(p).isDirectory(); } catch { return false; } };
 
 const UNAVAILABLE = "That isn't available right now.";
 
@@ -357,6 +381,7 @@ export class ToolAgentImpl implements ToolAgent {
       parameters: {
         task: param('string', 'The full request/question to reason about, in plain language. Include any specifics the brain needs.'),
         topic: param('string', 'A SHORT label for this line of thought (3-6 words, e.g. "the pricing comparison"). You will use it to tell the user which question an answer belongs to, so make it recognisable.', false),
+        workers: workersParam(),
       },
       permissionTier: PermissionTier.Safe,
       handler: async (args) => {
@@ -372,7 +397,9 @@ export class ToolAgentImpl implements ToolAgent {
           let connectors = '';
           try { connectors = this.connectorsContextFn?.() ?? ''; } catch { /* the thinker still answers without it */ }
           const full = [brief, context, connectors].filter(Boolean).join('\n\n');
-          const answer = await opencodeBrain.consult(task, full);
+          const workers = taskWorkers(args.workers, String(task ?? ''));
+          // A think only reads; anything it would change is a job (dispatch_subagent).
+          const answer = await opencodeBrain.consult(task, full, { profile: 'readonly', ...(workers.length ? { workers } : {}) });
           return { id: crypto.randomUUID(), name: 'think', success: true, result: answer };
         } catch (e: any) {
           return { id: crypto.randomUUID(), name: 'think', success: false, error: e.message };
@@ -387,7 +414,8 @@ export class ToolAgentImpl implements ToolAgent {
         agent: param('string', 'The agent to use: "opencode", "claude" or "antigravity"'),
         task: param('string', 'The detailed prompt/task for the agent to execute'),
         workingDir: param('string', 'Optional absolute path to the directory where the agent should run', false),
-        continueJob: param('string', 'Optional: the id of a PAST job (from RECENT AGENT WORK) to continue in that job\'s own session, so the agent keeps everything it already knew and did. Use when the user says "continue/pick up/finish that job". Its agent and folder are reused; workingDir is ignored.', false),
+        continueJob: param('string', 'Optional: the id of a PAST job (from RECENT AGENT WORK) to continue in that job\'s own session, so the agent keeps everything it already knew and did. Use when the user says "continue/pick up/finish that job", and it is also the way to answer a question a finished job asked: put the user\'s answer in task as an instruction (a finished job is never "closed"). Its agent and folder are reused; workingDir is ignored.', false),
+        workers: workersParam(),
       },
       permissionTier: PermissionTier.Safe,
       handler: async (args) => {
@@ -434,21 +462,9 @@ export class ToolAgentImpl implements ToolAgent {
           // Not without a cwd either: the job then runs in ~/.yuri/workspace, not the active
           // project, and another repo's rules would mislead it (briefFor(undefined) means "active").
           const brief = resume || !cwd ? undefined : await this.projectHooks?.briefFor?.(cwd, String(args.task)).catch(() => undefined);
-          const job = jobManager.dispatch(agent as any, args.task as string, cwd, { model, resume, brief });
-          // Auto-save to persistent memory so UI sees it
-          persistentMemory.addMemory(
-            `${job.agent.toUpperCase()} JOB [${job.id}]`,
-            `Task: ${args.task}`,
-            'job',
-            'active'
-          );
-          activityLog.record({
-            kind: 'job', title: `job · ${job.agent}${job.continuedFrom ? ' (continued)' : ''}`, status: 'running',
-            refId: job.id, detail: String(args.task).slice(0, 120),
-            // The log path from the start, so a job that hangs can be inspected
-            // while it is still running.
-            debug: { logFile: job.logFile, facts: { job: job.id, agent: job.agent, model: job.model ?? '', cwd: job.cwd ?? '', 'cwd from': cwdReason, 'continues': job.continuedFrom ?? '', session: job.sessionId ?? '', task: String(args.task), brief: job.brief ? 'yes' : '' } },
-          });
+          const workers = taskWorkers(args.workers, String(args.task ?? ''));
+          const job = jobManager.dispatch(agent as any, args.task as string, cwd, { model, resume, brief, ...(workers.length ? { workers } : {}) });
+          recordDispatchedJob(job, String(args.task), { 'cwd from': cwdReason });
           return {
             id: crypto.randomUUID(), name: 'dispatch_subagent', success: true,
             // Prompt Yuri to tell the user, out loud, that she's started — so they know
@@ -929,9 +945,8 @@ export class ToolAgentImpl implements ToolAgent {
       permissionTier: PermissionTier.Safe,
       handler: async (args) => {
         if (!this.projectHooks?.readNote) return { id: crypto.randomUUID(), name: 'read_note', success: false, error: 'Notes are not available.' };
-        const result = this.projectHooks.readNote(String(args.path ?? ''));
-        const failed = result.startsWith('Error:');
-        return { id: crypto.randomUUID(), name: 'read_note', success: !failed, ...(failed ? { error: result } : { result }) };
+        const r = this.projectHooks.readNote(String(args.path ?? ''));
+        return { id: crypto.randomUUID(), name: 'read_note', ...(typeof r === 'string' ? { success: true, result: r } : { success: false, error: `Error: ${r.error}` }) };
       },
     });
 
@@ -1244,7 +1259,7 @@ export class ToolAgentImpl implements ToolAgent {
         'delivery: "next_greeting" (default: told at their next hello), "now" (spoken as soon as it finishes, plus a notification), "quiet" (only on the dashboard). ' +
         'If the timing is ambiguous ("in the morning", "regularly", "later"), ask ONE short clarifying question that proposes a default ("9 every weekday morning?") BEFORE calling. ' +
         'instruction is what to do each run, written as a complete task for a background agent (it does not see this conversation). ' +
-        'allowChanges: leave false (runs are read-only) unless the instruction must send, post or change something AND the user confirmed out loud that it may make those changes on its own; the user must then also approve it on screen (if they do not, nothing is saved — tell them so). Each change then runs without asking and is logged. When it is true, say so when you read it back ("…and it can make those changes without asking"). ' +
+        'allowChanges: leave false (runs are read-only) unless the instruction must send, post or change something AND the user confirmed out loud that it may make those changes on its own; the user must then also approve it on screen (if they do not, nothing is saved — tell them so). Each change then runs without asking (shell commands still ask on screen) and is logged. When it is true, say so when you read it back ("…and it can make those changes without asking"). ' +
         'Only say it is scheduled after this succeeds, and read back the next run it returns. Never use save_memory for this.',
       parameters: {
         name: param('string', 'A short name for the routine (e.g. "Morning briefing")', true),

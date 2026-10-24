@@ -1,7 +1,7 @@
 import {
   Activity, AlertTriangle, ArrowUp, Bell, Brain, Calendar, Check, ChevronDown,
   Clock, Copy, Cpu, Database, ExternalLink, Eye, Gauge, Globe, Loader2, MessageSquare,
-  Mic, MicOff, Monitor, MonitorOff, Pause, Play, Plug, Plus, RefreshCw, Search,
+  Mic, MicOff, Monitor, MonitorOff, Pause, Pencil, Play, Plug, Plus, RefreshCw, Search,
   Settings, Sparkles, Terminal, Trash2, Video, VideoOff, X,
   type LucideProps,
 } from 'lucide-react'
@@ -17,7 +17,7 @@ import type { ComponentType } from 'react'
  */
 export type IconName =
   | 'activity' | 'alert' | 'bell' | 'brain' | 'calendar' | 'check' | 'chevron-down'
-  | 'clock' | 'close' | 'copy' | 'cpu' | 'database' | 'external' | 'eye' | 'gauge'
+  | 'clock' | 'close' | 'copy' | 'cpu' | 'edit' | 'database' | 'external' | 'eye' | 'gauge'
   | 'globe' | 'mcp' | 'memory' | 'message' | 'mic' | 'mic-off' | 'pause'
   | 'play' | 'plus' | 'refresh' | 'screen' | 'screen-off' | 'search' | 'send'
   | 'settings' | 'spinner' | 'terminal' | 'trash' | 'video' | 'video-off'
@@ -33,6 +33,7 @@ const REGISTRY: Record<IconName, ComponentType<LucideProps>> = {
   clock: Clock,
   close: X,
   copy: Copy,
+  edit: Pencil,
   cpu: Cpu,
   database: Database,
   external: ExternalLink,

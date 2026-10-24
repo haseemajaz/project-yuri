@@ -24,6 +24,50 @@ describe('findProjectRoot', () => {
     fs.mkdirSync(path.join(dir, '.yuri', 'workspace'), { recursive: true });
     expect(findProjectRoot(path.join(dir, '.yuri', 'workspace'), dir)).toBeNull();
   });
+
+  it('a file is never a project: outside git it is the folder that holds it', () => {
+    fs.mkdirSync(path.join(dir, 'brain-test'));
+    const file = path.join(dir, 'brain-test', 'notes.md');
+    fs.writeFileSync(file, '# notes');
+    expect(findProjectRoot(file, '/nonexistent-home')).toBe(path.join(dir, 'brain-test'));
+  });
+
+  it('a file inside a git checkout belongs to the git root', () => {
+    fs.mkdirSync(path.join(dir, '.git'));
+    fs.mkdirSync(path.join(dir, 'src'));
+    const file = path.join(dir, 'src', 'todo.md');
+    fs.writeFileSync(file, '- [ ] x');
+    expect(findProjectRoot(file, '/nonexistent-home')).toBe(dir);
+  });
+
+  it('a file directly in home or the scratch workspace is not a project', () => {
+    fs.writeFileSync(path.join(dir, 'todo.md'), '');
+    expect(findProjectRoot(path.join(dir, 'todo.md'), dir)).toBeNull();
+    fs.mkdirSync(path.join(dir, '.yuri', 'workspace'), { recursive: true });
+    fs.writeFileSync(path.join(dir, '.yuri', 'workspace', 'scratch.md'), '');
+    expect(findProjectRoot(path.join(dir, '.yuri', 'workspace', 'scratch.md'), dir)).toBeNull();
+  });
+
+  it('nothing under the scratch workspace is ever a project, subfolders and git checkouts included', () => {
+    const ws = path.join(dir, '.yuri', 'workspace');
+    fs.mkdirSync(path.join(ws, 'demo', 'src'), { recursive: true });
+    expect(findProjectRoot(path.join(ws, 'demo'), dir)).toBeNull();
+    fs.mkdirSync(path.join(ws, 'demo', '.git'));
+    expect(findProjectRoot(path.join(ws, 'demo', 'src'), dir)).toBeNull();
+    fs.writeFileSync(path.join(ws, 'demo', 'a.md'), '');
+    expect(findProjectRoot(path.join(ws, 'demo', 'a.md'), dir)).toBeNull();
+    // A sibling whose name only starts the same is not inside it.
+    fs.mkdirSync(path.join(dir, '.yuri', 'workspace-old'));
+    expect(findProjectRoot(path.join(dir, '.yuri', 'workspace-old'), dir)).toBe(path.join(dir, '.yuri', 'workspace-old'));
+  });
+
+  it('a symlinked file belongs to the folder of the file it points to', () => {
+    fs.mkdirSync(path.join(dir, 'real'));
+    fs.mkdirSync(path.join(dir, 'links'));
+    fs.writeFileSync(path.join(dir, 'real', 'notes.md'), '');
+    fs.symlinkSync(path.join(dir, 'real', 'notes.md'), path.join(dir, 'links', 'notes.md'));
+    expect(findProjectRoot(path.join(dir, 'links', 'notes.md'), '/nonexistent-home')).toBe(path.join(dir, 'real'));
+  });
 });
 
 describe('detectProjectFacts', () => {

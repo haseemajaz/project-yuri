@@ -192,6 +192,10 @@
    gap: 8px;
    width: 340px;
    max-width: calc(100vw - 28px);
+   /* Several open approvals must not push the lower ones' buttons off screen. */
+   max-height: calc(100vh - 28px);
+   overflow-y: auto;
+   overscroll-behavior: contain;
    pointer-events: none;
 }
 
@@ -226,6 +230,11 @@
    font-size: 10.5px;
    color: var(--ink);
    overflow-wrap: anywhere;
+   /* A long command scrolls inside its box: the whole of it stays readable and the
+      Allow / Reject buttons below never leave the screen. */
+   max-height: min(40vh, 320px);
+   overflow-y: auto;
+   overscroll-behavior: contain;
 }
 
 .approval-task {
@@ -248,6 +257,61 @@
    padding-top: 5px;
    padding-bottom: 5px;
    font-size: 11.5px;
+}
+
+/* ---- grouped approvals ----
+   One card per asking session: every request as a row with its own answers, then
+   Allow all / Reject all below the list. Each row's command box is capped lower than a
+   lone toast's so the card stays usable; the whole stack still scrolls. */
+.approval-rows {
+   list-style: none;
+   margin: 10px 0 0;
+   padding: 0 2px 0 0;
+   display: flex;
+   flex-direction: column;
+   gap: 8px;
+   /* The list scrolls inside the card so Allow all / Reject all below it stay on screen. */
+   max-height: min(52vh, 420px);
+   overflow-y: auto;
+   overscroll-behavior: contain;
+}
+
+.approval-bulk {
+   align-items: center;
+   padding-top: 9px;
+   border-top: 1px solid var(--line);
+}
+
+.approval-bulk-hint {
+   font-size: 10.5px;
+   color: var(--dim);
+}
+
+.approval-row {
+   padding-top: 8px;
+   border-top: 1px solid var(--line);
+}
+
+.approval-row-action {
+   font-size: 11px;
+   color: var(--mut);
+   line-height: 1.5;
+   overflow-wrap: anywhere;
+}
+
+.approval-row .approval-target {
+   margin-top: 4px;
+   max-height: min(18vh, 140px);
+}
+
+.approval-row .approval-actions {
+   margin-top: 6px;
+}
+
+.approval-row .approval-actions .btn {
+   padding-top: 3px;
+   padding-bottom: 3px;
+   font-size: 11px;
 }
 
 /* The external-link icon button inherits .toast svg sizing; keep it in line. */

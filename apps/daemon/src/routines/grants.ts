@@ -1,10 +1,11 @@
 // apps/daemon/src/routines/grants.ts
 //
 // Run-scoped auto-approval for "Can make changes" routines. Each such run gets a random
-// token; the run prompt tells the agent to pass it as `yuri_grant` in connected-tool
-// arguments, and opencode sessions started for the run are bound to it. While the run is
-// live (not revoked, not past expiresAt) its writes skip the on-screen click — `once`,
-// never `always`. Anything else (unknown, stale, foreign token) falls back to the toast.
+// token, bound to the run's opencode session when it is created (routineJobOptions); the
+// model never sees it. The endpoint finds it by the calling session for connector writes,
+// and the plugin's grant check by session for edit/write/shell. While the run is live (not
+// revoked, not past expiresAt) those skip the on-screen click — `once`, never `always`.
+// Anything else (unknown, stale, unbound session) falls back to the toast.
 //
 // Tokens are stored by their SHA-256, never in the clear as a Map key, and the final
 // comparison is timingSafeEqual on the digests, so a guesser learns nothing from timing
@@ -12,8 +13,9 @@
 
 import { createHash, randomBytes, timingSafeEqual } from 'node:crypto';
 
-/** The argument name a routine run's grant travels under (stripped before any platform call). */
-export const ROUTINE_GRANT_ARG = 'yuri_grant';
+/** The argument v1 run prompts told the agent to pass the grant under. Prompts no longer carry
+ *  a token, but a stray copy is still stripped (endpoint, hub) and redacted (job logs), never honoured. */
+export const STRAY_GRANT_ARG = 'yuri_grant';
 export const ROUTINE_GRANT_PREFIX = 'rg_';
 
 export interface RoutineGrant {

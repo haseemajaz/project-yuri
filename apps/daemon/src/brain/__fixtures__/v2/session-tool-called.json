@@ -1,0 +1,26 @@
+{
+  "_note": "shell tool call",
+  "_source": "opencode 2.1.2 spike server, 2026-10-22",
+  "value": {
+    "id": "evt_1628256dc0011Im7USs5IiExa8",
+    "created": 1792654071516,
+    "type": "session.tool.called",
+    "location": {
+      "directory": "/private/tmp/claude-501/oc-spike/work"
+    },
+    "data": {
+      "sessionID": "ses_e9d7deab5ffevK1tVe686WfiTS",
+      "assistantMessageID": "msg_16282156b0019LACJ6X8P7tx20",
+      "id": "call_00_hwtyv7qdogxmlx0cz1pyfxap",
+      "input": {
+        "command": "echo hi"
+      },
+      "executed": false
+    },
+    "durable": {
+      "aggregateID": "ses_e9d7deab5ffevK1tVe686WfiTS",
+      "seq": 10,
+      "version": 1
+    }
+  }
+}

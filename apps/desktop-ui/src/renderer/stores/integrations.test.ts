@@ -1,7 +1,8 @@
 import { beforeEach, describe, expect, it } from 'vitest'
 import {
-  advancedLabels, categoryCounts, parseEnvLines, signInMode, useIntegrationsStore, visibleConnectors,
-  type ConnectorStatusUI, type ConnectorViewUI,
+  EMPTY_FORM, advancedLabels, categoryCounts, credentialsChanged, formFromManifest, manifestFromForm, parseEnvLines,
+  parseHeaderLines, signInMode, splitArgs, useIntegrationsStore, visibleConnectors,
+  type ConnectorManifestUI, type ConnectorStatusUI, type ConnectorViewUI,
 } from './integrations'
 
 const view = (id: string, name: string, category: string, status: ConnectorStatusUI = 'disconnected', description = `${name} things`): ConnectorViewUI => ({
@@ -137,5 +138,72 @@ describe('advancedLabels', () => {
     expect(advancedLabels(withSetup([{ key: 'token', label: 'Token' }]), 'Slack')).toEqual(own('Slack'))
     expect(advancedLabels(withSetup([{ key: 'token', label: 'T', secret: true }, { key: 'x', label: 'X' }]), 'Slack')).toEqual(own('Slack'))
     expect(advancedLabels(view('gmail', 'Gmail', 'communication'), 'Google')).toEqual(own('Google'))
+  })
+})
+
+describe('parseHeaderLines', () => {
+  it('reads Name: value lines, keeps empty values, reports the rest', () => {
+    expect(parseHeaderLines('X-Team: blue\n\n# note\nX-Key:\nnot a header')).toEqual({
+      headers: { 'X-Team': 'blue', 'X-Key': '' },
+      invalid: ['not a header'],
+    })
+  })
+})
+
+describe('custom connector form', () => {
+  const local: ConnectorManifestUI = {
+    id: 'acme', name: 'Acme', description: 'Acme things', category: 'dev-tools', account: 'acme-acct',
+    transport: { type: 'local-http', command: 'npx', args: ['-y', 'acme mcp'], env: { API_KEY: '', TOKEN: '{{token}}' }, port: 8123, path: '/mcp' },
+    auth: { kind: 'token', header: 'X-Key' },
+    setup: { steps: ['Custom step'], fields: [{ key: 'token', label: 'Key', secret: true }] },
+    toolPolicy: { ask: ['delete_*'] },
+    custom: true,
+  }
+
+  it('prefills from a saved manifest, masked values as empty', () => {
+    const f = formFromManifest(local)
+    expect(f).toMatchObject({
+      id: 'acme', transport: 'local', command: 'npx', args: '-y "acme mcp"', envText: 'API_KEY=\nTOKEN={{token}}',
+      auth: 'token', header: 'X-Key', prefix: '',
+    })
+    expect(splitArgs(f.args)).toEqual(['-y', 'acme mcp'])
+  })
+
+  it('round-trips an unchanged form, keeping what the form does not show', () => {
+    const r = manifestFromForm(formFromManifest(local), local)
+    expect(r.ok && r.manifest).toEqual({
+      id: 'acme', name: 'Acme', description: 'Acme things', category: 'dev-tools', custom: true,
+      transport: local.transport, auth: local.auth, setup: local.setup, toolPolicy: local.toolPolicy,
+    })
+    expect(credentialsChanged(formFromManifest(local), local)).toBe(false)
+  })
+
+  it('a new sign-in kind gets its own setup; a changed server counts as a credentials change', () => {
+    const f = { ...formFromManifest(local), auth: 'none' as const }
+    const r = manifestFromForm(f, local)
+    expect(r.ok && r.manifest.setup).toEqual({ steps: [], fields: [] })
+    expect(credentialsChanged(f, local)).toBe(true)
+    expect(credentialsChanged({ ...formFromManifest(local), envText: 'API_KEY=new' }, local)).toBe(true)
+  })
+
+  it('remote: headers in, sse protocol kept, bad lines reported', () => {
+    const remote: ConnectorManifestUI = {
+      ...local, transport: { type: 'remote-mcp', url: 'https://mcp.acme.dev/sse', protocol: 'sse', headers: { 'X-Team': '' } },
+    }
+    const f = formFromManifest(remote)
+    expect(f.headersText).toBe('X-Team:')
+    const r = manifestFromForm(f, remote)
+    expect(r.ok && r.manifest.transport).toEqual(remote.transport)
+    expect(manifestFromForm({ ...f, headersText: 'oops' }, remote)).toEqual({ ok: false, error: 'Not "Name: value": oops' })
+  })
+
+  it('adding sends no account and derives the setup from the sign-in', () => {
+    const r = manifestFromForm({ ...EMPTY_FORM, id: 'new', name: 'New', url: 'https://x.example/mcp', auth: 'token' })
+    expect(r.ok && r.manifest).toEqual({
+      id: 'new', name: 'New', description: '', category: 'other',
+      transport: { type: 'remote-mcp', url: 'https://x.example/mcp' },
+      auth: { kind: 'token', header: 'Authorization', prefix: 'Bearer ' },
+      setup: { steps: ['Create an access token for this service and paste it below.'], fields: [{ key: 'token', label: 'Token', secret: true }] },
+    })
   })
 })

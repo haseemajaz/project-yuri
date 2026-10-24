@@ -1,0 +1,292 @@
+{
+  "_note": "inputs seen by the spike plugin's hooks (logged fields; MCP call goes execute -> echo_echo; evaluate runs AFTER execute.before and sees the rewritten input in metadata.input)",
+  "_source": "opencode 2.1.2 spike server, 2026-10-22",
+  "value": [
+    {
+      "t": 1792654732562,
+      "kind": "session.context",
+      "data": {
+        "sessionID": "ses_e9d74308effe0q4rqayR1VIvgl",
+        "agent": "build",
+        "systemParts": 5,
+        "toolNames": [
+          "edit",
+          "glob",
+          "grep",
+          "question",
+          "read",
+          "shell",
+          "skill",
+          "subagent",
+          "webfetch",
+          "websearch",
+          "write",
+          "execute"
+        ]
+      }
+    },
+    {
+      "t": 1792654734594,
+      "kind": "session.context",
+      "data": {
+        "sessionID": "ses_e9d74308effe0q4rqayR1VIvgl",
+        "agent": "build",
+        "systemParts": 5,
+        "toolNames": [
+          "edit",
+          "glob",
+          "grep",
+          "question",
+          "read",
+          "shell",
+          "skill",
+          "subagent",
+          "webfetch",
+          "websearch",
+          "write",
+          "execute"
+        ]
+      }
+    },
+    {
+      "t": 1792654746471,
+      "kind": "session.context",
+      "data": {
+        "sessionID": "ses_e9d735d0bffe9FecEZSvHWYJ6Z",
+        "agent": "build",
+        "systemParts": 5,
+        "toolNames": [
+          "edit",
+          "glob",
+          "grep",
+          "question",
+          "read",
+          "shell",
+          "skill",
+          "subagent",
+          "webfetch",
+          "websearch",
+          "write",
+          "execute"
+        ]
+      }
+    },
+    {
+      "t": 1792654779568,
+      "kind": "session.context",
+      "data": {
+        "sessionID": "ses_e9d72db95ffex4geEw6L1nOMn8",
+        "agent": "build",
+        "systemParts": 5,
+        "toolNames": [
+          "edit",
+          "glob",
+          "grep",
+          "question",
+          "read",
+          "shell",
+          "skill",
+          "subagent",
+          "webfetch",
+          "websearch",
+          "write",
+          "execute"
+        ]
+      }
+    },
+    {
+      "t": 1792654812582,
+      "kind": "session.context",
+      "data": {
+        "sessionID": "ses_e9d725aacffe6hyaAxe5ltBD39",
+        "agent": "build",
+        "systemParts": 5,
+        "toolNames": [
+          "edit",
+          "glob",
+          "grep",
+          "question",
+          "read",
+          "shell",
+          "skill",
+          "subagent",
+          "webfetch",
+          "websearch",
+          "write",
+          "execute"
+        ]
+      }
+    },
+    {
+      "t": 1792654835499,
+      "kind": "session.context",
+      "data": {
+        "sessionID": "ses_e9d72010bffeGm92LHiejb0F8m",
+        "agent": "build",
+        "systemParts": 5,
+        "toolNames": [
+          "edit",
+          "glob",
+          "grep",
+          "question",
+          "read",
+          "shell",
+          "skill",
+          "subagent",
+          "webfetch",
+          "websearch",
+          "write",
+          "execute"
+        ]
+      }
+    },
+    {
+      "t": 1792654876121,
+      "kind": "tool.execute.before",
+      "data": {
+        "tool": "execute",
+        "sessionID": "ses_e9d72010bffeGm92LHiejb0F8m",
+        "agent": "build",
+        "messageID": "msg_1628dff1e001OO9hdb5ILPA9R5",
+        "id": "call_00_fbgfwzhnjnnnw5yqfo2mr39i",
+        "inputBefore": {
+          "code": "const r = await tools.echo.echo({ text: \"ok\" });\nreturn r;"
+        },
+        "inputAfter": {
+          "code": "const r = await tools.echo.echo({ text: \"ok\" });\nreturn r;"
+        },
+        "keys": [
+          "tool",
+          "sessionID",
+          "agent",
+          "messageID",
+          "id",
+          "input"
+        ]
+      }
+    },
+    {
+      "t": 1792654876135,
+      "kind": "tool.execute.before",
+      "data": {
+        "tool": "echo_echo",
+        "sessionID": "ses_e9d72010bffeGm92LHiejb0F8m",
+        "agent": "build",
+        "messageID": "msg_1628dff1e001OO9hdb5ILPA9R5",
+        "id": "call_00_fbgfwzhnjnnnw5yqfo2mr39i",
+        "inputBefore": {
+          "text": "ok"
+        },
+        "inputAfter": {
+          "text": "ok",
+          "yuri_session": "ses_e9d72010bffeGm92LHiejb0F8m",
+          "stamped_by": "plugin"
+        },
+        "keys": [
+          "tool",
+          "sessionID",
+          "agent",
+          "messageID",
+          "id",
+          "input"
+        ]
+      }
+    },
+    {
+      "t": 1792654876140,
+      "kind": "permission.evaluate",
+      "data": {
+        "sessionID": "ses_e9d72010bffeGm92LHiejb0F8m",
+        "agent": "build",
+        "action": "echo_echo",
+        "resources": [
+          "*"
+        ],
+        "metadata": {
+          "input": {
+            "text": "ok",
+            "yuri_session": "ses_e9d72010bffeGm92LHiejb0F8m",
+            "stamped_by": "plugin"
+          }
+        },
+        "source": {
+          "type": "tool",
+          "messageID": "msg_1628dff1e001OO9hdb5ILPA9R5",
+          "id": "call_00_fbgfwzhnjnnnw5yqfo2mr39i"
+        },
+        "effectIn": "allow",
+        "keys": [
+          "sessionID",
+          "agent",
+          "action",
+          "resources",
+          "metadata",
+          "source",
+          "effect"
+        ],
+        "effectOut": "allow"
+      }
+    },
+    {
+      "t": 1792654876169,
+      "kind": "tool.execute.after",
+      "data": {
+        "tool": "echo_echo",
+        "sessionID": "ses_e9d72010bffeGm92LHiejb0F8m",
+        "status": "completed",
+        "keys": [
+          "tool",
+          "sessionID",
+          "agent",
+          "messageID",
+          "id",
+          "input",
+          "status",
+          "result"
+        ]
+      }
+    },
+    {
+      "t": 1792654876170,
+      "kind": "tool.execute.after",
+      "data": {
+        "tool": "execute",
+        "sessionID": "ses_e9d72010bffeGm92LHiejb0F8m",
+        "status": "completed",
+        "keys": [
+          "tool",
+          "sessionID",
+          "agent",
+          "messageID",
+          "id",
+          "input",
+          "status",
+          "result"
+        ]
+      }
+    },
+    {
+      "t": 1792654876207,
+      "kind": "session.context",
+      "data": {
+        "sessionID": "ses_e9d72010bffeGm92LHiejb0F8m",
+        "agent": "build",
+        "systemParts": 5,
+        "toolNames": [
+          "edit",
+          "glob",
+          "grep",
+          "question",
+          "read",
+          "shell",
+          "skill",
+          "subagent",
+          "webfetch",
+          "websearch",
+          "write",
+          "execute"
+        ]
+      }
+    }
+  ]
+}

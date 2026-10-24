@@ -36,12 +36,25 @@ const FACTS_END = '<!-- /facts -->';
  * The project a folder belongs to: the nearest ancestor with a `.git`, else the
  * folder itself. Null for folders that are not a project at all — the home
  * directory, the filesystem root, and Yuri's own scratch workspace — so a job
- * run "nowhere in particular" does not become a project.
+ * run "nowhere in particular" does not become a project. A file is never a
+ * project: it is looked up from the folder that holds it (she was handed
+ * `brain-test/notes.md` once, and `notes-md` became a project).
  */
 export function findProjectRoot(dir: string, home = os.homedir()): string | null {
-  const cur = path.resolve(dir);
-  const notProjects = new Set([home, path.parse(cur).root, path.join(home, '.yuri', 'workspace')]);
-  if (notProjects.has(cur) || !fs.existsSync(cur)) return null;
+  let cur = path.resolve(dir);
+  let stat: fs.Stats;
+  try { stat = fs.statSync(cur); } catch { return null; }
+  // A symlinked file belongs with what it points to, not with the folder holding the link.
+  if (!stat.isDirectory()) {
+    try { cur = fs.realpathSync(cur); } catch { /* keep the link's own path */ }
+    cur = path.dirname(cur);
+  }
+  const workspace = path.join(home, '.yuri', 'workspace');
+  // Her scratch space: nothing in it is the user's project, however deep or even if it is a checkout.
+  const rel = path.relative(workspace, cur);
+  if (rel !== '..' && !rel.startsWith(`..${path.sep}`) && !path.isAbsolute(rel)) return null;
+  const notProjects = new Set([home, path.parse(cur).root, workspace]);
+  if (notProjects.has(cur)) return null;
   for (let p = cur; !notProjects.has(p); p = path.dirname(p)) {
     if (fs.existsSync(path.join(p, '.git'))) return p;
     if (path.dirname(p) === p) break;

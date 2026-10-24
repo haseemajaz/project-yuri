@@ -1,0 +1,53 @@
+{
+  "_note": "GET /api/mcp on a server with OPENCODE_CONFIG_CONTENT adding 'probe' and 'echo' (merged with the user's servers)",
+  "_source": "opencode 2.1.2 spike server, 2026-10-22",
+  "value": {
+    "location": {
+      "directory": "/private/tmp/claude-501/oc-spike/work"
+    },
+    "data": [
+      {
+        "name": "chrome-devtools",
+        "status": {
+          "status": "connected"
+        }
+      },
+      {
+        "name": "composio",
+        "status": {
+          "status": "needs_auth",
+          "error": "MCP server \"https://connect.composio.dev/mcp\" requires a login before it can register a client"
+        },
+        "integrationID": "mcp_8fe1870ad1b314f7"
+      },
+      {
+        "name": "echo",
+        "status": {
+          "status": "connected"
+        }
+      },
+      {
+        "name": "probe",
+        "status": {
+          "status": "failed",
+          "error": "Unable to connect. Is the computer able to access the url? (ConnectionRefused)"
+        },
+        "integrationID": "mcp_3945b99fb448168a"
+      },
+      {
+        "name": "rea",
+        "status": {
+          "status": "connected"
+        }
+      },
+      {
+        "name": "yuri-notch",
+        "status": {
+          "status": "failed",
+          "error": "Unable to connect. Is the computer able to access the url? (ConnectionRefused)"
+        },
+        "integrationID": "mcp_31afd654c319d071"
+      }
+    ]
+  }
+}

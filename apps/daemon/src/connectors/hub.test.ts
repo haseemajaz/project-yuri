@@ -420,6 +420,17 @@ describe('ConnectorHub', () => {
     expect(s.hub.tools()[0]!.mode).toBe('ask');
   });
 
+  it('carries where the call came from onto the approval, for grouping its card', async () => {
+    const approvals: ConnectorApproval[] = [];
+    const s = setup({ tools: [tool('create_issue')], approve: async (a) => { approvals.push(a); return 'once'; } });
+    await s.hub.start();
+    await s.hub.connect('github', { token: 'ghp_SECRET' });
+    await s.hub.callTool('github__create_issue', { title: 'Bug' }, 'opencode', undefined, { sessionId: 'ses_b' });
+    await s.hub.callTool('github__create_issue', { title: 'Bug' }, 'Claude Code', undefined, { jobHint: 'job_abc' });
+    await s.hub.callTool('github__create_issue', { title: 'Bug' }, 'Yuri');
+    expect(approvals.map((a) => [a.sessionId, a.jobHint])).toEqual([['ses_b', undefined], [undefined, 'job_abc'], [undefined, undefined]]);
+  });
+
   describe('the user\'s own agents ("(yours)")', () => {
     for (const who of ['Claude Code (yours)', 'OpenCode (yours)'] as const) {
       it(`${who}: a free tool still asks, once-only, even with a grant`, async () => {
@@ -1420,5 +1431,113 @@ describe('GitHub sign-in (built-in OAuth app) with a pasted token as the fallbac
     await expect(bad.hub.connect('github', { clientId: 'OWN-2' })).rejects.toThrow();
     expect(await bad.secrets.get('github')).toEqual(before);
     expect((await bad.secrets.get('github'))?.clientId).toBe('OWN-1');
+  });
+});
+
+describe('ConnectorHub.updateCustom', () => {
+  const flush = () => new Promise((r) => setTimeout(r, 0));
+  const remote = {
+    id: 'acme', name: 'Acme', description: 'Acme', category: 'other',
+    transport: { type: 'remote-mcp', url: 'https://mcp.acme.dev/mcp', headers: { 'X-Team': 'blue-SECRET' } },
+    auth: { kind: 'token', header: 'X-Key' },
+  };
+
+  it('refuses an unknown or built-in id, and a changed id', async () => {
+    const s = setup({});
+    await s.hub.start();
+    expect(s.hub.updateCustom('nope', remote)).toEqual({ ok: false, errors: ['There is no custom connector "nope".'] });
+    expect(s.hub.updateCustom('github', { ...remote, id: 'github' }).ok).toBe(false);
+    s.hub.addCustom(remote);
+    expect(s.hub.updateCustom('acme', { ...remote, id: 'acme-2' })).toEqual({ ok: false, errors: ["A connector's id cannot be changed."] });
+  });
+
+  it('reports validation errors like adding does and saves nothing', async () => {
+    const s = setup({});
+    await s.hub.start();
+    s.hub.addCustom(remote);
+    s.saveCustom.mockClear();
+    const r = s.hub.updateCustom('acme', { ...remote, transport: { type: 'remote-mcp', url: 'http://evil.example/mcp' } });
+    expect(r.ok).toBe(false);
+    expect(s.saveCustom).not.toHaveBeenCalled();
+    expect(view(s.hub, 'acme').manifest.transport).toMatchObject({ url: 'https://mcp.acme.dev/mcp' });
+  });
+
+  it('a masked header value sent back as "" keeps the saved one; a new value replaces it', async () => {
+    const s = setup({});
+    await s.hub.start();
+    s.hub.addCustom(remote);
+    const masked = view(s.hub, 'acme').manifest;
+    expect(s.hub.updateCustom('acme', { ...masked, name: 'Acme 2' })).toEqual({ ok: true });
+    expect(s.saveCustom.mock.calls.at(-1)![0].transport).toMatchObject({ headers: { 'X-Team': 'blue-SECRET' } });
+    expect(view(s.hub, 'acme').manifest.name).toBe('Acme 2');
+    expect(JSON.stringify(view(s.hub, 'acme'))).not.toContain('blue-SECRET');
+
+    s.hub.updateCustom('acme', { ...masked, transport: { type: 'remote-mcp', url: 'https://mcp.acme.dev/mcp', headers: { 'X-Team': 'red', 'X-New': '' } } });
+    expect(s.saveCustom.mock.calls.at(-1)![0].transport).toMatchObject({ headers: { 'X-Team': 'red', 'X-New': '' } });
+  });
+
+  it('views() masks local env values except bare sign-in templates, and the edit restores them', async () => {
+    const s = setup({});
+    await s.hub.start();
+    s.hub.addCustom({
+      ...remote, auth: { kind: 'none' },
+      transport: { type: 'local-mcp', command: 'acme-mcp', args: [], env: { API_KEY: 'sk-SECRET', TOKEN: '{{token}}' } },
+    });
+    const masked = view(s.hub, 'acme').manifest;
+    expect((masked.transport as { env?: object }).env).toEqual({ API_KEY: '', TOKEN: '{{token}}' });
+    expect(s.hub.updateCustom('acme', { ...masked, description: 'v2' })).toEqual({ ok: true });
+    expect(s.saveCustom.mock.calls.at(-1)![0].transport).toMatchObject({ env: { API_KEY: 'sk-SECRET', TOKEN: '{{token}}' } });
+  });
+
+  it('a cosmetic edit keeps the connection, sign-in and tool modes', async () => {
+    const s = setup({ tools: [tool('lookup', 'Look up', true)] });
+    await s.hub.start();
+    s.hub.addCustom(remote);
+    await s.hub.connect('acme', { token: 'ACME-KEY-123' });
+    s.hub.setToolMode('acme', 'lookup', 'ask');
+    expect(s.hub.updateCustom('acme', { ...view(s.hub, 'acme').manifest, description: 'Acme v2' })).toEqual({ ok: true });
+    await flush();
+    expect(view(s.hub, 'acme').status).toBe('connected');
+    expect(s.connections().acme?.toolModes).toEqual({ lookup: 'ask' });
+    expect((await s.secrets.get('acme'))?.staticToken).toBe('ACME-KEY-123');
+  });
+
+  it('a new endpoint drops the old sign-in and waits for a new one', async () => {
+    const s = setup({ tools: [tool('lookup', 'Look up', true)] });
+    await s.hub.start();
+    s.hub.addCustom(remote);
+    await s.hub.connect('acme', { token: 'ACME-KEY-123' });
+    expect(s.hub.updateCustom('acme', { ...remote, transport: { type: 'remote-mcp', url: 'https://other.example/mcp' } })).toEqual({ ok: true });
+    await vi.waitFor(async () => expect(await s.secrets.get('acme')).toBeNull());
+    expect(view(s.hub, 'acme').status).toBe('disconnected');
+    expect(s.connections().acme).toBeUndefined();
+    expect(s.clients).toHaveLength(1);
+  });
+
+  it('a changed auth drops the old sign-in too', async () => {
+    const s = setup({ tools: [tool('lookup', 'Look up', true)] });
+    await s.hub.start();
+    s.hub.addCustom(remote);
+    await s.hub.connect('acme', { token: 'ACME-KEY-123' });
+    s.hub.updateCustom('acme', { ...remote, auth: { kind: 'token', header: 'Authorization', prefix: 'Bearer ' } });
+    await vi.waitFor(async () => expect(await s.secrets.get('acme')).toBeNull());
+    expect(view(s.hub, 'acme').status).toBe('disconnected');
+  });
+
+  it('a connector with no sign-in reconnects to its new endpoint, keeping tool modes and label', async () => {
+    const open = { ...remote, auth: { kind: 'none' }, transport: { type: 'remote-mcp', url: 'https://mcp.acme.dev/mcp' } };
+    const s = setup({ tools: [tool('lookup', 'Look up', true)] });
+    await s.hub.start();
+    s.hub.addCustom(open);
+    await s.hub.connect('acme', {});
+    s.hub.setToolMode('acme', 'lookup', 'ask');
+    s.deps.saveConnections({ ...s.connections(), acme: { ...s.connections().acme!, label: 'work' } });
+    expect(s.hub.updateCustom('acme', { ...open, transport: { type: 'remote-mcp', url: 'https://v2.acme.dev/mcp' } })).toEqual({ ok: true });
+    await vi.waitFor(() => expect(s.clients).toHaveLength(2));
+    await vi.waitFor(() => expect(view(s.hub, 'acme').status).toBe('connected'));
+    await vi.waitFor(() => expect(s.connections().acme?.toolModes).toEqual({ lookup: 'ask' }));
+    expect(s.connections().acme?.label).toBe('work');
+    expect((s.clients[1]!.cfg as { url: string }).url).toBe('https://v2.acme.dev/mcp');
+    expect(s.clients[0]!.disconnected).toBe(true);
   });
 });

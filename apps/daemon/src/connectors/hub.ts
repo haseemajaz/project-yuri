@@ -23,7 +23,7 @@ import type { AccountSecrets, SecretStore } from './secret-store';
 import { expandedPath } from '../system-path';
 import { isPortFree, spawnLocalProcess, waitForPort, type SpawnedProcess } from './local-process';
 import { attributeTool, rankTools, resultText, scrub, truncateResult } from './tool-index';
-import { ROUTINE_GRANT_ARG } from '../routines/grants';
+import { STRAY_GRANT_ARG } from '../routines/grants';
 import {
   NeedsAuthError, accountClient, builtinClientFor, defaultOAuthOps, headersFor, redirectUri, refreshIfNeeded,
   secretValues, signIn, signInLabel, type BuiltinClients, type OAuthOps, type SignInCtx,
@@ -71,6 +71,16 @@ export interface ConnectorApproval {
   summary: string;
   /** The reply is for this call only: a returned `always` is not applied. Set for the user's own agents. */
   once?: true;
+  /** Her opencode session that made the call (`_meta`): groups the card with that session's other requests. Display only. */
+  sessionId?: string;
+  /** The Claude Code job the call says it comes from (X-Yuri-Job): groups the card by job. Display only, never a decision. */
+  jobHint?: string;
+}
+
+/** Where a call came from, for the approval card only (never trusted for a decision). */
+export interface CallOrigin {
+  sessionId?: string;
+  jobHint?: string;
 }
 
 /** One tool call through the hub, for the activity log. Never carries args or results. */
@@ -177,11 +187,51 @@ function wireHeaders(m: ConnectorManifest, s: AccountSecrets): Record<string, st
   return { ...Object.fromEntries(extra), ...auth };
 }
 
-/** A remote manifest's static header VALUES never leave the daemon (views are broadcast): names only. */
-function maskHeaders(m: ConnectorManifest): ConnectorManifest {
+/**
+ * Everything a custom connector's stored sign-in is bound to: where it is sent (the
+ * transport), the Keychain item (account), and how it is used (auth — a new token URL
+ * would be handed the stored client secret on the next refresh).
+ */
+const credentialKey = (m: ConnectorManifest): string => JSON.stringify([transportKey(m), m.account, m.auth]);
+
+/** A bare sign-in template (`{{token}}`) holds no secret of its own, so the edit form may show it. */
+const BARE_TEMPLATE = /^\{\{\w+\}\}$/;
+
+/**
+ * Static header and env VALUES never leave the daemon (views are broadcast): names only,
+ * each value ''. An env value that is only a sign-in template is kept. updateCustom reads
+ * '' back as "unchanged" (restoreMasked).
+ */
+function maskSecrets(m: ConnectorManifest): ConnectorManifest {
   const t = m.transport;
-  if (t.type !== 'remote-mcp' || !t.headers) return m;
-  return { ...m, transport: { ...t, headers: Object.fromEntries(Object.keys(t.headers).map((k) => [k, ''])) } };
+  if (t.type === 'remote-mcp') {
+    if (!t.headers) return m;
+    return { ...m, transport: { ...t, headers: Object.fromEntries(Object.keys(t.headers).map((k) => [k, ''])) } };
+  }
+  if (!t.env) return m;
+  return { ...m, transport: { ...t, env: Object.fromEntries(Object.entries(t.env).map(([k, v]) => [k, BARE_TEMPLATE.test(v) ? v : ''])) } };
+}
+
+/**
+ * An edited manifest with its masked values filled back in: a header or env entry sent as ''
+ * that the saved manifest has under the same name keeps the saved value. A new value
+ * replaces it; a name left out is dropped. Anything malformed is returned as it came, for
+ * validation to report.
+ */
+export function restoreMasked(prev: ConnectorManifest, raw: unknown): unknown {
+  if (typeof raw !== 'object' || raw === null || Array.isArray(raw)) return raw;
+  const r = raw as Record<string, unknown>;
+  const t = r.transport as Record<string, unknown> | undefined;
+  if (typeof t !== 'object' || t === null) return raw;
+  const pt = prev.transport;
+  const saved = pt.type === 'remote-mcp' ? pt.headers : pt.env;
+  const key = t.type === 'remote-mcp' ? 'headers' : 'env';
+  const map = t[key];
+  // Values carry over only within the same kind of server (headers ≠ env).
+  if (!saved || (t.type === 'remote-mcp') !== (pt.type === 'remote-mcp')) return raw;
+  if (typeof map !== 'object' || map === null || Array.isArray(map)) return raw;
+  const filled = Object.fromEntries(Object.entries(map).map(([k, v]) => [k, v === '' && saved[k] !== undefined ? saved[k] : v]));
+  return { ...r, transport: { ...t, [key]: filled } };
 }
 
 /**
@@ -337,14 +387,66 @@ export class ConnectorHub {
     }
     // A changed endpoint (or account) must never be handed the old sign-in: drop the
     // connection, and the account's secrets if nothing else uses them, before it can run.
-    if (prev?.custom && this.deps.getConnections()[prev.id] &&
-        (transportKey(prev) !== transportKey(r.manifest) || prev.account !== r.manifest.account)) {
+    if (prev?.custom && this.deps.getConnections()[prev.id] && credentialKey(prev) !== credentialKey(r.manifest)) {
       // detach reports nothing itself; a failed stop/delete must not become an unhandled rejection.
       this.detach(prev).catch((e) => this.deps.reportError(prev.id, `${prev.name} could not be disconnected`, errMessage(e).slice(0, ERROR_MAX)));
     }
     this.manifests.set(r.manifest.id, r.manifest);
     this.emit();
     this.ensureLogo(r.manifest);
+    return { ok: true };
+  }
+
+  /**
+   * Edits a custom connector in place (same id). Masked header/env values sent back as ''
+   * keep their saved value (restoreMasked). If it was connected and nothing its sign-in is
+   * bound to changed, the connection, tool modes and label are untouched. If the endpoint,
+   * account or auth changed, the old sign-in is dropped (never sent to the new endpoint); a
+   * connector that needs no sign-in is then reconnected with its tool modes and label kept,
+   * any other waits for the user to connect it again. `ok` is about the save; the reconnect
+   * reports its own failures.
+   */
+  updateCustom(connectorId: string, raw: unknown): { ok: true } | { ok: false; errors: string[] } {
+    const prev = this.manifests.get(connectorId);
+    if (!prev?.custom) return { ok: false, errors: [`There is no custom connector "${connectorId}".`] };
+    if (typeof raw !== 'object' || raw === null || Array.isArray(raw)) return { ok: false, errors: ['manifest must be an object'] };
+    const given = raw as Record<string, unknown>;
+    if (given.id !== undefined && given.id !== connectorId) return { ok: false, errors: ["A connector's id cannot be changed."] };
+    const r = this.validateCustom(restoreMasked(prev, { ...given, id: connectorId, account: given.account ?? prev.account }));
+    if (!r.ok) return r;
+    try {
+      this.deps.saveCustom(r.manifest);
+    } catch (e) {
+      return { ok: false, errors: [`The connector could not be saved: ${errMessage(e).slice(0, ERROR_MAX)}`] };
+    }
+    const rec = this.deps.getConnections()[connectorId];
+    this.manifests.set(connectorId, r.manifest);
+    this.emit();
+    this.ensureLogo(r.manifest);
+    if (rec && credentialKey(prev) !== credentialKey(r.manifest)) {
+      const next = r.manifest;
+      void (async () => {
+        try {
+          await this.detach(prev);
+        } catch (e) {
+          this.deps.reportError(connectorId, `${prev.name} could not be disconnected`, errMessage(e).slice(0, ERROR_MAX));
+          return;
+        }
+        // Another edit since then owns what happens next.
+        if (next.auth.kind !== 'none' || this.manifests.get(connectorId) !== next) return;
+        try {
+          await this.connect(connectorId, {});
+        } catch {
+          return; // connect() sets the status and reports its own failure
+        }
+        const conns = this.deps.getConnections();
+        const now = conns[connectorId];
+        if (!now) return;
+        conns[connectorId] = { ...now, ...(rec.toolModes ? { toolModes: rec.toolModes } : {}), ...(rec.label ? { label: rec.label } : {}) };
+        this.deps.saveConnections(conns);
+        this.emit();
+      })();
+    }
     return { ok: true };
   }
 
@@ -756,7 +858,7 @@ export class ConnectorHub {
       let logo: string | undefined;
       try { logo = this.deps.logos?.get(m); } catch { /* no logo */ }
       return {
-        manifest: maskHeaders(m),
+        manifest: maskSecrets(m),
         status: st?.status ?? 'disconnected',
         ...(st?.error ? { error: st.error } : {}),
         ...(label ? { label } : {}),
@@ -772,14 +874,14 @@ export class ConnectorHub {
   // ── calls ────────────────────────────────────────────────────────────────
 
   /** Runs a tool through the policy. Every call, whatever its outcome, is reported via recordCall. */
-  async callTool(name: string, args: Record<string, unknown>, who: Consumer, grant?: string): Promise<{ ok: boolean; text: string }> {
+  async callTool(name: string, args: Record<string, unknown>, who: Consumer, grant?: string, origin?: CallOrigin): Promise<{ ok: boolean; text: string }> {
     // A grant is never a tool argument: the endpoint lifts it out, and a stray copy is dropped here.
-    if (ROUTINE_GRANT_ARG in args) { const { [ROUTINE_GRANT_ARG]: _g, ...rest } = args; args = rest; }
+    if (STRAY_GRANT_ARG in args) { const { [STRAY_GRANT_ARG]: _g, ...rest } = args; args = rest; }
     const sep = name.indexOf('__');
     const call = { connectorId: sep > 0 ? name.slice(0, sep) : '', tool: sep > 0 ? name.slice(sep + 2) : name, who };
     let r: CallResult = { ok: false, text: '', outcome: 'failed' };
     try {
-      r = await this.runTool(name, args, who, grant);
+      r = await this.runTool(name, args, who, grant, origin);
       return { ok: r.ok, text: r.text };
     } finally {
       try {
@@ -796,7 +898,7 @@ export class ConnectorHub {
     }
   }
 
-  private async runTool(name: string, args: Record<string, unknown>, who: Consumer, grant?: string): Promise<CallResult> {
+  private async runTool(name: string, args: Record<string, unknown>, who: Consumer, grant?: string, origin?: CallOrigin): Promise<CallResult> {
     const t = this.tools().find((x) => x.name === name);
     if (!t) {
       const prefix = name.split('__')[0] ?? '';
@@ -824,6 +926,8 @@ export class ConnectorHub {
       const approval: ConnectorApproval = {
         connectorId: t.connectorId, connector: m.name, tool: t.tool, who, summary: describeAction(m.name, t.tool, args),
         ...(yours ? { once: true as const } : {}),
+        ...(origin?.sessionId ? { sessionId: origin.sessionId } : {}),
+        ...(origin?.jobHint ? { jobHint: origin.jobHint } : {}),
       };
       // A live routine grant stands in for the click — as `once`, never `always`. Never for "(yours)".
       const granted = !yours && !!grant && this.autoApproved(grant, approval);

@@ -5,8 +5,10 @@ import { join, resolve, sep } from 'path'
 import { homedir } from 'os'
 import { fork, ChildProcess } from 'child_process'
 import { Socket } from 'net'
-import { readDaemonPort, readSetupState } from './setup-state'
+import { randomBytes } from 'crypto'
+import { readDaemonPort, readDaemonToken, readSetupState } from './setup-state'
 import { shouldCycle } from './unfreeze'
+import { createDockSync } from './dock-presence'
 import { existsSync, readFileSync } from 'fs'
 import { allowedMemoryRoots, canOpenMemoryPath, isSafeExternalUrl } from './memory-paths'
 import { loadNotchSettings, saveNotchSettings } from '@yuri/agent-watch/node'
@@ -36,6 +38,39 @@ function isLocalOpencodeUrl(raw: string): URL | null {
     }
 }
 
+/**
+ * v2's web UI signs in by cookie: POST /api/pair (Basic) returns a single-use code, and
+ * navigating the window to /auth/connect/<code> sets `opencode_session_<port>` and redirects
+ * home. Then the deep link loads with the cookie. The password never goes in a URL; if
+ * pairing fails the Basic login handler below still answers the server's challenge.
+ */
+async function loadOpencodeTarget(win: BrowserWindow, origin: string, target: string): Promise<void> {
+    if (opencodeAuth && opencodeAuth.origin === origin) {
+        try {
+            const basic = Buffer.from(`${opencodeAuth.username}:${opencodeAuth.password}`).toString('base64')
+            const res = await fetch(new URL('/api/pair', origin), { method: 'POST', headers: { Authorization: `Basic ${basic}` }, signal: AbortSignal.timeout(5000) })
+            const body = res.ok ? ((await res.json()) as { code?: unknown }) : null
+            if (body && typeof body.code === 'string' && /^[A-Za-z0-9_-]{10,64}$/.test(body.code) && !win.isDestroyed()) {
+                await win.loadURL(new URL(`/auth/connect/${body.code}`, origin).toString())
+            }
+        } catch { /* fall back to the Basic login handler */ }
+    }
+    if (!win.isDestroyed()) void win.loadURL(target).catch(() => {})
+}
+
+const OPENCODE_PARTITION = 'persist:opencode'
+let opencodeSessionReady = false
+
+/** Electron grants every permission a session's pages ask for unless told otherwise; opencode's needs only copy. */
+function prepareOpencodeSession(): void {
+    if (opencodeSessionReady) return
+    opencodeSessionReady = true
+    const s = session.fromPartition(OPENCODE_PARTITION)
+    const allowed = (p: string) => p === 'clipboard-sanitized-write'
+    s.setPermissionRequestHandler((_wc, permission, callback) => callback(allowed(permission)))
+    s.setPermissionCheckHandler((_wc, permission) => allowed(permission))
+}
+
 function openOpencodeWindow(args: { url: string; username: string; password: string; path?: string }): boolean {
     const base = isLocalOpencodeUrl(args.url)
     if (!base || typeof args.password !== 'string' || !args.password) return false
@@ -44,13 +79,14 @@ function openOpencodeWindow(args: { url: string; username: string; password: str
     const target = new URL(path, base.origin).toString()
 
     if (opencodeWindow && !opencodeWindow.isDestroyed()) {
-        if (opencodeWindow.webContents.getURL() !== target) void opencodeWindow.loadURL(target)
+        if (opencodeWindow.webContents.getURL() !== target) void loadOpencodeTarget(opencodeWindow, base.origin, target)
         if (opencodeWindow.isMinimized()) opencodeWindow.restore()
         opencodeWindow.show()
         opencodeWindow.focus()
         return true
     }
 
+    prepareOpencodeSession()
     opencodeWindow = new BrowserWindow({
         width: 1180,
         height: 780,
@@ -59,8 +95,10 @@ function openOpencodeWindow(args: { url: string; username: string; password: str
         title: 'opencode — Yuri',
         backgroundColor: '#1a1917',
         icon: join(__dirname, 'app-logo.png'),
-        // A third-party page: no preload, so it never sees Yuri's bridge.
-        webPreferences: { sandbox: true, contextIsolation: true, nodeIntegration: false },
+        // A third-party page: no preload, so it never sees Yuri's bridge. Its own persistent
+        // session keeps opencode's sign-in cookie (and storage) out of the default session that
+        // Yuri's windows use, and out of reach of the mic/screen grants made there.
+        webPreferences: { sandbox: true, contextIsolation: true, nodeIntegration: false, partition: OPENCODE_PARTITION },
     })
     const origin = base.origin
     // Links out of opencode (docs, GitHub) go to the user's browser; the window
@@ -78,7 +116,7 @@ function openOpencodeWindow(args: { url: string; username: string; password: str
         if (!isQuitting) { e.preventDefault(); opencodeWindow?.hide() }
     })
     opencodeWindow.on('closed', () => { opencodeWindow = null })
-    void opencodeWindow.loadURL(target)
+    void loadOpencodeTarget(opencodeWindow, base.origin, target)
     return true
 }
 
@@ -129,6 +167,8 @@ function applyNotchSettings(prev: NotchSettings, next: NotchSettings): { shortcu
     } else if (next.enabled) {
         r = updateNotchWindow(next)
     }
+    // Creating or updating the notch re-transforms the process (setVisibleOnAllWorkspaces).
+    syncDockPresence()
     if (r?.shortcutError) notchSettings = { ...next, shortcut: r.activeShortcut ?? prev.shortcut }
     return r?.shortcutError ? { shortcutError: r.shortcutError } : {}
 }
@@ -153,6 +193,11 @@ function startNotch(settings: NotchSettings) {
         },
     })
 }
+
+// Per launch. Only the daemon this main forks gets it; otherwise the windows use
+// the token that daemon wrote to ~/.yuri/daemon-token (readDaemonToken).
+const daemonToken = randomBytes(32).toString('hex')
+let forkedDaemonToken: string | null = null
 
 function spawnDaemon(): void {
     const isDev = process.env.NODE_ENV === 'development' || !app.isPackaged
@@ -189,7 +234,10 @@ function spawnDaemon(): void {
             // from here, and Resources/daemon/node_modules is what the packaged
             // app ships.
             cwd: join(process.resourcesPath, 'daemon'),
-            env: { ...process.env },
+            // The socket token and the only origin the packaged renderer has
+            // (the daemon's socket-auth.ts). The daemon removes the token from
+            // its env before spawning anything.
+            env: { ...process.env, YURI_DAEMON_TOKEN: daemonToken, YURI_ALLOWED_ORIGINS: 'file://' },
             stdio: 'pipe',
         })
     } catch (err) {
@@ -197,6 +245,7 @@ function spawnDaemon(): void {
         console.error(`[YURI:main] ${daemonFailure}`)
         return
     }
+    forkedDaemonToken = daemonToken
 
     daemonProcess.stdout?.on('data', (data: Buffer) => {
         console.log(data.toString().trim())
@@ -421,6 +470,8 @@ async function unfreezeIfStuck(win: BrowserWindow) {
         }
     } finally {
         unfreezing = false
+        // Anything that changed during the cycle was skipped by the pause.
+        syncDockPresence()
     }
 }
 
@@ -462,8 +513,39 @@ function sendMainFocus(): void {
  */
 function sendDashboardAway(): void {
     mainWindow?.hide()
-    if (process.platform === 'darwin') app.dock?.hide()
+    syncDockPresence()
     sendMainFocus()
+}
+
+/**
+ * Apply `dockShouldShow`: in the Dock and ⌘-Tab while the dashboard is on screen, out of
+ * them while Yuri lives in the notch or the tray. Called after every
+ * `setVisibleOnAllWorkspaces` (notch create/update, tray window) and on every dashboard
+ * show/hide edge, because that call transforms the whole process on macOS and would
+ * otherwise drop the open dashboard out of the app switcher.
+ *
+ * Trade-off: Electron's transform is kept (no `skipTransformProcessType`), since macOS
+ * lets only an accessory app's windows float over OTHER apps' full-screen spaces. So
+ * while the dashboard is visible the notch may not show over another app's full-screen
+ * space; once the dashboard is hidden Yuri is an accessory app again and it does.
+ */
+const dockSync = process.platform === 'darwin' && app.dock
+    ? createDockSync({
+        dock: app.dock,
+        state: () => {
+            const w = mainWindow
+            const exists = !!w && !w.isDestroyed()
+            return { exists, visible: exists && w.isVisible(), minimized: exists && w.isMinimized() }
+        },
+        // The unfreeze cycle hides and re-shows the dashboard on purpose; following that
+        // transient hide would flick the Dock icon and re-activate the app mid-repair.
+        // It syncs once when it is done.
+        paused: () => unfreezing,
+    })
+    : null
+
+function syncDockPresence(): void {
+    dockSync?.()
 }
 
 /** Bring the dashboard back (creating it if needed), and the Dock icon with it. */
@@ -600,6 +682,7 @@ function showMiniWindowAt(bounds: any) {
             miniWindow?.focus()
             miniWindow?.setAlwaysOnTop(true, 'screen-saver')
             miniWindow?.setVisibleOnAllWorkspaces(true, { visibleOnFullScreen: true })
+            syncDockPresence()
         }, 150)
     } else {
         miniWindow?.show()
@@ -607,6 +690,7 @@ function showMiniWindowAt(bounds: any) {
         if (process.platform === 'darwin') {
             miniWindow?.setAlwaysOnTop(true, 'screen-saver')
             miniWindow?.setVisibleOnAllWorkspaces(true, { visibleOnFullScreen: true })
+            syncDockPresence()
         }
     }
 }
@@ -633,6 +717,9 @@ function createWindow(): void {
 
     mainWindow.on('ready-to-show', () => {
         mainWindow?.show()
+        // The notch is created before this window at launch and has already made Yuri an
+        // accessory app; the dashboard must come up in the Dock and ⌘-Tab.
+        syncDockPresence()
     })
 
     mainWindow.on('close', (event) => {
@@ -653,6 +740,12 @@ function createWindow(): void {
     mainWindow.on('hide', sendMainFocus)
     mainWindow.on('restore', sendMainFocus)
     mainWindow.on('closed', sendMainFocus)
+    // And the Dock follows whether it is on screen (see syncDockPresence).
+    mainWindow.on('show', syncDockPresence)
+    mainWindow.on('hide', syncDockPresence)
+    mainWindow.on('minimize', syncDockPresence)
+    mainWindow.on('restore', syncDockPresence)
+    mainWindow.on('closed', syncDockPresence)
 
     if (process.platform === 'darwin') {
         mainWindow.on('enter-full-screen', () => {
@@ -745,6 +838,8 @@ app.whenReady().then(async () => {
 
 
     if (notchSettings.enabled) {
+        // No Dock sync here: the dashboard is created right after and syncs on
+        // ready-to-show; syncing first would hide the Dock only to show it again.
         const r = startNotch(notchSettings)
         // Launch keeps whatever shortcut is in force; the settings view reports a clash.
         if (r.shortcutError && r.activeShortcut === null) console.warn('[YURI:main] notch shortcut unavailable:', notchSettings.shortcut)
@@ -787,6 +882,9 @@ app.whenReady().then(async () => {
     })
     // Sync: the windows ask while rendering, before they open their socket.
     ipcMain.on('daemon-port', (e) => { e.returnValue = readDaemonPort() })
+    // Sync too, asked on every (re)connect: the daemon refuses a socket without it.
+    // A forked daemon that exited is replaced by whichever one is listening now.
+    ipcMain.on('daemon-token', (e) => { e.returnValue = readDaemonToken(daemonProcess ? forkedDaemonToken : null) })
 
     ipcMain.handle('media-permission', (_e, kind: 'microphone' | 'screen') => {
         if (process.platform !== 'darwin') return 'granted'  // only macOS gates these

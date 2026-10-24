@@ -274,7 +274,7 @@ describe('send via the shared OpenCode server', () => {
     const s = setup({ sessions: [oc()] })
     const p = propose(s.broker, { type: 'send', sessionKey: 'oc:1', text: 'go' })
     expect(await s.broker.confirm(p.id)).toMatchObject({ ok: true })
-    expect(s.deps.promptServer).toHaveBeenCalledWith('ses_9', '/work/oc', 'go')
+    expect(s.deps.promptServer).toHaveBeenCalledWith('ses_9', 'go')
     expect(s.iterm.contents).not.toHaveBeenCalled()
     expect(s.iterm.writeText).not.toHaveBeenCalled()
     const off = setup({ sessions: [oc()], on: false })

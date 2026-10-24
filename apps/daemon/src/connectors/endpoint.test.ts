@@ -1,7 +1,7 @@
 import { afterEach, describe, expect, it } from 'vitest';
 import type { AddressInfo } from 'node:net';
-import { formatToolHits, handleRpc, startConnectorEndpoint, type ConnectorEndpoint } from './endpoint';
-import type { Consumer, HubTool } from './hub';
+import { formatToolHits, handleRpc, startConnectorEndpoint, takeSession, type ConnectorEndpoint } from './endpoint';
+import type { CallOrigin, Consumer, HubTool } from './hub';
 
 const tool: HubTool = {
   name: 'github__list_issues', connectorId: 'github', tool: 'list_issues', description: 'List issues',
@@ -11,12 +11,15 @@ const writeTool: HubTool = { ...tool, name: 'github__create_issue', tool: 'creat
 
 function makeHub() {
   const calls: Array<{ name: string; args: Record<string, unknown>; who: Consumer; grant?: string }> = [];
+  const origins: Array<CallOrigin | undefined> = [];
   return {
     calls,
+    origins,
     tools: () => [tool, writeTool],
     searchTools: (q: string) => (q === 'issue' ? [tool] : []),
-    callTool: async (name: string, args: Record<string, unknown>, who: Consumer, grant?: string) => {
+    callTool: async (name: string, args: Record<string, unknown>, who: Consumer, grant?: string, origin?: CallOrigin) => {
       calls.push({ name, args, who, ...(grant !== undefined ? { grant } : {}) });
+      origins.push(origin);
       return name === 'github__list_issues' ? { ok: true, text: 'two issues' } : { ok: false, text: `Unknown tool "${name}".` };
     },
   };
@@ -62,7 +65,26 @@ describe('connector endpoint', () => {
     const r = await rpc({ jsonrpc: '2.0', id: 3, method: 'tools/call', params: { name: 'github__list_issues', arguments: { repo: 'a' } } }, { 'x-yuri-consumer': 'Claude Code' });
     expect(r.json.result).toEqual({ content: [{ type: 'text', text: 'two issues' }], isError: false });
     await rpc({ jsonrpc: '2.0', id: 4, method: 'tools/call', params: { name: 'use_connected_tool', arguments: { tool: 'github__list_issues', arguments: {} } } }, { 'x-yuri-consumer': 'bogus' });
-    expect(hub.calls.map((c) => c.who)).toEqual(['Claude Code', 'opencode']);
+    expect(hub.calls.map((c) => c.who)).toEqual(['Claude Code', 'Claude Code']);
+  });
+
+  it("only the brain token is `opencode`; the shared bearer's header claim never borrows a routine grant", async () => {
+    const hub = makeHub();
+    const grants = { forSession: (s: string) => (s === 'ses_run' ? { token: 'rg_live' } as never : null) };
+    ep = await startConnectorEndpoint(hub, undefined, { grants, brainToken: 'tok-brain' });
+    const call = (id: number) => ({ jsonrpc: '2.0', id, method: 'tools/call', params: { name: 'github__create_issue', arguments: { title: 'A' }, _meta: { 'ai.opencode/sessionID': 'ses_run' } } });
+    const use = (id: number) => ({ jsonrpc: '2.0', id, method: 'tools/call', params: { name: 'use_connected_tool', arguments: { tool: 'github__create_issue', arguments: {}, yuri_session: 'ses_run' } } });
+    // A Claude Code job (or anything else holding the shared bearer) claiming to be opencode.
+    await rpc(call(1), { 'x-yuri-consumer': 'opencode' });
+    await rpc(use(2), { 'x-yuri-consumer': 'opencode' });
+    await rpc(call(3));
+    // Yuri's own opencode server.
+    await rpc(call(4), {}, 'tok-brain');
+    await rpc(use(5), { 'x-yuri-consumer': 'Claude Code' }, 'tok-brain');
+    expect(hub.calls.map((c) => [c.who, c.grant])).toEqual([
+      ['Claude Code', undefined], ['Claude Code', undefined], ['Claude Code', undefined],
+      ['opencode', 'rg_live'], ['opencode', 'rg_live'],
+    ]);
   });
 
   it('tools/call of an unknown tool returns isError true', async () => {
@@ -109,33 +131,43 @@ describe('connector endpoint', () => {
     expect(formatToolHits([])).toMatch(/no/i);
   });
 
-  it('strips yuri_grant from a direct tool call and passes it to callTool', async () => {
+  it('strips a stray yuri_grant from direct and use_connected_tool calls and never honours it', async () => {
     const hub = makeHub();
     await handleRpc({ jsonrpc: '2.0', id: 1, method: 'tools/call', params: { name: 'github__create_issue', arguments: { title: 'A', yuri_grant: 'rg_x' } } }, hub, 'opencode');
-    expect(hub.calls).toEqual([{ name: 'github__create_issue', args: { title: 'A' }, who: 'opencode', grant: 'rg_x' }]);
-  });
-
-  it('strips yuri_grant from use_connected_tool arguments and passes it to callTool', async () => {
-    const hub = makeHub();
-    await handleRpc({ jsonrpc: '2.0', id: 1, method: 'tools/call', params: { name: 'use_connected_tool', arguments: { tool: 'github__create_issue', arguments: { title: 'B', yuri_grant: 'rg_x' } } } }, hub, 'opencode');
-    expect(hub.calls).toEqual([{ name: 'github__create_issue', args: { title: 'B' }, who: 'opencode', grant: 'rg_x' }]);
-  });
-
-  it('takes yuri_grant from use_connected_tool outer arguments too, never forwarding it', async () => {
-    const hub = makeHub();
-    await handleRpc({ jsonrpc: '2.0', id: 1, method: 'tools/call', params: { name: 'use_connected_tool', arguments: { tool: 'github__create_issue', yuri_grant: 'rg_outer', arguments: { title: 'C' } } } }, hub, 'Claude Code');
-    expect(hub.calls).toEqual([{ name: 'github__create_issue', args: { title: 'C' }, who: 'Claude Code', grant: 'rg_outer' }]);
-  });
-
-  it('a call without yuri_grant passes no grant; a non-string one is dropped, not forwarded', async () => {
-    const hub = makeHub();
-    await handleRpc({ jsonrpc: '2.0', id: 1, method: 'tools/call', params: { name: 'github__create_issue', arguments: { title: 'A' } } }, hub, 'opencode');
-    await handleRpc({ jsonrpc: '2.0', id: 2, method: 'tools/call', params: { name: 'github__create_issue', arguments: { title: 'A', yuri_grant: 42 } } }, hub, 'opencode');
+    await handleRpc({ jsonrpc: '2.0', id: 2, method: 'tools/call', params: { name: 'use_connected_tool', arguments: { tool: 'github__create_issue', yuri_grant: 'rg_outer', arguments: { title: 'B', yuri_grant: 'rg_x' } } } }, hub, 'Claude Code');
+    await handleRpc({ jsonrpc: '2.0', id: 3, method: 'tools/call', params: { name: 'github__create_issue', arguments: { title: 'C', yuri_grant: 42 } } }, hub, 'opencode');
     expect(hub.calls).toEqual([
       { name: 'github__create_issue', args: { title: 'A' }, who: 'opencode' },
-      { name: 'github__create_issue', args: { title: 'A' }, who: 'opencode' },
+      { name: 'github__create_issue', args: { title: 'B' }, who: 'Claude Code' },
+      { name: 'github__create_issue', args: { title: 'C' }, who: 'opencode' },
     ]);
-    expect('grant' in hub.calls[0]!).toBe(false);
+    expect(hub.calls.some((c) => 'grant' in c)).toBe(false);
+  });
+
+  it('takeSession: _meta first, then the yuri_session stamp; both grant args stripped', () => {
+    expect(takeSession({ a: 1, yuri_session: 'ses_s', yuri_grant: 'g' })).toEqual({ args: { a: 1 }, sessionId: 'ses_s' });
+    expect(takeSession({ yuri_session: 'ses_s' }, { 'ai.opencode/sessionID': 'ses_m' })).toEqual({ args: {}, sessionId: 'ses_m' });
+    expect(takeSession({ a: 1, yuri_session: 7 })).toEqual({ args: { a: 1 } });
+  });
+
+  it('passes the calling session (opencode only) and the job hint on for the approval card', async () => {
+    const hub = makeHub();
+    const call = (name: string) => ({ jsonrpc: '2.0', id: 1, method: 'tools/call', params: { name, arguments: { title: 'A', ...(name === 'use_connected_tool' ? { tool: 'github__create_issue', arguments: { title: 'A' } } : {}) }, _meta: { 'ai.opencode/sessionID': 'ses_b' } } });
+    await handleRpc(call('github__create_issue'), hub, 'opencode');
+    await handleRpc(call('use_connected_tool'), hub, 'opencode');
+    await handleRpc(call('github__create_issue'), hub, 'Claude Code', undefined, undefined, undefined, { jobHint: 'job_abc' });
+    // The user's own agent's session is not one of Yuri's: no session, so its card stays alone.
+    await handleRpc(call('github__create_issue'), hub, 'OpenCode (yours)');
+    expect(hub.origins).toEqual([{ sessionId: 'ses_b' }, { sessionId: 'ses_b' }, { jobHint: 'job_abc' }, {}]);
+  });
+
+  it('resolves a grant from the session only for the opencode consumer', async () => {
+    const hub = makeHub();
+    const grants = { forSession: (s: string) => (s === 'ses_run' ? { token: 'rg_live' } as never : null) };
+    const call = { jsonrpc: '2.0', id: 1, method: 'tools/call', params: { name: 'github__create_issue', arguments: { title: 'A' }, _meta: { 'ai.opencode/sessionID': 'ses_run' } } };
+    await handleRpc(call, hub, 'opencode', undefined, undefined, grants);
+    await handleRpc(call, hub, 'Claude Code', undefined, undefined, grants);
+    expect(hub.calls.map((c) => c.grant)).toEqual(['rg_live', undefined]);
   });
 });
 
@@ -156,7 +188,7 @@ describe('agent tokens and the stable port', () => {
     for (const h of ['Claude Code (yours)', 'OpenCode (yours)']) {
       await rpc({ jsonrpc: '2.0', id: 1, method: 'tools/call', params: { name: 'github__list_issues', arguments: {} } }, { 'x-yuri-consumer': h });
     }
-    expect(hub.calls.map((c) => c.who)).toEqual(['opencode', 'opencode']);
+    expect(hub.calls.map((c) => c.who)).toEqual(['Claude Code', 'Claude Code']);
   });
 
   it('an unknown or revoked token is 401, with or without a token store', async () => {
@@ -246,5 +278,96 @@ describe('reach tools over the endpoint', () => {
     await req;
     await new Promise((ok) => setTimeout(ok, 100));
     expect(sig?.aborted).toBe(true);
+  });
+});
+
+describe('approval_prompt (Claude Code --permission-prompt-tool)', () => {
+  const names = (r: any) => r.result.tools.map((t: any) => t.name);
+  const prompt = (args: Record<string, unknown>) => ({ jsonrpc: '2.0', id: 7, method: 'tools/call', params: { name: 'approval_prompt', arguments: args, _meta: { 'claudecode/toolUseId': 'toolu_1' } } });
+  const writeArgs = { tool_name: 'Write', input: { file_path: '/w/x.txt', content: 'hi\n' }, tool_use_id: 'toolu_1' };
+  const answer = (r: any) => JSON.parse(r.result.content[0].text);
+
+  it("is listed only for Yuri's own Claude Code jobs, and only when approvals are wired", async () => {
+    const hub = makeHub();
+    const claudeApprove = async () => ({ allow: true });
+    expect(names(await handleRpc({ jsonrpc: '2.0', id: 1, method: 'tools/list' }, hub, 'Claude Code', undefined, undefined, undefined, { claudeApprove }))).toContain('approval_prompt');
+    for (const who of ['opencode', 'Yuri', 'Claude Code (yours)', 'OpenCode (yours)'] as Consumer[]) {
+      expect(names(await handleRpc({ jsonrpc: '2.0', id: 1, method: 'tools/list' }, hub, who, undefined, undefined, undefined, { claudeApprove })), who).not.toContain('approval_prompt');
+    }
+    expect(names(await handleRpc({ jsonrpc: '2.0', id: 1, method: 'tools/list' }, hub, 'Claude Code'))).not.toContain('approval_prompt');
+  });
+
+  it('allow answers behavior allow with the original input as updatedInput', async () => {
+    const seen: unknown[] = [];
+    const claudeApprove = async (r: unknown) => { seen.push(r); return { allow: true }; };
+    const r = await handleRpc(prompt(writeArgs), makeHub(), 'Claude Code', undefined, undefined, undefined, { claudeApprove, jobHint: 'job_abc' }) as any;
+    expect(r.result.isError).toBe(false);
+    expect(answer(r)).toEqual({ behavior: 'allow', updatedInput: { file_path: '/w/x.txt', content: 'hi\n' } });
+    expect(seen).toEqual([{ toolName: 'Write', input: { file_path: '/w/x.txt', content: 'hi\n' }, jobHint: 'job_abc' }]);
+  });
+
+  it('deny and timeout answer behavior deny with the message; a failure denies too', async () => {
+    const deny = await handleRpc(prompt(writeArgs), makeHub(), 'Claude Code', undefined, undefined, undefined, { claudeApprove: async () => ({ allow: false, message: 'The user declined.' }) }) as any;
+    expect(answer(deny)).toEqual({ behavior: 'deny', message: 'The user declined.' });
+    const timeout = await handleRpc(prompt(writeArgs), makeHub(), 'Claude Code', undefined, undefined, undefined, { claudeApprove: async () => ({ allow: false, message: 'No answer on screen in time.' }) }) as any;
+    expect(answer(timeout)).toEqual({ behavior: 'deny', message: 'No answer on screen in time.' });
+    const bare = await handleRpc(prompt(writeArgs), makeHub(), 'Claude Code', undefined, undefined, undefined, { claudeApprove: async () => ({ allow: false }) }) as any;
+    expect(answer(bare)).toEqual({ behavior: 'deny', message: 'The user declined.' });
+    const boom = await handleRpc(prompt(writeArgs), makeHub(), 'Claude Code', undefined, undefined, undefined, { claudeApprove: async () => { throw new Error('x'); } }) as any;
+    expect(answer(boom).behavior).toBe('deny');
+    const noTool = await handleRpc(prompt({ input: {} }), makeHub(), 'Claude Code', undefined, undefined, undefined, { claudeApprove: async () => ({ allow: true }) }) as any;
+    expect(answer(noTool).behavior).toBe('deny');
+  });
+
+  it('a missing or non-object input is denied without asking (never allowed as {})', async () => {
+    let asked = 0;
+    const claudeApprove = async () => { asked++; return { allow: true }; };
+    for (const input of [undefined, 'rm -rf /', ['a'], null]) {
+      const r = await handleRpc(prompt({ tool_name: 'Bash', input }), makeHub(), 'Claude Code', undefined, undefined, undefined, { claudeApprove }) as any;
+      expect(answer(r).behavior, String(input)).toBe('deny');
+    }
+    expect(asked).toBe(0);
+  });
+
+  it("hands the request's abort signal to the approver, so a killed job can withdraw its card", async () => {
+    const ac = new AbortController();
+    let got: AbortSignal | undefined;
+    const claudeApprove = (r: { signal?: AbortSignal }) => new Promise<{ allow: boolean; message?: string }>((resolve) => {
+      got = r.signal;
+      r.signal?.addEventListener('abort', () => resolve({ allow: false, message: 'Withdrawn.' }));
+    });
+    const p = handleRpc(prompt(writeArgs), makeHub(), 'Claude Code', undefined, ac.signal, undefined, { claudeApprove });
+    await Promise.resolve();
+    expect(got).toBe(ac.signal);
+    ac.abort();
+    expect(answer(await p)).toEqual({ behavior: 'deny', message: 'Withdrawn.' });
+  });
+
+  it('is refused for every other consumer and never reaches the hub or the approver', async () => {
+    const hub = makeHub();
+    let asked = 0;
+    const claudeApprove = async () => { asked++; return { allow: true }; };
+    for (const who of ['opencode', 'Yuri', 'Claude Code (yours)', 'OpenCode (yours)'] as Consumer[]) {
+      const r = await handleRpc(prompt(writeArgs), hub, who, undefined, undefined, undefined, { claudeApprove }) as any;
+      expect(r.result.isError, who).toBe(true);
+    }
+    expect(asked).toBe(0);
+    expect(hub.calls).toEqual([]);
+  });
+
+  it('over HTTP: the shared bearer gets it with its X-Yuri-Job hint; Yuri, the brain and agent tokens do not', async () => {
+    const seen: any[] = [];
+    ep = await startConnectorEndpoint(makeHub(), undefined, {
+      claudeApprove: async (r) => { seen.push(r); return { allow: false, message: 'The user declined.' }; },
+      brainToken: 'brain-tok',
+      agentTokens: { agentForToken: (t) => (t === 'agent-tok' ? 'claude' : null) },
+    });
+    const ok = await rpc(prompt(writeArgs), { 'x-yuri-consumer': 'Claude Code', 'x-yuri-job': 'job_123' });
+    expect(answer(ok.json)).toEqual({ behavior: 'deny', message: 'The user declined.' });
+    expect(seen).toEqual([{ toolName: 'Write', input: writeArgs.input, jobHint: 'job_123', signal: expect.any(AbortSignal) }]);
+    expect((await rpc(prompt(writeArgs), { 'x-yuri-consumer': 'Yuri' })).json.result.isError).toBe(true);
+    expect((await rpc(prompt(writeArgs), {}, 'brain-tok')).json.result.isError).toBe(true);
+    expect((await rpc(prompt(writeArgs), { 'x-yuri-job': 'job_9' }, 'agent-tok')).json.result.isError).toBe(true);
+    expect(seen).toHaveLength(1);
   });
 });
