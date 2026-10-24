@@ -159,6 +159,14 @@ export const DEFAULT_USAGE_CONFIG: UsageConfig = {
   limits: DEFAULT_MODEL_LIMITS,
 };
 
+/** What Yuri's own agent work may cost per local day. A soft limit: over it, new thinks and jobs ask first. */
+export interface SpendConfig {
+  /** Unset = no budget and no gate. */
+  dailyBudgetUsd?: number;
+}
+
+export const DEFAULT_SPEND_CONFIG: SpendConfig = {};
+
 // ── WS DTOs (streamed to the renderer; distinct from the config file) ────────────
 
 /** One model's usage tally for the day, as streamed to the UI. */
@@ -341,6 +349,7 @@ export interface YuriConfig {
   engagement: EngagementConfig;
   ai: AiConfig;
   usage?: UsageConfig;
+  spend?: SpendConfig;
   mcpServers?: MCPServerEntry[];
   /** When the Settings MCP servers were moved into Integrations (one-time, at daemon start). */
   mcpServersMigratedAt?: number;
@@ -390,4 +399,5 @@ export const DEFAULT_CONFIG: YuriConfig = {
     gemini: { keys: [], models: DEFAULT_GEMINI_MODEL_GROUPS },
   },
   usage: DEFAULT_USAGE_CONFIG,
+  spend: DEFAULT_SPEND_CONFIG,
 };

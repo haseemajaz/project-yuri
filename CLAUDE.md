@@ -82,6 +82,8 @@ Quick local typecheck of one app without turbo overhead:
 | Voice connector tools | `apps/daemon/src/connectors/voice-tools.ts` |
 | Integrations view | `apps/desktop-ui/src/renderer/components/views/{IntegrationsView,ConnectorPanel,AddConnectorForm,connector-ui}.tsx`, `stores/integrations.ts` |
 | Background tasks | `apps/daemon/src/tasks/task-scheduler.ts` |
+| Spending: per-agent usage adapters (`fromOpencodeStep`, `fromClaudeResult`, …), the ledger + `SpendState`, the daily-budget gate (`SpendGuard`, kv `spend_ack_day`) | `apps/daemon/src/spend/{usage,ledger,guard}.ts`; store `packages/memory-engine/src/spend-store.ts`; wired in `server.ts` (`overBudgetGate`, `spendChanged`) |
+| Per-session opencode usage tally (sums `session.step.ended` cost/tokens for her thinks and jobs) | `apps/daemon/src/brain/usage-tally.ts` |
 | Routines (schedule math, runner, grants/auto-approve, delivery, service, memory guard, WS contract) | `apps/daemon/src/routines/*.ts`; running-task descriptions `apps/daemon/src/tasks/task-view.ts`; wired in `server.ts startRoutines()` |
 | Routine store (tables + queries) | `packages/memory-engine/src/routine-store.ts` |
 | Routines view, form, result card, store | `apps/desktop-ui/src/renderer/components/views/{RoutinesView,RoutineForm}.tsx`, `components/RoutineResultCard.tsx` (mounted by `Dashboard.tsx`), `stores/routines.ts` |
@@ -188,6 +190,15 @@ connection alone. Connector writes ask on screen through a SECOND `ApprovalBroke
 `handlePermissionReply` routes it by the `yuri-` prefix. It is deliberately NOT reset in
 `closeSession()` — background agents (opencode, Claude Code) hit connectors with no
 voice session up — only on daemon shutdown.
+
+**Spend messages.** Daemon → UI: `spend_state` (`{state: SpendState}`, `spend/ledger.ts`; broadcast on every
+ledger change (debounced 2 s) and budget change, in the join snapshot, and the answer to `get_spend` for the
+asker). UI → daemon: `get_spend`, `update_spend` (`{dailyBudgetUsd: number | null}`; `null` clears, ≤ 0 or
+> 1000 is answered with `error`; saved to `config.json` `spend`). Over the budget, a new think or a
+`dispatch_subagent` job asks first with a once-only `over_budget` card (`yuri-` id, `who: 'Yuri'`, on the
+`permission_*` channel); a yes covers the rest of the local day (kv `spend_ack_day`), a no or the 2-minute
+timeout leaves it unstarted, and with no window open it starts anyway (logged). Routine runs and delegated
+jobs never ask.
 
 **Routines messages** (`routines/ws-contract.ts`, handled by `handleRoutineMessage`). UI → daemon:
 `create_routine`, `update_routine`, `pause_routine`, `resume_routine`, `delete_routine`,

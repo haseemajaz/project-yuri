@@ -10,7 +10,7 @@ import { GeminiKeyPool } from './providers/gemini-key-pool';
 import type { ProjectHooks, ToolAgent } from './agents/tool-agent';
 import { randomBytes } from 'node:crypto';
 import type { MCPServerManager } from './mcp/server-manager';
-import { persistentMemory, addDays, ConversationStore, MAIN_CONVERSATION_ID, migrateToMainThread, getDb, localDayKey, localDayBounds, PersonStore, ProjectStore, RoutineStore, ThreadStore, VaultIndex, UsageStore, WorkLogStore, createGeminiEmbedder, type Embedder, type ProjectRecord, type StoredMessage } from '@yuri/memory-engine';
+import { persistentMemory, addDays, ConversationStore, MAIN_CONVERSATION_ID, migrateToMainThread, getDb, localDayKey, localDayBounds, PersonStore, ProjectStore, RoutineStore, SpendStore, ThreadStore, VaultIndex, UsageStore, WorkLogStore, createGeminiEmbedder, type Embedder, type ProjectRecord, type StoredMessage } from '@yuri/memory-engine';
 import { findProjectRoot } from './projects/project-context';
 import { VaultService, VaultWriteError } from './vault/vault-service';
 import { obsidianUri, resolveVaultRoots, toWriteRel } from './vault/vault-roots';
@@ -26,6 +26,8 @@ import { matchProject } from './projects/match-project';
 import { createSpeakerIdentifier, type SpeakerIdentifier } from '@yuri/voice-engine';
 import { activityLog, describeError } from './activity-log';
 import { UsageMeter } from './usage-meter';
+import { SpendLedger } from './spend/ledger';
+import { OVER_BUDGET_REFUSAL, SpendGuard, overBudgetAction, parseDailyBudget } from './spend/guard';
 import type { TextProvider, StructuredRequest, StructuredResult } from './providers/text-provider';
 import { findExecutable } from './system-path';
 import { removeTokenFile, verifyUpgrade, writeTokenFile, type SocketAuth } from './socket-auth';
@@ -241,6 +243,12 @@ export class DaemonServer {
   private personStore = new PersonStore();
   private usageStore = new UsageStore();
   private usageMeter: UsageMeter;
+  /** What her thinks and jobs cost (as the agents report it), and the daily budget's gate. */
+  private spendLedger = new SpendLedger(new SpendStore(), this.usageStore, () => this.dailyBudget());
+  private spendGuard = new SpendGuard(this.spendLedger, () => this.dailyBudget(), {
+    get: (k) => this.threadStore.getKv(k) ?? null,
+    set: (k, v) => this.threadStore.setKv(k, v),
+  });
   private speakerId: SpeakerIdentifier;
   // Every message lands in the one continuous thread; sessions no longer own a conversation.
   private currentConversationId: string | undefined = MAIN_CONVERSATION_ID;
@@ -462,6 +470,10 @@ export class DaemonServer {
       limits: usageCfg.limits ?? DEFAULT_USAGE_CONFIG.limits,
     });
 
+    // Every think and job (opencode, Claude Code, agy, delegated, routine runs) books its spend here.
+    opencodeBrain.onSpend = jobManager.onSpend = (r) => this.spendLedger.record(r);
+    this.spendLedger.onChange(() => this.spendChanged());
+
     // Let Yuri bind a name to the current speaker's voiceprint (quota-free DB write),
     // so a recognized voice is greeted by name instead of being asked every session.
     this.toolAgent.setRememberSpeaker((name) => {
@@ -531,6 +543,7 @@ export class DaemonServer {
     // continueJob: this run's jobs first (so a still-running one is caught),
     // then the work log, which survives restarts.
     this.toolAgent.setApprovalGate((name, args) => this.approveToolCall(name, args));
+    this.toolAgent.setSpendGate((label) => this.overBudgetGate(label));
     this.toolAgent.setConversationMode((mode, bargeIn) => this.switchConversationMode(mode, bargeIn));
     this.toolAgent.setProjectDirsFn(() => this.config.projectDirs ?? []);
     this.projectHooks = {
@@ -1359,6 +1372,7 @@ export class DaemonServer {
         { type: 'settings_config', settings: settingsDto(this.config) },
         this.vaultSettingsMessage(),
         { type: 'usage_snapshot', snapshot: this.buildUsageSnapshot() },
+        { type: 'spend_state', state: this.spendLedger.state() },
         { type: 'models_config', config: this.currentModelsConfig() },
         this.agentsConfigMessage(),
         agyHookStatusMessage(os.homedir()),
@@ -1572,6 +1586,60 @@ export class DaemonServer {
     note: Omit<BurstItem, 'id' | 'key'>,
   ): void {
     this.approvalBurst.add({ id: req.id, key: approvalGroupKey(req), ...note });
+  }
+
+  private dailyBudget(): number | null {
+    return this.config.spend?.dailyBudgetUsd ?? null;
+  }
+
+  /** Spend or the budget changed: every window gets the new state; the day's first crossing is logged. */
+  private spendChanged(): void {
+    this.broadcast({ type: 'spend_state', state: this.spendLedger.state() });
+    if (this.spendGuard.firstCrossingToday()) {
+      activityLog.record({ kind: 'system', status: 'info', title: 'spend · over today\'s budget' });
+    }
+  }
+
+  /** Settings → daily budget. null clears it; anything outside (0, 1000] is refused. */
+  private handleUpdateSpend(ws: WebSocket, value: unknown): void {
+    const parsed = parseDailyBudget(value);
+    if (!parsed.ok) {
+      this.send(ws, { type: 'error', message: 'A daily budget must be more than $0 and at most $1000.' });
+      return;
+    }
+    const spend = { ...this.config.spend };
+    if (parsed.value === null) delete spend.dailyBudgetUsd;
+    else spend.dailyBudgetUsd = parsed.value;
+    this.config.spend = spend;
+    this.saveConfig();
+    this.spendChanged();
+  }
+
+  /**
+   * Over today's budget, a new think or (non-routine) job asks on screen before it starts; a yes
+   * covers the rest of the day. Null = start; otherwise the tool's error. Routine runs never come
+   * here (they dispatch through the routine runner), and neither do jobs a think or job delegates
+   * mid-run (that run was already allowed to start). A soft limit must never mute her: with no
+   * window open it starts anyway, and says so in the log.
+   */
+  private async overBudgetGate(label: string): Promise<string | null> {
+    if (!this.spendGuard.needsAsk()) return null;
+    const target = label.replace(/\s+/g, ' ').trim().slice(0, 120) || 'this task';
+    if (noWindowReply(this.clients.size)) {
+      activityLog.record({ kind: 'system', status: 'info', title: 'spend · over budget, started anyway (no window open)', detail: target });
+      return null;
+    }
+    const need: ApprovalNeed = { kind: 'over_budget', once: true, action: overBudgetAction(this.dailyBudget() ?? 0), target };
+    let requestId = '';
+    const reply = await this.approvals.request(need, (req) => {
+      requestId = req.id;
+      this.broadcast({ type: 'permission_request', request: req });
+      this.announceApproval(req, { who: 'Yuri', action: need.action, target, speak: true });
+    });
+    this.broadcast({ type: 'permission_resolved', id: requestId, reply });
+    if (reply === 'reject') return OVER_BUDGET_REFUSAL;
+    this.spendGuard.acknowledge();
+    return null;
   }
 
   /**
@@ -3144,7 +3212,9 @@ ${agentsPromptBlock(agents)}` }] }],
               facts: { duration: `${((Date.now() - toolStart) / 1000).toFixed(1)}s` },
             },
           });
-          if (failed) {
+          if (!result.success && result.error === OVER_BUDGET_REFUSAL) {
+            this.speechGate?.submit(`[System] You did not start thinking about "${topic}": the user is over today's spending budget and did not approve starting it on screen. Tell the user in ONE short sentence. Do NOT call think again for it unless they ask.`);
+          } else if (failed) {
             this.speechGate?.submit(`[System] Your thinking about "${topic}" did NOT complete (it timed out or errored). Details: ${text}\n\nBriefly tell the user that this one didn't finish, name what it was about, and ASK whether they want you to retry or take a different approach. Do NOT call think again for it unless they say yes.`);
           } else {
             // Labelled so she says "about <topic>: ..." — with several thoughts in
@@ -3449,6 +3519,14 @@ ${agentsPromptBlock(agents)}` }] }],
 
       case 'get_usage':
         this.send(ws, { type: 'usage_snapshot', snapshot: this.buildUsageSnapshot() });
+        break;
+
+      case 'get_spend':
+        this.send(ws, { type: 'spend_state', state: this.spendLedger.state() });
+        break;
+
+      case 'update_spend':
+        this.handleUpdateSpend(ws, payload.dailyBudgetUsd);
         break;
 
       case 'get_models_config':
@@ -4526,6 +4604,7 @@ ${agentsPromptBlock(agents)}` }] }],
     if (this.routinesStateTimer) { clearTimeout(this.routinesStateTimer); this.routinesStateTimer = null; }
     if (this.backfillTimer) { clearInterval(this.backfillTimer); this.backfillTimer = null; }
     this.compactor.stop();
+    this.spendLedger.dispose();
     this.closeSession();
     if (this.wss) {
       this.wss.close();

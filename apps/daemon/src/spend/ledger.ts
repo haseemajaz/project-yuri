@@ -116,11 +116,20 @@ export class SpendLedger {
     return () => this.listeners.delete(fn)
   }
 
+  /** Drops a pending change notice (daemon shutdown). */
+  dispose(): void {
+    if (this.timer) clearTimeout(this.timer)
+    this.timer = null
+  }
+
   private scheduleChange(): void {
     if (this.timer) clearTimeout(this.timer)
     this.timer = setTimeout(() => {
       this.timer = null
-      for (const fn of this.listeners) fn()
+      for (const fn of this.listeners) {
+        // One broken listener must not starve the others.
+        try { fn() } catch (e) { console.error('[YURI:spend] change listener failed:', e) }
+      }
     }, CHANGE_DEBOUNCE_MS)
   }
 }
