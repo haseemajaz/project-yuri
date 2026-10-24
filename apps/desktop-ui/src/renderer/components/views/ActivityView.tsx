@@ -1,5 +1,6 @@
-import { useMemo, useState } from 'react'
-import { useActivityStore, type ActivityEvent, type ActivityKind } from '../../stores/activity'
+import { useEffect, useMemo, useRef, useState } from 'react'
+import { useActivityStore, type ActivityEvent, type ActivityKind, type ActivityStatus } from '../../stores/activity'
+import { composeRows, isFiltered } from '../../lib/activity-history'
 import { debugText, hasDebug } from '../../lib/activity-debug'
 
 /** Which token each kind of event borrows. Everything is a token — no hex here. */
@@ -13,6 +14,13 @@ const FILTERS: Array<{ label: string; kinds: ActivityKind[] | null }> = [
   { label: 'Thinking', kinds: ['think'] },
   { label: 'Tasks', kinds: ['task', 'job'] },
   { label: 'Problems', kinds: ['error'] },
+]
+
+const STATUS_FILTERS: Array<{ label: string; statuses: ActivityStatus[] | null }> = [
+  { label: 'All', statuses: null },
+  { label: 'Running', statuses: ['running'] },
+  { label: 'Failed', statuses: ['failed'] },
+  { label: 'OK', statuses: ['ok'] },
 ]
 
 function rel(ts: number): string {
@@ -92,10 +100,22 @@ function DebugPanel({ e }: { e: ActivityEvent }) {
  * scheduled tasks, MCP lifecycle, and every failure. This is where a toast the
  * user missed can be found again.
  */
-export default function ActivityView() {
+export default function ActivityView({ onSend }: { onSend: (msg: Record<string, unknown>) => void }) {
   const events = useActivityStore((s) => s.events)
   const clear = useActivityStore((s) => s.clear)
-  const [filter, setFilter] = useState(0)
+  const history = useActivityStore((s) => s.history)
+  const hasMore = useActivityStore((s) => s.hasMore)
+  const loading = useActivityStore((s) => s.loading)
+  const loadOlder = useActivityStore((s) => s.loadOlder)
+  const setServerFilter = useActivityStore((s) => s.setFilter)
+  const storeFilter = useActivityStore((s) => s.filter)
+  const { kind: filter, status: statusFilter, text } = useActivityStore((s) => s.ui)
+  const setUi = useActivityStore((s) => s.setUi)
+  const [query, setQuery] = useState(text.trim())
+  useEffect(() => {
+    const t = setTimeout(() => setQuery(text.trim()), 250)
+    return () => clearTimeout(t)
+  }, [text])
   // Keyed by refId-or-id, matching the store's upsert key, so an entry that is
   // updated in place (running → failed) stays open across the update.
   const [open, setOpen] = useState<Set<string>>(() => new Set())
@@ -106,10 +126,28 @@ export default function ActivityView() {
   })
 
   const kinds = FILTERS[filter].kinds
-  const rows = useMemo(
-    () => [...events].reverse().filter((e) => !kinds || kinds.includes(e.kind)),
-    [events, kinds],
+  const statuses = STATUS_FILTERS[statusFilter].statuses
+  const active = useMemo(
+    () => ({ kinds: kinds ?? undefined, statuses: statuses ?? undefined, query: query || undefined }),
+    [kinds, statuses, query],
   )
+  // A filter that differs from the store's restarts the server list. On remount they agree, so
+  // the list the store already holds is kept.
+  useEffect(() => {
+    if (JSON.stringify(active) !== JSON.stringify(storeFilter)) setServerFilter(active, onSend)
+  }, [active, storeFilter, onSend, setServerFilter])
+
+  const clearedAt = useActivityStore((s) => s.clearedAt)
+  const rows = useMemo(() => composeRows(events, history, active, clearedAt), [events, history, active, clearedAt])
+
+  const footer = useRef<HTMLDivElement>(null)
+  useEffect(() => {
+    const el = footer.current
+    if (!el || !hasMore || loading || typeof IntersectionObserver === 'undefined') return
+    const io = new IntersectionObserver((entries) => { if (entries.some((x) => x.isIntersecting)) loadOlder(onSend) })
+    io.observe(el)
+    return () => io.disconnect()
+  }, [hasMore, loading, history.length, rows.length, loadOlder, onSend])
 
   return (
     <>
@@ -125,21 +163,30 @@ export default function ActivityView() {
               key={f.label}
               type="button"
               aria-pressed={i === filter}
-              onClick={() => setFilter(i)}
+              onClick={() => setUi({ kind: i })}
             >
               {f.label}
             </button>
           ))}
         </div>
-        {events.length > 0 && (
+        <div className="seg" role="group" aria-label="Filter by status">
+          {STATUS_FILTERS.map((f, i) => (
+            <button key={f.label} type="button" aria-pressed={i === statusFilter} onClick={() => setUi({ status: i })}>{f.label}</button>
+          ))}
+        </div>
+        <input type="search" placeholder="Search activity…" aria-label="Search activity" value={text} onChange={(e) => setUi({ text: e.target.value })} />
+        {(events.length > 0 || history.length > 0) && (
           <button type="button" className="btn danger" onClick={clear}>Clear</button>
         )}
       </div>
 
-      {rows.length === 0 ? (
+      {rows.length === 0 && !hasMore ? (
         <div className="empty">
-          <b>Nothing logged</b>
-          Every tool she reaches for, and every failure, lands here.
+          {isFiltered(active) ? (
+            <><b>Nothing matches</b>Try a different filter or search.</>
+          ) : (
+            <><b>Nothing logged</b>Every tool she reaches for, and every failure, lands here.</>
+          )}
         </div>
       ) : (
         <div className="rows">
@@ -175,6 +222,9 @@ export default function ActivityView() {
           })}
         </div>
       )}
+      <div ref={footer} className="row-sub" style={{ textAlign: 'center', padding: '12px 0' }}>
+        {hasMore || loading ? 'Loading…' : rows.length > 0 ? 'No more' : null}
+      </div>
     </>
   )
 }

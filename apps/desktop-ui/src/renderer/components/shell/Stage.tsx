@@ -116,7 +116,7 @@ export default function Stage(props: StageProps) {
           )}
           {view === 'integrations' && <IntegrationsView onSend={props.onSend} />}
           {view === 'routines' && <RoutinesView onSend={props.onSend} />}
-          {view === 'activity' && <ActivityView />}
+          {view === 'activity' && <ActivityView onSend={props.onSend} />}
           {view === 'usage' && <UsageView />}
           {view === 'models' && (
             <ModelsView

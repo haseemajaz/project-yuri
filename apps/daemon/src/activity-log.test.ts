@@ -1,6 +1,6 @@
 // apps/daemon/src/activity-log.test.ts
-import { describe, it, expect } from 'vitest';
-import { ActivityLog, capDebug, describeError } from './activity-log';
+import { describe, it, expect, vi } from 'vitest';
+import { ActivityLog, capDebug, describeError, ACTIVITY_KEEP_MS, INTERRUPTED_DETAIL, type ActivityEvent, type ActivityPersistence } from './activity-log';
 
 describe('ActivityLog', () => {
   it('records events newest-last and assigns id/ts', () => {
@@ -83,5 +83,85 @@ describe('debug details', () => {
     expect(text).toContain('cause: Error: not on PATH');
     expect(describeError('plain')).toBe('plain');
     expect(describeError({ status: 500, message: 'Internal' })).toContain('500: Internal');
+  });
+});
+
+describe('ActivityLog persistence', () => {
+  const fakeStore = () => {
+    const rows = new Map<string, ActivityEvent>();
+    const calls = { prune: [] as number[], failRunning: [] as string[], upsert: 0 };
+    const store: ActivityPersistence & { rows: typeof rows; calls: typeof calls; throwOnUpsert?: boolean } = {
+      rows, calls,
+      upsert(e) { calls.upsert++; if (store.throwOnUpsert) throw new Error('disk full'); rows.set(e.id, e); },
+      newest: (n) => [...rows.values()].sort((a, b) => a.ts - b.ts).slice(-n),
+      pruneOlderThan: (ts) => { calls.prune.push(ts); return 0; },
+      failRunning: (detail) => {
+        calls.failRunning.push(detail);
+        const out: ActivityEvent[] = [];
+        for (const [id, e] of rows) if (e.status === 'running') { const f = { ...e, status: 'failed' as const, detail }; rows.set(id, f); out.push(f); }
+        return out;
+      },
+    };
+    return store;
+  };
+
+  it('record writes the capped event through', () => {
+    const store = fakeStore(); const log = new ActivityLog(); log.attachStore(store);
+    const big = 'x'.repeat(9000);
+    const e = log.record({ kind: 'tool', title: 't', status: 'ok', debug: { output: big } });
+    expect(store.rows.get(e.id)!.debug).toEqual(capDebug({ output: big }));
+  });
+
+  it('update upserts the existing event id even when matched by refId', () => {
+    const store = fakeStore(); const log = new ActivityLog(); log.attachStore(store);
+    const e = log.record({ kind: 'tool', title: 't', status: 'running', refId: 'r1' });
+    log.update('r1', { status: 'ok' });
+    log.update('r1', { detail: 'again' });
+    expect([...store.rows.keys()]).toEqual([e.id]);
+    expect(store.rows.get(e.id)).toMatchObject({ status: 'ok', detail: 'again' });
+  });
+
+  it('a throwing store never breaks record/update', () => {
+    const store = fakeStore(); store.throwOnUpsert = true;
+    let t = 1_000_000; const log = new ActivityLog(); log.attachStore(store, () => t);
+    const err = vi.spyOn(console, 'error').mockImplementation(() => {});
+    const e = log.record({ kind: 'tool', title: 't', status: 'running', refId: 'r' });
+    log.update('r', { status: 'ok' });
+    log.record({ kind: 'system', title: 'u', status: 'info' });
+    expect(log.list()).toHaveLength(2);
+    expect(log.list()[0]).toMatchObject({ id: e.id, status: 'ok' });
+    expect(err.mock.calls.length).toBe(1);
+    t += 61_000;
+    log.record({ kind: 'system', title: 'v', status: 'info' });
+    expect(err.mock.calls.length).toBe(2);
+    err.mockRestore();
+  });
+
+  it('attachStore loads the newest 200 and marks running entries failed', () => {
+    const store = fakeStore();
+    for (let i = 0; i < 250; i++) store.rows.set(`e${i}`, { id: `e${i}`, ts: 1000 + i, kind: 'system', title: `e${i}`, status: i === 249 ? 'running' : 'ok' });
+    const log = new ActivityLog(); let fired = 0; log.onChange = () => { fired++; };
+    log.attachStore(store, () => 2000);
+    const list = log.list();
+    expect(list).toHaveLength(200);
+    expect(list[0].id).toBe('e50');
+    expect(list[199]).toMatchObject({ id: 'e249', status: 'failed', detail: INTERRUPTED_DETAIL });
+    expect(fired).toBe(0);
+  });
+
+  it('attachStore keeps and stores entries recorded before it', () => {
+    const store = fakeStore(); const log = new ActivityLog();
+    const early = log.record({ kind: 'error', title: 'vault', status: 'failed', ts: 5000 });
+    log.attachStore(store, () => 6000);
+    expect(store.rows.has(early.id)).toBe(true);
+    expect(log.list().map((e) => e.id)).toContain(early.id);
+  });
+
+  it('attachStore prunes older than 7 days', () => {
+    const store = fakeStore(); const log = new ActivityLog();
+    log.attachStore(store, () => 10 * ACTIVITY_KEEP_MS);
+    expect(store.calls.prune).toEqual([9 * ACTIVITY_KEEP_MS]);
+    log.prune();
+    expect(store.calls.prune).toEqual([9 * ACTIVITY_KEEP_MS, 9 * ACTIVITY_KEEP_MS]);
   });
 });

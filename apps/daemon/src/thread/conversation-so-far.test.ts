@@ -1,7 +1,9 @@
 import { describe, it, expect } from 'vitest';
-import type { StoredMessage } from '@yuri/memory-engine';
+import type { PeriodSummary, StoredMessage } from '@yuri/memory-engine';
 import { buildConversationSoFar, dayLabel, loadOlderDays, promptDialogue, type OlderDay, type OlderDaySource, type SoFarInput } from './conversation-so-far';
 import { buildWorkingStateBlock } from '../system-instruction';
+import { addDays } from '@yuri/memory-engine';
+import { isoWeekOf, monthOf, periodLabel } from './periods';
 
 const Y = '2026-10-15';
 const T = '2026-10-16';
@@ -106,8 +108,150 @@ describe('buildConversationSoFar', () => {
     expect(roomy.text.indexOf('(not yet summarized)')).toBeLessThan(roomy.text.indexOf('Yesterday'));
   });
 
+  it('with no periods, the block is identical to the block without them', () => {
+    const raw = u('2026-10-11', 'raw old');
+    const fixtures: Partial<SoFarInput>[] = [
+      { olderDays: [od('2026-10-12', 'A'), od('2026-10-13', 'B')], recent: [u(Y, 'yo'), a(T, 'hey')] },
+      { summaryBudget: 60, olderDays: [od('2026-10-01', 'x'.repeat(40)), od('2026-10-02', 'keep me')] },
+      { olderDays: [od('2026-10-10', undefined, ['s1', 's2']), od('2026-10-11', undefined, [], [raw])] },
+      { recent: [u(T, 'first', 1), u(T, 'x'.repeat(50), 2), u(T, 'last', 3)], rawBudget: 90 },
+      { olderDays: [od('2026-10-10', '')] },
+      { recent: [u(T, 'hi')], workingNote: { text: 'building the thread', updatedAt: NOW - 3_600_000 } },
+      { olderDays: Array.from({ length: 30 }, (_, k) => od(`2026-09-${String(k + 1).padStart(2, '0')}`, 'z'.repeat(670))), recent: [u(Y, 'yo')] },
+    ];
+    for (const f of fixtures) {
+      const before = buildConversationSoFar(inp(f));
+      const after = buildConversationSoFar(inp({ ...f, periods: [] }));
+      expect(after.text).toBe(before.text);
+      expect(after.inContextSince).toBe(before.inContextSince);
+      expect([...after.inContextIds]).toEqual([...before.inContextIds]);
+    }
+  });
+
+  it('matches the block from before week/month rows existed (golden), with no rows and with unusable ones', () => {
+    // Captured from the pre-roll-up conversation-so-far.ts (git HEAD) for this input.
+    const golden =
+      '--- CONVERSATION SO FAR ---\nThis is one continuous conversation across sessions. Older days are summarized; ' +
+      'yesterday and today are word for word. Never ask the user to repeat anything in it.\n- Oct 12: A\n- Oct 13: B\n' +
+      'Oct 11 (not yet summarized):\n[09:30] You: raw old\nYesterday:\n[09:30] You: yo\nToday:\n[09:30] Yuri: hey';
+    const olderDays = [
+      od('2026-10-09', 'dropped by budget'), od('2026-10-10', undefined, ['s1', 's2']),
+      od('2026-10-11', undefined, [], [u('2026-10-11', 'raw old')]), od('2026-10-12', 'A'), od('2026-10-13', 'B'),
+    ];
+    const unusable: PeriodSummary = { period: '2026-W43', kind: 'week', startDay: '2026-10-19', endDay: '2026-10-25', summary: 'later', dayCount: 7, createdAt: 1, source: 'thinker' };
+    for (const periods of [undefined, [], [unusable]]) {
+      const { text } = buildConversationSoFar(inp({ summaryBudget: 60, olderDays, recent: [u(Y, 'yo'), a(T, 'hey')], periods }));
+      expect(text).toBe(golden);
+    }
+  });
+
+  it('with periods, older weeks are shown as week lines and raw fallback days still show', () => {
+    const raw = u('2026-10-14', 'raw unsummarized');
+    const olderDays = [
+      ...Array.from({ length: 7 }, (_, k) => od(`2026-10-${String(k + 5).padStart(2, '0')}`, 'w'.repeat(700))),
+      od('2026-10-13', 'recent day'),
+      od('2026-10-14', undefined, [], [raw]),
+    ];
+    const week: PeriodSummary = { period: '2026-W41', kind: 'week', startDay: '2026-10-05', endDay: '2026-10-11', summary: 'the week', dayCount: 7, createdAt: 1, source: 'thinker' };
+    const { text, inContextIds } = buildConversationSoFar(inp({ olderDays, periods: [week], recent: [u(Y, 'yo')], summaryBudget: 2000 }));
+    expect(text).toContain('- Week of Oct 5–11: the week');
+    expect(text).not.toContain('www');
+    expect(text).toContain('- Oct 13: recent day');
+    expect(text).toContain('raw unsummarized');
+    expect(inContextIds.has(raw.id)).toBe(true);
+    expect(text.indexOf('Week of')).toBeLessThan(text.indexOf('Oct 13: recent'));
+    expect(text.indexOf('Oct 13: recent')).toBeLessThan(text.indexOf('(not yet summarized)'));
+  });
+
+  it('shows the week that ended yesterday as its week line', () => {
+    const olderDays = Array.from({ length: 6 }, (_, k) => od(`2026-10-${String(k + 5).padStart(2, '0')}`, 'd'.repeat(700)));
+    const week: PeriodSummary = { period: '2026-W41', kind: 'week', startDay: '2026-10-05', endDay: '2026-10-11', summary: 'last week', dayCount: 7, createdAt: 1, source: 'thinker' };
+    const { text } = buildConversationSoFar(inp({ today: '2026-10-12', yesterday: '2026-10-11', olderDays, periods: [week], recent: [u('2026-10-11', 'sunday chat')], summaryBudget: 2000 }));
+    expect(text).toContain('- Week of Oct 5–11: last week');
+    expect(text).not.toContain('ddd');
+    expect(text).toContain('sunday chat');
+  });
+
   it('re-exports dayLabel', () => {
     expect(dayLabel('2026-10-14')).toBe('Oct 14');
+  });
+});
+
+/** Deterministic PRNG, so a failing case can be replayed by its seed. */
+function rng(seed: number) {
+  return () => {
+    seed = (seed + 0x6d2b79f5) | 0;
+    let t = Math.imul(seed ^ (seed >>> 15), 1 | seed);
+    t = (t + Math.imul(t ^ (t >>> 7), 61 | t)) ^ t;
+    return ((t ^ (t >>> 14)) >>> 0) / 4294967296;
+  };
+}
+const TODAY = '2026-10-24';
+/** 200 calendar days before yesterday: some with dialogue, summaries of mixed (often short) length, rows for most ended periods. */
+function randomHistory(seed: number, o: { every?: number; len?: [number, number]; week?: number; month?: number | null; missing?: number } = {}) {
+  const r = rng(seed);
+  const between = ([lo, hi]: [number, number]) => lo + Math.floor(r() * (hi - lo + 1));
+  const every = o.every ?? 1 + Math.floor(r() * 3);
+  const len = o.len ?? (r() < 0.5 ? [20, 120] : [20, 1500]);
+  const olderDays: OlderDay[] = [];
+  for (let k = 200; k >= 2; k--) {
+    const day = addDays(TODAY, -k);
+    if (k % every !== 0) continue;
+    olderDays.push(od(day, r() < 0.05 ? '' : `${day} ${'x'.repeat(between(len))}`));
+  }
+  const periods = new Map<string, PeriodSummary>();
+  for (const d of olderDays) {
+    for (const [kind, p] of [['week', isoWeekOf(d.day)], ['month', monthOf(d.day)]] as const) {
+      if (p.endDay >= TODAY || periods.has(p.period) || r() < (o.missing ?? 0.15)) continue;
+      const size = kind === 'week' ? o.week ?? between([100, 450]) : o.month === null ? 0 : o.month ?? between([100, 500]);
+      if (size) periods.set(p.period, { ...p, kind, summary: `${p.period} ${'p'.repeat(size)}`, dayCount: 7, createdAt: 1, source: 'thinker' });
+    }
+  }
+  return { olderDays, periods: [...periods.values()] };
+}
+/** Which older days the block's summary lines cover, and how many times. */
+function coveredDays(text: string, olderDays: OlderDay[], periods: PeriodSummary[]): Map<string, number> {
+  const count = new Map<string, number>();
+  for (const line of text.split('\n').filter((l) => l.startsWith('- '))) {
+    const label = line.slice(2, line.indexOf(':'));
+    const p = periods.find((x) => periodLabel(x) === label);
+    const hit = p ? olderDays.filter((d) => d.day >= p.startDay && d.day <= p.endDay) : olderDays.filter((d) => dayLabel(d.day) === label);
+    for (const d of hit) count.set(d.day, (count.get(d.day) ?? 0) + 1);
+  }
+  return count;
+}
+const soFar = (olderDays: OlderDay[], periods?: PeriodSummary[]) =>
+  buildConversationSoFar(inp({ today: TODAY, yesterday: addDays(TODAY, -1), olderDays, periods })).text;
+
+describe('buildConversationSoFar with week and month rows', () => {
+  it('covers every day the day-only block covers, each once, over mixed and short day lengths', () => {
+    for (let seed = 1; seed <= 150; seed++) {
+      const { olderDays, periods } = randomHistory(seed);
+      const before = coveredDays(soFar(olderDays), olderDays, []);
+      const after = coveredDays(soFar(olderDays, periods), olderDays, periods);
+      for (const [day] of before) expect(after.has(day), `seed ${seed}: ${day}`).toBe(true);
+      for (const [day, n] of after) expect(n, `seed ${seed}: ${day}`).toBe(1);
+    }
+  });
+
+  it('a week line costlier than its short day lines does not cost reach (1 dialogue day in 3, 60 chars)', () => {
+    const { olderDays, periods } = randomHistory(7, { every: 3, len: [60, 60], week: 450, month: null, missing: 0 });
+    const before = coveredDays(soFar(olderDays), olderDays, []).size;
+    const after = coveredDays(soFar(olderDays, periods), olderDays, periods).size;
+    expect(before).toBeGreaterThan(60);
+    expect(after).toBeGreaterThanOrEqual(before);
+  });
+
+  it('rows present but none usable: the same block as with no rows', () => {
+    // Rows that end after yesterday can never be used, so the period path must reproduce the day-only block.
+    const future: PeriodSummary[] = [
+      { period: '2026-W44', kind: 'week', startDay: '2026-10-26', endDay: '2026-11-01', summary: 'later', dayCount: 7, createdAt: 1, source: 'thinker' },
+      { period: '2026-10', kind: 'month', startDay: '2026-10-01', endDay: '2026-10-31', summary: 'this month', dayCount: 20, createdAt: 1, source: 'thinker' },
+    ];
+    for (let seed = 1; seed <= 60; seed++) {
+      const { olderDays } = randomHistory(seed);
+      expect(soFar(olderDays, future), `seed ${seed}`).toBe(soFar(olderDays));
+    }
   });
 });
 
@@ -135,15 +279,39 @@ describe('loadOlderDays', () => {
   const allOf = (days: string[], src: OlderDaySource): OlderDay[] =>
     days.map((d) => ({ day: d, summary: src.daySummary(d), sessionSummaries: src.sessionSummaries(d), messages: src.messages(d) }));
 
-  it('stops reading older days once the summary budget is spent, with the same block as loading all', () => {
+  it('past the summary budget reads only day summaries, with the same block as loading all', () => {
     const days = Array.from({ length: 12 }, (_, i) => day(i + 1));
-    const summaries = Object.fromEntries(days.map((d) => [d, 's'.repeat(40)]));
-    const { src, asked } = source({ summaries });
+    const summaries = Object.fromEntries(days.slice(4).map((d) => [d, 's'.repeat(40)]));
+    const sessions = Object.fromEntries(days.map((d) => [d, ['sess']]));
+    const messages = Object.fromEntries(days.map((d) => [d, [u(d, 'raw')]]));
+    const asked: string[] = [];
+    const src: OlderDaySource = {
+      daySummary: (d) => summaries[d],
+      sessionSummaries: (d) => { asked.push(`s:${d}`); return sessions[d]; },
+      messages: (d) => { asked.push(`m:${d}`); return messages[d]; },
+    };
     const loaded = loadOlderDays(days, src, 120);
-    expect(asked.length).toBeLessThan(days.length);
-    const full = buildConversationSoFar(inp({ summaryBudget: 120, olderDays: allOf(days, source({ summaries }).src) }));
+    // Every day is listed (coverage needs the older days' summaries) ...
+    expect(loaded.map((d) => d.day)).toEqual(days);
+    expect(loaded.slice(4).every((d) => d.summary === 's'.repeat(40))).toBe(true);
+    // ... but session summaries and raw rows are not read for days the budget cannot show.
+    expect(asked.some((a) => a === `s:${day(1)}` || a.startsWith('m:'))).toBe(false);
+    const full = buildConversationSoFar(inp({ summaryBudget: 120, olderDays: allOf(days, source({ summaries, sessions, messages }).src) }));
     expect(buildConversationSoFar(inp({ summaryBudget: 120, olderDays: loaded })).text).toBe(full.text);
-    expect(loaded.map((d) => d.day)).toEqual([...loaded.map((d) => d.day)].sort());
+  });
+
+  it('past the budget stops reading day summaries at the horizon', () => {
+    const days = Array.from({ length: 700 }, (_, k) => addDays('2026-10-22', k - 699));
+    const asked: string[] = [];
+    const src: OlderDaySource = {
+      daySummary: (d) => { asked.push(d); return 's'.repeat(100); },
+      sessionSummaries: () => [],
+      messages: () => [],
+    };
+    const loaded = loadOlderDays(days, src);
+    expect(loaded[0].day).toBe(addDays('2026-10-22', -500));
+    expect(asked.length).toBe(501);
+    expect(loaded.length).toBe(501);
   });
 
   it('reads raw rows only for at most three unsummarized days, newest first, without overheard speech', () => {

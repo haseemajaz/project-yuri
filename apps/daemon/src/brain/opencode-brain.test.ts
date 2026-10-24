@@ -667,6 +667,85 @@ describe('think', () => {
   });
 });
 
+describe('summarise', () => {
+  const succeed = (client: FakeClient, b: OpencodeBrain) =>
+    client.session.prompt.mockImplementation(async (i: any) => {
+      setTimeout(() => {
+        b.dispatchEvent(ev('session.step.started', i.sessionID));
+        b.dispatchEvent(forSession('session-execution-succeeded', i.sessionID));
+      }, 0);
+      return {};
+    });
+
+  it('runs a tool-less summary session in the think folder, archives it and returns the text', async () => {
+    const client = fakeClient();
+    const { brain: b } = makeBrain(client);
+    brain = b;
+    succeed(client, b);
+    const text = await b.summarise('Oct 12: talked about the trip.', 600);
+    expect(text).toBe('Output:\n\n```\nhi\n```');
+    const created = client.session.create.mock.calls.map((c) => c[0] as any).filter((i) => i.metadata.yuri.kind !== 'root');
+    expect(created).toHaveLength(1);
+    expect(created[0]).toMatchObject({ metadata: { yuri: { owner: 'yuri', kind: 'summary' } }, permissions: profileRules('summary') });
+    const root = client.session.create.mock.calls.map((c) => c[0] as any).find((i) => i.metadata.yuri.kind === 'root');
+    expect(created[0].location.directory).toBe(root.location.directory);
+    const prompt = (client.session.prompt.mock.calls[0][0] as any).text as string;
+    expect(prompt).toBe(
+      'Summarise these day summaries into one paragraph of at most 600 characters. Keep names, decisions, open threads and dates. Use only what is written here.\n\nOct 12: talked about the trip.',
+    );
+    await waitFor(() => client.session.update.mock.calls.length > 0);
+    expect(client.session.update).toHaveBeenCalledWith({ sessionID: 'ses_1', archived: true });
+  });
+
+  it('summarise throws on empty answer and on timeout', async () => {
+    const client = fakeClient();
+    client.message.list.mockResolvedValue({ data: [{ type: 'assistant', time: { created: Date.now() }, content: [] }] });
+    const { brain: b } = makeBrain(client);
+    brain = b;
+    succeed(client, b);
+    await expect(b.summarise('Oct 12: x', 600)).rejects.toThrow(/empty/);
+
+    vi.useFakeTimers();
+    const slow = fakeClient();
+    const { brain: b2 } = makeBrain(slow);
+    await brain.shutdown();
+    brain = b2;
+    // Started, then keeps streaming (never idle), so only the hard cap can end it.
+    slow.session.prompt.mockImplementation(async (i: any) => {
+      setTimeout(() => b2.dispatchEvent(ev('session.step.started', i.sessionID)), 0);
+      const t = setInterval(() => b2.dispatchEvent(forSession('session-text-delta', i.sessionID)), 5_000);
+      setTimeout(() => clearInterval(t), 200_000);
+      return {};
+    });
+    const p = b2.summarise('Oct 12: x', 600, { timeoutMs: 20_000 });
+    const settled = p.then(() => 'resolved', (e) => String(e?.message ?? e));
+    await vi.advanceTimersByTimeAsync(25_000);
+    // Capped at its own timeout, not the think's 240 s active cap.
+    expect(await settled).toMatch(/timeout/);
+    expect(slow.session.interrupt).toHaveBeenCalled();
+  });
+
+  it('summarise throws when the server is unavailable, never an apology string', async () => {
+    const client = fakeClient();
+    ({ brain } = makeBrain(client, { ensureServer: vi.fn(async () => { throw new Error('did not become healthy'); }) }));
+    const record = vi.spyOn(activityLog, 'record').mockImplementation(() => {});
+    await expect(brain.summarise('Oct 12: x', 600)).rejects.toThrow();
+    expect(client.session.prompt).not.toHaveBeenCalled();
+    record.mockRestore();
+  });
+
+  it('sessionKind reads the kind from what she created, else from the server', async () => {
+    const client = fakeClient();
+    const { brain: b } = makeBrain(client);
+    brain = b;
+    const sid = await b.createSession({ directory: '/w', kind: 'summary', profile: 'summary', title: 'x' });
+    expect(await b.sessionKind(sid)).toBe('summary');
+    client.session.get.mockResolvedValueOnce({ id: 'ses_other', metadata: { yuri: { owner: 'yuri', kind: 'think' } } });
+    expect(await b.sessionKind('ses_other')).toBe('think');
+    expect(await b.sessionKind('ses_theirs')).toBeUndefined();
+  });
+});
+
 describe('permissions and forms', () => {
   it('routes permission.asked for own sessions to onPermission; ignores others', async () => {
     const client = fakeClient();

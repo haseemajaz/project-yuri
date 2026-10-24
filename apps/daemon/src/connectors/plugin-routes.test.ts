@@ -34,7 +34,7 @@ function fakeDeps(): PluginRouteDeps & { seen: unknown[][] } {
     notify: rec('notify'),
     ask: rec('ask'),
     delegate: rec('delegate'),
-    grantCheck: (...a: unknown[]) => { seen.push(['grantCheck', ...a]); return { allow: true }; },
+    grantCheck: async (...a: unknown[]) => { seen.push(['grantCheck', ...a]); return { allow: true }; },
   } as PluginRouteDeps & { seen: unknown[][] };
 }
 
@@ -51,6 +51,7 @@ function sources(o: Partial<PluginSources> = {}): PluginSources {
     updateNote: () => '',
     reach: { ask: async () => 'blue', remember: async () => ({ ok: true, memory: {} }), notify: () => {}, record: () => {} },
     sessionWorkers: async () => [],
+    sessionKind: async () => undefined,
     runDelegate: async () => 'delegated',
     grants: new RoutineGrants(),
     record: () => {},
@@ -91,11 +92,11 @@ describe('plugin routes', () => {
     const call = (m: string, b: unknown) => handlePluginCall(m, b, d);
     expect(await call('brief', { sessionID: 's1' })).toEqual({ status: 200, json: { value: 'brief-ok' } });
     await call('recall', { query: 'cats' });
-    await call('remember', { content: 'likes tea', type: 'preference' });
+    await call('remember', { sessionID: 's1', content: 'likes tea', type: 'preference' });
     await call('person', { name: 'Riya' });
     await call('notes.search', { query: 'plan' });
     await call('note.read', { path: 'a.md' });
-    await call('note.update', { path: 'a.md', bullets: ['x', 'y'] });
+    await call('note.update', { sessionID: 's1', path: 'a.md', bullets: ['x', 'y'] });
     await call('notify', { sessionID: 's1', message: 'done' });
     await call('ask', { sessionID: 's1', question: 'which?' });
     await call('delegate', { sessionID: 's1', worker: 'claude', task: 'fix it', directory: '/tmp/p' });
@@ -103,11 +104,11 @@ describe('plugin routes', () => {
     expect(d.seen.map((s) => s.filter((x) => x !== undefined))).toEqual([
       ['brief', 's1'],
       ['recall', 'cats'],
-      ['remember', { content: 'likes tea', type: 'preference' }],
+      ['remember', 's1', { content: 'likes tea', type: 'preference' }],
       ['person', 'Riya'],
       ['notesSearch', 'plan'],
       ['noteRead', 'a.md'],
-      ['noteUpdate', 'a.md', ['x', 'y']],
+      ['noteUpdate', 's1', 'a.md', ['x', 'y']],
       ['notify', 's1', 'done'],
       ['ask', 's1', 'which?'],
       ['delegate', 's1', 'claude', 'fix it', '/tmp/p'],
@@ -117,6 +118,21 @@ describe('plugin routes', () => {
     const bad = await call('recall', {});
     expect(bad.status).toBe(400);
     expect(bad.json).toEqual({ error: expect.any(String) });
+  });
+
+  it('brief is empty for a summary session', async () => {
+    const context = vi.fn(async () => 'remembered things');
+    const projectBrief = vi.fn(async () => 'project memory');
+    const deps = createPluginDeps(sources({
+      context, projectBrief,
+      sessionInfo: async () => ({ directory: '/w', title: 'Yuri · Summarising week 2026-W42' }),
+      sessionKind: async (s) => (s === 'ses_sum' ? 'summary' : 'think'),
+    }));
+    expect(await deps.brief('ses_sum')).toBe('');
+    expect(context).not.toHaveBeenCalled();
+    expect(projectBrief).not.toHaveBeenCalled();
+    // Any other kind keeps its brief.
+    expect(await deps.brief('ses_think')).toContain('You work for Yuri');
   });
 
   it('brief tells a session with named workers to hand that work to them; none otherwise', async () => {
@@ -132,18 +148,60 @@ describe('plugin routes', () => {
     expect(await failing.brief('ses_x')).toContain('You work for Yuri');
   });
 
+  it('a summary session reaches no side-effecting method', async () => {
+    const saveMemory = vi.fn(async () => ({ ok: true as const, memory: {} }));
+    const updateNote = vi.fn(() => 'Updated.');
+    const runDelegate = vi.fn(async () => 'delegated');
+    const ask = vi.fn(async () => 'blue');
+    const notify = vi.fn();
+    const grants = new RoutineGrants();
+    const token = grants.issue({ runId: 'run_9', routineName: 'Tidy', expiresAt: Date.now() + 60_000 });
+    grants.bindSession(token, 'ses_sum');
+    const deps = createPluginDeps(sources({
+      saveMemory, updateNote, runDelegate, grants,
+      reach: { ask, remember: async () => ({ ok: true, memory: {} }), notify, record: () => {} },
+      sessionWorkers: async () => ['claude'],
+      sessionKind: async (s) => (s === 'ses_sum' ? 'summary' : 'job'),
+    }));
+    const sum = { sessionID: 'ses_sum' };
+    const calls: Array<[string, object]> = [
+      ['remember', { ...sum, content: 'likes tea', type: 'preference' }],
+      ['note.update', { ...sum, path: 'a.md', bullets: ['x'] }],
+      ['notify', { ...sum, message: 'hi' }],
+      ['ask', { ...sum, question: 'which?' }],
+      ['delegate', { ...sum, worker: 'claude', task: 'fix it' }],
+    ];
+    for (const [m, b] of calls) {
+      const r = await handlePluginCall(m, b, deps);
+      expect(r.status, m).toBe(422);
+      expect(r.json, m).toEqual({ error: expect.stringContaining('summary') });
+    }
+    expect(await handlePluginCall('grant.check', { ...sum, action: 'edit', resources: ['a.ts'] }, deps)).toEqual({ status: 200, json: { value: { allow: false } } });
+    expect(saveMemory).not.toHaveBeenCalled();
+    expect(updateNote).not.toHaveBeenCalled();
+    expect(runDelegate).not.toHaveBeenCalled();
+    expect(ask).not.toHaveBeenCalled();
+    expect(notify).not.toHaveBeenCalled();
+    // Any other kind is unaffected.
+    expect((await handlePluginCall('remember', { sessionID: 'ses_job', content: 'likes tea', type: 'preference' }, deps)).status).toBe(200);
+    expect((await handlePluginCall('note.update', { sessionID: 'ses_job', path: 'a.md', bullets: ['x'] }, deps)).status).toBe(200);
+    // The session is required, so a write cannot skip the check by leaving it out.
+    expect((await handlePluginCall('remember', { content: 'likes tea', type: 'preference' }, deps)).status).toBe(400);
+    expect((await handlePluginCall('note.update', { path: 'a.md', bullets: ['x'] }, deps)).status).toBe(400);
+  });
+
   it('remember refuses schedule requests', async () => {
     const deps = createPluginDeps(sources());
-    const r = await handlePluginCall('remember', { content: 'remind me every morning at 8 to check the build', type: 'task' }, deps);
+    const r = await handlePluginCall('remember', { sessionID: 's1', content: 'remind me every morning at 8 to check the build', type: 'task' }, deps);
     expect(r.json).toEqual({ error: SCHEDULE_REFUSAL });
-    const ok = await handlePluginCall('remember', { content: 'Ankur likes green tea', type: 'preference' }, deps);
+    const ok = await handlePluginCall('remember', { sessionID: 's1', content: 'Ankur likes green tea', type: 'preference' }, deps);
     expect(ok.status).toBe(200);
   });
 
   it('remember saves with the "(via opencode)" provenance, like yuri_remember', async () => {
     const saveMemory = vi.fn(async () => ({ ok: true as const, memory: {} }));
     const deps = createPluginDeps(sources({ saveMemory }));
-    expect(await handlePluginCall('remember', { content: 'Ankur likes green tea', type: 'preference' }, deps)).toEqual({ status: 200, json: { value: 'Saved.' } });
+    expect(await handlePluginCall('remember', { sessionID: 's1', content: 'Ankur likes green tea', type: 'preference' }, deps)).toEqual({ status: 200, json: { value: 'Saved.' } });
     expect(saveMemory).toHaveBeenCalledWith('Ankur likes green tea (via opencode)', 'opencode: Ankur likes green tea', 'preference');
   });
 
@@ -154,7 +212,7 @@ describe('plugin routes', () => {
       searchNotes: async () => { throw new PluginError('Notes are not available.'); },
     }));
     expect(await handlePluginCall('note.read', { path: 'x.md' }, deps)).toEqual({ status: 422, json: { error: 'no note at x.md (use a path from search_notes).' } });
-    expect(await handlePluginCall('note.update', { path: 'x.md', bullets: ['a'] }, deps)).toEqual({
+    expect(await handlePluginCall('note.update', { sessionID: 's1', path: 'x.md', bullets: ['a'] }, deps)).toEqual({
       status: 422, json: { error: "x.md is not one of Yuri's notes — only her own notes can be updated." },
     });
     expect(await handlePluginCall('notes.search', { query: 'q' }, deps)).toEqual({ status: 422, json: { error: 'Notes are not available.' } });
@@ -175,54 +233,54 @@ describe('plugin routes', () => {
     expect(await r.json()).toEqual({ error: 'Bad request.' });
   });
 
-  it('grantCheck allows and records an auto-approval for a live grant', () => {
+  it('grantCheck allows and records an auto-approval for a live grant', async () => {
     const grants = new RoutineGrants();
     const token = grants.issue({ runId: 'run_7', routineName: 'Tidy', expiresAt: Date.now() + 60_000 });
     grants.bindSession(token, 'ses_run');
     const record = vi.fn();
     const deps = createPluginDeps(sources({ grants, record }));
-    expect(deps.grantCheck('ses_run', 'edit', ['notes.md'])).toEqual({ allow: true });
+    expect(await deps.grantCheck('ses_run', 'edit', ['notes.md'])).toEqual({ allow: true });
     expect(record).toHaveBeenCalledWith(expect.objectContaining({ title: 'auto-approved', refId: 'run_7' }));
     expect(grants.forSession('ses_run')?.actions).toEqual(['edit: notes.md']);
     // Every other permission of the bound session goes through too, each one recorded.
-    expect(deps.grantCheck('ses_run', 'external_directory', ['/tmp/x'])).toEqual({ allow: true });
-    expect(deps.grantCheck('ses_run', 'read', ['/proj/.env'])).toEqual({ allow: true });
+    expect(await deps.grantCheck('ses_run', 'external_directory', ['/tmp/x'])).toEqual({ allow: true });
+    expect(await deps.grantCheck('ses_run', 'read', ['/proj/.env'])).toEqual({ allow: true });
     expect(grants.forSession('ses_run')?.actions).toEqual(['edit: notes.md', 'external_directory: /tmp/x', 'read: /proj/.env']);
     // A subagent would wait for an approval nobody gives, and a shell command could read her
     // server's secrets from its env: neither is lifted nor recorded.
-    expect(deps.grantCheck('ses_run', 'subagent', ['*'])).toEqual({ allow: false });
-    expect(deps.grantCheck('ses_run', 'shell', ['ls'])).toEqual({ allow: false });
+    expect(await deps.grantCheck('ses_run', 'subagent', ['*'])).toEqual({ allow: false });
+    expect(await deps.grantCheck('ses_run', 'shell', ['ls'])).toEqual({ allow: false });
     expect(grants.forSession('ses_run')?.actions).toHaveLength(3);
   });
 
-  it('grantCheck records a repeated evaluation of the same action once within a few seconds', () => {
+  it('grantCheck records a repeated evaluation of the same action once within a few seconds', async () => {
     const grants = new RoutineGrants();
     const token = grants.issue({ runId: 'run_8', routineName: 'Tidy', expiresAt: Date.now() + 600_000 });
     grants.bindSession(token, 'ses_run');
     const record = vi.fn();
     let t = 1_000_000;
     const deps = createPluginDeps(sources({ grants, record }), () => t);
-    expect(deps.grantCheck('ses_run', 'edit', ['a.ts'])).toEqual({ allow: true });
+    expect(await deps.grantCheck('ses_run', 'edit', ['a.ts'])).toEqual({ allow: true });
     t += 1000;
     // opencode evaluates the same ask again (each rule pass): still allowed, not logged twice.
-    expect(deps.grantCheck('ses_run', 'edit', ['a.ts'])).toEqual({ allow: true });
-    expect(deps.grantCheck('ses_run', 'edit', ['b.ts'])).toEqual({ allow: true });
+    expect(await deps.grantCheck('ses_run', 'edit', ['a.ts'])).toEqual({ allow: true });
+    expect(await deps.grantCheck('ses_run', 'edit', ['b.ts'])).toEqual({ allow: true });
     expect(record).toHaveBeenCalledTimes(2);
     expect(grants.forSession('ses_run')?.actions).toEqual(['edit: a.ts', 'edit: b.ts']);
     // A real second edit later is a new approval.
     t += 10_000;
-    deps.grantCheck('ses_run', 'edit', ['a.ts']);
+    await deps.grantCheck('ses_run', 'edit', ['a.ts']);
     expect(record).toHaveBeenCalledTimes(3);
   });
 
-  it('grantCheck never allows an unbound session, whatever the action', () => {
+  it('grantCheck never allows an unbound session, whatever the action', async () => {
     const deps = createPluginDeps(sources({ grants: new RoutineGrants() }));
     for (const a of ['edit', 'shell', 'external_directory', 'read', 'subagent']) {
-      expect(deps.grantCheck('ses_unbound', a, ['x'])).toEqual({ allow: false });
+      expect(await deps.grantCheck('ses_unbound', a, ['x'])).toEqual({ allow: false });
     }
   });
 
-  it('ignores a session without a live grant', () => {
+  it('ignores a session without a live grant', async () => {
     const grants = new RoutineGrants();
     const live = grants.issue({ runId: 'run_1', routineName: 'R', expiresAt: Date.now() + 60_000 });
     grants.bindSession(live, 'ses_parent');
@@ -231,11 +289,11 @@ describe('plugin routes', () => {
     grants.revoke('run_2');
     const record = vi.fn();
     const deps = createPluginDeps(sources({ grants, record }));
-    expect(deps.grantCheck('ses_other', 'edit', ['a'])).toEqual({ allow: false });
-    expect(deps.grantCheck('ses_old', 'shell', ['ls'])).toEqual({ allow: false });
+    expect(await deps.grantCheck('ses_other', 'edit', ['a'])).toEqual({ allow: false });
+    expect(await deps.grantCheck('ses_old', 'shell', ['ls'])).toEqual({ allow: false });
     // A subagent child is its own session: not bound, so not granted.
-    expect(deps.grantCheck('ses_child_of_parent', 'edit', ['a'])).toEqual({ allow: false });
-    expect(deps.grantCheck('', 'edit', ['a'])).toEqual({ allow: false });
+    expect(await deps.grantCheck('ses_child_of_parent', 'edit', ['a'])).toEqual({ allow: false });
+    expect(await deps.grantCheck('', 'edit', ['a'])).toEqual({ allow: false });
     expect(record).not.toHaveBeenCalled();
   });
 

@@ -36,6 +36,8 @@ export type {
   Weekday, RoutineSchedule, RoutineDelivery, RoutineRunStatus, DeliveredVia, Routine, RoutineRun,
 } from './routine-store';
 export { WorkLogStore, OUTCOME_CAP } from './work-log-store';
+export { ActivityStore } from './activity-store';
+export type { StoredActivity, ActivityPageQuery } from './activity-store';
 export { ProjectStore, projectSlug } from './project-store';
 export type { ProjectRecord } from './project-store';
 export type { WorkLogEntry } from './work-log-store';
@@ -51,3 +53,5 @@ export type { VaultNoteRecord, IndexedNoteInput, VaultSearchHit } from './vault-
 export { toFtsQuery } from './conversation-store';
 
 export { localDayKey, addDays, localDayBounds, msUntilNextLocalMidnight } from './day-key';
+export { PeriodStore } from './period-store';
+export type { PeriodSummary } from './period-store';

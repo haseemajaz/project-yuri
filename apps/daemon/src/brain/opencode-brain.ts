@@ -75,7 +75,7 @@ export interface BrainEndpoint {
   base: string;
 }
 
-export type SessionKind = 'think' | 'job' | 'routine' | 'bootstrap';
+export type SessionKind = 'think' | 'job' | 'routine' | 'bootstrap' | 'summary';
 export type { Worker };
 
 export interface CreateSessionOptions {
@@ -881,6 +881,21 @@ export class OpencodeBrain {
     }
   }
 
+  /** A session's metadata.yuri.kind, from what she created or learned, else asked of the server. */
+  async sessionKind(sessionId: string): Promise<string | undefined> {
+    const known = this.ownMeta.get(sessionId);
+    if (known?.kind) return known.kind;
+    const client = this.client ?? (await this.ensureServer());
+    if (!client) return undefined;
+    try {
+      const info: any = await client.session.get({ sessionID: sessionId });
+      this.learnSession(info?.id ?? sessionId, info?.parentID, info?.metadata);
+      return this.ownMeta.get(sessionId)?.kind;
+    } catch {
+      return undefined;
+    }
+  }
+
   /**
    * How to reach the server's web UI (served at its root), starting the server if it
    * isn't up. Null when it can't start.
@@ -1315,6 +1330,29 @@ export class OpencodeBrain {
   }
 
   /**
+   * A background roll-up of day summaries (thread/period-roller.ts). Same runs as a think (one
+   * session per model attempt, completion from events, archived after), but in a `summary`
+   * session: every tool denied and no brief, so it sees only `text`. Unlike consult it THROWS on
+   * an unreachable server, a timeout, an error or an empty answer, and its run is capped at
+   * `timeoutMs` (no think-style 240 s active cap). Records nothing: the roller does.
+   */
+  async summarise(text: string, maxChars: number, opts: { timeoutMs?: number } = {}): Promise<string> {
+    const timeoutMs = opts.timeoutMs ?? 90_000;
+    const prompt = `Summarise these day summaries into one paragraph of at most ${maxChars} characters. Keep names, decisions, open threads and dates. Use only what is written here.\n\n${text}`;
+    const client = await this.ensureServer();
+    if (!client) throw new Error(this.failureDetail || "Yuri's opencode server is not running");
+    const sessions: string[] = [];
+    try {
+      const answer = await this.think(client, 'summary', prompt, this.thinkDir(), timeoutMs, { kind: 'summary', profile: 'summary', capMs: timeoutMs }, [], sessions);
+      // Nothing in a summary session can be rejected (it has no tools), but never store this text.
+      if (answer === DECLINED || !answer.trim()) throw new Error(answer === DECLINED ? 'declined' : 'empty answer from opencode');
+      return answer.trim();
+    } finally {
+      for (const s of sessions) this.archive(client, s);
+    }
+  }
+
+  /**
    * One think, with the model fallback chain. Each attempt is its OWN session: parallel
    * thinks sharing one stole each other's answers, and a failed model can taint session
    * state. Completion comes from `session.execution.*` events, never `session.wait`
@@ -1326,7 +1364,7 @@ export class OpencodeBrain {
     prompt: string,
     cwd: string,
     timeoutMs: number,
-    session: { profile: ProfileName; workers?: Worker[] },
+    session: { profile: ProfileName; workers?: Worker[]; kind?: Extract<SessionKind, 'think' | 'summary'>; capMs?: number },
     trace: string[],
     sessions: string[],
   ): Promise<string> {
@@ -1346,7 +1384,7 @@ export class OpencodeBrain {
     // A turn that keeps working (connector calls, several steps) may run past the think's
     // budget up to this cap; it runs in the background, so a longer wait costs no voice turn.
     const ACTIVE_CAP_MS = 240_000;
-    const hardDeadline = Date.now() + Math.max(timeoutMs, ACTIVE_CAP_MS);
+    const hardDeadline = Date.now() + (session.capMs ?? Math.max(timeoutMs, ACTIVE_CAP_MS));
     const label = (m: BrainModel | null) => (m ? `${m.providerID}/${m.modelID}` : 'opencode default');
 
     const advance = (reason: string): boolean => {
@@ -1361,8 +1399,9 @@ export class OpencodeBrain {
     for (let attempt = 1; attempt <= maxAttempts; attempt++) {
       if (deadline - Date.now() < 5_000) throw new Error('timeout');
       const current = candidates[candidateIdx];
+      const { kind = 'think', capMs: _cap, ...rest } = session;
       const sessionId = await this.createSession({
-        directory: cwd, kind: 'think', ...session, title: task.split('\n')[0].slice(0, 60) || 'think', ...(current ? { model: current } : {}),
+        directory: cwd, kind, ...rest, title: task.split('\n')[0].slice(0, 60) || 'think', ...(current ? { model: current } : {}),
       });
       sessions.push(sessionId);
       const attemptStart = Date.now();
