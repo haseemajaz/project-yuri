@@ -14,7 +14,9 @@ const groupOf = (r: PendingRequest): string => (r as Grouped).group ?? ''
 
 /** A batch's identity for React: its approval group, stable while rows come and go. */
 export const batchKey = (batch: readonly PendingRequest[]): string => groupOf(batch[0])
-/** A key ending in its own id (a deliberate yes, a connector write with no session) never batches. */
+/** A key ending in its own id (a deliberate yes — routine_allow_changes, destructive_shell,
+ *  over_budget, see lib/approval-groups.ts SOLO_KINDS — or a connector write with no session)
+ *  never batches. */
 const solo = (r: PendingRequest): boolean => groupOf(r).endsWith(`|id:${r.id}`)
 
 /** A notch approval that "Allow all" / "Reject all" can answer: it offers both once and reject. */

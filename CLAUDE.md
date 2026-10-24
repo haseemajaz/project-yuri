@@ -228,7 +228,7 @@ answered on the user's own service), then `yuri-` (the brokers), else Yuri's ope
 (`session.permission.reply`); an `aw-` id sent to her server would wait out the same timeout.
 Pending approvals are drawn ONE card per asking session (`approvalGroupKey`: `who` + session, else the
 card's job id; a `yuri-conn-` card with neither, and the deliberate-yes kinds `routine_allow_changes` /
-`destructive_shell`, by their own id, never grouped; else `who`). Renderer `lib/approval-groups.ts`, notch
+`destructive_shell` / `over_budget`, by their own id, never grouped; else `who`). Renderer `lib/approval-groups.ts`, notch
 `notch/approval-batch.ts`, daemon `approval-burst.ts` (duplicated; both asserted against
 `lib/approval-group-keys.fixture.ts` — change all three). Connector-write cards carry their caller's origin
 (`CallOrigin`: her opencode `_meta` session, or the Claude Code `X-Yuri-Job` hint), display only. Allow all N /

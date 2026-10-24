@@ -1,6 +1,7 @@
 import { describe, expect, it } from 'vitest'
 import type { PendingRequest } from '@yuri/agent-watch'
 import { approvalBatch, batchKey, splitPending, withGroup } from './approval-batch'
+import { approvalGroupKey } from '../lib/approval-groups'
 
 const yes = { id: 'once', label: 'Yes', primary: true }
 const no = { id: 'reject', label: 'No' }
@@ -41,6 +42,15 @@ describe('splitPending', () => {
     const out = splitPending([appr('a', 1, 'Yuri'), appr('solo', 2, 'Yuri|id:solo'), appr('b', 3, 'Yuri')])
     expect(out.batches.map((b) => b.map((r) => r.id))).toEqual([['a', 'b']])
     expect(out.single.map((r) => r.id)).toEqual(['solo'])
+  })
+})
+
+describe('over_budget approvals', () => {
+  it('are never batched, even two from the same job', () => {
+    const key = (id: string) => approvalGroupKey({ id, sessionId: '', kind: 'over_budget', who: 'Yuri', job: { id: 'job_1' } })
+    const out = splitPending([appr('yuri-1', 1, key('yuri-1')), appr('yuri-2', 2, key('yuri-2'))])
+    expect(out.batches).toEqual([])
+    expect(out.single.map((r) => r.id)).toEqual(['yuri-1', 'yuri-2'])
   })
 })
 
