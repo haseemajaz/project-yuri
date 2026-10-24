@@ -2116,7 +2116,7 @@ export class DaemonServer {
       if (ws.readyState === WebSocket.OPEN) ws.send(JSON.stringify(m));
     };
     if (!hub) {
-      if (msg.type === 'connector_add_custom') replyTo({ type: 'connector_custom_result', ok: false, errors: ['Integrations are unavailable in this run.'] });
+      if (msg.type === 'connector_add_custom' || msg.type === 'connector_update_custom') replyTo({ type: 'connector_custom_result', ok: false, errors: ['Integrations are unavailable in this run.'] });
       return;
     }
     const fail = (id: string, title: string) => (err: unknown) =>
@@ -2133,6 +2133,12 @@ export class DaemonServer {
       case 'connector_add_custom': {
         let r: { ok: true } | { ok: false; errors: string[] };
         try { r = hub.addCustom(msg.manifest); } catch (err) { r = { ok: false, errors: [err instanceof Error ? err.message : String(err)] }; }
+        replyTo(r.ok ? { type: 'connector_custom_result', ok: true } : { type: 'connector_custom_result', ok: false, errors: r.errors });
+        break;
+      }
+      case 'connector_update_custom': {
+        let r: { ok: true } | { ok: false; errors: string[] };
+        try { r = hub.updateCustom(msg.id, msg.manifest); } catch (err) { r = { ok: false, errors: [err instanceof Error ? err.message : String(err)] }; }
         replyTo(r.ok ? { type: 'connector_custom_result', ok: true } : { type: 'connector_custom_result', ok: false, errors: r.errors });
         break;
       }
@@ -3206,6 +3212,7 @@ ${agentsPromptBlock(agents)}` }] }],
       case 'connector_connect':
       case 'connector_disconnect':
       case 'connector_add_custom':
+      case 'connector_update_custom':
       case 'connector_remove_custom':
       case 'connector_tool_mode': {
         const msg = parseConnectorMessage(payload);

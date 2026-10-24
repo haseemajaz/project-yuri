@@ -11,6 +11,8 @@ describe('parseConnectorMessage', () => {
       .toEqual({ type: 'connector_disconnect', id: 'github' });
     expect(parseConnectorMessage({ type: 'connector_add_custom', manifest: { id: 'x' } }))
       .toEqual({ type: 'connector_add_custom', manifest: { id: 'x' } });
+    expect(parseConnectorMessage({ type: 'connector_update_custom', id: 'x', manifest: { id: 'x' } }))
+      .toEqual({ type: 'connector_update_custom', id: 'x', manifest: { id: 'x' } });
     expect(parseConnectorMessage({ type: 'connector_remove_custom', id: 'x' }))
       .toEqual({ type: 'connector_remove_custom', id: 'x' });
     expect(parseConnectorMessage({ type: 'connector_tool_mode', id: 'github', tool: 'list_issues', mode: 'free' }))
@@ -28,6 +30,8 @@ describe('parseConnectorMessage', () => {
     expect(parseConnectorMessage({ type: 'connector_tool_mode', id: 'a', tool: 't', mode: 'always' })).toBeNull();
     expect(parseConnectorMessage({ type: 'connector_tool_mode', id: 'a', tool: 5, mode: 'ask' })).toBeNull();
     expect(parseConnectorMessage({ type: 'connector_add_custom' })).toBeNull();
+    expect(parseConnectorMessage({ type: 'connector_update_custom', id: 'x' })).toBeNull();
+    expect(parseConnectorMessage({ type: 'connector_update_custom', manifest: {} })).toBeNull();
     expect(parseConnectorMessage({ type: 'something_else', id: 'a' })).toBeNull();
   });
 });

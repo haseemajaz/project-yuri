@@ -61,10 +61,12 @@ function GoogleMark() {
  * cleared the moment they are sent — the daemon never sends them back, so the
  * fields are always empty when the panel opens.
  */
-export default function ConnectorPanel({ c, onSend, onClose }: {
+export default function ConnectorPanel({ c, onSend, onClose, onEdit }: {
   c: ConnectorViewUI
   onSend: (msg: Record<string, unknown>) => void
   onClose: () => void
+  /** Opens the edit form; custom connectors only. */
+  onEdit?: () => void
 }) {
   const m = c.manifest
   const id = m.id
@@ -203,6 +205,11 @@ export default function ConnectorPanel({ c, onSend, onClose }: {
         {setUp && (
           <button type="button" className="btn" onClick={() => onSend({ type: 'connector_disconnect', id })}>
             Disconnect
+          </button>
+        )}
+        {m.custom && onEdit && (
+          <button type="button" className="btn" onClick={onEdit}>
+            <Icon name="edit" /> Edit
           </button>
         )}
         {m.custom && (

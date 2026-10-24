@@ -165,8 +165,14 @@ them, so a daemon still starting does not flicker.
 **Integrations messages.** Daemon → UI: `connectors_state` (the hub's views; sent on join and, debounced,
 on every change) and `connector_custom_result` (`{ok, errors?}` answer to adding a custom connector).
 UI → daemon: `connector_connect`, `connector_disconnect`, `connector_add_custom`,
+`connector_update_custom` (`{id, manifest}`, answered by the same `connector_custom_result`),
 `connector_remove_custom`, `connector_tool_mode` (handled in `server.ts`, parsed by
-`parseConnectorMessage`). Connector writes ask on screen through a SECOND `ApprovalBroker`
+`parseConnectorMessage`). Views never carry a custom connector's static header values or literal env
+values (`''`; a bare `{{token}}`-style env template is shown); `hub.updateCustom` reads a `''` back as
+"keep the saved value" (`restoreMasked`). The id is fixed. An edit that changes the transport, account or
+auth drops the saved sign-in (never sent to the new endpoint); one with `auth: none` is then reconnected
+with its tool modes and label kept, any other waits for a new Connect. A cosmetic edit leaves the
+connection alone. Connector writes ask on screen through a SECOND `ApprovalBroker`
 (`connectorApprovals`, ids prefixed `yuri-conn-`) that rides the same `permission_*` messages;
 `handlePermissionReply` routes it by the `yuri-` prefix. It is deliberately NOT reset in
 `closeSession()` — background agents (opencode, Claude Code) hit connectors with no
