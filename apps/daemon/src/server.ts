@@ -28,6 +28,7 @@ import { activityLog, describeError } from './activity-log';
 import { UsageMeter } from './usage-meter';
 import { SpendLedger } from './spend/ledger';
 import { CalendarGlance } from './home/calendar-glance';
+import { runBooked } from './spend/book-run';
 import { OVER_BUDGET_REFUSAL, SpendGuard, overBudgetAction, parseDailyBudget } from './spend/guard';
 import type { TextProvider, StructuredRequest, StructuredResult } from './providers/text-provider';
 import { findExecutable } from './system-path';
@@ -1069,7 +1070,11 @@ export class DaemonServer {
     // unattempted study runs on a later touch once the brain is up.
     if (brainCanRun(opencodeBrain.status)) {
       // 'plan' is opencode's read-only agent: studying a repo nobody asked her to touch must not edit it.
-      void this.projectMemory.maybeBootstrap(record, (prompt, cwd) => opencodeBrain.runJob(prompt, cwd, { timeoutMs: 10 * 60_000, agent: 'plan', profile: 'readonly', kind: 'bootstrap' }))
+      // Not a job-manager job, so its spend is booked here (runBooked) or the study never counts.
+      void this.projectMemory.maybeBootstrap(record, (prompt, cwd) => runBooked(
+        (onSession) => opencodeBrain.runJob(prompt, cwd, { timeoutMs: 10 * 60_000, agent: 'plan', profile: 'readonly', kind: 'bootstrap', onSession }),
+        { label: `Study ${record.name}`, takeUsage: (ids) => opencodeBrain.takeUsage(ids), record: (r) => this.spendLedger.record(r) },
+      ))
         .then((r) => {
           if (r === 'done') activityLog.record({ kind: 'system', status: 'ok', title: 'project · studied', detail: `Wrote first notes for ${record.name}` });
           if (r === 'failed') activityLog.record({ kind: 'error', status: 'failed', title: 'project · study failed', detail: `${record.name}: the answer had no architecture section — will retry tomorrow` });
