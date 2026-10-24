@@ -1,0 +1,23 @@
+import type { JobInfo } from '../../stores/jobs'
+import type { RoutineViewUI } from '../../stores/routines'
+
+export interface LatelyItem {
+  kind: 'Routine' | 'Job'
+  title: string
+  when: number
+}
+
+/** The three most recent finished things, newest first. */
+export function lately(q: { routines: RoutineViewUI[]; jobs: JobInfo[] }): LatelyItem[] {
+  const items: LatelyItem[] = []
+  for (const r of q.routines) {
+    const run = r.lastRun
+    if (!run || run.finishedAt == null || run.status === 'running') continue
+    items.push({ kind: 'Routine', title: r.name, when: run.finishedAt })
+  }
+  for (const j of q.jobs) {
+    if (j.status !== 'completed' || j.endTime == null) continue
+    items.push({ kind: 'Job', title: j.brief ?? j.task, when: j.endTime })
+  }
+  return items.sort((a, b) => b.when - a.when).slice(0, 3)
+}

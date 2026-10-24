@@ -1,0 +1,33 @@
+/** Shared by the Home view-models. `now` is always passed in; the zone is the Mac's current one. */
+
+/** [start, end) of the local day containing `now`. */
+export function dayBounds(now: number): { start: number; end: number } {
+  const d = new Date(now)
+  return {
+    start: new Date(d.getFullYear(), d.getMonth(), d.getDate()).getTime(),
+    end: new Date(d.getFullYear(), d.getMonth(), d.getDate() + 1).getTime(),
+  }
+}
+
+export function isToday(at: number, now: number): boolean {
+  const { start, end } = dayBounds(now)
+  return at >= start && at < end
+}
+
+/** 24-hour local "HH:MM". */
+export function clock(at: number): string {
+  const d = new Date(at)
+  return `${String(d.getHours()).padStart(2, '0')}:${String(d.getMinutes()).padStart(2, '0')}`
+}
+
+/** "in 42 min", "in 2h 5m", or "now" when it is under a minute away (or past). */
+export function untilText(at: number, now: number): string {
+  const mins = Math.floor((at - now) / 60_000)
+  if (mins < 1) return 'now'
+  if (mins < 60) return `in ${mins} min`
+  return `in ${Math.floor(mins / 60)}h ${mins % 60}m`
+}
+
+export function firstLine(s: string | null | undefined): string {
+  return (s ?? '').split('\n').map((l) => l.trim()).find((l) => l) ?? ''
+}
