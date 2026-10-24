@@ -11,6 +11,7 @@ import { composeAgentPrompt } from './projects/agent-brief';
 import { claudeJobEnv, claudeMcpArgs, currentAgentMcp } from './connectors/consumers';
 import { isInstalled as agyHookInstalled } from './agy/approval-hook';
 import { changedSince, gitStatusEntries } from './tools/git-tools';
+import type { SpendRecord } from './spend/ledger';
 
 const formatWait = (ms: number): string => {
   const m = Math.floor(ms / 60_000);
@@ -99,6 +100,8 @@ export class JobManager {
   private settlers = new Map<string, (job: Job, text: string) => void>();
   /** Called when a dispatched job finishes (success/fail), with a short tail of its output. */
   public onComplete: ((job: Job, tail: string) => void) | null = null;
+  /** Called once when an opencode job settles (any outcome) with what it cost. */
+  public onSpend: ((r: SpendRecord) => void) | null = null;
   /** Called when an Antigravity job ends (completed / failed / cancelled), so its per-job "Always" is dropped. */
   public onAgyJobEnd: ((jobId: string) => void) | null = null;
   /** Whether the user answered a raised approval card with a no for this agy job (read before onAgyJobEnd clears it). */
@@ -446,6 +449,7 @@ export class JobManager {
       })
       .then((text) => {
         const j = this.jobs.get(id);
+        this.reportSpend(j);
         if (!j || j.status !== 'running') return; // cancelled meanwhile
         j.status = 'completed';
         j.endTime = Date.now();
@@ -458,6 +462,7 @@ export class JobManager {
       })
       .catch((err: any) => {
         const j = this.jobs.get(id);
+        this.reportSpend(j);
         if (!j || j.status !== 'running') return;
         const aborted = err?.name === 'AbortError';
         // The user rejected one of its approvals (S3): their choice, so cancelled, not failed —
@@ -483,6 +488,21 @@ export class JobManager {
       });
 
     return job;
+  }
+
+  /** Hands an opencode job's spend to `onSpend`; a cancelled one still cost what it ran. */
+  private reportSpend(j: Job | undefined): void {
+    if (!j || !this.onSpend) return;
+    try {
+      this.onSpend({
+        source: j.origin === 'routine' ? 'routine' : 'job',
+        agent: 'opencode',
+        refId: j.id,
+        label: j.task.split('\n')[0],
+        model: j.model,
+        usage: j.sessionId ? opencodeBrain.takeUsage([j.sessionId]) : null,
+      });
+    } catch (e) { console.error('[YURI:jobs] onSpend failed:', e); }
   }
 
   /**

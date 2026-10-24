@@ -22,6 +22,9 @@ import {
 } from './opencode-runtime';
 import { makeBrainClient, type OpenCodeClient } from './opencode-client';
 import { profileRules, type ProfileName } from './permission-profiles';
+import { UsageTally } from './usage-tally';
+import { fromOpencodeStep, type Usage } from '../spend/usage';
+import type { SpendRecord } from '../spend/ledger';
 
 /**
  * Whether the thinker can run, and why not when it cannot.
@@ -226,6 +229,14 @@ const shq = (s: string) => `'${s.replace(/'/g, `'\\''`)}'`;
 export class OpencodeBrain {
   private readonly deps: BrainDeps;
   private readonly ops: BrainServerOps | null;
+  private readonly tally = new UsageTally();
+  /** Called once per think with what its attempt sessions cost (jobs report through the job manager). */
+  onSpend: ((r: SpendRecord) => void) | null = null;
+
+  /** Sums and forgets the spend seen for these sessions; null when no step ended in any of them. */
+  takeUsage(sessionIds: string[]): Usage | null {
+    return this.tally.take(sessionIds);
+  }
 
   /**
    * `ops` defaults to the real server only when `deps.ensureServer` is not given, so a test
@@ -1054,6 +1065,10 @@ export class OpencodeBrain {
         }
       }
     }
+    if (type === 'session.step.ended' && typeof d.sessionID === 'string') {
+      const u = fromOpencodeStep(d);
+      if (u) this.tally.add(d.sessionID, u);
+    }
     if (sid) {
       const feed = this.jobFeeds.get(sid);
       if (feed) {
@@ -1269,6 +1284,12 @@ export class OpencodeBrain {
       console.error('[YURI:brain] think failed:', msg);
       return `My reasoning brain hit an error on that one (${msg.slice(0, 160)}). Ask me again in a moment.`;
     } finally {
+      const usage = this.tally.take(sessions);
+      if (usage && this.onSpend) {
+        try {
+          this.onSpend({ source: 'think', agent: 'opencode', refId: sessions[0], label: task.split('\n')[0], usage });
+        } catch (e) { console.error('[YURI:brain] onSpend failed:', e); }
+      }
       for (const s of sessions) this.archive(client, s);
     }
   }

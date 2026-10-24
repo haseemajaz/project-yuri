@@ -1,0 +1,22 @@
+import { describe, it, expect } from 'vitest';
+import { UsageTally } from './usage-tally';
+
+const u = (costUsd: number | null, i: number, o: number, c: number) => ({ costUsd, tokensIn: i, tokensOut: o, tokensCache: c });
+
+describe('UsageTally', () => {
+  it('sums across sessions and forgets what it handed out', () => {
+    const t = new UsageTally();
+    t.add('s1', u(0.01, 10, 1, 0));
+    t.add('s1', u(0.02, 20, 2, 5));
+    t.add('s2', u(0.03, 30, 3, 0));
+    expect(t.take(['s1', 's2'])).toEqual(u(0.06, 60, 6, 5));
+    expect(t.take(['s1'])).toBeNull();
+  });
+
+  it('is null when nothing was seen, and keeps an unknown price unknown', () => {
+    const t = new UsageTally();
+    expect(t.take(['nope'])).toBeNull();
+    t.add('s', u(null, 5, 1, 0));
+    expect(t.take(['s'])?.costUsd).toBeNull();
+  });
+});

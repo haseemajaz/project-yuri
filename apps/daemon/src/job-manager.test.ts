@@ -9,7 +9,7 @@ vi.mock('os', async (orig) => {
   const patched = { ...actual, homedir: () => home };
   return { ...patched, default: patched };
 });
-vi.mock('./brain/opencode-brain', () => ({ opencodeBrain: { runJob: vi.fn() } }));
+vi.mock('./brain/opencode-brain', () => ({ opencodeBrain: { runJob: vi.fn(), takeUsage: vi.fn(() => null) } }));
 // Never spawn a real agy (or any CLI): the "not installed" path is all that is exercised
 // here, and a spawn that slips through fails loudly instead of running the user's agent.
 vi.mock('child_process', async (orig) => {
@@ -36,6 +36,7 @@ import { agyBlockedMessage } from './job-progress';
 import { composeAgentPrompt } from './projects/agent-brief';
 
 const runJob = opencodeBrain.runJob as unknown as ReturnType<typeof vi.fn>;
+const takeUsage = (opencodeBrain as any).takeUsage as ReturnType<typeof vi.fn>;
 const workspace = path.join(home, '.yuri', 'workspace');
 const flush = () => new Promise((r) => setTimeout(r, 0));
 
@@ -95,6 +96,30 @@ describe('JobManager routine jobs', () => {
     expect(onSettled).toHaveBeenCalledTimes(1);
     expect(onSettled.mock.calls[0][0].status).toBe('cancelled');
     expect(onSettled.mock.calls[0][1]).toBe('');
+  });
+
+  it('reports spend when a job settles: label is the task first line, source follows origin', async () => {
+    const usage = { costUsd: 0.2, tokensIn: 5, tokensOut: 1, tokensCache: 0 };
+    takeUsage.mockReturnValue(usage);
+    runJob.mockImplementation((_p: string, _c: string, o: any) => { o.onSession('ses_9'); return Promise.resolve('ok'); });
+    const onSpend = vi.fn();
+    jm.onSpend = onSpend;
+    const job = jm.dispatch('opencode', 'Tidy notes\nmore detail', undefined, { prompt: 'P', brief: 'PROJECT CONTEXT' });
+    await flush();
+    expect(takeUsage).toHaveBeenCalledWith(['ses_9']);
+    expect(onSpend).toHaveBeenCalledTimes(1);
+    expect(onSpend).toHaveBeenCalledWith(expect.objectContaining({ source: 'job', agent: 'opencode', refId: job.id, label: 'Tidy notes', usage }));
+    takeUsage.mockReturnValue(null);
+  });
+
+  it('reports spend for a failed routine run too', async () => {
+    runJob.mockRejectedValue(new Error('boom'));
+    const onSpend = vi.fn();
+    jm.onSpend = onSpend;
+    jm.dispatch('opencode', 'R', undefined, { prompt: 'P', origin: 'routine', onSettled: vi.fn() });
+    await flush();
+    expect(onSpend).toHaveBeenCalledTimes(1);
+    expect(onSpend.mock.calls[0][0]).toMatchObject({ source: 'routine', usage: null });
   });
 
   it('passes onSession through to runJob', () => {

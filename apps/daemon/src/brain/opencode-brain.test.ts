@@ -13,6 +13,8 @@ import { BrainVersionMismatch } from './opencode-runtime';
 import { profileRules } from './permission-profiles';
 import { userOpencodeDb } from './brain-config';
 import { activityLog } from '../activity-log';
+import { fromOpencodeStep, addUsage, type Usage } from '../spend/usage';
+import type { SpendRecord } from '../spend/ledger';
 
 const fx = (n: string) => JSON.parse(readFileSync(new URL(`./__fixtures__/v2/${n}.json`, import.meta.url), 'utf8')).value;
 const DECLINED = 'You declined, so I stopped.';
@@ -445,6 +447,53 @@ describe('think', () => {
     await b.consult('ask claude', '', { workers: ['claude'] });
     const create = client.session.create.mock.calls.map((c) => c[0] as any).find((i) => i.metadata.yuri.kind === 'think');
     expect(create).toMatchObject({ metadata: { yuri: { workers: ['claude'] } }, permissions: profileRules('readonly') });
+  });
+
+  it('records step.ended spend per session (fixture totals)', () => {
+    const { brain: b } = makeBrain(fakeClient());
+    brain = b;
+    const events = fx('events-shell-run') as any[];
+    const steps = events.filter((e) => e.type === 'session.step.ended');
+    expect(steps.length).toBeGreaterThan(0);
+    let want: Usage | null = null;
+    for (const e of steps) { const x = fromOpencodeStep(e.data)!; want = want ? addUsage(want, x) : x; }
+    for (const e of events) b.dispatchEvent(e);
+    expect(b.takeUsage([steps[0].data.sessionID])).toEqual(want);
+    expect(b.takeUsage([steps[0].data.sessionID])).toBeNull();
+  });
+
+  it('a think that fell back reports ONE spend record with both sessions summed', async () => {
+    vi.useFakeTimers();
+    const client = fakeClient();
+    client.model.list.mockResolvedValue({
+      location: {},
+      data: [
+        { id: 'first', modelID: 'first', providerID: 'opencode', name: 'First', enabled: true, status: 'active' },
+        { id: 'second', modelID: 'second', providerID: 'opencode', name: 'Second', enabled: true, status: 'active' },
+      ],
+    });
+    const { brain: b } = makeBrain(client);
+    brain = b;
+    const spent: SpendRecord[] = [];
+    b.onSpend = (r) => spent.push(r);
+    b.configure({ providerID: 'opencode', modelID: 'first' }, [{ providerID: 'opencode', modelID: 'second' }]);
+    const step = (sid: string, input: number) => b.dispatchEvent({
+      type: 'session.step.ended',
+      data: { sessionID: sid, cost: 0.5, tokens: { input, output: 1, reasoning: 0, cache: { read: 0, write: 0 } } },
+    });
+    onPrompt(client, b, (sid, n) => {
+      b.dispatchEvent(ev('session.step.started', sid));
+      step(sid, n === 1 ? 100 : 200);
+      if (n === 2) b.dispatchEvent(forSession('session-execution-succeeded', sid));
+    });
+    const answer = b.consult('what is up\nsecond line', '', { timeoutMs: 120_000 });
+    await vi.advanceTimersByTimeAsync(40_000);
+    await answer;
+    expect(spent).toHaveLength(1);
+    expect(spent[0]).toMatchObject({
+      source: 'think', agent: 'opencode', refId: 'ses_1', label: 'what is up',
+      usage: { costUsd: 1, tokensIn: 300, tokensOut: 2, tokensCache: 0 },
+    });
   });
 
   it('consult archives the think session when done', async () => {
