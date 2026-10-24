@@ -1,5 +1,5 @@
 import { describe, expect, it } from 'vitest'
-import { DEFAULT_QUICK_ACTIONS, addAction, parseStoredActions, quickActions } from './quick-actions'
+import { DEFAULT_QUICK_ACTIONS, addAction, isCustomAction, parseStoredActions, quickActions, removeAction } from './quick-actions'
 import { routine } from './fixtures'
 
 describe('quickActions', () => {
@@ -34,5 +34,19 @@ describe('addAction', () => {
     expect(addAction(['a'], '   ')).toBeNull()
     expect(addAction(['a'], 'a')).toBeNull()
     expect(addAction(['1', '2', '3', '4', '5'], 'x')).toBeNull()
+  })
+})
+
+describe('removeAction', () => {
+  const stored = [...DEFAULT_QUICK_ACTIONS, 'Chekc the build']
+  it('removes a custom chip', () => {
+    expect(isCustomAction(stored, 'Chekc the build')).toBe(true)
+    expect(removeAction(stored, 'Chekc the build')).toEqual(DEFAULT_QUICK_ACTIONS)
+  })
+  it('never removes a default, the Run chip, or with nothing stored', () => {
+    expect(removeAction(stored, 'Brief me')).toBeNull()
+    expect(removeAction(stored, 'Run Digest')).toBeNull()
+    expect(removeAction(null, 'Brief me')).toBeNull()
+    expect(isCustomAction(null, 'x')).toBe(false)
   })
 })

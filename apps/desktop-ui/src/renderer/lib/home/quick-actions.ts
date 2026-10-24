@@ -33,3 +33,14 @@ export function addAction(stored: string[] | null, text: string): string[] | nul
   if (!t || list.includes(t) || list.length >= MAX_STORED_ACTIONS) return null
   return [...list, t]
 }
+
+/** A chip the user added themselves (not a default, not the Run chip): only these can be removed. */
+export function isCustomAction(stored: string[] | null, text: string): boolean {
+  return !!stored && stored.includes(text) && !DEFAULT_QUICK_ACTIONS.includes(text)
+}
+
+/** `stored` without the custom chip `text`; null when `text` is not a removable chip. */
+export function removeAction(stored: string[] | null, text: string): string[] | null {
+  if (!isCustomAction(stored, text)) return null
+  return stored!.filter((t) => t !== text)
+}

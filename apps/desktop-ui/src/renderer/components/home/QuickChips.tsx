@@ -2,7 +2,7 @@ import { useEffect, useMemo, useState } from 'react'
 import { useRoutinesStore } from '../../stores/routines'
 import { post, subscribe } from '../../lib/bus'
 import {
-  DEFAULT_QUICK_ACTIONS, MAX_STORED_ACTIONS, addAction, parseStoredActions, quickActions,
+  DEFAULT_QUICK_ACTIONS, MAX_STORED_ACTIONS, addAction, isCustomAction, parseStoredActions, quickActions, removeAction,
 } from '../../lib/home/quick-actions'
 
 const KEY = 'yuri_quick_actions'
@@ -30,20 +30,33 @@ export default function QuickChips({ onSendText }: { onSendText: (text: string) 
   const chips = useMemo(() => quickActions(stored, routines), [stored, routines])
   const full = (stored ?? DEFAULT_QUICK_ACTIONS).length >= MAX_STORED_ACTIONS
 
+  const save = (next: string[]) => {
+    setStored(next)
+    try { localStorage.setItem(KEY, JSON.stringify(next)) } catch { /* not saved; still shown here */ }
+    post('yuri-quick-actions', next)
+  }
+
   const add = () => {
     const next = addAction(stored, draft)
-    if (next) {
-      setStored(next)
-      try { localStorage.setItem(KEY, JSON.stringify(next)) } catch { /* not saved; still shown here */ }
-      post('yuri-quick-actions', next)
-    }
+    if (next) save(next)
     setDraft('')
     setAdding(false)
   }
 
+  const remove = (text: string) => {
+    const next = removeAction(stored, text)
+    if (next) save(next)
+  }
+
   return (
     <div className="hchips">
-      {chips.map((c) => (
+      {chips.map((c) => isCustomAction(stored, c) ? (
+        // A chip the user added can be taken back out (the cap would otherwise keep a typo forever).
+        <span className="hchip-wrap" key={c}>
+          <button type="button" className="hchip" onClick={() => onSendText(c)}>{c}</button>
+          <button type="button" className="hchip-x" aria-label={`Remove ${c}`} onClick={() => remove(c)}>×</button>
+        </span>
+      ) : (
         <button type="button" className="hchip" key={c} onClick={() => onSendText(c)}>{c}</button>
       ))}
       {adding ? (
