@@ -172,6 +172,23 @@ function migrate(db: DB): void {
     );
     CREATE INDEX IF NOT EXISTS idx_model_usage_day ON model_usage(day);
 
+    -- What Yuri's agent work cost (one row per finished run), for the Home spend view.
+    CREATE TABLE IF NOT EXISTS spend_entries (
+      id           INTEGER PRIMARY KEY,
+      at           INTEGER NOT NULL,
+      day          TEXT NOT NULL,
+      source       TEXT NOT NULL,
+      agent        TEXT NOT NULL,
+      ref_id       TEXT NOT NULL,
+      label        TEXT NOT NULL,
+      model        TEXT,
+      cost_usd     REAL,
+      tokens_in    INTEGER NOT NULL,
+      tokens_out   INTEGER NOT NULL,
+      tokens_cache INTEGER NOT NULL
+    );
+    CREATE INDEX IF NOT EXISTS idx_spend_day ON spend_entries(day);
+
     -- What background agents did, so Yuri remembers past work across restarts:
     -- the outcome (opencode's compacted summary, or the final answer), what it
     -- touched, and the session it ran in (to reopen or continue it).
