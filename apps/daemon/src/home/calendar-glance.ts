@@ -120,6 +120,9 @@ export function parseEvents(text: string): CalendarEvent[] {
 
 type Hub = Pick<ConnectorHub, 'callTool' | 'views' | 'tools'>
 
+/** Where a failed glance is surfaced (the activity log, §7). */
+export type GlanceFailureReporter = (error: string) => void
+
 export class CalendarGlance {
   private state: CalendarGlanceState = { status: 'not_connected', events: [], fetchedAt: null }
   private timer: ReturnType<typeof setInterval> | null = null
@@ -127,11 +130,14 @@ export class CalendarGlance {
   private lastStatus: string | null = null
   private disposed = false
   private rerun = false
+  /** True once a failure has been reported; cleared by a success, so it is reported once per ok→error. */
+  private failureReported = false
 
   constructor(
     private hub: Hub,
     private onChange: (g: CalendarGlanceState) => void,
     private now: () => number = Date.now,
+    private reportFailure: GlanceFailureReporter = () => {},
   ) {}
 
   current(): CalendarGlanceState {
@@ -197,8 +203,13 @@ export class CalendarGlance {
     }
     const at = this.now()
     const prev = this.state
-    const fail = (error: string) =>
-      this.emit({ status: 'error', events: prev.events, fetchedAt: prev.fetchedAt, error: error.slice(0, 200) })
+    const fail = (error: string) => {
+      const msg = error.slice(0, 200)
+      this.emit({ status: 'error', events: prev.events, fetchedAt: prev.fetchedAt, error: msg })
+      if (this.failureReported || this.disposed) return
+      this.failureReported = true
+      try { this.reportFailure(msg) } catch (e) { console.error('[YURI:calendar] failure report failed:', e) }
+    }
     try {
       const endOfTomorrow = new Date(at)
       endOfTomorrow.setHours(0, 0, 0, 0)
@@ -213,11 +224,14 @@ export class CalendarGlance {
       }
       const schema = this.hub.tools().find((t) => t.name === TOOL)?.inputSchema as { required?: string[] } | undefined
       if (schema?.required?.includes('user_google_email')) args.user_google_email = 'me'
-      const r = await this.hub.callTool(TOOL, args, 'Yuri')
+      // Quiet: a read every 10 minutes must not fill the Activity log (or toast); failures are
+      // reported once per ok→error through reportFailure instead.
+      const r = await this.hub.callTool(TOOL, args, 'Yuri', undefined, undefined, { quiet: true })
       if (!r.ok) return fail(r.text)
       const events = parseReply(r.text)
       if (!events) return fail("Couldn't read the calendar reply")
       events.sort((a, b) => a.start - b.start)
+      this.failureReported = false
       this.emit({ status: 'ok', events, fetchedAt: at })
     } catch (e) {
       fail(e instanceof Error ? e.message : String(e))

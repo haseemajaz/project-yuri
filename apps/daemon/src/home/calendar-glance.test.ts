@@ -85,6 +85,34 @@ describe('CalendarGlance', () => {
     expect(seen.at(-1)!.events).toHaveLength(4)
   })
 
+  it('reads quietly and reports nothing on success', async () => {
+    const hub = fakeHub('connected')
+    const report = vi.fn()
+    await new CalendarGlance(hub, () => {}, now, report).refresh()
+    const opts = (hub.callTool.mock.calls[0] as unknown as unknown[])[5]
+    expect(opts).toEqual({ quiet: true })
+    expect(report).not.toHaveBeenCalled()
+  })
+
+  it('reports a failure once per ok→error, again only after a success', async () => {
+    const hub = fakeHub('connected')
+    const report = vi.fn()
+    const g = new CalendarGlance(hub, () => {}, now, report)
+    hub.callTool.mockResolvedValueOnce({ ok: false, text: 'boom' })
+    await g.refresh()
+    hub.callTool.mockResolvedValueOnce({ ok: false, text: 'boom again' })
+    await g.refresh()
+    hub.callTool.mockRejectedValueOnce(new Error('down'))
+    await g.refresh()
+    expect(report).toHaveBeenCalledTimes(1)
+    expect(report).toHaveBeenCalledWith('boom')
+    await g.refresh() // success clears it
+    hub.callTool.mockResolvedValueOnce({ ok: false, text: 'later' })
+    await g.refresh()
+    expect(report).toHaveBeenCalledTimes(2)
+    expect(report).toHaveBeenLastCalledWith('later')
+  })
+
   it('ok:false → status error, previous events kept', async () => {
     const hub = fakeHub('connected')
     const seen: CalendarGlanceState[] = []

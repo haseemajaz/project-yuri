@@ -686,7 +686,13 @@ export class DaemonServer {
     const hub = this.connectorHub;
     if (!hub || this.calendarGlance) return;
     try {
-      this.calendarGlance = new CalendarGlance(hub, (glance) => this.broadcast({ type: 'calendar_glance', glance }));
+      this.calendarGlance = new CalendarGlance(
+        hub,
+        (glance) => this.broadcast({ type: 'calendar_glance', glance }),
+        Date.now,
+        // Once per ok→error (CalendarGlance de-dupes); its tool calls are quiet, so this is the only entry.
+        (error) => activityLog.record({ kind: 'error', status: 'failed', title: "Couldn't read your calendar", detail: error }),
+      );
       this.calendarGlance.start();
     } catch (err) {
       console.error('[YURI:daemon] Calendar glance failed to start:', err);

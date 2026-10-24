@@ -873,8 +873,14 @@ export class ConnectorHub {
 
   // ── calls ────────────────────────────────────────────────────────────────
 
-  /** Runs a tool through the policy. Every call, whatever its outcome, is reported via recordCall. */
-  async callTool(name: string, args: Record<string, unknown>, who: Consumer, grant?: string, origin?: CallOrigin): Promise<{ ok: boolean; text: string }> {
+  /** Runs a tool through the policy. Every call, whatever its outcome, is reported via recordCall —
+   *  except `quiet` ones: a background read (the Home calendar glance) that would otherwise put an
+   *  Activity entry, and on failure a toast, on screen every few minutes. Policy and approvals are
+   *  the same either way; the caller surfaces its own failures. */
+  async callTool(
+    name: string, args: Record<string, unknown>, who: Consumer, grant?: string, origin?: CallOrigin,
+    opts: { quiet?: boolean } = {},
+  ): Promise<{ ok: boolean; text: string }> {
     // A grant is never a tool argument: the endpoint lifts it out, and a stray copy is dropped here.
     if (STRAY_GRANT_ARG in args) { const { [STRAY_GRANT_ARG]: _g, ...rest } = args; args = rest; }
     const sep = name.indexOf('__');
@@ -885,7 +891,7 @@ export class ConnectorHub {
       return { ok: r.ok, text: r.text };
     } finally {
       try {
-        this.deps.recordCall({ ...call, ok: r.ok, outcome: r.ok ? 'ok' : r.outcome });
+        if (!opts.quiet) this.deps.recordCall({ ...call, ok: r.ok, outcome: r.ok ? 'ok' : r.outcome });
       } catch { /* logging must not break a call */ }
     }
   }
