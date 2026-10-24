@@ -1,4 +1,5 @@
 // apps/daemon/src/activity-log.ts
+import type { StoredActivity } from '@yuri/memory-engine';
 export type ActivityKind = 'tool' | 'think' | 'job' | 'task' | 'mcp' | 'error' | 'system';
 export type ActivityStatus = 'running' | 'ok' | 'failed' | 'info';
 
@@ -83,9 +84,81 @@ function safeJson(v: unknown): string {
   try { return JSON.stringify(v); } catch { return String(v); }
 }
 
+/** How long persisted entries are kept. */
+export const ACTIVITY_KEEP_MS = 7 * 24 * 60 * 60 * 1000;
+/** What an entry that was still running when the daemon went away now says. */
+export const INTERRUPTED_DETAIL = 'Yuri restarted before this finished';
+/** A failing disk must not spam the console on every entry. */
+const STORE_ERROR_EVERY_MS = 60_000;
+
+/** The durable copy. Structurally what memory-engine's ActivityStore offers. */
+export interface ActivityPersistence {
+  upsert(e: ActivityEvent): void;
+  newest(n: number): ActivityEvent[];
+  pruneOlderThan(ts: number): number;
+  failRunning(detail: string): ActivityEvent[];
+}
+
+/** Narrow the store's plain-string kind/status to the log's unions — only the log ever writes them. */
+export function activityStoreAdapter(store: {
+  upsert(e: StoredActivity): void;
+  newest(n: number): StoredActivity[];
+  pruneOlderThan(ts: number): number;
+  failRunning(detail: string): StoredActivity[];
+}): ActivityPersistence {
+  return {
+    upsert: (e) => store.upsert(e),
+    newest: (n) => store.newest(n) as ActivityEvent[],
+    pruneOlderThan: (ts) => store.pruneOlderThan(ts),
+    failRunning: (d) => store.failRunning(d) as ActivityEvent[],
+  };
+}
+
 export class ActivityLog {
   private events: ActivityEvent[] = [];
   public onChange?: (e: ActivityEvent) => void;
+  private store?: ActivityPersistence;
+  private now: () => number = Date.now;
+  private lastStoreErrorAt = -Infinity;
+
+  /**
+   * Keep entries across restarts. The ring stays the source for live updates;
+   * the store is best-effort. Prunes, fails what was left running, then loads
+   * the newest entries into the ring — without onChange: nobody is listening yet.
+   */
+  attachStore(store: ActivityPersistence, now: () => number = Date.now): void {
+    this.store = store;
+    this.now = now;
+    try {
+      store.pruneOlderThan(now() - ACTIVITY_KEEP_MS);
+      store.failRunning(INTERRUPTED_DETAIL);
+      // Entries recorded before the store existed (early startup failures) would
+      // otherwise be wiped by the load below.
+      for (const e of this.events) this.persist(e);
+      this.events = store.newest(MAX);
+    } catch (err) {
+      this.noteStoreError(err);
+    }
+  }
+
+  /** Drop what is past the retention window (an hourly timer calls this). */
+  prune(): void {
+    if (!this.store) return;
+    try { this.store.pruneOlderThan(this.now() - ACTIVITY_KEEP_MS); } catch (err) { this.noteStoreError(err); }
+  }
+
+  private persist(e: ActivityEvent): void {
+    if (!this.store) return;
+    try { this.store.upsert(e); } catch (err) { this.noteStoreError(err); }
+  }
+
+  // console only: an activity entry about a failing store would itself be written to it.
+  private noteStoreError(err: unknown): void {
+    const t = this.now();
+    if (t - this.lastStoreErrorAt < STORE_ERROR_EVERY_MS) return;
+    this.lastStoreErrorAt = t;
+    console.error('[YURI:daemon] Activity history not saved:', err);
+  }
 
   record(input: Omit<ActivityEvent, 'id' | 'ts'> & { id?: string; ts?: number }): ActivityEvent {
     const event: ActivityEvent = {
@@ -100,6 +173,7 @@ export class ActivityLog {
     };
     this.events.push(event);
     if (this.events.length > MAX) this.events = this.events.slice(-MAX);
+    this.persist(event);
     this.onChange?.(event);
     return event;
   }
@@ -114,6 +188,7 @@ export class ActivityLog {
           ? capDebug({ ...prev, ...patch.debug, facts: { ...prev?.facts, ...patch.debug.facts } })
           : prev;
         this.events[i] = { ...this.events[i], ...patch, debug, id: this.events[i].id, refId };
+        this.persist(this.events[i]);
         this.onChange?.(this.events[i]);
         return;
       }
