@@ -22,4 +22,15 @@ describe('lately', () => {
       { id: '2', kind: 'Job', title: 'B2', when: 10 },
     ])
   })
+
+  it('ignores skipped runs but keeps failed ones', () => {
+    const out = lately({
+      routines: [
+        routine({ name: 'Skipped', lastRun: run({ status: 'skipped', finishedAt: 80 }) }),
+        routine({ name: 'Failed', lastRun: run({ status: 'failed', finishedAt: 70 }) }),
+      ],
+      jobs: [],
+    })
+    expect(out.map((i) => i.title)).toEqual(['Failed'])
+  })
 })

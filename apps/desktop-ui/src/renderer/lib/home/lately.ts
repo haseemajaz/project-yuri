@@ -13,7 +13,8 @@ export function lately(q: { routines: RoutineViewUI[]; jobs: JobInfo[] }): Latel
   const items: LatelyItem[] = []
   for (const r of q.routines) {
     const run = r.lastRun
-    if (!run || run.finishedAt == null || run.status === 'running') continue
+    // A skipped run produced nothing to look at; a failed one still did something.
+    if (!run || run.finishedAt == null || run.status === 'running' || run.status === 'skipped') continue
     items.push({ id: run.id, kind: 'Routine', title: r.name, when: run.finishedAt })
   }
   for (const j of q.jobs) {
