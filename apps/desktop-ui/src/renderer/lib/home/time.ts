@@ -31,3 +31,25 @@ export function untilText(at: number, now: number): string {
 export function firstLine(s: string | null | undefined): string {
   return (s ?? '').split('\n').map((l) => l.trim()).find((l) => l) ?? ''
 }
+
+const DAYS = ['Sun', 'Mon', 'Tue', 'Wed', 'Thu', 'Fri', 'Sat']
+const MONTHS = ['Jan', 'Feb', 'Mar', 'Apr', 'May', 'Jun', 'Jul', 'Aug', 'Sep', 'Oct', 'Nov', 'Dec']
+
+/** "Fri 24 Oct" for the local day of `now`. */
+export function dayLabel(now: number): string {
+  const d = new Date(now)
+  return `${DAYS[d.getDay()]} ${d.getDate()} ${MONTHS[d.getMonth()]}`
+}
+
+/** When something finished, briefly: "today 08:02", "yesterday", "Wed" (this week), else "17 Oct". */
+export function whenText(at: number, now: number): string {
+  const { start } = dayBounds(now)
+  if (at >= start) return `today ${clock(at)}`
+  const d = new Date(now)
+  const yesterday = new Date(d.getFullYear(), d.getMonth(), d.getDate() - 1).getTime()
+  if (at >= yesterday) return 'yesterday'
+  const weekAgo = new Date(d.getFullYear(), d.getMonth(), d.getDate() - 6).getTime()
+  const a = new Date(at)
+  if (at >= weekAgo) return DAYS[a.getDay()]
+  return `${a.getDate()} ${MONTHS[a.getMonth()]}`
+}
