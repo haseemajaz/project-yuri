@@ -2,10 +2,10 @@ import { useMemo } from 'react'
 import { useCalendarStore } from '../../stores/calendar'
 import { useUIStore } from '../../stores/ui'
 import { nextUp } from '../../lib/home/next-up'
-import { clock, dayLabel } from '../../lib/home/time'
+import { clock12, dayLabel } from '../../lib/home/time'
 import type { CalendarEvent } from '../../lib/home/types'
 
-const whereText = (e: CalendarEvent) => [e.where, e.people ? `${e.people} people` : ''].filter(Boolean).join(' · ')
+const whereText = (e: CalendarEvent) => [e.where, e.people ? `${e.people} ${e.people === 1 ? 'person' : 'people'}` : ''].filter(Boolean).join(' · ')
 
 /** The next thing on today's calendar, and up to two after it; tomorrow's first when today is done. */
 export default function NextUpCard({ now, onSend }: { now: number; onSend: (msg: Record<string, unknown>) => void }) {
@@ -34,13 +34,13 @@ export default function NextUpCard({ now, onSend }: { now: number; onSend: (msg:
       ) : next ? (
         <>
           <div className="next">
-            <div className="when">{clock(next.start)}<small>{inText}</small></div>
+            <div className="when">{clock12(next.start)}<small>{inText}</small></div>
             <div className="what">{next.title}</div>
             {whereText(next) && <div className="where">{whereText(next)}</div>}
           </div>
           {later.length > 0 && (
             <ul className="later">
-              {later.map((e) => <li key={e.id}><span className="t">{clock(e.start)}</span>{e.title}</li>)}
+              {later.map((e) => <li key={e.id}><span className="t">{clock12(e.start)}</span>{e.title}</li>)}
             </ul>
           )}
         </>

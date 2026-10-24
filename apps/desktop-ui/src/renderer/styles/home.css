@@ -118,9 +118,15 @@
 .glance .next .what { font-size: 14px; margin-top: 7px; }
 .glance .next .where { font-size: 11.5px; color: var(--mut); }
 .glance .next .connect { margin-top: 6px; }
+
+/* The local time, above Next up: Home's one clock (the top strip has none). */
+/* Centred, not baseline: a baseline row drops the two-line date below the time. Side padding matches the cards' text (14px). */
+.hclock { display: flex; align-items: center; justify-content: space-between; gap: 12px; padding: 0 14px 2px; flex: 0 0 auto; }
+.hclock .t { font-family: var(--mono); font-size: 26px; letter-spacing: .04em; color: var(--acc); font-variant-numeric: tabular-nums; line-height: 1.1; }
+.hclock .d { font-family: var(--mono); font-size: 11px; line-height: 1.45; color: var(--dim); text-align: right; }
 .glance .later { list-style: none; margin: 0; padding: 0 14px 10px; }
 .glance .later li { display: flex; gap: 12px; font-size: 12.5px; color: var(--mut); padding: 3px 0; }
-.glance .later .t { font-family: var(--mono); font-size: 11px; color: var(--dim); width: 38px; flex: none; padding-top: 1px; }
+.glance .later .t { font-family: var(--mono); font-size: 11px; color: var(--dim); width: 58px; flex: none; padding-top: 1px; }
 
 /* Needs you */
 .glance .asks { list-style: none; margin: 0; padding: 0 8px 8px; }

@@ -215,15 +215,10 @@ export default function Dashboard() {
       <Stage
         displayState={displayState}
         screenSharingActive={screenShare.screenSharingActive}
-        screenAnalysisPaused={screenShare.screenAnalysisPaused}
-        visionProcessing={screenShare.visionProcessing}
-        screenShareError={screenShare.screenShareError}
-        daemonState={daemonState}
         projectDirs={projectDirs}
         onToggleConnection={handleToggleConnection}
         onStartScreenShare={screenShare.startScreenShare}
         onStopScreenShare={screenShare.stopScreenShare}
-        onToggleScreenPause={() => screenShare.setScreenAnalysisPaused(!screenShare.screenAnalysisPaused)}
         onSendText={daemon.sendTextMessage}
         onCancelJob={(id: string) => daemon.sendRawJSON({ type: 'cancel_job', id })}
         onUpdateAgents={(agents) => daemon.sendRawJSON({ type: 'update_agents', agents })}

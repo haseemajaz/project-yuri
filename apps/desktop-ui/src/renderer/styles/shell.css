@@ -318,15 +318,6 @@
    color: var(--acc-ink);
 }
 
-.clock {
-   font-family: var(--mono);
-   font-size: 12px;
-   color: var(--dim);
-   font-variant-numeric: tabular-nums;
-   min-width: 62px;
-   text-align: right;
-}
-
 /* ---- her name and her one line, at home ---- */
 /* Centred on --orb-x, which the Orb canvas writes from its own home position
    every frame. Hard-coding a proportion here drifts the moment the orb starts

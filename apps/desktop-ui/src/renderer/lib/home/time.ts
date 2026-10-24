@@ -20,6 +20,13 @@ export function clock(at: number): string {
   return `${String(d.getHours()).padStart(2, '0')}:${String(d.getMinutes()).padStart(2, '0')}`
 }
 
+/** 12-hour local "4:10 PM" (no leading zero), for the calendar's times. */
+export function clock12(at: number): string {
+  const d = new Date(at)
+  const h = d.getHours() % 12 || 12
+  return `${h}:${String(d.getMinutes()).padStart(2, '0')} ${d.getHours() < 12 ? 'AM' : 'PM'}`
+}
+
 /** "in 42 min", "in 2h 5m", or "now" when it is under a minute away (or past). */
 export function untilText(at: number, now: number): string {
   const mins = Math.floor((at - now) / 60_000)

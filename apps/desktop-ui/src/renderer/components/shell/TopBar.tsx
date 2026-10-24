@@ -1,4 +1,3 @@
-import { useEffect, useState } from 'react'
 import { useAudioStore } from '../../stores/audio'
 import { useConnectionStore, type DisplayState } from '../../stores/connection'
 import { toggleMicMutedShared } from '../../lib/mute'
@@ -6,19 +5,10 @@ import { orbCaption, pillTone } from '../../lib/voiceui'
 import SpendPill from '../home/SpendPill'
 
 /**
- * The stage's top strip: wordmark, the voice pill, mute, screen sight, clock.
+ * The stage's top strip: wordmark, the voice pill, mute, screen sight, spend.
  * pointer-events are off on the strip itself and back on for the controls, so
  * the transparent band between them never eats a click meant for the orb.
  */
-function Clock() {
-  const [now, setNow] = useState(() => new Date().toTimeString().slice(0, 8))
-  useEffect(() => {
-    const id = setInterval(() => setNow(new Date().toTimeString().slice(0, 8)), 1000)
-    return () => clearInterval(id)
-  }, [])
-  return <span className="clock">{now}</span>
-}
-
 interface TopBarProps {
   displayState: DisplayState
   screenSharingActive: boolean
@@ -95,8 +85,6 @@ export default function TopBar({
       </div>
 
       <SpendPill />
-
-      <Clock />
     </div>
   )
 }

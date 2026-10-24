@@ -88,7 +88,7 @@ Quick local typecheck of one app without turbo overhead:
 | Background tasks | `apps/daemon/src/tasks/task-scheduler.ts` |
 | Spending: per-agent usage adapters (`fromOpencodeStep`, `fromClaudeResult`, …), the ledger + `SpendState`, the daily-budget gate (`SpendGuard`, kv `spend_ack_day`) | `apps/daemon/src/spend/{usage,ledger,guard}.ts`; store `packages/memory-engine/src/spend-store.ts`; wired in `server.ts` (`overBudgetGate`, `spendChanged`) |
 | Per-session opencode usage tally (sums `session.step.ended` cost/tokens for her thinks and jobs) | `apps/daemon/src/brain/usage-tally.ts` |
-| Home deck (Next up · Needs you · In motion · Routines today · Lately cards, day dial + popover, quick chips, Spend pill/panel) | `apps/desktop-ui/src/renderer/components/home/*.tsx` (mounted by the Home view) |
+| Home deck (Next up · Needs you · In motion · Routines today · Lately cards, local clock, day dial + popover, quick chips, Spend pill/panel) | `apps/desktop-ui/src/renderer/components/home/*.tsx` (mounted by the Home view) |
 | Home pure logic (card models, day dial, layout, quick-actions bus, time text; fixtures shared by tests) | `apps/desktop-ui/src/renderer/lib/home/*.ts` |
 | Spend formatting/helpers for the pill and panel | `apps/desktop-ui/src/renderer/lib/spend.ts` |
 | Spend and calendar glance renderer state (`spend_state`, `calendar_glance`) | `apps/desktop-ui/src/renderer/stores/{spend,calendar}.ts` |

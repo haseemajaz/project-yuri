@@ -19,10 +19,6 @@ const ROUTES: Route[] = [
     icon: <><rect x="3" y="5" width="18" height="13" rx="2.6" /><path d="M8 21l4-3" /><path d="M7.5 10h9M7.5 13.5h5.5" /></>,
   },
   {
-    id: 'screen', label: 'Screen sight',
-    icon: <><rect x="3" y="4.5" width="18" height="12" rx="2.4" /><path d="M8.5 19.5h7M12 16.5v3" /><circle cx="12" cy="10.5" r="2.4" /></>,
-  },
-  {
     id: 'memory', label: 'Memory',
     icon: <>
       <path d="M9.5 4A3.5 3.5 0 0 0 6 7.5v1a3 3 0 0 0-1 5.7v1.3A3.5 3.5 0 0 0 8.5 19H10a2 2 0 0 0 2 2" />
