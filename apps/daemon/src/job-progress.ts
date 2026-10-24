@@ -405,17 +405,12 @@ export class OpencodeTranscript {
 }
 
 /**
- * Whether an opencode job has finished. The run's end is an event
+ * Whether an opencode job with no end event yet has finished. The run's end is an event
  * (`session.execution.succeeded|failed|interrupted`); without one, a session that is no
  * longer in `session.active()` is done only after a grace period, because right after
  * `session.prompt` (it only queues the input) the run has not started yet.
  */
-export function jobSettled(s: {
-  executionEnded: 'succeeded' | 'failed' | 'interrupted' | null;
-  active: boolean;
-  elapsedMs: number;
-}): boolean {
-  if (s.executionEnded) return true;
+export function jobSettled(s: { active: boolean; elapsedMs: number }): boolean {
   return !s.active && s.elapsedMs > 15_000;
 }
 

@@ -5,15 +5,25 @@ import * as path from 'path';
 const q = (s: string) => `'${s.replace(/'/g, `'\\''`)}'`;
 
 /**
- * The line typed into the new tab (openTab already prefixes `cd '<dir>' && `). It runs in a
- * subshell and `exec`s opencode, so the password lives only in opencode's environment: the
- * tab's interactive shell never gets it. Reading it from the 0600 file and deleting the
- * directory happen inside the subshell; a missing/unreadable file fails visibly instead of
- * starting opencode with an empty password. The password value itself never appears here.
+ * The script the tab runs, written to the 0700 temp dir. It `exec`s opencode, so the password
+ * lives only in opencode's environment: neither the tab's interactive shell nor the typed line
+ * ever holds it. Reading it from the 0600 file and deleting the directory happen inside the
+ * script; a missing/unreadable file fails visibly instead of starting opencode with an empty
+ * password. The password value itself never appears here.
  */
-export function terminalLine(command: string, passwordFile: string, tempDir: string): string {
-  return `( [ -r ${q(passwordFile)} ] || { echo "Yuri: the opencode password file is missing" >&2; exit 1; }; `
-    + `OPENCODE_PASSWORD="$(cat ${q(passwordFile)})"; rm -rf ${q(tempDir)}; export OPENCODE_PASSWORD; exec ${command} )`;
+export function terminalScript(command: string, passwordFile: string, tempDir: string): string {
+  return `[ -r ${q(passwordFile)} ] || { echo "Yuri: the opencode password file is missing" >&2; exit 1; }\n`
+    + `OPENCODE_PASSWORD="$(cat ${q(passwordFile)})"; rm -rf ${q(tempDir)}; export OPENCODE_PASSWORD\n`
+    + `exec ${command}\n`;
+}
+
+/**
+ * The line typed into the new tab (openTab already prefixes `cd '<dir>' && `). The user's login
+ * shell may be fish, csh or anything else, so the POSIX script is never parsed by it: the line
+ * only hands a quoted path to /bin/sh, which reads the same in every shell.
+ */
+export function terminalLine(scriptFile: string): string {
+  return `/bin/sh ${q(scriptFile)}`;
 }
 
 export interface OpenTerminalDeps {
@@ -24,7 +34,7 @@ export interface OpenTerminalDeps {
 }
 
 /**
- * Write the password to a 0700 dir / 0600 file, open the tab, and remove the dir on any failure
+ * Write the password and the script to a 0700 dir (0600 files), open the tab, and remove the dir on any failure
  * (and after `sweepMs` if the tab never ran the line). `command` is opencodeBrain.openInTerminalCommand's.
  */
 export async function openInTerminalTab(
@@ -41,7 +51,10 @@ export async function openInTerminalTab(
     const file = path.join(dir, 'pw');
     fs.writeFileSync(file, args.password, { mode: 0o600 });
     fs.chmodSync(file, 0o600);
-    const r = await deps.openTab(args.directory, terminalLine(command, file, dir));
+    const script = path.join(dir, 'run.sh');
+    fs.writeFileSync(script, terminalScript(command, file, dir), { mode: 0o600 });
+    fs.chmodSync(script, 0o600);
+    const r = await deps.openTab(args.directory, terminalLine(script));
     if (r === 'ok') setTimeout(cleanup, deps.sweepMs ?? 5 * 60_000).unref();
     else cleanup();
     return r;

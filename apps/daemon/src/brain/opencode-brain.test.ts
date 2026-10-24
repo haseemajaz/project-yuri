@@ -559,6 +559,30 @@ describe('think', () => {
     await expect(b.runJob('again', '/proj', { resumeSessionId: sid })).rejects.toThrow(/opencode stopped this job \(inactivity\)/);
   });
 
+  it("a think whose session vanished says so in words that fit a think, then falls back", async () => {
+    vi.useFakeTimers();
+    const client = fakeClient();
+    client.nextStream = () => { const s = liveStream(); s.end(); return s; };
+    client.model.list.mockResolvedValue({ location: {}, data: [{ providerID: 'p', id: 'm' }] });
+    client.session.get.mockImplementation(async (i: any) => { if (i.sessionID === 'ses_1') throw notFound(); return { id: i.sessionID }; });
+    const { brain: b } = makeBrain(client);
+    brain = b;
+    b.configure({ providerID: 'p', modelID: 'm' });
+    onPrompt(client, b, (sid) => {
+      if (sid === 'ses_1') return; // its session is gone before it ends
+      b.dispatchEvent(ev('session.step.started', sid));
+      b.dispatchEvent(forSession('session-execution-succeeded', sid));
+    });
+    const record = vi.spyOn(activityLog, 'record').mockImplementation(() => {});
+    const answer = b.consult('say the output');
+    await vi.advanceTimersByTimeAsync(4500); // a resubscribe's reconcile finds ses_1 gone
+    expect(await answer).toBe('Output:\n\n```\nhi\n```');
+    const fallback = record.mock.calls.find((c) => c[0].title === 'think · answered after fallback');
+    const trace = ((fallback![0] as any).debug.trace as string[]).join('\n');
+    expect(trace).toContain('p/m failed: opencode was restarted while this was running; its session is gone.');
+    expect(trace).not.toMatch(/\bjob\b/);
+  });
+
   it('consult answers in words when the server cannot start', async () => {
     const client = fakeClient();
     ({ brain } = makeBrain(client, { ensureServer: vi.fn(async () => { throw new Error('did not become healthy'); }) }));
@@ -712,6 +736,67 @@ describe('the event stream', () => {
     await vi.advanceTimersByTimeAsync(4100); // resubscribe 2: same request, not offered twice
     expect(client.event.subscribe.mock.calls.length).toBeGreaterThanOrEqual(3);
     expect(own).toHaveBeenCalledTimes(1);
+  });
+
+  it('reconcile resolves delivered cards the server no longer lists, and keeps them when a list fails', async () => {
+    vi.useFakeTimers();
+    const client = fakeClient();
+    client.nextStream = () => { const s = liveStream(); s.end(); return s; };
+    const { brain: b } = makeBrain(client);
+    brain = b;
+    const resolved = vi.fn();
+    const formResolved = vi.fn();
+    b.onPermissionResolved = resolved;
+    b.onFormResolved = formResolved;
+    const sid = await b.createSession({ directory: '/proj', kind: 'job', profile: 'default', title: 'x' });
+    await vi.advanceTimersByTimeAsync(0);
+    const asked = { ...forSession('permission-asked-shell', sid), location: { directory: '/proj' } };
+    const created = { ...forSession('form-created', sid), location: { directory: '/proj' } };
+    b.dispatchEvent(asked);
+    b.dispatchEvent(created);
+    expect(b.listPermissions()).toHaveLength(1);
+    expect(b.listForms()).toHaveLength(1);
+
+    // The lists cannot be read: nothing is judged gone.
+    client.permission.request.list.mockRejectedValue(new Error('down'));
+    client.form.list.mockRejectedValue(new Error('down'));
+    await vi.advanceTimersByTimeAsync(2100); // resubscribe 1
+    expect(resolved).not.toHaveBeenCalled();
+    expect(formResolved).not.toHaveBeenCalled();
+
+    // Answered (or the session ended) while nobody listened: the server lists neither any more.
+    client.permission.request.list.mockResolvedValue({ location: {}, data: [] });
+    client.form.list.mockResolvedValue({ location: {}, data: [] });
+    await vi.advanceTimersByTimeAsync(4100); // resubscribe 2
+    expect(resolved).toHaveBeenCalledWith(asked.data.id, 'expired');
+    expect(formResolved).toHaveBeenCalledWith(created.data.form.id);
+    expect(b.listPermissions()).toEqual([]);
+    expect(b.listForms()).toEqual([]);
+  });
+
+  it('a root reused by realpath adds its stored folder to the reconcile folders', async () => {
+    const base = fs.realpathSync(fs.mkdtempSync(path.join(os.tmpdir(), 'brain-rp-')));
+    try {
+      const real = path.join(base, 'real');
+      fs.mkdirSync(real);
+      const link = path.join(base, 'link');
+      fs.symlinkSync(real, link);
+      const client = fakeClient();
+      client.session.list.mockResolvedValue({
+        data: [{ id: 'ses_rootR', metadata: { yuri: { owner: 'yuri', kind: 'root' } }, location: { directory: real } }],
+        cursor: {},
+      });
+      ({ brain } = makeBrain(client));
+      await brain.ensureServer();
+      await brain.createSession({ directory: link, kind: 'job', profile: 'default', title: 'x' });
+      expect((client.session.create.mock.calls.at(-1)![0] as any).parentID).toBe('ses_rootR');
+      client.permission.request.list.mockClear();
+      await (brain as any).reconcile(client);
+      const dirs = client.permission.request.list.mock.calls.map((c) => (c[0] as any).location.directory);
+      expect(dirs).toEqual(expect.arrayContaining([link, real]));
+    } finally {
+      fs.rmSync(base, { recursive: true, force: true });
+    }
   });
 
   it('a stream error clears the client, re-ensures and resubscribes', async () => {
@@ -1209,6 +1294,31 @@ describe('starting Yuri\'s own server', () => {
     }
   });
 
+  it('a schema refusal during an in-flight start wins: the start ends stopped, never ready', async () => {
+    let newer = false;
+    let release!: () => void;
+    const ensure = vi.fn(async () => {
+      await new Promise<void>((r) => { release = r; });
+      return { url: 'http://127.0.0.1:4196', password: 'pw', reused: false };
+    });
+    const ops = fakeOps({ ensure, checkSchema: vi.fn(() => { if (newer) throw new BrainVersionMismatch('20270101000000_x', true); }) });
+    const record = vi.spyOn(activityLog, 'record').mockImplementation(() => {});
+    try {
+      const b = newBrain(ops);
+      b.setBrainEndpoint(endpoint);
+      const first = b.createSession({ directory: '/w', kind: 'job', profile: 'default', title: 't' }).catch((e: Error) => e);
+      await waitFor(() => ensure.mock.calls.length === 1);
+      newer = true;
+      await expect(b.createSession({ directory: '/w', kind: 'job', profile: 'default', title: 't' })).rejects.toBeInstanceOf(BrainVersionMismatch);
+      release();
+      expect(((await first) as Error).message).toMatch(/not running/);
+      expect(b.status).toEqual({ state: 'version_mismatch', found: '20270101000000_x', schema: true });
+      expect(ops.stop).toHaveBeenCalled();
+    } finally {
+      record.mockRestore();
+    }
+  });
+
   it('records a moved-port note', async () => {
     const ops = fakeOps({
       ensure: vi.fn(async () => ({ url: 'http://127.0.0.1:5000', password: 'pw', reused: false, note: 'Port 4196 is in use' })),
@@ -1368,7 +1478,20 @@ describe('runJob on v2', () => {
     client.session.get.mockRejectedValue(notFound());
     await vi.advanceTimersByTimeAsync(2100); // one resubscribe → one reconcile
     const err = await job;
-    expect((err as Error).message).toBe('opencode was restarted while this job was running; its session is gone.');
+    expect((err as Error).message).toBe('opencode was restarted while this was running; its session is gone.');
+  });
+
+  it("a resumed job's folder is reconciled path.resolve'd, as createSession's are", async () => {
+    vi.useFakeTimers();
+    const client = fakeClient();
+    client.nextStream = () => { const s = liveStream(); s.end(); return s; };
+    const { brain: b } = makeBrain(client);
+    brain = b;
+    void b.runJob('more', '/proj/sub/..', { resumeSessionId: 'ses_old', timeoutMs: 60_000 }).catch(() => {});
+    await vi.advanceTimersByTimeAsync(2100); // one resubscribe → one reconcile
+    const dirs = client.permission.request.list.mock.calls.map((c) => (c[0] as any).location.directory);
+    expect(dirs).toContain('/proj');
+    expect(dirs).not.toContain('/proj/sub/..');
   });
 
   it('a job declined by the user ends as declined, not failed', async () => {

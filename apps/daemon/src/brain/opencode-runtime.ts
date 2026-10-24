@@ -54,8 +54,13 @@ export interface RuntimeDeps {
   /** Spawns detached from `home` (never `--service`); onExit reports an early death with the log tail. */
   spawn: (bin: string, args: string[], env: NodeJS.ProcessEnv) => { pid: number; onExit: (cb: (code: number | null, stderrTail: string) => void) => void };
   isAlive: (pid: number) => boolean;
-  /** The YURI_OPENCODE_INSTANCE value in the process env, or null. Never log the env (it holds the password). */
-  envMarker: (pid: number) => string | null;
+  /**
+   * The YURI_OPENCODE_INSTANCE value in the process env; null when it has none, undefined when
+   * the env could not be read (ps failed). Never log the env (it holds the password).
+   */
+  envMarker: (pid: number) => string | null | undefined;
+  /** The YURI_OPENCODE_OWNER value in the process env, same null/undefined meaning as envMarker. */
+  ownerMarker: (pid: number) => string | null | undefined;
   /** The pid LISTENING on the port, or null — may differ from the spawned pid. */
   listenerPid: (port: number) => number | null;
   freePort: () => Promise<number>;
@@ -81,6 +86,8 @@ export class BrainVersionMismatch extends Error {
 const STATE_FILE = 'opencode-brain.json';
 const V1_STATE_FILE = 'opencode-server.json';
 const V1_PASSWORD_FILE = 'opencode-server.password';
+/** The owner marker every server Yuri spawns carries (beside its per-start instance id). */
+const OWNER_MARKER = 'yuri';
 const POLL_MS = 250;
 const TIMEOUT_MS = 45_000;
 const SCHEMA_LATCH_MS = 10 * 60_000;
@@ -115,6 +122,48 @@ function writeSecretFile(file: string, data: string): void {
 
 function rm(file: string): void {
   try { fs.rmSync(file, { force: true }); } catch { /* best effort */ }
+}
+
+/** Shorter values are not treated as secrets: replacing them would shred the text, and ours are long. */
+const MIN_SECRET_LEN = 8;
+const SECRET_KEY = /token|secret|password|authorization|api[-_]?key/i;
+
+/**
+ * The secrets the server's env carries: its password, and every token-like value in
+ * OPENCODE_CONFIG_CONTENT (the `yuri` MCP's brain bearer, the plugin's token, and whatever
+ * else a later config adds under such a key).
+ */
+export function serverSecrets(env: NodeJS.ProcessEnv, password?: string): string[] {
+  const out = new Set<string>();
+  const add = (v: unknown) => {
+    if (typeof v !== 'string') return;
+    out.add(v);
+    const scheme = /^(?:Bearer|Basic)\s+(\S+)$/i.exec(v.trim());
+    if (scheme) out.add(scheme[1]);
+  };
+  add(password);
+  add(env.OPENCODE_PASSWORD);
+  const walk = (node: unknown, secretKey: boolean) => {
+    if (Array.isArray(node)) for (const v of node) walk(v, secretKey);
+    else if (node && typeof node === 'object') for (const [k, v] of Object.entries(node)) walk(v, secretKey || SECRET_KEY.test(k));
+    else if (secretKey) add(node);
+  };
+  try { walk(JSON.parse(env.OPENCODE_CONFIG_CONTENT ?? 'null'), false); } catch { /* not JSON: nothing to walk */ }
+  return [...out].filter((v) => v.length >= MIN_SECRET_LEN);
+}
+
+/**
+ * The server's log tail, safe for the activity log: every known secret replaced, plus anything
+ * shaped like a credential (`Bearer x`, `Basic x`, `Authorization: x`, `OPENCODE_PASSWORD=x`),
+ * since opencode may echo a header or its env in an error we did not foresee.
+ */
+export function redactSecrets(text: string, secrets: readonly string[]): string {
+  let out = text;
+  for (const s of [...secrets].sort((a, b) => b.length - a.length)) if (s.length >= MIN_SECRET_LEN) out = out.split(s).join('[redacted]');
+  return out
+    .replace(/\b(Bearer|Basic)\s+(?!\[redacted\])[A-Za-z0-9._~+/=-]+/gi, '$1 [redacted]')
+    .replace(/(\bAuthorization["']?\s*[:=]\s*["']?)(?!\[redacted\]|Bearer\b|Basic\b)[^\s"',}]+/gi, '$1[redacted]')
+    .replace(/(\b[A-Z0-9_]*(?:PASSWORD|TOKEN|SECRET)[A-Z0-9_]*=)\S+/g, '$1[redacted]');
 }
 
 /**
@@ -200,7 +249,15 @@ export async function ensureBrainServer(
   }
 
   let note: string | undefined;
-  const holder = deps.listenerPid(port);
+  let holder = deps.listenerPid(port);
+  if (holder !== null && !killed.has(holder) && deps.ownerMarker(holder) === OWNER_MARKER) {
+    // An unrecorded server of ours (the daemon died mid-start, before the state file was
+    // written): its env marker is the proof, so it is stopped and the port taken back rather
+    // than left running beside a second one.
+    await deps.kill(holder);
+    killed.add(holder);
+    holder = deps.listenerPid(port);
+  }
   if (holder !== null && !killed.has(holder)) {
     const taken = port;
     port = await deps.freePort();
@@ -210,7 +267,7 @@ export async function ensureBrainServer(
 
   const instanceId = randomBytes(8).toString('hex');
   // A copy: the caller's env (and process.env) must not carry the marker.
-  const childEnv: NodeJS.ProcessEnv = { ...env, YURI_OPENCODE_OWNER: 'yuri', YURI_OPENCODE_INSTANCE: instanceId };
+  const childEnv: NodeJS.ProcessEnv = { ...env, YURI_OPENCODE_OWNER: OWNER_MARKER, YURI_OPENCODE_INSTANCE: instanceId };
   const child = deps.spawn(binary, ['serve', '--hostname', '127.0.0.1', '--port', String(port)], childEnv);
   let exited: { code: number | null; tail: string } | null = null;
   child.onExit((code, tail) => { exited = { code, tail }; });
@@ -226,7 +283,9 @@ export async function ensureBrainServer(
     if (info) { version = info.version; break; }
     if (exited) {
       const e = exited as { code: number | null; tail: string };
-      throw new Error(`opencode serve exited (code ${e.code}) before becoming healthy: ${e.tail.trim().slice(-500)}`);
+      // The tail goes to the activity log, and the server's env holds its password and bearers.
+      const tail = redactSecrets(e.tail, serverSecrets(childEnv, password)).trim().slice(-500);
+      throw new Error(`opencode serve exited (code ${e.code}) before becoming healthy: ${tail}`);
     }
     if (deps.now() >= deadline) {
       // The child is provably ours; don't leave it running unrecorded.
@@ -299,7 +358,9 @@ export async function stopBrainServer(deps: RuntimeDeps): Promise<void> {
   rm(file);
 }
 
-/** Stops the old shared v1 server (only if proven ours), then drops its state + password. */
+/** Stops the old shared v1 server (only if proven ours), then drops its state + password. A live pid
+ *  whose env cannot be read keeps the record and is tried again at the next start: cheap, and a
+ *  server we cannot prove is ours is never killed. */
 export async function stopLegacyV1Server(deps: RuntimeDeps): Promise<boolean> {
   const dir = yuriDir(deps.home);
   const file = path.join(dir, V1_STATE_FILE);
@@ -310,6 +371,10 @@ export async function stopLegacyV1Server(deps: RuntimeDeps): Promise<boolean> {
   if (pid !== null) {
     await deps.kill(pid);
     stopped = true;
+  } else if (deps.isAlive(s.pid) && deps.envMarker(s.pid) === undefined) {
+    // Alive but its env could not be read (a transient ps failure): it may still be ours, and
+    // the record is the only way to find it, so keep it for the next start to try again.
+    return false;
   }
   rm(file);
   rm(path.join(dir, V1_PASSWORD_FILE));
@@ -329,6 +394,19 @@ function tailOf(file: string, bytes = 2000): string {
     const buf = fs.readFileSync(file);
     return buf.subarray(Math.max(0, buf.length - bytes)).toString('utf8');
   } catch { return ''; }
+}
+
+/** One variable of a process's env; null when absent, undefined when ps could not read it. */
+function envVar(pid: number, name: string): string | null | undefined {
+  let out: string;
+  try {
+    // The environment holds the server password: parse in memory, never log it.
+    out = execFileSync('ps', ['eww', '-o', 'command=', '-p', String(pid)], { encoding: 'utf8', timeout: 3000 });
+  } catch {
+    // ps exits 1 for a pid that is gone, which callers tell apart with isAlive.
+    return undefined;
+  }
+  return new RegExp(`(?:^|\\s)${name}=(\\S+)`).exec(out)?.[1] ?? null;
 }
 
 export function realRuntimeDeps(home: string): RuntimeDeps {
@@ -368,15 +446,8 @@ export function realRuntimeDeps(home: string): RuntimeDeps {
 
     isAlive: pidAlive,
 
-    envMarker(pid) {
-      try {
-        // The environment holds the server password: parse in memory, never log it.
-        const out = execFileSync('ps', ['eww', '-o', 'command=', '-p', String(pid)], { encoding: 'utf8', timeout: 3000 });
-        return /(?:^|\s)YURI_OPENCODE_INSTANCE=(\S+)/.exec(out)?.[1] ?? null;
-      } catch {
-        return null;
-      }
-    },
+    envMarker: (pid) => envVar(pid, 'YURI_OPENCODE_INSTANCE'),
+    ownerMarker: (pid) => envVar(pid, 'YURI_OPENCODE_OWNER'),
 
     listenerPid(port) {
       try {
@@ -412,8 +483,8 @@ export function realRuntimeDeps(home: string): RuntimeDeps {
       if (res.status === 503) throw Object.assign(new Error('opencode not ready (503)'), { status: 503 });
       if (!res.ok) return null;
       // A 200 HTML page (a web UI, another service) must never count as healthy.
-      const body = (await res.json().catch(() => null)) as { version?: unknown; value?: { version?: unknown } } | null;
-      const version = body && typeof body.version === 'string' ? body.version : body?.value && typeof body.value.version === 'string' ? body.value.version : null;
+      const body = (await res.json().catch(() => null)) as { version?: unknown } | null;
+      const version = body && typeof body.version === 'string' ? body.version : null;
       return version ? { version } : null;
     },
 

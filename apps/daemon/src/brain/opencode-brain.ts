@@ -166,8 +166,8 @@ export function realServerOps(home: string): BrainServerOps {
   };
 }
 
-/** A job whose session vanished: opencode came back on a database without it (S1 restart). */
-const SESSION_GONE = 'opencode was restarted while this job was running; its session is gone.';
+/** A run (think or job) whose session vanished: opencode came back on a database without it (S1 restart). */
+const SESSION_GONE = 'opencode was restarted while this was running; its session is gone.';
 /** How often a job's progress is re-read from message.list, behind the event stream. */
 const JOB_BACKSTOP_MS = 5000;
 const UNREACHABLE = "I couldn't reach my reasoning brain (opencode) just now. Give it a moment and ask me again.";
@@ -190,6 +190,11 @@ function sameDirectory(a: unknown, b: string): boolean {
   if (typeof a !== 'string' || !a) return false;
   if (path.resolve(a) === b) return true;
   try { return fs.realpathSync(a) === fs.realpathSync(b); } catch { return false; }
+}
+
+/** Whether a card's folder (as the server reported it) is the reconciled `directory` (already resolved). */
+function inDirectory(cardDir: string, directory: string): boolean {
+  return !!cardDir && path.resolve(cardDir) === directory;
 }
 
 /** A live root of hers in `directory`: her root metadata, top-level, not archived, in that folder. */
@@ -304,6 +309,8 @@ export class OpencodeBrain {
   private brokenAt = 0;
   private downloading = false;
   private mismatch: { found: string | null; schema: boolean } | null = null;
+  /** Bumped each time assertSchema refuses; a start that was in flight across one must not report ready. */
+  private schemaRefusals = 0;
   private failureDetail?: string;
   private onStatusChange?: (status: ThinkerStatus) => void;
   /** undefined = not told yet (a start waits for it); null = there is none. */
@@ -516,9 +523,16 @@ export class OpencodeBrain {
         return { client, url, password };
       })();
     }
+    const refusals = this.schemaRefusals;
     try {
       const { client, url, password } = await this.serverPromise;
       if (this.stopped) return null;
+      if (this.schemaRefusals !== refusals) {
+        // The schema check refused while this start was in flight: the mismatch it reported
+        // stands, and the server that just came up runs against a schema it does not know.
+        if (this.ops) await this.ops.stop().catch((e) => console.warn('[YURI:brain] could not stop the opencode server:', errText(e)));
+        return null;
+      }
       this.client = client;
       this.serverUrl = url;
       this.serverPassword = password;
@@ -582,6 +596,7 @@ export class OpencodeBrain {
     } catch (err) {
       const mismatch = err instanceof BrainVersionMismatch || (err as Error)?.name === 'BrainVersionMismatch';
       if (!mismatch) throw err;
+      this.schemaRefusals++;
       const wasUp = !!this.client;
       this.client = null;
       this.serverPromise = null;
@@ -708,8 +723,12 @@ export class OpencodeBrain {
     let pending = this.rootPromises.get(dir);
     if (!pending) {
       pending = this.findOrCreateRoot(client, dir).then((id) => {
-        if (this.rootFor === client) this.rootIds.set(dir, id);
-        this.rootCandidates.delete(dir);
+        // A stale client's result must not touch the current client's maps: its candidate for
+        // this folder is still to be checked against the new server.
+        if (this.rootFor === client) {
+          this.rootIds.set(dir, id);
+          this.rootCandidates.delete(dir);
+        }
         this.ownMeta.set(id, { kind: 'root' });
         if (this.deps.home) {
           try { writeBrainRoot(this.deps.home, userOpencodeDb(this.deps.home), dir, id, this.thinkDir()); }
@@ -733,7 +752,7 @@ export class OpencodeBrain {
     if (cached) {
       try {
         const info: any = await client.session.get({ sessionID: cached });
-        if (isRootIn(info, dir)) return cached;
+        if (isRootIn(info, dir)) return this.acceptRoot(info, cached, dir);
       } catch (err) {
         if (!isNotFound(err)) throw err;
       }
@@ -744,7 +763,7 @@ export class OpencodeBrain {
       .list({ parentID: null, directory: dir, search: 'Yuri', archived: false, limit: 50 })
       .catch(() => null);
     const found = Array.isArray(listed?.data) ? listed.data.find((s: any) => isRootIn(s, dir)) : undefined;
-    if (typeof found?.id === 'string') return found.id as string;
+    if (typeof found?.id === 'string') return this.acceptRoot(found, found.id as string, dir);
     const root = await client.session.create({
       title: 'Yuri',
       location: { directory: dir },
@@ -752,6 +771,17 @@ export class OpencodeBrain {
     });
     if (typeof root?.id !== 'string' || !root.id) throw new Error('opencode created a root session with no id');
     return root.id;
+  }
+
+  /**
+   * A reused root may be stored under another spelling of `dir` (it matched by realpath, see
+   * sameDirectory), and its children run in the ROOT's folder: that spelling is where their
+   * permissions and forms are listed, so reconcile must look there too.
+   */
+  private acceptRoot(info: any, id: string, dir: string): string {
+    const stored = info?.location?.directory;
+    if (typeof stored === 'string' && stored) this.directories.add(path.resolve(stored));
+    return id;
   }
 
   /**
@@ -892,7 +922,11 @@ export class OpencodeBrain {
       let failed = false;
       try {
         const it = client.event.subscribe({ signal: abort.signal })[Symbol.asyncIterator]();
-        const first = it.next(); // opens the stream before the catch-up list is read
+        // Asks for the first event (the stream starts connecting) and reads the catch-up lists
+        // alongside it. Nothing orders the two: an ask may arrive on both, which offerPermission
+        // and offerForm dedupe by id, and one asked between the list and the stream opening is
+        // only caught by the next reconcile.
+        const first = it.next();
         void this.reconcile(client);
         for (let r = await first; !r.done; r = await it.next()) {
           if (this.client !== client) break;
@@ -923,15 +957,23 @@ export class OpencodeBrain {
   private async reconcile(client: OpenCodeClient): Promise<void> {
     for (const directory of [...this.directories]) {
       const location = { directory };
+      // Only cards handed on before a list was read can be judged by it; a newer ask is not in it yet.
+      const permsBefore = [...this.pending.values()].filter((p) => inDirectory(p.directory, directory)).map((p) => p.id);
       const perms: any = await client.permission.request.list({ location }).catch(() => null);
-      for (const p of Array.isArray(perms?.data) ? perms.data : []) {
-        if (this.client !== client) return;
-        this.dispatchEvent({ type: 'permission.asked', location, data: p });
+      if (this.client !== client) return;
+      if (Array.isArray(perms?.data)) {
+        // Answered or ended while nobody listened: its permission.replied is never re-sent.
+        const listed = new Set(perms.data.map((p: any) => p?.id));
+        for (const id of permsBefore) if (!listed.has(id)) this.permissionGone(id);
+        for (const p of perms.data) this.dispatchEvent({ type: 'permission.asked', location, data: p });
       }
+      const formsBefore = [...this.forms.values()].filter((f) => inDirectory(f.directory, directory)).map((f) => f.id);
       const forms: any = await client.form.list({ location }).catch(() => null);
-      for (const f of Array.isArray(forms?.data) ? forms.data : []) {
-        if (this.client !== client) return;
-        this.dispatchEvent({ type: 'form.created', location, data: { form: f } });
+      if (this.client !== client) return;
+      if (Array.isArray(forms?.data)) {
+        const listed = new Set(forms.data.map((f: any) => f?.id));
+        for (const id of formsBefore) if (!listed.has(id)) this.formGone(id);
+        for (const f of forms.data) this.dispatchEvent({ type: 'form.created', location, data: { form: f } });
       }
     }
     if (this.executions.size === 0) return;
@@ -942,6 +984,18 @@ export class OpencodeBrain {
       const end = await this.endFromServer(client, sid, w.since);
       if (end) this.endExecution(sid, end);
     }
+  }
+
+  /** A pending approval the server no longer lists: its card goes the way a replied one does. */
+  private permissionGone(id: string): void {
+    if (!this.pending.delete(id)) return;
+    try { this.onPermissionResolved?.(id, 'expired'); } catch (e) { console.error('[YURI:brain] onPermissionResolved failed:', e); }
+  }
+
+  /** A pending question the server no longer lists (replied or cancelled unseen). */
+  private formGone(id: string): void {
+    if (!this.forms.delete(id)) return;
+    try { this.onFormResolved?.(id); } catch (e) { console.error('[YURI:brain] onFormResolved failed:', e); }
   }
 
   /**
@@ -1117,7 +1171,7 @@ export class OpencodeBrain {
     const client = await this.ensureServer();
     if (!client) return false;
     try {
-      const { answer } = formReplyBody(form, answers) as { answer: Record<string, string | string[]> };
+      const { answer } = formReplyBody(form, answers);
       await client.session.form.reply({ sessionID: form.sessionId, formID, answer });
       return true;
     } catch {
@@ -1416,7 +1470,8 @@ export class OpencodeBrain {
     let sessionId: string;
     if (opts.resumeSessionId) {
       // Continuing a past job: same session, so the agent keeps all its context.
-      this.directories.add(cwd);
+      // path.resolve only, like createSession: the folder as given, never realpath'd.
+      this.directories.add(path.resolve(cwd));
       const existing: any = await client.session.get({ sessionID: opts.resumeSessionId }).catch(() => null);
       if (!existing?.id) throw new Error(`the session ${opts.resumeSessionId} no longer exists in opencode — start a new job instead`);
       sessionId = existing.id;
@@ -1509,7 +1564,7 @@ export class OpencodeBrain {
           // No end event: settle from the server once the session has been inactive past the
           // grace period (an end sent while the stream was down is never re-sent).
           const active: Record<string, unknown> | null = await live.session.active().catch(() => null);
-          if (active && jobSettled({ executionEnded: null, active: sid in active, elapsedMs: Date.now() - t0 })) {
+          if (active && jobSettled({ active: sid in active, elapsedMs: Date.now() - t0 })) {
             const e = await this.endFromServer(live, sid, since);
             if (e) this.endExecution(sid, e);
           }

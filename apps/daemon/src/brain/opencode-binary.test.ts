@@ -7,6 +7,7 @@ import {
   downloadTo,
   ensureBrainBinary,
   parseOpencodeVersion,
+  realBinaryDeps,
   type BinaryDeps,
 } from './opencode-binary';
 
@@ -19,7 +20,6 @@ function fakeDeps(over: Partial<BinaryDeps> = {}) {
     sha256: vi.fn(async () => ART.sha256),
     extract: vi.fn(async () => {}),
     exists: vi.fn(() => false),
-    chmodx: vi.fn(),
     run: vi.fn(async () => 'opencode v2.1.2\n'),
     remove: vi.fn(),
     ...over,
@@ -32,6 +32,14 @@ describe('parseOpencodeVersion', () => {
     expect(parseOpencodeVersion('opencode v2.1.2\n')).toBe('2.1.2');
     expect(parseOpencodeVersion('1.18.34')).toBe('1.18.34');
     expect(parseOpencodeVersion('garbage')).toBeNull();
+  });
+
+  it('keeps a pre-release suffix, so 2.1.2-beta is not the 2.1.2 pin', () => {
+    expect(parseOpencodeVersion('opencode v2.1.2-beta.1\n')).toBe('2.1.2-beta.1');
+    expect(parseOpencodeVersion('2.1.2+build.5')).toBe('2.1.2+build.5');
+    expect(parseOpencodeVersion('12.1.2.3')).toBeNull();
+    // A sentence-ending period is not part of the version.
+    expect(parseOpencodeVersion('opencode 2.1.2.')).toBe('2.1.2');
   });
 });
 
@@ -62,7 +70,7 @@ describe('ensureBrainBinary', () => {
     expect(states).not.toContain('downloading');
   });
 
-  it('downloads, verifies checksum, extracts and marks executable', async () => {
+  it('downloads, verifies checksum and extracts', async () => {
     let extracted = false;
     const deps = fakeDeps({
       exists: vi.fn(() => extracted),
@@ -75,7 +83,6 @@ describe('ensureBrainBinary', () => {
     expect(bin).toBe('/h/.yuri/opencode/2.1.2/opencode');
     expect(deps.download).toHaveBeenCalledWith(ART.url, '/h/.yuri/opencode/2.1.2/.download');
     expect(deps.extract).toHaveBeenCalledWith('/h/.yuri/opencode/2.1.2/.download', ART.inner, bin);
-    expect(deps.chmodx).toHaveBeenCalledWith(bin);
     expect(states).toEqual(['downloading', 'ready']);
   });
 
@@ -100,6 +107,27 @@ describe('ensureBrainBinary', () => {
     const err = await ensureBrainBinary('/h', deps).catch((e) => e);
     expect(err).toBeInstanceOf(BinaryError);
     expect(err.code).toBe('version');
+    expect(deps.remove).toHaveBeenCalledWith('/h/.yuri/opencode/2.1.2/opencode');
+  });
+
+  it('rejects a 2.1.2 pre-release as not the pin', async () => {
+    let extracted = false;
+    const deps = fakeDeps({
+      exists: vi.fn(() => extracted),
+      extract: vi.fn(async () => { extracted = true; }),
+      run: vi.fn(async () => 'opencode v2.1.2-beta'),
+    });
+    const err = await ensureBrainBinary('/h', deps).catch((e) => e);
+    expect(err.code).toBe('version');
+    expect(err.message).toContain('2.1.2-beta');
+  });
+
+  it('a binary missing after extraction is its own error, not a version mismatch', async () => {
+    const deps = fakeDeps({ exists: vi.fn(() => false) });
+    const err = await ensureBrainBinary('/h', deps).catch((e) => e);
+    expect(err).toBeInstanceOf(BinaryError);
+    expect(err.code).toBe('missing');
+    expect(deps.run).not.toHaveBeenCalled();
   });
 
   it("gives a fresh binary's first --version a longer second try before giving up on it", async () => {
@@ -180,6 +208,29 @@ describe('ensureBrainBinary', () => {
     await ensureBrainBinary('/h', deps);
     expect(extracted).toBe(true);
     expect(deps.download).toHaveBeenCalledTimes(1);
+  });
+});
+
+describe('realBinaryDeps().extract', () => {
+  it('places the binary already executable (mode set before the rename)', async () => {
+    const fs = await import('node:fs');
+    const os = await import('node:os');
+    const path = await import('node:path');
+    const { execFileSync } = await import('node:child_process');
+    const root = fs.mkdtempSync(path.join(os.tmpdir(), 'oc-x-'));
+    try {
+      fs.mkdirSync(path.join(root, 'src', 'package', 'bin'), { recursive: true });
+      fs.writeFileSync(path.join(root, 'src', 'package', 'bin', 'opencode'), '#!/bin/sh\n', { mode: 0o644 });
+      const archive = path.join(root, 'a.tgz');
+      execFileSync('tar', ['-czf', archive, '-C', path.join(root, 'src'), 'package']);
+      fs.mkdirSync(path.join(root, 'out'));
+      const dest = path.join(root, 'out', 'opencode');
+      await realBinaryDeps().extract(archive, 'package/bin/opencode', dest);
+      expect(fs.statSync(dest).mode & 0o777).toBe(0o755);
+      expect(fs.readdirSync(path.join(root, 'out'))).toEqual(['opencode']);
+    } finally {
+      fs.rmSync(root, { recursive: true, force: true });
+    }
   });
 });
 

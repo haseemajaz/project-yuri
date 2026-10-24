@@ -152,19 +152,14 @@ describe('OpencodeTranscript', () => {
 });
 
 describe('jobSettled', () => {
-  it('is done once the run reported its end, whatever the outcome', () => {
-    expect(jobSettled({ executionEnded: 'succeeded', active: false, elapsedMs: 100 })).toBe(true);
-    expect(jobSettled({ executionEnded: 'failed', active: false, elapsedMs: 100 })).toBe(true);
-    expect(jobSettled({ executionEnded: 'interrupted', active: false, elapsedMs: 100 })).toBe(true);
-  });
   it('is never done while the session is active without an end', () => {
-    expect(jobSettled({ executionEnded: null, active: true, elapsedMs: 60 * 60_000 })).toBe(false);
+    expect(jobSettled({ active: true, elapsedMs: 60 * 60_000 })).toBe(false);
   });
   it('does not treat the inactive moment before the run starts as done', () => {
-    expect(jobSettled({ executionEnded: null, active: false, elapsedMs: 2000 })).toBe(false);
+    expect(jobSettled({ active: false, elapsedMs: 2000 })).toBe(false);
   });
   it('gives an end it never saw a grace period, then calls an inactive session done', () => {
-    expect(jobSettled({ executionEnded: null, active: false, elapsedMs: 16_000 })).toBe(true);
+    expect(jobSettled({ active: false, elapsedMs: 16_000 })).toBe(true);
   });
 });
 

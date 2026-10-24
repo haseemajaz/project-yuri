@@ -33,7 +33,8 @@ export const OPENCODE_ARTIFACTS: Record<OpencodeTarget, { url: string; sha256: s
   },
 };
 
-export type BinaryErrorCode = 'unsupported_platform' | 'checksum' | 'version';
+/** `missing`: the archive held no binary at `inner` (a repackaged tarball), not a wrong version. */
+export type BinaryErrorCode = 'unsupported_platform' | 'checksum' | 'missing' | 'version';
 
 export class BinaryError extends Error {
   constructor(
@@ -49,10 +50,9 @@ export interface BinaryDeps {
   platformKey: () => keyof typeof OPENCODE_ARTIFACTS | null;
   download: (url: string, dest: string) => Promise<void>;
   sha256: (file: string) => Promise<string>;
-  /** Extracts `inner` from the archive and places it at `dest` (the final file path). */
+  /** Extracts `inner` from the archive and places it, executable, at `dest` (the final file path). */
   extract: (archive: string, inner: string, dest: string) => Promise<void>;
   exists: (p: string) => boolean;
-  chmodx: (p: string) => void;
   run: (bin: string, args: string[], timeoutMs?: number) => Promise<string>;
   /** Best-effort delete of a file or directory; missing is fine. */
   remove: (p: string) => void;
@@ -62,9 +62,12 @@ export function brainBinaryPath(home: string, version: string = OPENCODE_VERSION
   return path.join(home, '.yuri', 'opencode', version, 'opencode');
 }
 
-/** `opencode v2.1.2` / `2.1.2` → `2.1.2`; anything without a semver → null. */
+/**
+ * `opencode v2.1.2` / `2.1.2` → `2.1.2`; anything without a semver → null. A pre-release or build
+ * suffix stays on (`2.1.2-beta`), so it never passes for the pin it is not.
+ */
 export function parseOpencodeVersion(out: string): string | null {
-  const m = /v?(\d+\.\d+\.\d+)/.exec(out);
+  const m = /(?<![\w.])v?(\d+\.\d+\.\d+(?:-[0-9A-Za-z.-]+)?(?:\+[0-9A-Za-z.-]+)?)(?![\w]|\.\w)/.exec(out);
   return m ? m[1] : null;
 }
 
@@ -122,13 +125,12 @@ export async function ensureBrainBinary(
       throw new BinaryError('checksum', `opencode ${OPENCODE_VERSION} download failed its checksum check (got ${got}).`);
     }
     await deps.extract(archive, artifact.inner, bin);
-    deps.chmodx(bin);
   } finally {
     deps.remove(archive);
   }
 
   if (!deps.exists(bin)) {
-    throw new BinaryError('version', `opencode ${OPENCODE_VERSION} was not found after extraction.`);
+    throw new BinaryError('missing', `opencode ${OPENCODE_VERSION} was not found after extraction.`);
   }
   let first = await reportedVersion(bin, deps);
   // Only a failed run is retried; a binary that answers (with the wrong version, or none) is wrong.
@@ -208,13 +210,15 @@ export function realBinaryDeps(): BinaryDeps {
         await new Promise<void>((resolve, reject) => {
           execFile('tar', ['-xzf', archive, '-C', dir, inner], (err) => (err ? reject(err) : resolve()));
         });
+        // Executable BEFORE the rename: a file at `dest` is trusted as complete, so it must
+        // never exist there without its mode (a crash in between left one that could not run).
+        fs.chmodSync(path.join(dir, inner), 0o755);
         fs.renameSync(path.join(dir, inner), dest);
       } finally {
         fs.rmSync(dir, { recursive: true, force: true });
       }
     },
     exists: (p) => fs.existsSync(p),
-    chmodx: (p) => fs.chmodSync(p, 0o755),
     run: (bin, args, timeoutMs = VERSION_TIMEOUT_MS) =>
       new Promise((resolve, reject) => {
         execFile(bin, args, { timeout: timeoutMs, env: { ...process.env, AGENT_WATCH_SKIP: '1' } }, (err, stdout, stderr) =>

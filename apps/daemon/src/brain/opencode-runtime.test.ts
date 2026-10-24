@@ -9,6 +9,8 @@ import {
   brainConfigHash,
   ensureBrainServer,
   readBrainRoot,
+  redactSecrets,
+  serverSecrets,
   writeBrainRoot,
   stopBrainServer,
   stopLegacyV1Server,
@@ -41,6 +43,7 @@ function makeDeps(over: Partial<RuntimeDeps> = {}): RuntimeDeps & { spawned: Arr
     }),
     isAlive: vi.fn(() => false),
     envMarker: vi.fn(() => null),
+    ownerMarker: vi.fn(() => null),
     listenerPid: vi.fn(() => null),
     freePort: vi.fn(async () => 5555),
     info: vi.fn(async () => ({ version: '2.1.2' })),
@@ -122,8 +125,71 @@ describe('ensureBrainServer', () => {
     const r = await ensureBrainServer(deps, BIN, ENV);
     expect(deps.spawned[0].args).toEqual(['serve', '--hostname', '127.0.0.1', '--port', '5555']);
     expect(r.url).toBe('http://127.0.0.1:5555');
+    expect(r.note).toBe("Port 4196 is in use by another server, so Yuri's opencode server uses port 5555.");
     expect(deps.kill).not.toHaveBeenCalled();
     expect(warn).toHaveBeenCalled();
+  });
+
+  it('stops an unrecorded owner-marked server on its port (the daemon died mid-start) and takes the port back', async () => {
+    let listener: number | null = 777;
+    const deps = makeDeps({
+      listenerPid: (p) => (p === 4196 ? listener : null),
+      ownerMarker: (pid) => (pid === 777 ? 'yuri' : null),
+      envMarker: (pid) => (pid === 777 ? 'lost-instance' : null),
+    });
+    (deps.kill as ReturnType<typeof vi.fn>).mockImplementation(async () => { listener = null; });
+    const r = await ensureBrainServer(deps, BIN, ENV);
+    expect(deps.kill).toHaveBeenCalledWith(777);
+    expect(deps.freePort).not.toHaveBeenCalled();
+    expect(deps.spawned[0].args).toContain('4196');
+    expect(r).toMatchObject({ url: 'http://127.0.0.1:4196', reused: false });
+    expect(r.note).toBeUndefined();
+  });
+
+  it('a healthy listener WITHOUT the owner marker is a stranger, however opencode-like it answers', async () => {
+    const warn = vi.spyOn(console, 'warn').mockImplementation(() => {});
+    const deps = makeDeps({ listenerPid: (p) => (p === 4196 ? 888 : null), ownerMarker: () => undefined });
+    const r = await ensureBrainServer(deps, BIN, ENV);
+    expect(deps.kill).not.toHaveBeenCalled();
+    expect(r.url).toBe('http://127.0.0.1:5555');
+    expect(r.note).toBe("Port 4196 is in use by another server, so Yuri's opencode server uses port 5555.");
+    expect(warn).toHaveBeenCalled();
+  });
+
+  it('every spawn carries the owner marker as well as its instance id', async () => {
+    const deps = makeDeps();
+    await ensureBrainServer(deps, BIN, ENV);
+    expect(deps.spawned[0].env.YURI_OPENCODE_OWNER).toBe('yuri');
+    expect(ENV.YURI_OPENCODE_OWNER).toBeUndefined();
+  });
+
+  it("redacts the password and every bearer from an early exit's log tail", async () => {
+    const env: NodeJS.ProcessEnv = {
+      OPENCODE_PASSWORD: 'server-password-123456',
+      OPENCODE_CONFIG_CONTENT: JSON.stringify({
+        plugins: [{ package: '/p', options: { endpoint: 'http://127.0.0.1:4198', token: 'plugin-token-abcdef' } }],
+        mcp: { servers: { yuri: { type: 'remote', url: 'http://127.0.0.1:4198/mcp', headers: { Authorization: 'Bearer brain-token-zyxwvu' } } } },
+      }),
+      OPENCODE_DB: '/db',
+    };
+    const tail = [
+      'config: {"token":"plugin-token-abcdef"} pw=server-password-123456',
+      'mcp yuri: 401 with Authorization: Bearer brain-token-zyxwvu',
+      'GET with Authorization: Basic b3BlbmNvZGU6c29tZXRoaW5n',
+      'OPENCODE_PASSWORD=server-password-123456 crashed',
+    ].join('\n');
+    const deps = makeDeps({
+      readPassword: () => 'server-password-123456',
+      info: vi.fn(async () => null),
+      spawn: vi.fn(() => ({ pid: 222, onExit: (cb: (code: number | null, tail: string) => void) => cb(1, tail) })),
+    });
+    const err = (await ensureBrainServer(deps, BIN, env).catch((e) => e)) as Error;
+    expect(err.message).toMatch(/exited \(code 1\)/);
+    for (const secret of ['server-password-123456', 'plugin-token-abcdef', 'brain-token-zyxwvu', 'b3BlbmNvZGU6c29tZXRoaW5n']) {
+      expect(err.message).not.toContain(secret);
+    }
+    expect(err.message).toContain('crashed');
+    expect(err.message).toContain('[redacted]');
   });
 
   it('waits for /api/info then records state 0600, marker on a copied env', async () => {
@@ -198,6 +264,32 @@ describe('stopBrainServer', () => {
     expect(deps.kill).toHaveBeenCalledWith(111);
     expect(fs.existsSync(stateFile())).toBe(false);
   });
+
+  it('never stops a stranger now holding the recorded pid or port', async () => {
+    writeState();
+    const deps = makeDeps({ isAlive: () => true, envMarker: () => 'someone-else', listenerPid: () => 999, ownerMarker: () => 'yuri' });
+    await stopBrainServer(deps);
+    expect(deps.kill).not.toHaveBeenCalled();
+    expect(fs.existsSync(stateFile())).toBe(false);
+  });
+});
+
+describe('redactSecrets', () => {
+  it('replaces known secrets and anything credential-shaped', () => {
+    const out = redactSecrets('a long-secret-value b Bearer xyz.123 Authorization: raw-cred API_TOKEN=t0k', ['long-secret-value', 'short']);
+    expect(out).toBe('a [redacted] b Bearer [redacted] Authorization: [redacted] API_TOKEN=[redacted]');
+  });
+
+  it("collects the server's secrets from its password and config content", () => {
+    const env = {
+      OPENCODE_PASSWORD: 'env-password-1234',
+      OPENCODE_CONFIG_CONTENT: JSON.stringify({ a: { token: 'tok-123456789' }, h: { headers: { Authorization: 'Bearer bearer-123456789' } }, url: 'http://not-a-secret' }),
+    };
+    expect(serverSecrets(env, 'read-password-1234').sort()).toEqual(
+      ['Bearer bearer-123456789', 'bearer-123456789', 'env-password-1234', 'read-password-1234', 'tok-123456789'].sort(),
+    );
+    expect(serverSecrets({ OPENCODE_CONFIG_CONTENT: '{not json' })).toEqual([]);
+  });
 });
 
 describe('stopLegacyV1Server', () => {
@@ -221,6 +313,22 @@ describe('stopLegacyV1Server', () => {
     expect(ours.kill).toHaveBeenCalledWith(333);
     expect(fs.existsSync(v1State())).toBe(false);
     expect(fs.existsSync(v1Pw())).toBe(false);
+  });
+
+  it('keeps the record when its pid is alive but its env could not be read (a transient ps failure)', async () => {
+    writeV1();
+    const deps = makeDeps({ isAlive: () => true, envMarker: () => undefined });
+    expect(await stopLegacyV1Server(deps)).toBe(false);
+    expect(deps.kill).not.toHaveBeenCalled();
+    expect(fs.existsSync(v1State())).toBe(true);
+    expect(fs.existsSync(v1Pw())).toBe(true);
+  });
+
+  it('drops the record of a v1 server that is gone', async () => {
+    writeV1();
+    const deps = makeDeps({ isAlive: () => false, envMarker: () => undefined });
+    expect(await stopLegacyV1Server(deps)).toBe(false);
+    expect(fs.existsSync(v1State())).toBe(false);
   });
 
   it('is a no-op without a v1 record', async () => {
