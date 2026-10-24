@@ -78,14 +78,14 @@ export class SpendStore {
   }
 
   /** The costliest work items, summed by refId. */
-  top(fromDay: string, toDay: string, limit: number): { refId: string; label: string; source: SpendSource; costUsd: number }[] {
+  top(fromDay: string, toDay: string, limit: number): { refId: string; label: string; source: SpendSource; agent: string; costUsd: number }[] {
     const rows = this.db
       .prepare(
-        `SELECT ref_id, label, source, COALESCE(SUM(cost_usd), 0) AS cost
+        `SELECT ref_id, label, source, agent, COALESCE(SUM(cost_usd), 0) AS cost
          FROM spend_entries WHERE day BETWEEN ? AND ?
          GROUP BY ref_id ORDER BY cost DESC, MAX(at) DESC LIMIT ?`,
       )
       .all(fromDay, toDay, limit) as any[];
-    return rows.map((r) => ({ refId: r.ref_id, label: r.label, source: r.source, costUsd: r.cost }));
+    return rows.map((r) => ({ refId: r.ref_id, label: r.label, source: r.source, agent: r.agent, costUsd: r.cost }));
   }
 }

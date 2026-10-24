@@ -52,6 +52,7 @@ describe('SpendStore', () => {
     const top = store.top('2026-10-24', '2026-10-24', 3);
     expect(top.map((t) => t.refId)).toEqual(['a', 'b', 'c']);
     expect(top[0].costUsd).toBeCloseTo(2.5);
+    expect(top[0].agent).toBe(entry({}).agent);
   });
 });
 
