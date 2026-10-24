@@ -14,7 +14,7 @@
  */
 const channels = new Map<string, BroadcastChannel>()
 
-export type BusName = 'yuri-session' | 'yuri-mute' | 'yuri-wakeword' | 'yuri-appearance'
+export type BusName = 'yuri-session' | 'yuri-mute' | 'yuri-wakeword' | 'yuri-appearance' | 'yuri-quick-actions'
 
 /** The shared channel for `name`, or null where BroadcastChannel is unavailable. */
 export function bus(name: BusName): BroadcastChannel | null {
