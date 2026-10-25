@@ -2,7 +2,7 @@
 // (R8: the process can linger, e.g. async sub-agents, and `result` can lag the answer by up to a minute).
 import { spawn as nodeSpawn, type ChildProcess } from 'node:child_process'
 import { LineSplitter } from '../../job-progress'
-import { parseClaudeLine, type ClaudeEvent, type ClaudeResultEvent } from './stream'
+import { parseClaudeLines, type ClaudeEvent, type ClaudeResultEvent } from './stream'
 
 export interface ClaudeRunOptions {
   /** Full command line: argv[0] is the binary. */
@@ -120,8 +120,8 @@ export function runClaude(o: ClaudeRunOptions): { done: Promise<ClaudeRunResult>
         clearTimeout(waitTimer)
         waitTimer = null
       }
-    } else if (e.type === 'tool_result' || e.type === 'init') {
-      // a tool ran after all: not waiting for the end any more
+    } else if ((e.type === 'tool_result' || e.type === 'init') && !e.parentToolUseId) {
+      // a top-level tool ran after all (a sub-agent's activity says nothing about the top-level turn): not waiting for the end any more
       if (awaitingResult) {
         awaitingResult = false
         if (waitTimer) clearTimeout(waitTimer)
@@ -146,10 +146,7 @@ export function runClaude(o: ClaudeRunOptions): { done: Promise<ClaudeRunResult>
   const lines = new LineSplitter()
   child.stdout?.setEncoding?.('utf8')
   child.stdout?.on('data', (c: string | Buffer) => {
-    for (const l of lines.push(String(c))) {
-      const e = parseClaudeLine(l)
-      if (e) handle(e)
-    }
+    for (const l of lines.push(String(c))) for (const e of parseClaudeLines(l)) handle(e)
   })
   child.stderr?.on('data', (c: string | Buffer) => {
     if (stderr.length < STDERR_CAP) stderr += String(c).slice(0, STDERR_CAP - stderr.length)
@@ -158,10 +155,7 @@ export function runClaude(o: ClaudeRunOptions): { done: Promise<ClaudeRunResult>
   child.on('close', (code: number | null) => {
     exited = true
     exitCode = code
-    for (const l of lines.flush()) {
-      const e = parseClaudeLine(l)
-      if (e) handle(e)
-    }
+    for (const l of lines.flush()) for (const e of parseClaudeLines(l)) handle(e)
     for (const t of timers) clearTimeout(t)
     timers.clear()
     // Exit without a result: an interrupt/abort/timeout already settled; otherwise the stream just ended.

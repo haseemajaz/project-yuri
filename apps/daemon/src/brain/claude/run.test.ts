@@ -149,7 +149,8 @@ describe('runClaude', () => {
     child.emitLines([evs[2]])
     await tick(900)
     expect(killed).toEqual([])
-    void run
+    await tick(100)
+    expect((await run.done).kind).toBe('stalled')
   })
 
   it('idle is suspended while waiting for result after a final text; then done with null result after 60 s', async () => {
@@ -184,6 +185,40 @@ describe('runClaude', () => {
     child.emitLines(evs.slice(0, 5)) // up to the sub-agent's own text
     await tick(1000)
     expect((await run.done).kind).toBe('stalled')
+  })
+
+  it("a sub-agent's tool_result after the final text still waits for result", async () => {
+    const run = make({ idleMs: 1000 })
+    child.emitLines(core('stream-think.jsonl').slice(0, 2))
+    child.emitLines([
+      JSON.stringify({
+        type: 'user',
+        message: { role: 'user', content: [{ type: 'tool_result', tool_use_id: 't', is_error: false, content: '' }] },
+        parent_tool_use_id: 'toolu_agent1',
+      }),
+    ])
+    await tick(30_000)
+    expect(killed).toEqual([]) // idle still suspended, 60 s wait still armed
+    await tick(30_000)
+    expect(await run.done).toMatchObject({ kind: 'done', result: null })
+  })
+
+  it('a two-tool_result line delivers both events', async () => {
+    const seen: string[] = []
+    make({ onEvent: (e) => e.type === 'tool_result' && seen.push(e.id) })
+    child.emitLines([
+      JSON.stringify({
+        type: 'user',
+        message: {
+          role: 'user',
+          content: [
+            { type: 'tool_result', tool_use_id: 'a', content: '' },
+            { type: 'tool_result', tool_use_id: 'b', content: '' },
+          ],
+        },
+      }),
+    ])
+    expect(seen).toEqual(['a', 'b'])
   })
 
   it('abort → kind aborted', async () => {

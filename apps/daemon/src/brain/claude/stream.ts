@@ -29,26 +29,28 @@ const str = (v: unknown): string => (typeof v === 'string' ? v : '')
 const parent = (e: Record<string, any>): { parentToolUseId?: string } =>
   typeof e.parent_tool_use_id === 'string' && e.parent_tool_use_id ? { parentToolUseId: e.parent_tool_use_id } : {}
 
-/** One stdout line → an event, or null for anything else (hooks, thinking ticks, rate limits, non-JSON).
- *  A `user` line carrying several tool results yields the first one only (Claude emits one per line). */
-export function parseClaudeLine(line: string): ClaudeEvent | null {
+/** One stdout line → its events (usually one). A `user` line may carry several tool results; unrelated lines
+ *  (hooks, thinking ticks, rate limits, non-JSON) yield none. */
+export function parseClaudeLines(line: string): ClaudeEvent[] {
   const t = line.trim()
-  if (!t.startsWith('{')) return null
+  if (!t.startsWith('{')) return []
   let e: unknown
   try {
     e = JSON.parse(t)
   } catch {
-    return null
+    return []
   }
-  if (!isObj(e)) return null
+  if (!isObj(e)) return []
 
   if (e.type === 'system' && e.subtype === 'init') {
-    return {
-      type: 'init',
-      sessionId: str(e.session_id),
-      model: str(e.model),
-      tools: Array.isArray(e.tools) ? e.tools.filter((x: unknown): x is string => typeof x === 'string') : [],
-    }
+    return [
+      {
+        type: 'init',
+        sessionId: str(e.session_id),
+        model: str(e.model),
+        tools: Array.isArray(e.tools) ? e.tools.filter((x: unknown): x is string => typeof x === 'string') : [],
+      },
+    ]
   }
 
   if (e.type === 'assistant' && isObj(e.message) && Array.isArray(e.message.content)) {
@@ -59,13 +61,18 @@ export function parseClaudeLine(line: string): ClaudeEvent | null {
       if (b.type === 'text' && typeof b.text === 'string') texts.push(b.text)
       else if (b.type === 'tool_use') toolUses.push({ id: str(b.id), name: str(b.name), input: b.input })
     }
-    return { type: 'assistant', text: texts.join('\n').trim(), toolUses, ...parent(e) }
+    return [{ type: 'assistant', text: texts.join('\n').trim(), toolUses, ...parent(e) }]
   }
 
   if (e.type === 'user' && isObj(e.message) && Array.isArray(e.message.content)) {
-    const b = e.message.content.find((x: unknown) => isObj(x) && x.type === 'tool_result')
-    if (!b) return null
-    return { type: 'tool_result', id: str(b.tool_use_id), isError: b.is_error === true, ...parent(e) }
+    return e.message.content
+      .filter((b: unknown) => isObj(b) && b.type === 'tool_result')
+      .map((b: Record<string, any>): ClaudeEvent => ({
+        type: 'tool_result',
+        id: str(b.tool_use_id),
+        isError: b.is_error === true,
+        ...parent(e as Record<string, any>),
+      }))
   }
 
   if (e.type === 'result') {
@@ -75,21 +82,26 @@ export function parseClaudeLine(line: string): ClaudeEvent | null {
     const isError = e.is_error === true
     // `subtype` can read "success" on a failure (not-logged-in does), so is_error decides.
     if (isError && !errors.length && text) errors.push(text)
-    return {
-      type: 'result',
-      ok: !isError && subtype === 'success',
-      subtype,
-      text,
-      errors,
-      usage: fromClaudeResult(e),
-      sessionId: str(e.session_id),
-    }
+    return [
+      {
+        type: 'result',
+        ok: !isError && subtype === 'success',
+        subtype,
+        text,
+        errors,
+        usage: fromClaudeResult(e),
+        sessionId: str(e.session_id),
+      },
+    ]
   }
-  return null
+  return []
 }
 
+/** First event of the line, or null. */
+export const parseClaudeLine = (line: string): ClaudeEvent | null => parseClaudeLines(line)[0] ?? null
+
 const NOT_LOGGED_IN = /not logged in|please run \/login|invalid api key|oauth token has expired/i
-const LIMIT = /usage limit|rate limit|\b429\b|overloaded/i
+const LIMIT = /usage limit|rate limit|\b429\b|overloaded|hit your .{0,30}limit|limit reached|resets \d/i
 const MODEL_GONE = /\bmodel\b[^\n]{0,80}\bnot (found|available)\b|\b(unknown|invalid) model\b/i
 
 /** Why a failed run failed. `unavailable` = this agent cannot answer now (next brain may); `model_unavailable` =

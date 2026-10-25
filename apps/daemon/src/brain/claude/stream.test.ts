@@ -2,7 +2,7 @@ import { readFileSync } from 'node:fs'
 import { join } from 'node:path'
 import { describe, expect, it } from 'vitest'
 import { fromClaudeResult } from '../../spend/usage'
-import { classifyFailure, parseClaudeLine, type ClaudeEvent } from './stream'
+import { classifyFailure, parseClaudeLine, parseClaudeLines, type ClaudeEvent } from './stream'
 
 const fixture = (name: string): string[] =>
   readFileSync(join(__dirname, '__fixtures__', name), 'utf8').split('\n').filter(Boolean)
@@ -84,6 +84,30 @@ describe('parseClaudeLine', () => {
   })
 })
 
+describe('parseClaudeLines', () => {
+  it('yields every tool_result of a user line, and parseClaudeLine returns the first', () => {
+    const line = JSON.stringify({
+      type: 'user',
+      message: {
+        role: 'user',
+        content: [
+          { type: 'tool_result', tool_use_id: 'a', is_error: false, content: 'x' },
+          { type: 'tool_result', tool_use_id: 'b', is_error: true, content: 'y' },
+        ],
+      },
+    })
+    expect(parseClaudeLines(line)).toEqual([
+      { type: 'tool_result', id: 'a', isError: false },
+      { type: 'tool_result', id: 'b', isError: true },
+    ])
+    expect(parseClaudeLine(line)).toEqual({ type: 'tool_result', id: 'a', isError: false })
+  })
+  it('returns [] for noise and one event for other lines', () => {
+    expect(parseClaudeLines('nope')).toEqual([])
+    expect(parseClaudeLines(fixture('stream-think.jsonl').find((l) => l.includes('"type":"result"'))!)).toHaveLength(1)
+  })
+})
+
 describe('classifyFailure', () => {
   const r = (text: string | null, errors: string[] = []): Result => ({
     type: 'result',
@@ -102,6 +126,10 @@ describe('classifyFailure', () => {
     'You have hit your rate limit',
     'API Error: 429 Too Many Requests',
     'API Error: 529 overloaded_error',
+    "You've hit your limit \u00b7 resets 3pm",
+    '5-hour limit reached',
+    'Claude AI usage limit reached|1790000000',
+    "You've hit your weekly limit",
   ])('limit shape %s → unavailable', (text) => {
     expect(classifyFailure(r(text), '')).toBe('unavailable')
     expect(classifyFailure(r(null), text)).toBe('unavailable')
