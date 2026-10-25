@@ -179,14 +179,25 @@ const DENY = new Set(${JSON.stringify(AGY_THINK_DENIED)});
 const READ = new Set(${JSON.stringify(AGY_THINK_READ_TOOLS)});
 const OWN = ${JSON.stringify(own)};
 const ROOT = ${JSON.stringify(runsRoot)};
-const under = (p, d) => { const r = path.relative(d, p); return r === '' || (!r.startsWith('..') && !path.isAbsolute(r)); };
+// macOS volumes are case-insensitive: compare lower-cased, real (native-cased) paths where they exist.
+const low = (p) => p.toLowerCase();
+const under = (p, d) => { const r = path.relative(low(d), low(p)); return r === '' || (!r.startsWith('..') && !path.isAbsolute(r)); };
 const forms = (v) => {
-  const p = path.resolve(OWN[0], v.startsWith('~/') ? path.join(os.homedir(), v.slice(2)) : v);
+  let s = v;
+  if (low(s).startsWith('file:')) { // a URL names the same file
+    s = s.slice(5);
+    if (s.startsWith('//')) s = s.slice(2);
+    if (low(s).startsWith('localhost')) s = s.slice(9);
+    s = decodeURIComponent(s);
+  }
+  const p = path.resolve(OWN[0], s === '~' ? os.homedir() : s.startsWith('~/') ? path.join(os.homedir(), s.slice(2)) : s);
   const out = [p];
-  try { out.push(fs.realpathSync(p)); } catch { /* not there: the plain form is checked */ }
+  try { out.push(fs.realpathSync.native(p)); } catch { /* not there: the plain form is checked */ }
   return out;
 };
-const foreign = (v) => forms(v).some((p) => ROOT.some((r) => under(p, r)) && !OWN.some((o) => under(p, o)));
+// Inside the runs dir but not this run's workspace, or the runs dir itself or any folder above it
+// (a recursive search from ~ or / reaches every run's bearer).
+const foreign = (v) => forms(v).some((p) => ROOT.some((r) => (under(p, r) && !OWN.some((o) => under(p, o))) || under(r, p)));
 const say = (d) => process.stdout.write(JSON.stringify(d));
 let b = '';
 process.stdin.setEncoding('utf8');
@@ -198,7 +209,10 @@ process.stdin.on('end', () => {
   const a = c.args && typeof c.args === 'object' ? c.args : {};
   if (DENY.has(c.name)) return say({ decision: 'deny', reason: "Yuri's thinks don't edit files, start sub-agents or use that tool." });
   if (READ.has(c.name)) {
-    if (Object.values(a).some((v) => typeof v === 'string' && v && foreign(v))) return say({ decision: 'deny', reason: "That folder belongs to another of Yuri's runs." });
+    let bad;
+    try { bad = Object.values(a).some((v) => typeof v === 'string' && v && foreign(v)); }
+    catch { return say({ decision: 'deny', reason: "Yuri couldn't check where that read goes." }); } // fail closed
+    if (bad) return say({ decision: 'deny', reason: "That folder holds Yuri's other runs." });
     return;
   }
   if (c.name === 'call_mcp_tool' && a.ServerName === ${JSON.stringify(AGY_YURI_SERVER)}) process.stdout.write('{"decision":"auto_approve"}');
@@ -221,7 +235,7 @@ function makeWorkspace(root: string, nodePath: string): { dir: string; cleanup()
     const agents = path.join(dir, '.agents');
     fs.mkdirSync(agents, { mode: 0o700 });
     const script = path.join(agents, 'yuri-think-hook.cjs');
-    const both = (p: string) => [...new Set([p, fs.realpathSync(p)])];
+    const both = (p: string) => [...new Set([p, fs.realpathSync.native(p)])];
     writePrivate(script, hookScript(both(dir), both(root)));
     const command = `ELECTRON_RUN_AS_NODE=1 ${shq(nodePath)} ${shq(script)}`;
     const matchers = ['call_mcp_tool', ...AGY_THINK_DENIED, ...AGY_THINK_READ_TOOLS];

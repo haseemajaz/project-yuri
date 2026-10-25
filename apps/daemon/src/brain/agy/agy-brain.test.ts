@@ -616,6 +616,24 @@ describe('think workspace hook: reads outside its own run', () => {
     expect(decision(run({ toolCall: { name: 'view_file', args: { AbsolutePath: path.join(ws, '.agents', 'hooks.json') } } }))).toBe('');
     expect(decision(run({ toolCall: { name: 'list_dir', args: { DirectoryPath: ws } } }))).toBe('');
     expect(decision(run({ toolCall: { name: 'view_file', args: { AbsolutePath: '/etc/hosts' } } }))).toBe('');
-    expect(decision(run({ toolCall: { name: 'grep_search', args: { SearchPath: os.homedir(), Query: 'x' } } }))).toBe('');
+    expect(decision(run({ toolCall: { name: 'grep_search', args: { SearchPath: path.join(tmp, 'project'), Query: 'x' } } }))).toBe('');
+
+    // RA6: file URLs, ancestors of the runs dir, case, and failing closed.
+    const runAs = (body: unknown, env: Record<string, string> = {}) =>
+      execFileSync(process.execPath, [script], { input: JSON.stringify(body), env: { ...process.env, ...env } }).toString();
+    expect(decision(run({ toolCall: { name: 'view_file', args: { AbsolutePath: `file://${sibling}` } } }))).toBe('deny');
+    expect(decision(run({ toolCall: { name: 'view_file', args: { AbsolutePath: `file://${sibling.replace('run-sib', 'run%2Dsib')}` } } }))).toBe('deny');
+    expect(decision(run({ toolCall: { name: 'grep_search', args: { SearchPath: tmp, Query: 'Bearer' } } }))).toBe('deny');
+    expect(decision(run({ toolCall: { name: 'find_by_name', args: { SearchDirectory: '/', Pattern: 'mcp.json' } } }))).toBe('deny');
+    expect(decision(run({ toolCall: { name: 'list_dir', args: { DirectoryPath: path.dirname(tmp) } } }))).toBe('deny');
+    // `~` is an ancestor of the real runs dir (~/.yuri/brain-runs): here HOME is the runs dir's parent.
+    expect(decision(runAs({ toolCall: { name: 'grep_search', args: { SearchPath: '~', Query: 'Bearer' } } }, { HOME: tmp }))).toBe('deny');
+    expect(decision(runAs({ toolCall: { name: 'view_file', args: { AbsolutePath: '~/Brain-Runs/RUN-SIB/MCP.json' } } }, { HOME: tmp }))).toBe('deny');
+    expect(decision(run({ toolCall: { name: 'view_file', args: { AbsolutePath: sibling.toUpperCase() } } }))).toBe('deny');
+    expect(decision(run({ toolCall: { name: 'view_file', args: { AbsolutePath: path.join(ws, '.agents', 'HOOKS.json').replace('.agents', '.AGENTS') } } }))).toBe('');
+    // A value the guard cannot read (a broken percent-escape) is denied, not waved through.
+    const broken = JSON.parse(run({ toolCall: { name: 'view_file', args: { AbsolutePath: 'file:///%E0%A4%A' } } }));
+    expect(broken.decision).toBe('deny');
+    expect(broken.reason).toBeTruthy();
   });
 });

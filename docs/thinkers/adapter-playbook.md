@@ -138,8 +138,10 @@ Defaults so far: Claude Code fast `haiku`/low, deep `sonnet`/default, max `opus`
   and auto-approves `call_mcp_tool` only when `toolCall.args.ServerName === "yuri-brain"` (a grep would match a
   `ServerName` key nested in `Arguments`), and denies the edit, sub-agent and non-`run_command` shell tools.
   `run_command` is left to the user's `yuri-approvals` hook (card). It also denies `view_file`/`list_dir`/
-  `grep_search`/`find_by_name` when any string arg resolves (plain or realpath) under the runs dir but outside the
-  run's own workspace: other runs' bearers live there. A think's session has NO folder (`sessionInfo` gives no
+  `grep_search`/`find_by_name` when any string arg (a `file://` URL decoded, `~` expanded) resolves (plain or
+  `realpath.native`, compared lower-cased: macOS volumes are case-insensitive) to the runs dir, inside it but outside the
+  run's own workspace, or ANY ancestor of it (a recursive search from `~` or `/` reaches every run's bearer); a value
+  the guard can't read (e.g. a broken percent-escape) is denied (fails closed). Other runs' bearers live there. A think's session has NO folder (`sessionInfo` gives no
   `directory`, `openInTerminalCommand` → null; RA5): its workspace is gone after the run and holds her tools while
   it runs; cards still show `run.cwd`. Jobs/routines/studies run in the user's folder
   with no Yuri tools and nothing written there. Success only from `result.status === "SUCCESS"` (it beats a racing
