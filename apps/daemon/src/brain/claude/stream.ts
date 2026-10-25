@@ -114,6 +114,15 @@ const LIMIT = new RegExp(
   ].join('|'),
   'i',
 )
+/** The failure text classifyFailure reads: the result's own text, else stderr. */
+const failureText = (r: ClaudeResultEvent, stderr: string): string => {
+  const own = [r.text ?? '', ...r.errors].join('\n')
+  return own.trim() ? own : stderr
+}
+
+/** A failure that means Claude Code is not signed in (its status turns `failed` until a later check passes). */
+export const isNotLoggedIn = (r: ClaudeResultEvent, stderr: string): boolean => NOT_LOGGED_IN.test(failureText(r, stderr))
+
 const MODEL_GONE = /\bmodel\b[^\n]{0,80}\bnot (found|available)\b|\b(unknown|invalid) model\b/i
 
 /** Why a failed run failed. `unavailable` = this agent cannot answer now (next brain may); `model_unavailable` =
@@ -122,8 +131,7 @@ export function classifyFailure(r: ClaudeResultEvent, stderr: string): 'unavaila
   // A run that merely ran out of turns is not an availability problem, whatever its text says.
   if (r.subtype === 'error_max_turns') return 'error'
   // stderr is noisy (warnings, logs): read it only when the result itself carries no failure text.
-  const own = [r.text ?? '', ...r.errors].join('\n')
-  const hay = own.trim() ? own : stderr
+  const hay = failureText(r, stderr)
   if (MODEL_GONE.test(hay)) return 'model_unavailable'
   if (NOT_LOGGED_IN.test(hay) || LIMIT.test(hay)) return 'unavailable'
   return 'error'

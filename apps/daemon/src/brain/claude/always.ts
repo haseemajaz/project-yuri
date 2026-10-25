@@ -4,7 +4,7 @@
 // on every run; Claude merges its permissions.allow with the user's own). The path is injected: this
 // module never touches ~/.claude/settings.json. A rule is only ever as wide as the call that was approved.
 
-import { chmodSync, mkdirSync, readFileSync, renameSync, rmSync, writeFileSync } from 'node:fs';
+import { chmodSync, existsSync, mkdirSync, readFileSync, renameSync, rmSync, writeFileSync } from 'node:fs';
 import { dirname } from 'node:path';
 
 const MAX_COMMAND = 300;
@@ -22,33 +22,40 @@ export function claudeAllowRule(toolName: string, input: unknown): string | null
   }
   if (toolName === 'Edit' || toolName === 'Write') {
     const p = obj.file_path;
-    // Absolute, glob-free paths only (gitignore-style patterns would widen the rule).
-    if (typeof p !== 'string' || !p.startsWith('/') || /[*?[\]{}()!~\r\n]/.test(p)) return null;
+    // Absolute, glob-free paths only (gitignore-style patterns would widen the rule): no escapes,
+    // no trailing whitespace, and no trailing `/` (a directory pattern would cover everything in it).
+    if (typeof p !== 'string' || !p.startsWith('/') || p !== p.trimEnd() || p.endsWith('/') || /[*?[\]{}()!~\\\r\n]/.test(p)) return null;
     // `//abs/path` is an absolute filesystem path; a single slash would mean project-relative.
     return `${toolName}(/${p})`;
   }
   return null;
 }
 
-/** For RunApprovals.persistAlways: append the rule (deduped) to `file`'s permissions.allow. */
-export function persistClaudeAlways(file: string): (toolName: string, input: unknown) => void {
+/**
+ * What persisting one "Always" did. Only `saved` and `exists` mean the rule is in force; the caller
+ * answers anything else as "once".
+ */
+export type PersistOutcome = 'saved' | 'exists' | 'not_exact' | 'failed';
+
+/** For RunApprovals.persistAlways: append the rule (deduped) to `file`'s permissions.allow. Never throws. */
+export function persistClaudeAlways(file: string): (toolName: string, input: unknown) => PersistOutcome {
   return (toolName, input) => {
     const rule = claudeAllowRule(toolName, input);
-    if (!rule) return;
+    if (!rule) return 'not_exact';
     let doc: Record<string, unknown> = {};
     try {
       const parsed: unknown = JSON.parse(readFileSync(file, 'utf8'));
-      if (!parsed || typeof parsed !== 'object' || Array.isArray(parsed)) return;
+      if (!parsed || typeof parsed !== 'object' || Array.isArray(parsed)) return 'failed';
       doc = parsed as Record<string, unknown>;
     } catch (err) {
       // A missing file starts fresh; a corrupt one is left alone rather than overwritten.
-      if ((err as NodeJS.ErrnoException).code !== 'ENOENT') return;
+      if ((err as NodeJS.ErrnoException).code !== 'ENOENT') return 'failed';
     }
     const perms = doc.permissions && typeof doc.permissions === 'object' && !Array.isArray(doc.permissions)
       ? (doc.permissions as Record<string, unknown>)
       : {};
     const allow = Array.isArray(perms.allow) ? (perms.allow as unknown[]) : [];
-    if (allow.includes(rule)) return;
+    if (allow.includes(rule)) return 'exists';
     doc.permissions = { ...perms, allow: [...allow, rule] };
     const dir = dirname(file);
     const tmp = `${file}.${process.pid}.tmp`;
@@ -58,9 +65,29 @@ export function persistClaudeAlways(file: string): (toolName: string, input: unk
       writeFileSync(tmp, JSON.stringify(doc, null, 2) + '\n', { mode: 0o600 });
       chmodSync(tmp, 0o600);
       renameSync(tmp, file);
+      return 'saved';
     } catch {
       // Never throw into the approval path: the answer simply stays "once".
       try { rmSync(tmp, { force: true }); } catch { /* nothing to clean */ }
+      return 'failed';
     }
   };
+}
+
+/**
+ * `--settings <file>` must name a file that exists (Claude Code 2.1.310 exits 1 with "Settings file not
+ * found" before any output), so an empty one is created (dir 0700, file 0600) before a run. Throws when
+ * it cannot be: the run cannot start without it.
+ */
+export function ensureClaudeSettings(file: string): void {
+  if (existsSync(file)) return;
+  const dir = dirname(file);
+  mkdirSync(dir, { recursive: true, mode: 0o700 });
+  chmodSync(dir, 0o700);
+  try {
+    writeFileSync(file, '{}\n', { mode: 0o600, flag: 'wx' });
+  } catch (err) {
+    if ((err as NodeJS.ErrnoException).code !== 'EEXIST') throw err; // another run made it first
+  }
+  chmodSync(file, 0o600);
 }
