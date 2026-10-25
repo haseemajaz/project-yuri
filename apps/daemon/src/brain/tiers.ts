@@ -19,9 +19,13 @@ const DEEP_SIGNALS = [
 ];
 const QUICK_MAX_CHARS = 160;
 
+/** Word-start match: stems ('migrat') cover their endings, but never the middle of a word ('report'). A signal may end in \\b to demand a whole word. */
+const hasSignal = (text: string, signals: string[]): boolean =>
+  signals.some((s) => new RegExp(`\\b${s}`).test(text));
+
 /** Heavy-coding signals: a job in one of the user's project folders reaches max on these. */
 const HEAVY_CODING_SIGNALS = [
-  'implement', 'refactor', 'migrate', 'migration', 'build the feature', 'rewrite', 'port ',
+  'implement', 'refactor', 'migrate', 'migration', 'build the feature', 'rewrite', 'port\\b',
   'architecture', 'redesign', 'end-to-end', 'end to end',
 ];
 
@@ -29,7 +33,7 @@ const HEAVY_CODING_SIGNALS = [
 export function thinkTier(task: string): 'fast' | 'deep' {
   const t = task.toLowerCase();
   if (task.length > QUICK_MAX_CHARS) return 'deep';
-  return DEEP_SIGNALS.some((s) => t.includes(s)) ? 'deep' : 'fast';
+  return hasSignal(t, DEEP_SIGNALS) ? 'deep' : 'fast';
 }
 
 function inProject(cwd: string, projectDirs: string[]): boolean {
@@ -42,8 +46,7 @@ function inProject(cwd: string, projectDirs: string[]): boolean {
 
 export function jobTier(task: string, cwd: string | undefined, projectDirs: string[]): 'deep' | 'max' {
   if (!cwd || !inProject(cwd, projectDirs)) return 'deep';
-  const t = ` ${task.toLowerCase()} `;
-  return HEAVY_CODING_SIGNALS.some((s) => t.includes(s)) ? 'max' : 'deep';
+  return hasSignal(task.toLowerCase(), HEAVY_CODING_SIGNALS) ? 'max' : 'deep';
 }
 
 export function pickTier(i: {

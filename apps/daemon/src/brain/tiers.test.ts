@@ -22,6 +22,12 @@ describe('jobTier', () => {
   it('cwd outside projects is deep', () =>
     expect(jobTier('refactor the auth module', '/tmp/x', proj)).toBe('deep'));
   it('no cwd is deep', () => expect(jobTier('refactor it', undefined, proj)).toBe('deep'));
+  it('port inside other words does not escalate', () => {
+    expect(jobTier('write a report on the build', '/Users/a/code/app', proj)).toBe('deep');
+    expect(jobTier('export the contacts list', '/Users/a/code/app', proj)).toBe('deep');
+  });
+  it('whole word port escalates', () =>
+    expect(jobTier('port the daemon to ESM', '/Users/a/code/app', proj)).toBe('max'));
   it('small task in a project is deep', () =>
     expect(jobTier('fix the typo in README', '/Users/a/code/app', proj)).toBe('deep'));
 });
@@ -49,6 +55,11 @@ describe('pickTier', () => {
     expect(pickTier({ ...base, kind: 'job', depth: 'max' })).toBe('max');
     expect(pickTier({ ...base, kind: 'job', task: 'migrate the db layer', cwd: '/Users/a/code/app' })).toBe('max');
     expect(pickTier({ ...base, kind: 'job', task: 'migrate the db layer', cwd: '/tmp' })).toBe('deep');
+  });
+  it('job depth quick is fast and deep skips jobTier', () => {
+    const heavy = { ...base, kind: 'job' as const, task: 'refactor everything', cwd: '/Users/a/code/app' };
+    expect(pickTier({ ...heavy, depth: 'quick' })).toBe('fast');
+    expect(pickTier({ ...heavy, depth: 'deep' })).toBe('deep');
   });
   it('routine ignores heavy coding without explicit depth', () =>
     expect(pickTier({ ...base, kind: 'routine', task: 'refactor everything', cwd: '/Users/a/code/app' })).toBe('deep'));
