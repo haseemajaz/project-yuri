@@ -99,6 +99,14 @@ function clipLine(s: string, n = 120): string {
   return one.length > n ? `${one.slice(0, n - 1)}…` : one;
 }
 
+/** Stage text never carries a credential: routine grants, bearer tokens, `*_KEY=`-style env and `--password`. */
+export function redactSecrets(s: string): string {
+  return redactGrants(s)
+    .replace(/\bBearer\s+\S+/gi, 'Bearer ***')
+    .replace(/\b([A-Z0-9_]*(?:KEY|TOKEN|SECRET|PASSWORD))=\S+/g, '$1=***')
+    .replace(/--password(?:=|\s+)\S+/g, '--password ***');
+}
+
 /**
  * A tool call as a stage: "Reading <path>" / "Editing <path>" / "Running: <cmd>". Only the path
  * or the command is shown (redacted, one line) — never the tool's output or other input.
@@ -116,8 +124,8 @@ function toolStage(name: string, input: unknown): StageEvent {
   else detail = `Using ${tool}`;
   return {
     stage: 'using_tool',
-    detail: clipLine(redactGrants(detail)),
-    logLine: clipLine(redactGrants(what ? `${tool} ${what}` : tool)),
+    detail: clipLine(redactSecrets(detail)),
+    logLine: clipLine(redactSecrets(what ? `${tool} ${what}` : tool)),
   };
 }
 
@@ -1258,7 +1266,10 @@ export class OpencodeBrain {
       if (feed) {
         try { feed(ev); } catch (e) { console.error('[YURI:brain] job progress failed:', e); }
       }
-      this.stageFeeds.get(sid)?.(ev);
+      const stages = this.stageFeeds.get(sid);
+      if (stages) {
+        try { stages(ev); } catch (e) { console.error('[YURI:brain] stage progress failed:', e); }
+      }
     }
     if (sid && (type === 'session.execution.succeeded' || type === 'session.execution.failed' || type === 'session.execution.interrupted')) {
       const outcome = type.slice('session.execution.'.length) as ExecutionEnd['outcome'];
@@ -1607,7 +1618,9 @@ export class OpencodeBrain {
       candidateIdx++;
       trace.push(`${label(from)} failed: ${reason}`);
       console.warn(`[YURI:brain] ${label(from)} failed (${reason.slice(0, 160)}) — falling back to ${label(candidates[candidateIdx])}`);
-      run.onStage?.({ stage: 'retrying', detail: `${label(from)} failed — trying ${label(candidates[candidateIdx])}` });
+      try {
+        run.onStage?.({ stage: 'retrying', detail: `${label(from)} failed — trying ${label(candidates[candidateIdx])}` });
+      } catch (e) { console.error('[YURI:brain] onStage failed:', e); }
       return true;
     };
 
@@ -1657,6 +1670,8 @@ export class OpencodeBrain {
         // rather than re-hitting the same wall.
         sawProviderError = true;
         if (advance(end.error ?? 'provider error')) continue;
+        // A fast/max tier model is one attempt (R1): the router steps down instead.
+        if (plan.only) break;
         await new Promise((r) => setTimeout(r, 700));
         continue;
       }
@@ -1664,6 +1679,7 @@ export class OpencodeBrain {
       if (error) {
         sawProviderError = true;
         if (advance(error)) continue;
+        if (plan.only) break;
         await new Promise((r) => setTimeout(r, 700));
         continue;
       }

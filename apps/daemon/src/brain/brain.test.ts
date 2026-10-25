@@ -178,7 +178,10 @@ describe('tier models', () => {
     const err = await run;
     expect(err).toBeInstanceOf(BrainUnavailable);
     expect(err.modelUnavailable).toBe(true);
-    expect(thinkCreates(client).every((i) => i.model?.id === 'x' && i.model.providerID === 'openrouter')).toBe(true);
+    // One attempt only: no second session on the same model.
+    expect(thinkCreates(client)).toHaveLength(1);
+    expect(thinkCreates(client)[0].model).toEqual({ id: 'x', providerID: 'openrouter' });
+    expect(err.sessions).toEqual(['ses_1']);
   });
 
   it('a model opencode cannot run throws BrainUnavailable(modelUnavailable) without a session', async () => {
@@ -255,6 +258,51 @@ describe('opencode stages', () => {
       expect(JSON.stringify(s)).not.toMatch(/SECRET|the answer/);
       if (s.logLine) expect(s.logLine.length).toBeLessThanOrEqual(120);
     }
+  });
+
+  it('an inner model fallback reports retrying, and a throwing listener cannot fail the think', async () => {
+    vi.useFakeTimers();
+    const client = fakeClient();
+    client.model.list.mockResolvedValue(listed({ providerID: 'opencode', id: 'first' }));
+    const b = makeBrain(client);
+    b.configure({ providerID: 'opencode', modelID: 'first' });
+    onPrompt(client, (sid, n) => {
+      b.dispatchEvent(ev('session.step.started', sid));
+      if (n === 1) b.dispatchEvent(ev('session.execution.failed', sid, { error: { message: 'rate limited' } }));
+      else b.dispatchEvent(forSession('session-execution-succeeded', sid));
+    });
+    const stages: StageEvent[] = [];
+    const run = b.attemptThink(req({
+      model: { model: 'opencode/first' },
+      onStage: (s) => { stages.push(s); throw new Error('listener broke'); },
+    }));
+    await vi.advanceTimersByTimeAsync(5_000);
+    expect((await run).text).toBe('Output:\n\n```\nhi\n```');
+    expect(stages.map((s) => s.stage)).toEqual(['thinking', 'retrying', 'thinking']);
+    expect(stages[1].detail).toBe('opencode/first failed — trying opencode default');
+  });
+
+  it('stage text never carries a secret from a command', async () => {
+    const client = fakeClient();
+    const b = makeBrain(client);
+    const stages: StageEvent[] = [];
+    onPrompt(client, (sid) => {
+      b.dispatchEvent(ev('session.tool.input.started', sid, { assistantMessageID: 'm1', id: 'c1', name: 'shell' }));
+      b.dispatchEvent(ev('session.tool.called', sid, { assistantMessageID: 'm1', id: 'c1', input: { command: 'curl -H "Authorization: Bearer abc" https://x' } }));
+      b.dispatchEvent(ev('session.tool.input.started', sid, { assistantMessageID: 'm1', id: 'c2', name: 'shell' }));
+      b.dispatchEvent(ev('session.tool.called', sid, { assistantMessageID: 'm1', id: 'c2', input: { command: 'FOO_TOKEN=xyz pnpm test' } }));
+      b.dispatchEvent(ev('session.tool.input.started', sid, { assistantMessageID: 'm1', id: 'c3', name: 'shell' }));
+      b.dispatchEvent(ev('session.tool.called', sid, { assistantMessageID: 'm1', id: 'c3', input: { command: 'login --password=hunter2' } }));
+      b.dispatchEvent(forSession('session-execution-succeeded', sid));
+    });
+    await b.attemptThink(req({ onStage: (s) => stages.push(s) }));
+    const text = JSON.stringify(stages);
+    expect(text).not.toMatch(/abc|xyz|hunter2/);
+    expect(stages.map((s) => s.detail)).toEqual([
+      'Running: curl -H "Authorization: Bearer *** https://x',
+      'Running: FOO_TOKEN=*** pnpm test',
+      'Running: login --password ***',
+    ]);
   });
 
   it('runJob reports stages too', async () => {
