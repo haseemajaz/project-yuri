@@ -147,31 +147,48 @@ describe('agyBrainApprove', () => {
     expect(t.record).not.toHaveBeenCalled();
   });
 
-  it('routine-allow run: every agy shell and sub-agent tool still asks', async () => {
+  it('a body\'s conversationId never changes the run\'s session', async () => {
+    const t = setup();
+    const fresh = t.runs.start({ agent: 'agy', sessionId: null, kind: 'job', cwd: '/proj', title: 'T', workers: [] });
+    const ask = vi.fn().mockResolvedValue({ allow: true });
+    const approve = agyBrainApprove({ runs: t.runs, approvals: { ask } });
+    await approve(`brain_${fresh.id}`, { ...body({ CommandLine: 'ls' }), conversationId: 'conv-9' });
+    expect(fresh.sessionId).toBeNull();
+    const bound = t.start();
+    await approve(`brain_${bound.id}`, { ...body({ CommandLine: 'ls' }), conversationId: 'conv-other' });
+    expect(bound.sessionId).toBe('conv-1');
+  });
+
+  it('only run_command is approved: any other tool is denied with no card, nothing on the grant or Activity', async () => {
     const t = setup();
     t.grants.issue({ runId: 'rr1', routineName: 'Inbox', expiresAt: Date.now() + 60_000 });
     const run = t.start({ kind: 'routine', routineRunId: 'rr1' });
-    for (const tool of [...AGY_SHELL_TOOLS, ...AGY_SUBAGENT_TOOLS]) {
-      const p = t.approve(`brain_${run.id}`, body({ CommandLine: 'x', Input: 'y' }, tool));
-      await flush();
-      const card = t.cards.at(-1)!;
-      expect(card.kind).toBe(AGY_SHELL_TOOLS.includes(tool) ? 'bash' : 'task');
-      t.approvals.reply(card.id, 'once');
-      await p;
+    const want = { decision: 'deny', reason: 'Yuri only approves shell commands for this run.' };
+    for (const tool of ['Write', 'write_to_file', 'send_command_input', 'invoke_subagent', 'call_mcp_tool']) {
+      expect(await t.approve(`brain_${run.id}`, { conversationId: 'conv-1', toolCall: { name: tool, args: { file_path: '/proj/a.ts' } } })).toEqual(want);
     }
-    expect(t.cards).toHaveLength(AGY_SHELL_TOOLS.length + AGY_SUBAGENT_TOOLS.length);
+    expect(t.cards).toEqual([]);
     expect(t.grants.actionsFor('rr1')).toEqual([]);
+    expect(t.record).not.toHaveBeenCalled();
   });
 
-  it('binds the run to the hook\'s conversationId when it has none yet, so the card does not wait', async () => {
+  it('unknown run_command args are shown on the card as key=value', async () => {
     const t = setup();
-    const run = t.runs.start({ agent: 'agy', sessionId: null, kind: 'job', cwd: '/proj', title: 'T', workers: [] });
-    const p = t.approve(`brain_${run.id}`, { ...body({ CommandLine: 'ls' }), conversationId: 'conv-9' });
-    await flush();
-    expect(run.sessionId).toBe('conv-9');
-    expect(t.cards[0]).toMatchObject({ sessionId: 'conv-9' });
-    t.approvals.reply(t.cards[0]!.id, 'once');
-    await p;
+    const run = t.start();
+    const ask = vi.fn().mockResolvedValue({ allow: true });
+    const approve = agyBrainApprove({ runs: t.runs, approvals: { ask } });
+    await approve(`brain_${run.id}`, body({ CommandLine: 'make', Blocking: true, SafeToAutoRun: false, Env: { A: '1' }, Shell: 'zsh' }));
+    expect(ask.mock.calls[0]![2]).toEqual({ command: 'make [Env={"A":"1"} Shell=zsh]' });
+  });
+
+  it('an unknown run_command arg that could name a folder is denied with no card', async () => {
+    const t = setup();
+    const run = t.start();
+    for (const key of ['WorkingDir', 'cwd_override', 'Path', 'TargetFolder', 'directory']) {
+      expect(await t.approve(`brain_${run.id}`, body({ CommandLine: 'make', [key]: '/etc' })))
+        .toEqual({ decision: 'deny', reason: "Yuri couldn't read that request." });
+    }
+    expect(t.cards).toEqual([]);
   });
 
   it('an aborted request (the hook gave up) is denied and its card expired', async () => {

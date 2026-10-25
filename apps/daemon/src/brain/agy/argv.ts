@@ -19,6 +19,9 @@ export function agyMode(profile: Profile): 'plan' | 'accept-edits' | null {
   }
 }
 
+/** A model or conversation id as it may enter argv: a plain id, never something agy could read as a flag (RA3). */
+const PLAIN_ID = /^[A-Za-z0-9][\w.\-]*$/
+
 export function agyArgv(i: {
   prompt: string
   brief?: string
@@ -28,7 +31,13 @@ export function agyArgv(i: {
   hardMs: number
 }): string[] {
   // agy has no system-prompt flag, so the brief rides in the prompt.
-  const prompt = i.brief ? `${i.brief}\n\n## Your task\n${i.prompt}` : i.prompt
+  const composed = i.brief ? `${i.brief}\n\n## Your task\n${i.prompt}` : i.prompt
+  // A value after -p that starts with '-' could be parsed as a flag (RA3).
+  const prompt = composed.startsWith('-') ? `Task:\n${composed}` : composed
+  if (!PLAIN_ID.test(i.model.model)) throw new Error('agy: refusing a model id that is not a plain id')
+  if (i.conversationId !== undefined && i.conversationId !== '' && !PLAIN_ID.test(i.conversationId)) {
+    throw new Error('agy: refusing a conversation id that is not a plain id')
+  }
   const argv = ['-p', prompt, '--output-format', 'stream-json', '--model', i.model.model]
   const mode = agyMode(i.profile)
   if (mode) argv.push('--mode', mode)

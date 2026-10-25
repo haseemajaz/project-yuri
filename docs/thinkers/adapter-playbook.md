@@ -116,14 +116,17 @@ Defaults so far: Claude Code fast `haiku`/low, deep `sonnet`/default, max `opus`
   detached, SIGINT to `-pid` on hardMs/idle/abort (agy then still emits a result), SIGTERM +5 s, SIGKILL +10 s.
 - 2026-10-25 · A3 · **agy brain shell approvals ride the user's existing `yuri-approvals` hook** (`brain/agy/approve.ts`).
   The run is spawned with `YURI_AGY_JOB=brain_<BrainRun.id>`; `/agy/approve` hands `brain_` ids to
-  `agyBrainApprove`, which denies an unknown/ended/non-agy run ("This Yuri run has ended.") or an unreadable body,
-  and otherwise asks the lane's `RunApprovals` with `{command}` (+ ` (in <Cwd>)` when the hook's `Cwd` resolves
-  elsewhere than the run's cwd; agy's decision carries no input, so the text only has to show all of it). Timing
-  rule: card 120 s (`APPROVAL_TIMEOUT_MS`, counted from the ask, session wait included) < bridge curl 145 s < hook
-  150 s, so the user's answer (or the timeout deny) always lands before agy gives up; a test asserts the order —
-  raise the hook timeout with the card's. Shell tools (never auto-approved by a routine grant): `run_command`,
-  `send_command_input`, `notebook_execution`; sub-agent tools: `invoke_subagent`, `define_subagent`,
-  `manage_subagents`, `browser_subagent` (all from 1.4.7 `init.tools`). The installed hook only matches
-  `run_command`, so the others never reach Yuri (agy's own headless policy applies; unverified) until a matcher covers them. `Cwd` as the
-  arg name is assumed (F0 bodies only showed `CommandLine`); an unreadable `Cwd` is denied. `agyApprovalsInstalled`
-  only reads `~/.gemini/config/hooks.json`.
+  `agyBrainApprove`. It fails closed: an unknown/ended/non-agy run is denied ("This Yuri run has ended."), any tool but
+  `run_command` is denied with no card or grant path (the installed matcher covers nothing else), and so is an
+  unreadable body or an unknown arg whose key looks like a folder (/cwd|dir|path|folder/i). The card shows
+  `{command}` + ` (in <Cwd>)` when `Cwd` resolves away from the run's cwd + any other unknown arg as `key=value`
+  (agy's decision carries no input, so the text only has to show all of it; `Cwd` as the arg name is assumed, F0
+  bodies only showed `CommandLine`). The body's `conversationId` is never trusted: the endpoint's bearer is shared,
+  so the session comes only from agy's stream. Timing rule: card 120 s (`APPROVAL_TIMEOUT_MS`, from the ask,
+  session wait included) < bridge curl 145 s < hook 150 s, so the user's answer (or the timeout deny) always lands
+  before agy gives up; a test asserts the order — raise the hook timeout with the card's. `AGY_SHELL_TOOLS`
+  (`run_command`, `send_command_input`, `notebook_execution`) and `AGY_SUBAGENT_TOOLS` (`invoke_subagent`,
+  `define_subagent`, `manage_subagents`, `browser_subagent`; all from 1.4.7 `init.tools`) are for the lane's
+  RunApprovals. `agyApprovalsInstalled` only reads `~/.gemini/config/hooks.json`.
+- 2026-10-25 · A3 · **agy argv guards (RA3).** A `-p` value starting with '-' gets a `Task:\n` prefix; model and
+  conversation ids must match `/^[A-Za-z0-9][\w.\-]*$/` or `agyArgv` throws.

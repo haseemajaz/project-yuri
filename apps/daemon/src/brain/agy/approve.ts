@@ -24,6 +24,7 @@ export const AGY_SUBAGENT_TOOLS: readonly string[] = ['invoke_subagent', 'define
 const BRAIN_PREFIX = 'brain_';
 const ENDED = 'This Yuri run has ended.';
 const MALFORMED = "Yuri couldn't read that request.";
+const SHELL_ONLY = 'Yuri only approves shell commands for this run.';
 
 export type AgyBrainDecision = { decision: 'auto_approve' | 'deny'; reason?: string };
 export type AgyBrainApprove = (jobId: string, hookInput: unknown, signal?: AbortSignal) => Promise<AgyBrainDecision>;
@@ -34,41 +35,54 @@ export function isBrainJob(jobId: string): boolean {
   return typeof jobId === 'string' && jobId.startsWith(BRAIN_PREFIX);
 }
 
+/** run_command args that change nothing about what runs or where (or, Cwd, are shown explicitly). */
+const KNOWN_ARGS = new Set(['CommandLine', 'Cwd', 'WaitMsBeforeAsync', 'toolSummary', 'Blocking', 'SafeToAutoRun']);
+/** An arg we don't know that could name a folder: we cannot say where the command runs, so we deny. */
+const FOLDERISH = /cwd|dir|path|folder/i;
+
+type CardInput = { ok: true; input: { command: string } } | { ok: false; reason: string };
+
 /**
- * What the card shows for a hook body, or null when it cannot be read. For run_command it is the
- * command line, plus "(in <Cwd>)" when the command's own folder is not the run's (RA2): agy's
- * decision carries no input, so the text shown never changes what runs; it only has to be all of it.
+ * What the card shows for a hook body. Only run_command is approved (the installed hook matches
+ * nothing else; any other name is forged or a matcher we never vetted). The text is the command
+ * line, plus "(in <Cwd>)" when the command's own folder is not the run's (RA2), plus any arg we
+ * don't know as key=value: agy's decision carries no input, so the text shown never changes what
+ * runs; it only has to show all of it (fail closed on what it cannot show).
  */
-function cardInput(hookInput: unknown, runCwd: string): { toolName: string; input: Record<string, unknown> } | null {
+function cardInput(hookInput: unknown, runCwd: string): CardInput {
   const call = isObj(hookInput) && isObj(hookInput.toolCall) ? hookInput.toolCall : null;
-  if (!call || typeof call.name !== 'string' || !call.name) return null;
-  const args = call.args === undefined ? {} : call.args;
-  if (!isObj(args)) return null;
-  if (call.name !== 'run_command') return { toolName: call.name, input: args };
+  if (!call || typeof call.name !== 'string' || !call.name) return { ok: false, reason: MALFORMED };
+  if (call.name !== 'run_command') return { ok: false, reason: SHELL_ONLY };
+  const args = call.args;
+  if (!isObj(args)) return { ok: false, reason: MALFORMED };
 
   const command = args.CommandLine;
-  if (typeof command !== 'string' || !command.trim()) return null;
-  // A Cwd we cannot show is a request we cannot ask about honestly.
-  if (args.Cwd !== undefined && (typeof args.Cwd !== 'string' || !args.Cwd)) return null;
+  if (typeof command !== 'string' || !command.trim()) return { ok: false, reason: MALFORMED };
+  if (args.Cwd !== undefined && (typeof args.Cwd !== 'string' || !args.Cwd)) return { ok: false, reason: MALFORMED };
+  const extra: string[] = [];
+  for (const [k, v] of Object.entries(args)) {
+    if (KNOWN_ARGS.has(k)) continue;
+    if (FOLDERISH.test(k)) return { ok: false, reason: MALFORMED };
+    extra.push(`${k}=${typeof v === 'string' ? v : JSON.stringify(v)}`);
+  }
   const where = typeof args.Cwd === 'string' ? path.resolve(runCwd, args.Cwd) : null;
-  const shown = where && where !== path.resolve(runCwd) ? `${command} (in ${where})` : command;
-  return { toolName: 'run_command', input: { command: shown } };
+  let shown = where && where !== path.resolve(runCwd) ? `${command} (in ${where})` : command;
+  if (extra.length) shown += ` [${extra.join(' ')}]`;
+  return { ok: true, input: { command: shown } };
 }
 
 export function agyBrainApprove(d: {
-  runs: Pick<BrainRuns, 'byId' | 'bindSession'>;
+  runs: Pick<BrainRuns, 'byId'>;
   approvals: Pick<RunApprovals, 'ask'>;
 }): AgyBrainApprove {
   return async (jobId, hookInput, signal) => {
     const run = isBrainJob(jobId) ? d.runs.byId(jobId.slice(BRAIN_PREFIX.length)) : undefined;
     if (!run || run.agent !== 'agy' || run.state !== 'running' || !run.token) return { decision: 'deny', reason: ENDED };
     const card = cardInput(hookInput, run.cwd);
-    if (!card) return { decision: 'deny', reason: MALFORMED };
-    // The body names agy's conversation, so the card need not wait for the stream to report it.
-    const conv = isObj(hookInput) ? hookInput.conversationId : undefined;
-    if (!run.sessionId && typeof conv === 'string' && conv) d.runs.bindSession(run.token, conv);
-
-    const answer = await d.approvals.ask(run, card.toolName, card.input, signal ?? new AbortController().signal);
+    if (!card.ok) return { decision: 'deny', reason: card.reason };
+    // The run's session comes only from agy's own stream: this endpoint's bearer is shared, so the
+    // body's conversationId is never trusted to bind one. RunApprovals waits for the stream's.
+    const answer = await d.approvals.ask(run, 'run_command', card.input, signal ?? new AbortController().signal);
     return answer.allow ? { decision: 'auto_approve' } : { decision: 'deny', reason: answer.message ?? 'Denied from Yuri.' };
   };
 }

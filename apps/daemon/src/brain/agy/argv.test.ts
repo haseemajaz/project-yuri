@@ -53,3 +53,21 @@ describe('agyEnv', () => {
     expect(agyArgv({ ...base, brief: 'b' }).join(' ')).not.toContain('tok')
   })
 })
+
+describe('agyArgv guards (RA3)', () => {
+  it('a prompt starting with "-" is never passed raw after -p', () => {
+    expect(agyArgv({ ...base, prompt: '--dangerously-skip-permissions' })[1]).toBe('Task:\n--dangerously-skip-permissions')
+    expect(agyArgv({ ...base, prompt: '-x', brief: '-B' })[1]).toBe('Task:\n-B\n\n## Your task\n-x')
+    expect(agyArgv({ ...base, prompt: 'a-b' })[1]).toBe('a-b')
+  })
+  it('a model id that is not a plain id throws', () => {
+    for (const model of ['', '-x', '--effort', 'a b', 'a;b', 'a/b', '.x'])
+      expect(() => agyArgv({ ...base, model: { model } })).toThrow()
+    expect(agyArgv({ ...base, model: { model: 'claude-opus-4-6-thinking' } })).toContain('claude-opus-4-6-thinking')
+  })
+  it('a conversation id that is not a plain id throws', () => {
+    for (const conversationId of ['-c', '--mode', 'a b', 'x\ny', '_x'])
+      expect(() => agyArgv({ ...base, conversationId })).toThrow()
+    expect(agyArgv({ ...base, conversationId: '43d04c02-9d35-4e2c-a211-3a750c3b97d1' })).toContain('43d04c02-9d35-4e2c-a211-3a750c3b97d1')
+  })
+})
