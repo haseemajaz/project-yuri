@@ -68,3 +68,46 @@ Defaults so far: Claude Code fast `haiku`/low, deep `sonnet`/default, max `opus`
 ## Learned while building
 
 <!-- Each task appends here: date · task · Symptom → Cause → Rule. -->
+
+- 2026-10-25 · F0 · **Claude `result` arrives long after the answer.** Symptom: a "say hi" took 16-63 s and two runs
+  were killed by a 60/100 s alarm with the text already streamed. Cause: the user's hooks/plugins run before
+  `result`. Rule: idle caps count from the last event; the final `assistant` text is usable; kill the process
+  group after `result`.
+- 2026-10-25 · F0 · **Sub-agent tool is `Agent` on the wire.** Symptom: `init.tools` says `Task`, the `tool_use`
+  block says `Agent`. Rule: deny/ask on both names; its calls DO reach `--permission-prompt-tool` (carry
+  `parent_tool_use_id`); it is async, so `result` precedes the sub-agent and the process lingers.
+- 2026-10-25 · F0 · **Read-only Bash never reaches the prompt tool.** Symptom: `printf` ran with no card.
+  Cause: Claude's own rules auto-accept it (`permission_decision.source:"config"`). Rule: the card covers only what
+  Claude would ask about; user/managed settings still apply next to Yuri's `--settings`.
+- 2026-10-25 · F0 · **A deny does not end the Claude run.** Symptom: after `{behavior:"deny"}` the model explained and
+  finished (`result.permission_denials` lists it). Rule: Yuri must SIGINT after a plain reject.
+- 2026-10-25 · F0 · **Prompt-tool input** is `{tool_name, input, tool_use_id}` (+ `_meta.claudecode/toolUseId`); the
+  CLI first sends a `server/discover` probe, then `initialize` (2025-11-25). Rule: a stdio/http MCP server must
+  tolerate the probe; reply as one `text` block holding `{behavior, updatedInput|message}` JSON.
+- 2026-10-25 · F0 · **Claude SIGINT** still emits `result` (`error_during_execution`, `terminal_reason:
+  aborted_streaming`, exit 0). Not logged in = `is_error:true` result "Not logged in · Please run /login", exit 1.
+  `--effort` unknown value = stderr warning only. `--tools "" --strict-mcp-config` = no tools, no MCP.
+- 2026-10-25 · F0 · **Resume ignores a changed system prompt.** Symptom: `--resume` + a new
+  `--append-system-prompt-file` had no effect. Cause: `--system-prompt-snapshot on` (default) reuses the recorded
+  prompt. Rule: a changed brief on resume needs `--system-prompt-snapshot off` (verify) or a new session.
+- 2026-10-25 · F0 · **agy `--effort` is fatal with variant ids.** Symptom: `--model gemini-3.8-flash-low --effort
+  high` exits 1 (`result.status:"ERROR"`, no `AGY_ERROR`); same for `claude-*` ("not supported") and bad names.
+  Rule: tier = model id; pass `--effort` only with base `gemini-3.8-flash`.
+- 2026-10-25 · F0 · **agy PreToolUse hooks fire headless and can hold** (35 s tested, installed timeout 150); deny =
+  tool `ERROR` "denied by pre-tool hook: <reason>" with `status:SUCCESS`, exit 0. Rule: read tool steps, not the
+  exit code. The hook body carries `conversationId`, `toolCall`, `workspacePaths`; ignore unknown keys.
+- 2026-10-25 · F0 · **agy MCP can be workspace-scoped.** `<cwd>/.agents/mcp_config.json` loads headless; the call is
+  auto-denied (`denied_actions`, exit 0) without a permission rule, but a workspace
+  `<cwd>/.agents/hooks.json` PreToolUse `call_mcp_tool` hook returning `auto_approve` allows it with no edit to
+  the user's settings. Rule: Yuri-owned temp cwd only (never write `.agents/` into a user project); agy caches MCP
+  schemas under `~/.gemini/antigravity-cli/mcp/<server>/`. CLAUDE.md's "agy headless denies MCP" is stale.
+- 2026-10-25 · F0 · **agy failure shapes.** SIGINT -> `result.status:"ERROR"`, `error:"interrupted"` (not
+  `INTERRUPTED`), exit 1. Not signed in -> exit 1, stderr holds a Google login URL (never log raw stderr),
+  `error:"authentication failed or timed out"`. Quota (exit 3 + `AGY_ERROR`) could not be forced. `init.
+  permission_mode` is always `request-review`, whatever `--mode` says.
+- 2026-10-25 · F0 · **agy has no tool-free switch.** Partial: `.agents/agents/<n>.md` with
+  `excludeDefaultComponents: true` + `--agent <n>` left the model with only `manage_task` (self-reported). Rule:
+  `toolFreeRuns:false` until enforced behaviour is proven.
+- 2026-10-25 · F0 · **opencode variants live on the session/model, not the prompt.** `session.prompt` has no
+  `model`; use `session.create/switchModel({model:{id,providerID,variant}})`; variants come from
+  `model.list()[].variants[].id` (CLI: `provider/model#variant`). Not live-verified (service unavailable).
