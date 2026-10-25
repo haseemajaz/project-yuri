@@ -105,6 +105,7 @@ export function persistClaudeAlways(file: string): (toolName: string, input: unk
   - `openInTerminalCommand → "claude --resume '<id>'"; invalid id → null`.
   - `digestSession → final reply + Edit/Write paths from readTranscript('claude', …)`.
   - `listModels → sonnet, opus, haiku, fable, opusplan (+ configured), efforts low…max`.
+  - `onStage: assistant text → thinking (writing once no tool_use follows), tool_use Read/Edit/Bash → using_tool "Reading <path>" / "Editing <path>" / "Running: <cmd>", approval_prompt pending → waiting_approval, yuri_ask_user → waiting_answer; no tool output in any log line`.
   - `capabilities match the lane constants`.
 - [ ] **Step 2–4:** FAIL → implement → PASS; `cd apps/daemon && ../../node_modules/.bin/tsc --noEmit && pnpm --filter @yuri/daemon test` green.
 - [ ] **Step 5:** Write the live test (haiku: one quick think; one summary whose `init` lists no tools; one Bash approval answered `once` through a fake card). Playbook final Claude section. Commit `feat(brain/claude): ClaudeBrain`. **Lane done** — ready to merge into `feat/pluggable-brain`.

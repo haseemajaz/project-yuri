@@ -18,7 +18,7 @@
 Phase A  Foundation  F0 → F6        one branch, in order            feat/pluggable-brain
 Phase B  Lanes       Claude C1–C4  ║  agy A1–A4   in parallel     feat/pluggable-brain-claude, feat/pluggable-brain-agy
                                                                     (each a worktree branched from the end of Phase A)
-Phase C  Integration I1 → I3        in order, after both lanes are merged back into feat/pluggable-brain
+Phase C  Integration I1 → I4        in order, after both lanes are merged back into feat/pluggable-brain
 ```
 
 - **Lane rule:** a lane edits only its own folder (`apps/daemon/src/brain/claude/**` or `apps/daemon/src/brain/agy/**`), its
@@ -41,6 +41,7 @@ Phase C  Integration I1 → I3        in order, after both lanes are merged back
 - Ids: Claude permissions `cperm_<uuid>`, agy permissions `aperm_<uuid>`, CLI-brain forms `yuri-form-cq_<uuid>`; `handlePermissionReply` order stays `aw-` → `yuri-` → brain.
 - Tiers: fast/deep required per brain, max optional (→ deep); a think reaches max only by explicit `depth: 'max'`; max steps down to deep when unavailable; each tier has a reasoning effort (`default|low|medium|high|xhigh|max`), unsupported → ignored with an Activity note, never a failure.
 - Defaults — Claude: haiku/low, sonnet/default, opus/high. agy: gemini-3.8-flash-low/low, gemini-3.8-flash-high, claude-opus-4-6-thinking/high. Minimum agy 1.4.7.
+- Live progress: every brain emits `BrainProgress` stages from its own stream (no model call); log lines are user-safe (tool + path/one-line command ≤ 120 chars, never output/contents/tokens/prompts); `brain_tasks` broadcast throttled to 4/s, finished tasks kept 10 min.
 - Tests inject `spawn`; no test runs a real agent except opt-in live tests (`YURI_CLAUDE_IT=1`, `YURI_AGY_IT=1`).
 - Verify per package: `typecheck` → `test` → `build` (CLAUDE.md §1); rebuild `@yuri/shared-types` after editing it.
 
@@ -115,7 +116,10 @@ export class BrainUnavailable extends Error { constructor(msg: string, readonly 
 export class BrainTimeout extends Error {}
 export type Tier = 'fast' | 'deep' | 'max';
 export interface BrainCapabilities { toolFreeRuns: boolean; approvals: 'cards' | 'shell-only' | 'none'; yuriTools: boolean; chooseSessionId: boolean; reportsCost: boolean; persistsAlways: boolean }
-export interface ThinkRequest { task: string; prompt: string; timeoutMs: number; cwd?: string; profile: Profile; workers: Worker[]; model: TierModel; trace: string[] }
+export interface ThinkRequest { task: string; prompt: string; timeoutMs: number; cwd?: string; profile: Profile; workers: Worker[]; model: TierModel; trace: string[]; onStage?: (s: StageEvent) => void }
+export type BrainStage = 'queued' | 'starting' | 'thinking' | 'using_tool' | 'waiting_approval' | 'waiting_answer' | 'writing' | 'retrying' | 'done' | 'failed' | 'cancelled';
+export interface StageEvent { stage: BrainStage; detail?: string; logLine?: string }   // a brain reports these; the router adds taskId/kind/title/agent/model/tier/timing
+// RunJobOptions also gains onStage?: (s: StageEvent) => void (summarise takes it too)
 export type BrainStatus = ThinkerStatus & { agent: BrainId; version?: string };   // ThinkerStatus moves here
 export interface Brain {
   readonly id: BrainId; readonly capabilities: BrainCapabilities; readonly status: BrainStatus;
@@ -140,7 +144,7 @@ export function spokenFailure(err: unknown): string;   // today's consult senten
 ```
 OpencodeBrain capabilities: `{toolFreeRuns:true, approvals:'cards', yuriTools:true, chooseSessionId:true, reportsCost:true, persistsAlways:true}`.
 
-- [ ] **Step 1: Tests:** `attemptThink throws BrainUnavailable when every model failed with a provider error`; `consult still returns the exact provider-unavailable sentence`; `spokenFailure(new BrainTimeout()) equals today's timeout sentence`; `TierModel 'openrouter/x' with effort 'high' and a listed variant 'high' → prompt model.variant 'high'`; `variant not listed → no variant + Activity info`; `listModels includes each model's variants as efforts`.
+- [ ] **Step 1: Tests:** `opencode stages: step.started → thinking, a tool part → using_tool with "Reading <path>" / "Running: <cmd>", permission.asked → waiting_approval, form → waiting_answer, text delta → writing; log lines never include tool output`; `attemptThink throws BrainUnavailable when every model failed with a provider error`; `consult still returns the exact provider-unavailable sentence`; `spokenFailure(new BrainTimeout()) equals today's timeout sentence`; `TierModel 'openrouter/x' with effort 'high' and a listed variant 'high' → prompt model.variant 'high'`; `variant not listed → no variant + Activity info`; `listModels includes each model's variants as efforts`.
 - [ ] **Step 2:** Run `pnpm --filter @yuri/daemon test -- opencode-brain brain` → FAIL.
 - [ ] **Step 3:** Refactor; `consult` = `attemptThink` + today's catch/finally. Behaviour with no `ai.brain` unchanged.
 - [ ] **Step 4:** Same command → PASS with existing opencode tests unedited.
@@ -190,6 +194,8 @@ export class BrainRouter {
   readonly statuses: BrainStatus[]; brainFor(id: string): Brain | null;
   /* + the remaining Brain surface, delegating by ownership */
 }
+export interface BrainProgress { taskId: string; kind: 'think' | 'job' | 'routine' | 'bootstrap' | 'summary'; title: string; stage: BrainStage; detail?: string; agent: BrainId; model: string; tier: Tier; startedAt: number; updatedAt: number; log: Array<{ at: number; text: string }> }
+export class BrainTasks { constructor(o: { onChange(tasks: BrainProgress[]): void; now?: () => number }); begin(i: Omit<BrainProgress, 'stage' | 'startedAt' | 'updatedAt' | 'log'>): string; stage(taskId: string, e: StageEvent & { agent?: BrainId; model?: string; tier?: Tier }): void; end(taskId: string, stage: 'done' | 'failed' | 'cancelled'): void; list(): BrainProgress[] }   // log capped 50 lines, line ≤ 120 chars, onChange throttled 250 ms, finished kept 10 min
 export function canRun(b: Brain, kind: 'think' | 'summary' | 'job' | 'routine-allow' | 'routine' | 'bootstrap'): boolean;
 export const brain: BrainRouter;   // singleton; opencode registered at construction
 ```
@@ -205,6 +211,8 @@ export const brain: BrainRouter;   // singleton; opencode registered at construc
   - `onPermission/onForm/onSpend from any brain reach one handler`; `takeUsage sums per owning brain`.
   - `the over-budget gate runs before any brain is tried (a max think included)`.
   - `spend label and Activity detail carry describeTier`.
+  - `BrainTasks: a think → queued → starting → (brain stages) → done, one taskId across a fallback with a "retrying" stage naming the next agent; log capped at 50, lines cut at 120 chars; onChange throttled to ≤ 4/s; finished tasks dropped after 10 min`.
+  - `router.consult/summarise/runJob create a BrainTasks entry per call and forward every StageEvent from the brain`.
 - [ ] **Step 2–4:** FAIL → implement, switch callers to `brain`; `applyModelSwitch` → `brain.configure(resolveBrainChoices(config))`; `thinker_status` → `{status: primary, statuses}` → PASS; `cd apps/daemon && ../../node_modules/.bin/tsc --noEmit && pnpm --filter @yuri/daemon test` all green.
 - [ ] **Step 5:** Commit `feat(brain): BrainRouter with tiers, capabilities and cross-agent fallback`.
 
@@ -299,7 +307,19 @@ export class RunQuestions {
 - [ ] **Step 2–4:** FAIL → implement → PASS.
 - [ ] **Step 5:** Commit `feat(brain): register Claude Code and agy; her jobs, routines and studies follow the chosen brain`.
 
-### Task I2: Settings → Her brain
+### Task I2: Live progress — "Yuri is cooking"
+
+**Files:**
+- Modify: `apps/daemon/src/server.ts` (`BrainTasks.onChange` → broadcast `brain_tasks`; join snapshot; `cancel_brain_task` → abort the think/job), `apps/desktop-ui/src/renderer/hooks/useDaemonSocket.ts` (`brain_tasks` case)
+- Create: `apps/desktop-ui/src/renderer/stores/brainTasks.ts`, `apps/desktop-ui/src/renderer/lib/brain-progress.ts`, `brain-progress.test.ts`
+- Modify: `apps/desktop-ui/src/renderer/lib/home/in-motion.ts` (+ test) and `components/home/InMotionCard.tsx` (her tasks first: stage chip, elapsed, tier/model label, latest log line, expandable live log, cancel), `components/shell/Doing.tsx` (live stage text for `think`), `styles/home.css`
+- Modify: `CLAUDE.md` §4 (`brain_tasks`, `cancel_brain_task`)
+
+- [ ] **Step 1: Tests:** `stageLabel: thinking → "Thinking", using_tool + detail → "Reading server.ts", waiting_approval → "Waiting for your OK", retrying → its detail`; `elapsed "12s" / "3m 05s"`; `in-motion rows: her running tasks first, newest first; finished ones fade after 10 min`; `Doing think pill text = the live stage text when a brain task is running, else today's label`; daemon: `brain_tasks broadcast on change and in the join snapshot`; `cancel_brain_task aborts that think/job and ends it cancelled`.
+- [ ] **Step 2–4:** FAIL → implement → PASS; daemon + desktop-ui typecheck/test/build.
+- [ ] **Step 5:** Commit `feat(desktop-ui): live progress for Yuri's thinks and jobs`.
+
+### Task I3: Settings → Her brain
 
 **Files:**
 - Modify: `apps/desktop-ui/src/renderer/components/views/SettingsSections.tsx` (thinker section → brain section), `stores/settings.ts`, `stores/thinker.ts`, `hooks/useDaemonSocket.ts` (`thinker_status.statuses`), `components/shell/JobPanel.tsx` (Open in terminal for every brain that returns a command; opencode window only for opencode jobs)
@@ -310,11 +330,11 @@ export class RunQuestions {
 - [ ] **Step 2–4:** FAIL → implement → PASS; `pnpm --filter @yuri/desktop-ui typecheck && pnpm --filter @yuri/desktop-ui test && pnpm --filter @yuri/desktop-ui build`.
 - [ ] **Step 5:** Commit `feat(desktop-ui): choose Yuri's brain, tiers, efforts and fallbacks`.
 
-### Task I3: Docs, live tests, parity walk
+### Task I4: Docs, live tests, parity walk
 
 **Files:**
 - Modify: `CLAUDE.md` (§3 rows for `brain/brain*.ts`, `brain/runs.ts`, `brain/run-*.ts`, `brain/tiers.ts`, `brain/claude/*`, `brain/agy/*`, `connectors/brain-tools.ts`; §4 `thinker_status.statuses`, `update_settings.brain`, `/agy/approve` `brain_` ids; a "The brain (pluggable)" section with the invariants; fix the agy-headless-MCP note per the F0 spike)
-- Create: `docs/TESTING-pluggable-brain.md` (manual parity walk per brain: think, quick vs deep vs max, fallback to opencode, roll-up skip on agy, job with approval + reject, routine in allow mode, project study, question card, open in terminal, spend pill)
+- Create: `docs/TESTING-pluggable-brain.md` (manual parity walk per brain: think, quick vs deep vs max, fallback to opencode, roll-up skip on agy, job with approval + reject, routine in allow mode, project study, question card, open in terminal, spend pill, live progress card + Doing pill for a think and a job)
 - Modify: `docs/thinkers/adapter-playbook.md` (final pass into the checklist for Codex and later agents)
 
 - [ ] **Step 1:** Run both live tests: `YURI_CLAUDE_IT=1 pnpm --filter @yuri/daemon test -- claude-brain.integration` and `YURI_AGY_IT=1 pnpm --filter @yuri/daemon test -- agy-brain.integration` → PASS (note cost/tokens).

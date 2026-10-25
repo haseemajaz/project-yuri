@@ -238,6 +238,41 @@ interface TierModel { model: string; effort?: ReasoningEffort }   // opencode: m
 | `digestSession` | From the transcript (`readTranscript('claude', …)`): final reply + files touched by `Edit/Write/MultiEdit` tool uses; `compacted:false`. |
 | Event-stream supervision / reconcile | Not needed: each run is its own process. On daemon start, registry runs still `running` are marked interrupted (no orphan adoption). |
 
+## Live progress — "Yuri is cooking" (user, 2026-10-25)
+
+Every think, job, routine run, study and roll-up is visible while it runs: what stage she is at, for how long, on
+which model, and a short live log of what she is doing — so the user always knows a task is in progress and
+roughly where it is. No extra model call: it is built from the events each brain already streams.
+
+```ts
+type BrainStage = 'queued' | 'starting' | 'thinking' | 'using_tool' | 'waiting_approval' | 'waiting_answer'
+                | 'writing' | 'retrying' | 'done' | 'failed' | 'cancelled';
+interface BrainProgress {
+  taskId: string;               // one per think/job/run, stable across fallbacks
+  kind: 'think' | 'job' | 'routine' | 'bootstrap' | 'summary';
+  title: string;                // the think topic / job task's first line
+  stage: BrainStage;
+  detail?: string;              // "Reading src/server.ts", "Running: pnpm test", "Waiting for your OK"
+  agent: BrainId; model: string; tier: Tier;   // describeTier label shown as-is
+  startedAt: number; updatedAt: number;
+  log: Array<{ at: number; text: string }>;    // last 50 user-safe lines (tool names, files, commands — redacted)
+}
+```
+
+- **Every brain emits stages** from its own stream: opencode (`session.step.started` → thinking, tool parts →
+  using_tool, `permission.asked` → waiting_approval, forms → waiting_answer, text → writing), Claude (assistant text →
+  thinking/writing, `tool_use` → using_tool, prompt-tool call → waiting_approval, `yuri_ask_user` → waiting_answer),
+  agy (`step_update` kinds, hook call → waiting_approval). A fallback/escalation keeps the same `taskId` and shows
+  `retrying` with "Claude was busy — trying opencode".
+- **Log lines are user-safe:** tool name + file path / one-line command (≤ 120 chars), never tool output, file
+  contents, tokens or prompts; grant-shaped text redacted (`job-progress.ts` rules).
+- **Daemon → UI:** `brain_tasks` (`{tasks: BrainProgress[]}`), broadcast on change (throttled to 4/s), in the join
+  snapshot; finished tasks stay 10 minutes, then drop. UI → daemon: `cancel_brain_task` (`{taskId}`; thinks and jobs).
+- **UI:** the Home **In motion** card lists her own tasks first, each with a stage chip, elapsed time, the tier/model
+  label and the latest log line; clicking expands the live log. The dock's **Doing** pill shows the live stage text
+  ("Thinking — reading server.ts") instead of a fixed "Thinking it through". A `waiting_approval`/`waiting_answer`
+  stage links to its card. The orb is unchanged (it already has a thinking state).
+
 ## UI
 
 Settings → **Her brain** (replaces "Her thinker"): agent select (only installed agents enabled, with status),

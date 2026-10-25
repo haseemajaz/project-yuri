@@ -113,6 +113,7 @@ The `<runId>` in `brain_<runId>` is `BrainRun.id` (F5), looked up with `BrainRun
   - `runJob: onSession fires on capture (late), not before spawn; resumeSessionId → --conversation; abort → AbortError; reject (approvals) → JobDeclined; ERROR → Error`; `onProgress gets formatEvent lines`.
   - `usage tokens booked, costUsd null; takeUsage once; reopenUsage clears tombstone`.
   - `status: agy --version ≥ 1.4.7 → ready; 1.4.6 → failed "Update Antigravity CLI"; ENOENT → failed "Antigravity CLI isn't installed"`.
+  - `onStage: step_update agent_response → thinking/writing, tool steps → using_tool "Running: <cmd>" / "Editing <path>", a pending hook approval → waiting_approval; no tool output in any log line`.
   - `capabilities.approvals 'shell-only' with the hook installed, 'none' without`.
   - `listModels from "agy models" (cached 1 h), efforts low…max`; `openInTerminalCommand → "agy --conversation '<id>'"; invalid id → null`.
   - `digestSession → final response + files from tool steps (write/edit tool names per F0)`.
