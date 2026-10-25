@@ -20,6 +20,9 @@ placeholders, long `init` arrays truncated to 3 entries; no secrets, tokens or e
 | `apps/daemon/src/brain/agy/__fixtures__/stream-think.jsonl` | `agy -p "say hi" --output-format stream-json --model gemini-3.8-flash-low` |
 | `.../agy/__fixtures__/stream-tool.jsonl` | `run_command` held 35 s by the real `yuri-approvals` bridge, then approved |
 | `.../agy/__fixtures__/stream-error.jsonl` | not signed in (`HOME` pointed at an empty dir); stdout part only |
+| `.../agy/__fixtures__/stream-softdeny.jsonl` (+ `.stderr.txt`) | **SYNTHETIC** (A1): built from the prose of (j): result with `denied_actions:[{action:"mcp",display_name:"CallMcpTool"}]`, empty response, exit 0; stderr is the notice quoted in (j) |
+| `.../agy/__fixtures__/stream-steperror.jsonl` | **SYNTHETIC** (A1): built from the prose of (i): tool step `state:"ERROR"` with `error:{type:"TOOL_ERROR",message:"tool call denied by pre-tool hook: ..."}`, result still `SUCCESS` |
+| `.../agy/__fixtures__/stream-interrupted.jsonl` | **SYNTHETIC** (A1): built from the prose of (n): `status:"ERROR"`, `error:"interrupted"` (exit 1) |
 
 ## Claude Code
 

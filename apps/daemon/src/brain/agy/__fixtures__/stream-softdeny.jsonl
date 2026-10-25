@@ -1,0 +1,3 @@
+{"event":"init","conversation_id":"58cc5033-1834-4078-9a1d-6acf62dea77a","init":{"model":"gemini-3.8-flash-low","cwd":"/tmp/yuri-spike/agycwd","tools":["call_mcp_tool","run_command"],"permission_mode":"request-review"}}
+{"event":"step_update","step_update":{"conversation_id":"58cc5033-1834-4078-9a1d-6acf62dea77a","step_index":0,"state":"DONE","step_type":"user_input"}}
+{"event":"result","result":{"conversation_id":"58cc5033-1834-4078-9a1d-6acf62dea77a","status":"SUCCESS","response":"","duration_seconds":3.1,"num_turns":1,"denied_actions":[{"action":"mcp","display_name":"CallMcpTool"}],"usage":{"input_tokens":11000,"output_tokens":5,"thinking_tokens":0,"cache_read_tokens":0,"total_tokens":11005}}}

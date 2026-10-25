@@ -108,3 +108,9 @@ Defaults so far: Claude Code fast `haiku`/low, deep `sonnet`/default, max `opus`
 - 2026-10-25 · F0 · **opencode variants live on the session/model, not the prompt.** `session.prompt` has no
   `model`; use `session.create/switchModel({model:{id,providerID,variant}})`; variants come from
   `model.list()[].variants[].id` (CLI: `provider/model#variant`). Not live-verified (service unavailable).
+- 2026-10-25 · A1 · **agy stream parser (`brain/agy/stream.ts`, `run.ts`).** Symptom: exit 0 and even `status:SUCCESS`
+  hide failures. Cause: soft-denies (stderr `a tool required the "<x>" permission`, `result.denied_actions`) and
+  hook denies (tool step `ERROR`) don't change status or exit. Rule: classify with `isInterrupted` (ERROR +
+  `error:"interrupted"`, or INTERRUPTED), `classifyAgyFailure` (text of `error` + stderr; never log raw stderr),
+  and record `softDenials`/`deniedActions` in the run trace. `runAgy` takes `argv[0]` as the executable, spawns
+  detached, SIGINT to `-pid` on hardMs/idle/abort (agy then still emits a result), SIGTERM +5 s, SIGKILL +10 s.
