@@ -15,6 +15,10 @@ goes to the task named in the final review.
    where a check says so. Each run costs a few prompts (Claude haiku/sonnet are cheap; agy uses your weekly allowance).
 5. With no `ai.brain` in `~/.yuri/config.json` nothing may differ from `TESTING-opencode-brain.md`: do check 0 first.
 
+Run the live scripts from `apps/daemon` (`pnpm --filter … test -- <name>` does NOT filter: it runs the whole suite):
+`cd apps/daemon && YURI_CLAUDE_IT=1 AGENT_WATCH_SKIP=1 ECC_GATEGUARD=off npx vitest run src/brain/claude/claude-brain.integration.test.ts`
+and `cd apps/daemon && YURI_AGY_IT=1 AGENT_WATCH_SKIP=1 ECC_GATEGUARD=off npx vitest run src/brain/agy/agy-brain.integration.test.ts`.
+
 Live checks already run by script (`YURI_CLAUDE_IT=1`, `YURI_AGY_IT=1`, real binaries, cheapest models) are marked
 **[live ✓]**. They still need the in-app pass: the app adds voice, cards, the real endpoint and the user's real setup.
 

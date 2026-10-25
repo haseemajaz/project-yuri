@@ -552,8 +552,11 @@ export class AgyBrain implements Brain {
       else o.signal?.addEventListener('abort', onUserAbort, { once: true });
       const base = ep ? (ep.baseUrl ?? new URL(ep.url).origin) : null;
       const env: Record<string, string> = {};
-      // Never an inherited bridge identity: only this run's own (below) or none.
-      for (const [k, v] of Object.entries(process.env)) if (typeof v === 'string' && !k.startsWith('YURI_AGY_')) env[k] = v;
+      // Never an inherited Yuri secret or Gemini key (agy must not spend her voice quota, §6), nor a bridge
+      // identity: only this run's own YURI_AGY_* (below) or none.
+      for (const [k, v] of Object.entries(process.env)) {
+        if (typeof v === 'string' && !k.startsWith('YURI_') && !k.startsWith('GEMINI_') && k !== 'GOOGLE_API_KEY') env[k] = v;
+      }
       env.AGENT_WATCH_SKIP = '1';
       if (ep && base) Object.assign(env, agyEnv({ runId: run.id, url: base, token: ep.token }));
       const r = run;

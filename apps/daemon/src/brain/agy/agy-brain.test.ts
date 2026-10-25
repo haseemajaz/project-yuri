@@ -590,6 +590,23 @@ describe('think workspace hook script', () => {
     expect(execFileSync(process.execPath, [script], { input: 'not json' }).toString()).toBe('');
   });
 
+  it("the child env drops every Yuri and Gemini key (never Yuri's API key), keeping this run's own bridge vars", async () => {
+    const set = { YURI_DAEMON_TOKEN: 'secret', YURI_AGY_TOKEN: 'STALE', GEMINI_API_KEY: 'g', GEMINI_KEYS: 'g2', GOOGLE_API_KEY: 'k', KEEP_ME: 'ok' };
+    const saved: Record<string, string | undefined> = {};
+    for (const [k, v] of Object.entries(set)) { saved[k] = process.env[k]; process.env[k] = v; }
+    try {
+      const s = setup({ scripts: [{ conv: CONV, events: events('stream-think.jsonl') }] });
+      await s.brain.attemptThink(thinkReq());
+      const env = s.fake.calls[0]!.env;
+      for (const k of ['YURI_DAEMON_TOKEN', 'GEMINI_API_KEY', 'GEMINI_KEYS', 'GOOGLE_API_KEY']) expect(env[k]).toBeUndefined();
+      expect(env.YURI_AGY_TOKEN).toBe('BRIDGE');
+      expect(env.KEEP_ME).toBe('ok');
+      expect(env.AGENT_WATCH_SKIP).toBe('1');
+    } finally {
+      for (const [k, v] of Object.entries(saved)) { if (v === undefined) delete process.env[k]; else process.env[k] = v; }
+    }
+  });
+
   it('with no endpoint a think still runs in its workspace, with no MCP config', async () => {
     let had = true;
     const s = setup({ endpoint: false, scripts: [{ conv: CONV, events: events('stream-think.jsonl'), during: (o) => { had = fs.existsSync(path.join(o.cwd, '.agents', 'mcp_config.json')); } }] });

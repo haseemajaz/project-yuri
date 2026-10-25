@@ -32,7 +32,7 @@ at the bottom hold the evidence. Do these in order; do not start step 3 before 1
 7. **Folders and workspaces.** Never write the agent's config into a user project. A think needs no user folder: give it a Yuri-owned
    temp workspace (0700, removed at the end) and deny reads of the run-files dir and of its ancestors (`file://`, `~`, symlinks,
    case) — every other run's bearer lives there. Shell and sub-agents always ask on screen, even under a routine grant.
-8. **Process lifecycle.** `detached`, kill the process group, `.on('error')`, `AGENT_WATCH_SKIP=1`, strip `YURI_*` from the child env,
+8. **Process lifecycle.** `detached`, kill the process group, `.on('error')`, `AGENT_WATCH_SKIP=1`, strip every `YURI_*`, `GEMINI_*` and `GOOGLE_API_KEY` from the child env (keep only the run's own vars; the agent must never reach Yuri's Gemini key),
    end the run at the agent's result (not at exit) and give a late result time to book spend once. Idle caps count from the
    agent's first event and are suspended while a card or question waits. On shutdown: no new spawns, SIGTERM every group, wait
    ≤ 6 s, SIGKILL. At startup sweep runs the last process left running and their run dirs.

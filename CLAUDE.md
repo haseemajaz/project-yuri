@@ -674,7 +674,7 @@ allowance; the user wants to pick which agent is her brain, with the same behavi
     only for a `routine` run whose id matches the grant's (R25); a session id already bound to another live run is refused (R26).
   - A plain reject ends the run (Claude: deny then SIGINT, think → "You declined…", job → `JobDeclined`; agy: SIGINT).
   - Spawn hygiene: `detached`, kill the process GROUP, always `.on('error')`, `AGENT_WATCH_SKIP=1` inherited, `ECC_GATEGUARD=off`
-    for Claude, child env stripped of every `YURI_*`/`GEMINI_*` key except the run's own. A Claude run ends at `result`, not at
+    for Claude, child env stripped of every `YURI_*`/`GEMINI_*` key (and `GOOGLE_API_KEY` for agy) except the run's own, so no agent can use her Gemini key. A Claude run ends at `result`, not at
     process exit (SIGTERM +5 s); a think idle cap counts from the first assistant event and is suspended while a card or question
     waits (R33); a think answers on the final top-level text 5 s after it if `result` is late and books the usage late through
     `onSpend` (R32, never double-booked); jobs wait ≤ 180 s for `result`.
