@@ -2,7 +2,7 @@ import { afterEach, beforeEach, describe, expect, it } from 'vitest';
 import fs from 'node:fs';
 import os from 'node:os';
 import path from 'node:path';
-import { writeRunFiles } from './run-files';
+import { BRAIN_RUNS_DIR, BRAIN_TOKEN_ENV, writeRunFiles } from './run-files';
 
 let root = '';
 beforeEach(() => { root = fs.mkdtempSync(path.join(os.tmpdir(), 'yuri-runfiles-')); });
@@ -62,5 +62,24 @@ describe('writeRunFiles', () => {
     const f = writeRunFiles(dir, { brief: 'x' });
     expect(mode(dir)).toBe(0o700);
     f.cleanup();
+  });
+
+  it('with tokenFromEnv the bearer is the ${YURI_BRAIN_TOKEN} expansion and the token is in no file', () => {
+    const token = 'b'.repeat(64);
+    const f = writeRunFiles(root, {
+      brief: 'brief',
+      mcp: { endpointUrl: 'http://127.0.0.1:4198/mcp', token, consumer: 'Yuri (claude)', tokenFromEnv: true },
+    });
+    expect(BRAIN_TOKEN_ENV).toBe('YURI_BRAIN_TOKEN');
+    const cfg = JSON.parse(fs.readFileSync(f.mcpConfig!, 'utf8'));
+    expect(cfg.mcpServers.yuri.headers).toEqual({ Authorization: 'Bearer ${YURI_BRAIN_TOKEN}', 'X-Yuri-Consumer': 'Yuri (claude)' });
+    for (const name of fs.readdirSync(path.dirname(f.mcpConfig!))) {
+      expect(fs.readFileSync(path.join(path.dirname(f.mcpConfig!), name), 'utf8')).not.toContain(token);
+    }
+    f.cleanup();
+  });
+
+  it('runs live under ~/.yuri/brain-runs unless another dir is given', () => {
+    expect(BRAIN_RUNS_DIR).toBe(path.join(os.homedir(), '.yuri', 'brain-runs'));
   });
 });

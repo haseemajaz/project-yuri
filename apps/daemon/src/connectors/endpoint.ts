@@ -239,10 +239,15 @@ export async function handleRpc(
   // the session its registry entry holds (a `_meta` or argument from it is ignored).
   const herSession = (sessionId?: string): string | undefined =>
     (brain ? brain.run.sessionId ?? undefined : who === 'opencode' ? sessionId : undefined);
-  // Only her own runs (her opencode server, her CLI-brain runs) can carry a routine run's grant.
+  // Only her own runs can carry a routine run's grant: her opencode server's by session, and a
+  // CLI-brain run only when it IS that routine run (kind and routine run id), not merely its session.
   const grantFor = (sessionId?: string): string | undefined => {
     const sid = herSession(sessionId);
-    return sid ? grants?.forSession(sid)?.token : undefined;
+    if (!sid) return undefined;
+    const g = grants?.forSession(sid);
+    if (!g) return undefined;
+    if (brain && (brain.run.kind !== 'routine' || !brain.run.routineRunId || g.runId !== brain.run.routineRunId)) return undefined;
+    return g.token;
   };
   // Where the call came from, for its approval card only: her session (other callers' sessions
   // are not hers, so their cards stay alone) and the Claude Code job hint.

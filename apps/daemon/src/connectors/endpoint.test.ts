@@ -557,3 +557,32 @@ describe('CLI-brain runs (consumer "Yuri (<agent>)", identified only by the run 
     s.cleanup();
   });
 });
+
+describe('CLI-brain run grants are bound to the routine run', () => {
+  const call = (title: string) => ({ jsonrpc: '2.0', id: 3, method: 'tools/call', params: { name: 'github__create_issue', arguments: { title } } });
+  it('only a routine run whose routineRunId is the grant\'s run gets it', async () => {
+    const dir = fs.mkdtempSync(path.join(os.tmpdir(), 'yuri-ep-grant-'));
+    const runs = new BrainRuns(path.join(dir, 'runs.json'));
+    const grants = new RoutineGrants();
+    const tok = grants.issue({ runId: 'run_1', routineName: 'Tidy', expiresAt: Date.now() + 60_000 });
+    grants.bindSession(tok, 'ses_1');
+    const hub = makeHub();
+    ep = await startConnectorEndpoint(hub, undefined, { brainRun: (t) => runs.byToken(t), grants });
+    // A job (not a routine run) whose session happens to hold a grant.
+    const job = runs.start({ agent: 'claude', sessionId: 'ses_1', kind: 'job', cwd: '/w', title: 't', workers: [] });
+    await rpc(call('job'), {}, job.token);
+    runs.end(job.token, 'done');
+    // A routine run for a different routine run id.
+    const wrong = runs.start({ agent: 'claude', sessionId: 'ses_1', kind: 'routine', cwd: '/w', title: 't', workers: [], routineRunId: 'run_2' });
+    await rpc(call('wrong'), {}, wrong.token);
+    runs.end(wrong.token, 'done');
+    // A routine run without a routineRunId.
+    const none = runs.start({ agent: 'claude', sessionId: 'ses_1', kind: 'routine', cwd: '/w', title: 't', workers: [] });
+    await rpc(call('none'), {}, none.token);
+    runs.end(none.token, 'done');
+    const right = runs.start({ agent: 'claude', sessionId: 'ses_1', kind: 'routine', cwd: '/w', title: 't', workers: [], routineRunId: 'run_1' });
+    await rpc(call('right'), {}, right.token);
+    expect(hub.calls.map((c) => [c.args.title, c.grant])).toEqual([['job', undefined], ['wrong', undefined], ['none', undefined], ['right', tok]]);
+    fs.rmSync(dir, { recursive: true, force: true });
+  });
+});

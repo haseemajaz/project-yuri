@@ -98,12 +98,23 @@ export class BrainRuns {
     return undefined;
   }
 
-  /** For agents that report their session id after the run has started. Live runs only. */
-  bindSession(token: string, sessionId: string): void {
+  /**
+   * For agents that report their session id after the run has started. Live runs only. Refused
+   * (false) when another live run already holds that session: a session names one run, or its
+   * grant and cards could be read as the other's.
+   */
+  bindSession(token: string, sessionId: string): boolean {
     const run = this.byToken(token);
-    if (!run || !sessionId) return;
+    if (!run || !sessionId) return false;
+    for (const { run: other } of this.live.values()) {
+      if (other !== run && other.sessionId === sessionId) {
+        console.warn(`[YURI:brain] run ${run.id} reported a session already bound to run ${other.id}; not bound`);
+        return false;
+      }
+    }
     run.sessionId = sessionId;
     this.save();
+    return true;
   }
 
   /** Ends a run and revokes its bearer: the endpoint answers 401 to it from now on. */
@@ -125,7 +136,15 @@ export class BrainRuns {
   }
 
   private save(): void {
-    if (this.runs.length > KEEP) this.runs = this.runs.slice(-KEEP);
+    if (this.runs.length > KEEP) {
+      // Oldest finished runs go first; a live run is never dropped (its session lookups still matter).
+      const liveRuns = new Set([...this.live.values()].map((e) => e.run));
+      let excess = this.runs.length - KEEP;
+      this.runs = this.runs.filter((r) => {
+        if (excess > 0 && !liveRuns.has(r)) { excess--; return false; }
+        return true;
+      });
+    }
     const runs: Saved[] = this.runs.map(({ token: _token, ...rest }) => rest);
     try {
       const dir = path.dirname(this.file);

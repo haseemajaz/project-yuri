@@ -1,4 +1,4 @@
-import { afterEach, beforeEach, describe, expect, it } from 'vitest';
+import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest';
 import fs from 'node:fs';
 import os from 'node:os';
 import path from 'node:path';
@@ -121,5 +121,35 @@ describe('BrainRuns', () => {
   it('refuses opencode: her own server has its own bearer', () => {
     const runs = new BrainRuns(file);
     expect(() => runs.start(base({ agent: 'opencode' as never }))).toThrow();
+  });
+
+  it('bindSession refuses a session already bound to another live run', () => {
+    const runs = new BrainRuns(file);
+    const a = runs.start(base());
+    const b = runs.start(base());
+    expect(runs.bindSession(a.token, 'ses_x')).toBe(true);
+    const warn = vi.spyOn(console, 'warn').mockImplementation(() => {});
+    expect(runs.bindSession(b.token, 'ses_x')).toBe(false);
+    expect(warn).toHaveBeenCalledTimes(1);
+    expect(JSON.stringify(warn.mock.calls)).not.toContain(b.token);
+    warn.mockRestore();
+    expect(runs.byToken(b.token)?.sessionId).toBeNull();
+    expect(runs.bySession('ses_x')?.id).toBe(a.id);
+    // Re-binding the same run is fine; once the first run ended the session is free again.
+    expect(runs.bindSession(a.token, 'ses_x')).toBe(true);
+    runs.end(a.token, 'done');
+    expect(runs.bindSession(b.token, 'ses_x')).toBe(true);
+    expect(runs.bindSession(a.token, 'ses_y')).toBe(false); // ended
+  });
+
+  it('pruning to 500 never drops a live run', () => {
+    const runs = new BrainRuns(file);
+    const live = runs.start(base({ title: 'live' }));
+    for (let i = 0; i < 505; i++) { const r = runs.start(base({ title: `t${i}` })); runs.end(r.token, 'done'); }
+    const saved = JSON.parse(fs.readFileSync(file, 'utf8')) as { runs: Array<{ id: string; title: string }> };
+    expect(saved.runs).toHaveLength(500);
+    expect(saved.runs[0]!.id).toBe(live.id);
+    expect(runs.byId(live.id)?.state).toBe('running');
+    expect(saved.runs.at(-1)!.title).toBe('t504');
   });
 });
