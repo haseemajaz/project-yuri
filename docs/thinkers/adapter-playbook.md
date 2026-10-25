@@ -114,3 +114,16 @@ Defaults so far: Claude Code fast `haiku`/low, deep `sonnet`/default, max `opus`
   `error:"interrupted"`, or INTERRUPTED), `classifyAgyFailure` (text of `error` + stderr; never log raw stderr),
   and record `softDenials`/`deniedActions` in the run trace. `runAgy` takes `argv[0]` as the executable, spawns
   detached, SIGINT to `-pid` on hardMs/idle/abort (agy then still emits a result), SIGTERM +5 s, SIGKILL +10 s.
+- 2026-10-25 · A3 · **agy brain shell approvals ride the user's existing `yuri-approvals` hook** (`brain/agy/approve.ts`).
+  The run is spawned with `YURI_AGY_JOB=brain_<BrainRun.id>`; `/agy/approve` hands `brain_` ids to
+  `agyBrainApprove`, which denies an unknown/ended/non-agy run ("This Yuri run has ended.") or an unreadable body,
+  and otherwise asks the lane's `RunApprovals` with `{command}` (+ ` (in <Cwd>)` when the hook's `Cwd` resolves
+  elsewhere than the run's cwd; agy's decision carries no input, so the text only has to show all of it). Timing
+  rule: card 120 s (`APPROVAL_TIMEOUT_MS`, counted from the ask, session wait included) < bridge curl 145 s < hook
+  150 s, so the user's answer (or the timeout deny) always lands before agy gives up; a test asserts the order —
+  raise the hook timeout with the card's. Shell tools (never auto-approved by a routine grant): `run_command`,
+  `send_command_input`, `notebook_execution`; sub-agent tools: `invoke_subagent`, `define_subagent`,
+  `manage_subagents`, `browser_subagent` (all from 1.4.7 `init.tools`). The installed hook only matches
+  `run_command`, so the others never reach Yuri (agy's own headless policy applies; unverified) until a matcher covers them. `Cwd` as the
+  arg name is assumed (F0 bodies only showed `CommandLine`); an unreadable `Cwd` is denied. `agyApprovalsInstalled`
+  only reads `~/.gemini/config/hooks.json`.
