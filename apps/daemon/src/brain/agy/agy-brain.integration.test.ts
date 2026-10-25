@@ -89,7 +89,7 @@ describe.skipIf(!LIVE)('AgyBrain live (agy 1.4.7+)', () => {
     const trace: string[] = [];
     const out = await brain.attemptThink({
       task: 'ping', timeoutMs: 150_000, profile: 'readonly', workers: [], model: MODEL, trace,
-      prompt: '- Use call_mcp_tool with ServerName "yuri" and ToolName "yuri_ping" (no arguments). Reply with exactly the text it returns, nothing else.',
+      prompt: '- Use call_mcp_tool with ServerName "yuri-brain" and ToolName "yuri_ping" (no arguments). Reply with exactly the text it returns, nothing else.',
     });
     const usage = brain.takeUsage(out.sessions);
     console.log('[agy-it] think:', JSON.stringify({ text: out.text.slice(0, 80), trace, usage, mcp: mcpCalls }));

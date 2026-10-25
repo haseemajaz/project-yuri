@@ -3,7 +3,7 @@ import fs from 'node:fs';
 import os from 'node:os';
 import path from 'node:path';
 import { execFileSync } from 'node:child_process';
-import { AgyBrain, agyRunApprovals, formatEvent, AGY_THINK_DENIED, type AgyExec } from './agy-brain';
+import { AgyBrain, agyRunApprovals, formatEvent, AGY_THINK_DENIED, AGY_THINK_READ_TOOLS, type AgyExec } from './agy-brain';
 import { agyBrainApprove } from './approve';
 import type { AgyRunOptions, AgyRunResult, runAgy } from './run';
 import { parseAgyLine, type AgyEvent, type AgyResultEvent } from './stream';
@@ -132,11 +132,12 @@ describe('AgyBrain.attemptThink', () => {
     expect(fs.statSync(path.join(tmp, 'brain-runs')).mode & 0o777).toBe(0o700);
     const run = seen!.run!;
     expect(run).toMatchObject({ agent: 'agy', kind: 'think', cwd: seen!.cwd, title: 'say hi' });
-    expect(seen!.mcp).toEqual({ mcpServers: { yuri: { serverUrl: 'http://127.0.0.1:4198/mcp', headers: { Authorization: `Bearer ${run.token}` } } } });
+    expect(seen!.mcp).toEqual({ mcpServers: { 'yuri-brain': { serverUrl: 'http://127.0.0.1:4198/mcp', headers: { Authorization: `Bearer ${run.token}` } } } });
     expect(seen!.mcpMode).toBe(0o600);
     expect(call.argv.join(' ')).not.toContain(run.token);
     const groups = seen!.hooks['yuri-think'].PreToolUse.map((g: any) => g.matcher);
-    expect(groups).toEqual(['call_mcp_tool', ...AGY_THINK_DENIED]);
+    expect(groups).toEqual(['call_mcp_tool', ...AGY_THINK_DENIED, ...AGY_THINK_READ_TOOLS]);
+    expect(AGY_THINK_READ_TOOLS).toEqual(expect.arrayContaining(['view_file', 'list_dir', 'grep_search', 'find_by_name']));
     expect(groups).not.toContain('run_command'); // the user's yuri-approvals hook asks for it
 
     expect(s.runs.byId(run.id)).toMatchObject({ state: 'done', sessionId: CONV });
@@ -422,6 +423,25 @@ describe('AgyBrain models and terminal', () => {
     expect(await s.brain.openInTerminalCommand("x'; rm -rf ~", '/x')).toBeNull();
     expect(await s.brain.openInTerminalCommand('-rf', '/x')).toBeNull();
   });
+
+  it('a think session has no folder (its workspace is gone after the run) and no terminal command; a job keeps both', async () => {
+    let during: unknown;
+    const s = setup({
+      scripts: [
+        { conv: CONV, events: events('stream-think.jsonl'), during: async () => { during = await s.brain.sessionInfo(CONV); } },
+        { conv: 'job-conv', events: events('stream-think.jsonl') },
+      ],
+    });
+    await s.brain.attemptThink(thinkReq());
+    expect(during).toEqual({ title: 'say hi' });
+    expect(await s.brain.sessionInfo(CONV)).toEqual({ title: 'say hi' });
+    expect(await s.brain.openInTerminalCommand(CONV, '/x')).toBeNull();
+    // Cards still name the run's real folder (the workspace), as agy's own cwd.
+    expect(s.runs.bySession(CONV)?.cwd.startsWith(path.join(tmp, 'brain-runs'))).toBe(true);
+    await s.brain.runJob('j', tmp, { model: FLASH });
+    expect(await s.brain.sessionInfo('job-conv')).toEqual({ directory: tmp, title: 'j' });
+    expect(await s.brain.openInTerminalCommand('job-conv', tmp)).toEqual({ command: "agy --conversation 'job-conv'", env: {} });
+  });
 });
 
 describe('AgyBrain sessions', () => {
@@ -525,6 +545,7 @@ describe('AgyBrain live stages', () => {
 describe('think workspace hook script', () => {
   it('approves call_mcp_tool for the yuri server only (parsed JSON), denies edits and sub-agents, leaves the rest', async () => {
     let script = '';
+    let ws = '';
     const s = setup({
       scripts: [{
         conv: CONV, events: events('stream-think.jsonl'),
@@ -532,6 +553,7 @@ describe('think workspace hook script', () => {
           const hooks = JSON.parse(fs.readFileSync(path.join(o.cwd, '.agents', 'hooks.json'), 'utf8'));
           const cmd: string = hooks['yuri-think'].PreToolUse[0].hooks[0].command;
           const file = /'([^']+\.cjs)'$/.exec(cmd)![1]!;
+          ws = o.cwd;
           script = path.join(tmp, 'hook.cjs');
           fs.copyFileSync(file, script);
           expect(cmd.startsWith('ELECTRON_RUN_AS_NODE=1 ')).toBe(true);
@@ -540,8 +562,10 @@ describe('think workspace hook script', () => {
     });
     await s.brain.attemptThink(thinkReq());
     const run = (body: unknown) => execFileSync(process.execPath, [script], { input: JSON.stringify(body) }).toString();
-    expect(run({ toolCall: { name: 'call_mcp_tool', args: { ServerName: 'yuri', ToolName: 'yuri_recall', Arguments: {} } } })).toBe('{"decision":"auto_approve"}');
-    expect(run({ toolCall: { name: 'call_mcp_tool', args: { ServerName: 'github', ToolName: 'x', Arguments: { ServerName: 'yuri' } } } })).toBe('');
+    expect(run({ toolCall: { name: 'call_mcp_tool', args: { ServerName: 'yuri-brain', ToolName: 'yuri_recall', Arguments: {} } } })).toBe('{"decision":"auto_approve"}');
+    expect(run({ toolCall: { name: 'call_mcp_tool', args: { ServerName: 'github', ToolName: 'x', Arguments: { ServerName: 'yuri-brain' } } } })).toBe('');
+    // A user's own global `yuri` server is not hers: no decision (agy's headless default denies it).
+    expect(run({ toolCall: { name: 'call_mcp_tool', args: { ServerName: 'yuri', ToolName: 'x' } } })).toBe('');
     expect(run({ toolCall: { name: 'call_mcp_tool', args: { ServerName: 'yuri-notch' } } })).toBe('');
     expect(JSON.parse(run({ toolCall: { name: 'write_to_file', args: {} } })).decision).toBe('deny');
     expect(JSON.parse(run({ toolCall: { name: 'invoke_subagent', args: {} } })).decision).toBe('deny');
@@ -555,5 +579,43 @@ describe('think workspace hook script', () => {
     await s.brain.attemptThink(thinkReq());
     expect(had).toBe(false);
     expect(s.fake.calls[0]!.env.YURI_AGY_JOB).toBeUndefined();
+  });
+});
+
+describe('think workspace hook: reads outside its own run', () => {
+  it("denies reading another run's files under the runs dir; its own workspace and unrelated paths get no decision", async () => {
+    let script = '';
+    let ws = '';
+    const runsDir = path.join(tmp, 'brain-runs');
+    const s = setup({
+      scripts: [{
+        conv: CONV, events: events('stream-think.jsonl'),
+        during: (o) => {
+          ws = o.cwd;
+          const hooks = JSON.parse(fs.readFileSync(path.join(o.cwd, '.agents', 'hooks.json'), 'utf8'));
+          const file = /'([^']+\.cjs)'$/.exec(hooks['yuri-think'].PreToolUse[0].hooks[0].command)![1]!;
+          script = path.join(tmp, 'hook.cjs');
+          fs.copyFileSync(file, script);
+        },
+      }],
+    });
+    // Siblings: a Claude run's dir and another agy think's workspace, each holding a bearer.
+    fs.mkdirSync(path.join(runsDir, 'run-sib', ''), { recursive: true });
+    fs.writeFileSync(path.join(runsDir, 'run-sib', 'mcp.json'), '{}');
+    await s.brain.attemptThink(thinkReq());
+    const run = (body: unknown) => execFileSync(process.execPath, [script], { input: JSON.stringify(body) }).toString();
+    const decision = (out: string) => (out ? JSON.parse(out).decision : '');
+    const sibling = path.join(runsDir, 'run-sib', 'mcp.json');
+    expect(decision(run({ toolCall: { name: 'view_file', args: { AbsolutePath: sibling } } }))).toBe('deny');
+    expect(decision(run({ toolCall: { name: 'view_file', args: { AbsolutePath: path.join(runsDir, 'agy-other', '.agents', 'mcp_config.json') } } }))).toBe('deny');
+    expect(decision(run({ toolCall: { name: 'list_dir', args: { DirectoryPath: runsDir } } }))).toBe('deny');
+    expect(decision(run({ toolCall: { name: 'grep_search', args: { SearchPath: path.join(ws, '..'), Query: 'Bearer' } } }))).toBe('deny');
+    expect(decision(run({ toolCall: { name: 'find_by_name', args: { SearchDirectory: '../run-sib', Pattern: '*.json' } } }))).toBe('deny');
+    // Through the symlinked temp dir (/var → /private/var on macOS) too.
+    expect(decision(run({ toolCall: { name: 'view_file', args: { AbsolutePath: fs.realpathSync(sibling) } } }))).toBe('deny');
+    expect(decision(run({ toolCall: { name: 'view_file', args: { AbsolutePath: path.join(ws, '.agents', 'hooks.json') } } }))).toBe('');
+    expect(decision(run({ toolCall: { name: 'list_dir', args: { DirectoryPath: ws } } }))).toBe('');
+    expect(decision(run({ toolCall: { name: 'view_file', args: { AbsolutePath: '/etc/hosts' } } }))).toBe('');
+    expect(decision(run({ toolCall: { name: 'grep_search', args: { SearchPath: os.homedir(), Query: 'x' } } }))).toBe('');
   });
 });

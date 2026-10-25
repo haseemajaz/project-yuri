@@ -5,7 +5,7 @@
 // user's `yuri-approvals` hook (A3), the run registry, approvals and questions of Phase A.
 //
 // Where it runs (R6/R10): a THINK runs in a Yuri-owned temp workspace (0700, under BRAIN_RUNS_DIR)
-// holding `.agents/mcp_config.json` (Yuri's `yuri` server with the run's own bearer) and
+// holding `.agents/mcp_config.json` (Yuri's `yuri-brain` server with the run's own bearer) and
 // `.agents/hooks.json` (auto-approve `call_mcp_tool` for that server only; deny edits, sub-agents
 // and the shell tools the user's hook does not cover), removed at the run's end. Jobs, routines and
 // studies run in the user's folder with no Yuri tools: nothing is ever written there.
@@ -44,8 +44,11 @@ const STATUS_TTL_MS = 10 * 60_000;
 const MODELS_TTL_MS = 60 * 60_000;
 const JOB_TIMEOUT_MS = 15 * 60_000;
 const DIGESTS_KEPT = 200;
-/** The server name of Yuri's MCP in a think's workspace; the workspace hook approves only it. */
-export const AGY_YURI_SERVER = 'yuri';
+/**
+ * The server name of Yuri's MCP in a think's workspace; the workspace hook approves only it. Not
+ * plain `yuri`, so a server of that name in the user's own agy config is never approved as hers.
+ */
+export const AGY_YURI_SERVER = 'yuri-brain';
 const NOT_INSTALLED = "Antigravity CLI isn't installed";
 const TOO_OLD = 'Update Antigravity CLI (agy update)';
 const NO_TOOL_FREE = 'agy has no tool-free mode';
@@ -53,6 +56,12 @@ const NO_TOOL_FREE = 'agy has no tool-free mode';
 /** agy's file-editing tools (1.4.7 `init.tools`): an edit stage, a digest file, denied in thinks. */
 const WRITE_TOOLS = ['write_to_file', 'replace_file_content', 'multi_replace_file_content', 'sed_file', 'notebook_edit'];
 const READ_TOOLS = ['view_file', 'list_dir', 'grep_search', 'find_by_name'];
+/**
+ * agy's filesystem read tools (1.4.7 `init.tools`; read_resource / read_url_content /
+ * read_browser_page read no local path). In a think they are denied anything under the runs dir
+ * outside the run's own workspace: other runs' bearers live there.
+ */
+export const AGY_THINK_READ_TOOLS: readonly string[] = READ_TOOLS;
 /** Denied outright in a think's workspace: thinks never edit or start sub-agents, and these shell tools never reach a card. */
 export const AGY_THINK_DENIED: readonly string[] = [
   ...WRITE_TOOLS, ...AGY_SUBAGENT_TOOLS, ...AGY_SHELL_TOOLS.filter((t) => t !== 'run_command'),
@@ -157,12 +166,28 @@ const shq = (s: string): string => `'${s.replace(/'/g, `'\\''`)}'`;
 
 /**
  * The workspace hook: approves `call_mcp_tool` for Yuri's own server only (parsed JSON, so an
- * argument can never pose as the server name) and denies the tools a think must not use; anything
- * else gets no decision, so agy's own headless default (deny) applies.
+ * argument can never pose as the server name), denies the tools a think must not use, and denies a
+ * read whose path lands under the runs dir but outside this workspace; anything else gets no
+ * decision, so agy's own headless default applies.
  */
-function hookScript(): string {
+function hookScript(own: string[], runsRoot: string[]): string {
   return `// Yuri think workspace hook (agy PreToolUse). Removed with the workspace.
+const fs = require('fs');
+const os = require('os');
+const path = require('path');
 const DENY = new Set(${JSON.stringify(AGY_THINK_DENIED)});
+const READ = new Set(${JSON.stringify(AGY_THINK_READ_TOOLS)});
+const OWN = ${JSON.stringify(own)};
+const ROOT = ${JSON.stringify(runsRoot)};
+const under = (p, d) => { const r = path.relative(d, p); return r === '' || (!r.startsWith('..') && !path.isAbsolute(r)); };
+const forms = (v) => {
+  const p = path.resolve(OWN[0], v.startsWith('~/') ? path.join(os.homedir(), v.slice(2)) : v);
+  const out = [p];
+  try { out.push(fs.realpathSync(p)); } catch { /* not there: the plain form is checked */ }
+  return out;
+};
+const foreign = (v) => forms(v).some((p) => ROOT.some((r) => under(p, r)) && !OWN.some((o) => under(p, o)));
+const say = (d) => process.stdout.write(JSON.stringify(d));
 let b = '';
 process.stdin.setEncoding('utf8');
 process.stdin.on('data', (c) => { b += c; if (b.length > 4e6) process.exit(0); });
@@ -170,8 +195,12 @@ process.stdin.on('end', () => {
   let j; try { j = JSON.parse(b); } catch { return; }
   const c = j && typeof j === 'object' ? j.toolCall : null;
   if (!c || typeof c !== 'object') return;
-  if (DENY.has(c.name)) { process.stdout.write(JSON.stringify({ decision: 'deny', reason: "Yuri's thinks don't edit files, start sub-agents or use that tool." })); return; }
   const a = c.args && typeof c.args === 'object' ? c.args : {};
+  if (DENY.has(c.name)) return say({ decision: 'deny', reason: "Yuri's thinks don't edit files, start sub-agents or use that tool." });
+  if (READ.has(c.name)) {
+    if (Object.values(a).some((v) => typeof v === 'string' && v && foreign(v))) return say({ decision: 'deny', reason: "That folder belongs to another of Yuri's runs." });
+    return;
+  }
   if (c.name === 'call_mcp_tool' && a.ServerName === ${JSON.stringify(AGY_YURI_SERVER)}) process.stdout.write('{"decision":"auto_approve"}');
 });
 `;
@@ -192,9 +221,10 @@ function makeWorkspace(root: string, nodePath: string): { dir: string; cleanup()
     const agents = path.join(dir, '.agents');
     fs.mkdirSync(agents, { mode: 0o700 });
     const script = path.join(agents, 'yuri-think-hook.cjs');
-    writePrivate(script, hookScript());
+    const both = (p: string) => [...new Set([p, fs.realpathSync(p)])];
+    writePrivate(script, hookScript(both(dir), both(root)));
     const command = `ELECTRON_RUN_AS_NODE=1 ${shq(nodePath)} ${shq(script)}`;
-    const matchers = ['call_mcp_tool', ...AGY_THINK_DENIED];
+    const matchers = ['call_mcp_tool', ...AGY_THINK_DENIED, ...AGY_THINK_READ_TOOLS];
     writePrivate(path.join(agents, 'hooks.json'), JSON.stringify({
       'yuri-think': {
         enabled: true,
@@ -680,9 +710,14 @@ export class AgyBrain implements Brain {
     return !!this.runOf(id);
   }
 
+  /**
+   * A think's folder is its temp workspace, gone after the run (and holding her tools while it
+   * runs): it is never offered as a session folder (RA5). Cards still show run.cwd.
+   */
   async sessionInfo(sid: string): Promise<{ directory?: string; title?: string } | null> {
     const run = this.runOf(sid);
-    return run ? { directory: run.cwd, title: run.title } : null;
+    if (!run) return null;
+    return run.kind === 'think' ? { title: run.title } : { directory: run.cwd, title: run.title };
   }
 
   async sessionKind(sid: string): Promise<string | undefined> {
@@ -700,7 +735,7 @@ export class AgyBrain implements Brain {
   }
 
   async openInTerminalCommand(sid: string, _dir: string): Promise<{ command: string; env: Record<string, string> } | null> {
-    if (!PLAIN_ID.test(sid)) return null;
+    if (!PLAIN_ID.test(sid) || this.runOf(sid)?.kind === 'think') return null;
     const bin = /^[\w./-]+$/.test(this.bin) ? this.bin : shq(this.bin);
     return { command: `${bin} --conversation ${shq(sid)}`, env: {} };
   }

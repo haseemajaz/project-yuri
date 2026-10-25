@@ -131,12 +131,17 @@ Defaults so far: Claude Code fast `haiku`/low, deep `sonnet`/default, max `opus`
 - 2026-10-25 · A3 · **agy argv guards (RA3).** A `-p` value starting with '-' gets a `Task:\n` prefix; model and
   conversation ids must match `/^[A-Za-z0-9][\w.\-]*$/` or `agyArgv` throws.
 - 2026-10-25 · A4 · **AgyBrain (`brain/agy/agy-brain.ts`).** Thinks run in a Yuri-owned 0700 workspace under
-  `BRAIN_RUNS_DIR` (`agy-XXXX`, removed at the run's end) holding `.agents/mcp_config.json` (`{mcpServers:{yuri:
-  {serverUrl, headers:{Authorization:"Bearer <run token>"}}}}`, 0600) and `.agents/hooks.json` (`yuri-think`): a Node
+  `BRAIN_RUNS_DIR` (`agy-XXXX`, removed at the run's end) holding `.agents/mcp_config.json` (`{mcpServers:{"yuri-brain":
+  {serverUrl, headers:{Authorization:"Bearer <run token>"}}}}`, 0600; not `yuri`, so a user's own global `yuri` server is
+  never approved as hers) and `.agents/hooks.json` (`yuri-think`): a Node
   hook (`ELECTRON_RUN_AS_NODE=1 <execPath> <script>`, so the packaged app needs no system Node) that PARSES the body
-  and auto-approves `call_mcp_tool` only when `toolCall.args.ServerName === "yuri"` (a grep would match a
+  and auto-approves `call_mcp_tool` only when `toolCall.args.ServerName === "yuri-brain"` (a grep would match a
   `ServerName` key nested in `Arguments`), and denies the edit, sub-agent and non-`run_command` shell tools.
-  `run_command` is left to the user's `yuri-approvals` hook (card). Jobs/routines/studies run in the user's folder
+  `run_command` is left to the user's `yuri-approvals` hook (card). It also denies `view_file`/`list_dir`/
+  `grep_search`/`find_by_name` when any string arg resolves (plain or realpath) under the runs dir but outside the
+  run's own workspace: other runs' bearers live there. A think's session has NO folder (`sessionInfo` gives no
+  `directory`, `openInTerminalCommand` → null; RA5): its workspace is gone after the run and holds her tools while
+  it runs; cards still show `run.cwd`. Jobs/routines/studies run in the user's folder
   with no Yuri tools and nothing written there. Success only from `result.status === "SUCCESS"` (it beats a racing
   timeout); a rejected card SIGINTs the run (`interrupt(token)`) → think returns the declined text, job throws
   `JobDeclined`. `agyArgv` refusals: model id → `BrainUnavailable(…, true)`, conversation id → plain Error. Status:
@@ -150,3 +155,4 @@ Defaults so far: Claude Code fast `haiku`/low, deep `sonnet`/default, max `opus`
   unconfirmed; the card shows the whole command line (the `cd` included), and an unknown folder-ish arg is denied
   (A3). (3) A raw `-p "-say only the word ok"` was read as TEXT (SUCCESS "ok"); the `Task:` guard (RA3) stays as
   belt and braces.
+  Re-run after the `yuri-brain` rename (1 think): a hyphenated server name works (37,900 in / 555 out tokens).
