@@ -1,4 +1,5 @@
 import { useMCPServersStore, type MCPServerInfo } from '../../stores/mcp-servers'
+import { useShowcaseStore } from '../../stores/showcase'
 import { thinkerStatusCopy, useThinkerStore } from '../../stores/thinker'
 import { useAgentsStore, type AgentSettings, type KnownAgent } from '../../stores/agents'
 import { Fragment, useEffect, useState } from 'react'
@@ -232,6 +233,7 @@ export default function ToolsView({ onUpdateAgents, onAgyHook, onOpenOpencode, o
   const clearLogs = useToolsStore((s) => s.clearLogs)
 
   const toolCount = servers.reduce((n, s) => n + s.tools.length, 0)
+  const openShowcase = useShowcaseStore((s) => s.openShowcase)
 
   return (
     <>
@@ -239,6 +241,66 @@ export default function ToolsView({ onUpdateAgents, onAgyHook, onOpenOpencode, o
         <h2 className="viewtitle">Tools</h2>
         <p className="viewsub">What she can reach, and what she has actually reached for.</p>
       </header>
+
+      <Section
+        title="Showcase & Visual Media"
+        note="Preview how Yuri presents files, images, PDFs, and interactive data tables on your screen."
+      >
+        <div style={{ display: 'flex', gap: 8, flexWrap: 'wrap' }}>
+          <button
+            type="button"
+            className="btn"
+            onClick={() =>
+              openShowcase(
+                'Quarterly Growth Data',
+                `Quarter,New Users,Revenue ($),Churn (%)\nQ1 2026,1250,45000,4.2\nQ2 2026,1820,68000,3.8\nQ3 2026,2410,95000,3.1\nQ4 2026,3100,128000,2.5`,
+                'data'
+              )
+            }
+          >
+            Test Data Table & Charts
+          </button>
+          <button
+            type="button"
+            className="btn"
+            onClick={() =>
+              openShowcase(
+                'Sample Showcase Image',
+                'https://images.unsplash.com/photo-1618005182384-a83a8bd57fbe?w=1200',
+                'image'
+              )
+            }
+          >
+            Test Image Viewer
+          </button>
+          <button
+            type="button"
+            className="btn"
+            onClick={() =>
+              openShowcase(
+                'Sample PDF Document',
+                'https://www.w3.org/WAI/ER/tests/xhtml/testfiles/resources/pdf/dummy.pdf',
+                'pdf'
+              )
+            }
+          >
+            Test PDF Viewer
+          </button>
+          <button
+            type="button"
+            className="btn"
+            onClick={() =>
+              openShowcase(
+                'Yuri Showcase Guide',
+                `# Yuri Showcase System\n\nYuri can now present:\n- **PDF Documents** with embedded multi-page viewer.\n- **High-res Images** with zoom & pan.\n- **Data Tables** with search, sorting, and instant visual charts!\n\n### Window Controls\n- Click **⊞ (Dock)** in the top right to dock this view beside Yuri so her avatar and voice remain active!\n- Click **_ (Minimize)** to collapse it into a chip in the corner.\n- Click **✕** to close.`,
+                'markdown'
+              )
+            }
+          >
+            Test Markdown Document
+          </button>
+        </div>
+      </Section>
 
       <Section
         title="Thinker"

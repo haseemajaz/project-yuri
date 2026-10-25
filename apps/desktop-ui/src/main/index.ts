@@ -1,4 +1,5 @@
-import { app, BrowserWindow, shell, session, Tray, Menu, nativeImage, ipcMain, desktopCapturer, systemPreferences, dialog } from 'electron'
+import { app, BrowserWindow, shell, session, Tray, Menu, nativeImage, ipcMain, desktopCapturer, systemPreferences, dialog, protocol, net } from 'electron'
+import { pathToFileURL } from 'url'
 
 app.commandLine.appendSwitch('enable-features', 'WebRTCPipeWireCapturer')
 import { join, resolve, sep } from 'path'
@@ -11,9 +12,23 @@ import { shouldCycle } from './unfreeze'
 import { createDockSync } from './dock-presence'
 import { existsSync, readFileSync } from 'fs'
 import { allowedMemoryRoots, canOpenMemoryPath, isSafeExternalUrl } from './memory-paths'
+import { resolveShowcasePath } from './showcase-paths'
 import { loadNotchSettings, saveNotchSettings } from '@yuri/agent-watch/node'
 import { createNotchWindow, destroyNotchWindow, notchWindow, registerNotchIpc, sendNotchCommand, updateNotchWindow } from './notch-window'
 import { mergeNotchSettings, type NotchSettings } from '@yuri/agent-watch'
+
+protocol.registerSchemesAsPrivileged([
+    {
+        scheme: 'yuri-file',
+        privileges: {
+            standard: true,
+            secure: true,
+            supportFetchAPI: true,
+            bypassCSP: true,
+            stream: true,
+        },
+    },
+])
 
 
 
@@ -618,6 +633,7 @@ function createMiniWindow() {
         fullscreenable: false,
         icon: join(__dirname, 'app-logo.png'),
         webPreferences: {
+            plugins: true,
             preload: join(__dirname, '../preload/index.js'),
             sandbox: false,
         },
@@ -707,6 +723,7 @@ function createWindow(): void {
         fullscreenable: true,
         icon: iconPath,
         webPreferences: {
+            plugins: true,
             preload: join(__dirname, '../preload/index.js'),
             sandbox: false,
         },
@@ -775,6 +792,23 @@ function createWindow(): void {
 }
 
 app.whenReady().then(async () => {
+    protocol.handle('yuri-file', async (request) => {
+        try {
+            const u = new URL(request.url)
+            let targetPath = decodeURIComponent(u.pathname)
+            if (u.host && u.host !== 'localhost') {
+                targetPath = join('/', u.host, targetPath)
+            }
+            const resolved = resolveShowcasePath(targetPath)
+            if (!existsSync(resolved)) {
+                return new Response('File not found', { status: 404 })
+            }
+            return net.fetch(pathToFileURL(resolved).toString())
+        } catch (err: any) {
+            return new Response(`Error: ${err?.message || err}`, { status: 500 })
+        }
+    })
+
     session.defaultSession.setPermissionRequestHandler((_webContents, permission, callback) => {
         const allowed = ['media', 'mediaKeySystem', 'display-capture', 'notifications']
         callback(allowed.includes(permission))
@@ -951,6 +985,34 @@ app.whenReady().then(async () => {
         try { cfg = readFileSync(join(homedir(), '.yuri', 'config.json'), 'utf8') } catch { /* none yet */ }
         if (!canOpenMemoryPath(p, allowedMemoryRoots(homedir(), cfg))) return false
         return (await shell.openPath(resolve(p))) === ''
+    })
+
+    /** Read a local text/data file (for CSV, JSON, markdown, code showcase) */
+    ipcMain.handle('read-local-file', async (_e, p: unknown) => {
+        if (typeof p !== 'string' || !p.trim()) return { ok: false, error: 'Invalid path' }
+        try {
+            const resolved = resolveShowcasePath(p)
+            if (!existsSync(resolved)) {
+                return { ok: false, error: `File not found: ${resolved}` }
+            }
+            const content = readFileSync(resolved, 'utf8')
+            return { ok: true, content, path: resolved }
+        } catch (err: any) {
+            return { ok: false, error: err?.message || String(err) }
+        }
+    })
+
+    /** Open a local file in system default application (e.g. Preview for PDF/Image) */
+    ipcMain.handle('open-file-path', async (_e, p: unknown) => {
+        if (typeof p !== 'string' || !p.trim()) return false
+        try {
+            const resolved = resolveShowcasePath(p)
+            if (!existsSync(resolved)) return false
+            const err = await shell.openPath(resolved)
+            return err === ''
+        } catch {
+            return false
+        }
     })
 
     /** Open (or re-show) the opencode window. The renderer passes what the daemon

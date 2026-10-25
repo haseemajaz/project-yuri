@@ -33,6 +33,7 @@ function label(name: string): string {
     getTime: 'Checking the time',
     setReminder: 'Setting a reminder',
     show_dashboard_modal: 'Showing you something',
+    present_content: 'Showing you something',
   }
   return map[name] ?? `Using ${name}`
 }

@@ -125,7 +125,7 @@ import { MAX_HOLDS as MEMORY_HOLD_LIMIT, formatHoldCount, holdDecision, nextWate
  */
 const MODEL_CACHE_DIR = path.join(os.homedir(), '.yuri', 'models');
 
-const BROWSER_TOOLS = new Set(['openWebsite', 'setReminder', 'getTime', 'searchWeb', 'show_dashboard_modal', 'set_mute']);
+const BROWSER_TOOLS = new Set(['openWebsite', 'setReminder', 'getTime', 'searchWeb', 'show_dashboard_modal', 'present_content', 'set_mute']);
 
 /**
  * How many `think` calls may reason in parallel. Each runs in its own opencode

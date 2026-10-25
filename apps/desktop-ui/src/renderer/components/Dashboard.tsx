@@ -3,7 +3,7 @@ import { Rail, Stage } from './shell'
 import { useThinkerStore } from '../stores/thinker'
 import ErrorToaster from './ErrorToaster'
 import ApprovalToasts from './ApprovalToasts'
-import PushedModal from './PushedModal'
+import ShowcaseContainer from './showcase/ShowcaseContainer'
 import RoutineResultCard from './RoutineResultCard'
 import SetupGate, { useSetupNeeded } from './setup/SetupGate'
 import { useConnectionStore, type DisplayState } from '../stores/connection'
@@ -260,7 +260,7 @@ export default function Dashboard() {
         />
         <ErrorToaster />
       </div>
-      <PushedModal />
+      <ShowcaseContainer />
       <RoutineResultCard />
     </div>
   )

@@ -90,4 +90,17 @@ contextBridge.exposeInMainWorld('yuri', {
     ipcRenderer.on('window-visibility', handler)
     return () => { ipcRenderer.off('window-visibility', handler) }
   },
+  /** Read a local file (e.g. CSV, JSON, markdown, code) for the showcase viewer */
+  readLocalFile: (path: string): Promise<{ ok: boolean; content?: string; path?: string; error?: string }> =>
+    ipcRenderer.invoke('read-local-file', path),
+  /** Open a file or document in macOS default application (e.g. Preview) */
+  openPath: (path: string): Promise<boolean> =>
+    ipcRenderer.invoke('open-file-path', path),
+  /** Convert a local path to a yuri-file:// URL for embedding */
+  toYuriFileUrl: (path: string): string => {
+    let clean = (path || '').trim()
+    if (clean.startsWith('~/')) return `yuri-file://~/${clean.slice(2)}`
+    if (!clean.startsWith('/')) clean = '/' + clean
+    return `yuri-file://${encodeURI(clean)}`
+  },
 })
