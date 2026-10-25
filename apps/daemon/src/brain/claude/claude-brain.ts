@@ -621,6 +621,7 @@ export class ClaudeBrain implements Brain {
         hardMs: Math.min(req.timeoutMs, req.capMs ?? Infinity), idleMs: THINK_IDLE_MS,
         onSession: (sid) => sessions.push(sid),
         ...(req.onStage ? { onStage: req.onStage } : {}),
+        ...(req.signal ? { signal: req.signal } : {}),
         // A result after the answer was returned: booked as the router books an on-time think (R32).
         onLateUsage: (usage) => {
           try {

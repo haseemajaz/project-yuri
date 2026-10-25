@@ -213,6 +213,9 @@ export class BrainRouter {
   /** Effort notes already in the Activity log (one per agent, model and effort, per process). */
   private readonly effortNoted = new Set<string>();
   readonly tasks: BrainTasks;
+  /** Running thinks' abort controllers, and the job manager's id for each running job's task (Cancel). */
+  private readonly thinkAborts = new Map<string, AbortController>();
+  private readonly jobOfTask = new Map<string, string>();
   /** Live progress changed (throttled). The `brain_tasks` broadcast subscribes here (I2). */
   onTasksChange: ((tasks: BrainProgress[]) => void) | null = null;
 
@@ -225,6 +228,20 @@ export class BrainRouter {
 
   constructor(private deps: RouterDeps) {
     this.tasks = new BrainTasks({ onChange: (t) => this.onTasksChange?.(t) });
+  }
+
+  /**
+   * The Cancel button: aborts a running think, or cancels a running job through `cancelJob` (the job
+   * manager's own path, which aborts the run and ends its task `cancelled`). False for an unknown,
+   * finished or uncancellable (roll-up) task.
+   */
+  cancelTask(taskId: string, cancelJob: (jobId: string) => boolean): boolean {
+    const t = this.tasks.list().find((x) => x.taskId === taskId);
+    if (!t || TERMINAL.has(t.stage)) return false;
+    const think = this.thinkAborts.get(taskId);
+    if (think) { think.abort(); return true; }
+    const jobId = this.jobOfTask.get(taskId);
+    return jobId ? cancelJob(jobId) : false;
   }
 
   /** Where Yuri's project folders come from (a job there may reach the max tier). */
@@ -388,6 +405,12 @@ export class BrainRouter {
     const attemptCap = Math.max(timeoutMs, THINK_ACTIVE_CAP_MS);
     const deadline = t0 + attemptCap + THINK_SLACK_MS;
     const taskId = this.tasks.begin({ kind: 'think', title: task.split('\n')[0], agent: plan[0]?.brain.id ?? 'opencode', model: '', tier });
+    const abort = new AbortController();
+    this.thinkAborts.set(taskId, abort);
+    const cancelled = new Promise<never>((_, reject) => {
+      abort.signal.addEventListener('abort', () => reject(Object.assign(new Error('cancelled'), { name: 'AbortError' })), { once: true });
+    });
+    cancelled.catch(() => { /* observed through the race below */ });
     const tried: string[] = [];
     let usage: Usage | null = null;
     let refId: string | undefined;
@@ -434,12 +457,13 @@ export class BrainRouter {
           this.tasks.stage(taskId, { stage: 'starting', agent: b.id, model: tm.model.model || 'default', tier: tm.tier });
           let failure: unknown;
           try {
-            const out = await b.attemptThink({
+            const out = await Promise.race([b.attemptThink({
               task, prompt, timeoutMs: Math.min(timeoutMs, left), ...(left < attemptCap ? { capMs: left } : {}),
               ...(opts.cwd ? { cwd: opts.cwd } : {}),
               profile: opts.profile ?? 'readonly', workers: opts.workers ?? [], model: tm.model, trace,
               onStage: (s) => this.stage(taskId, s),
-            });
+              signal: abort.signal,
+            }), cancelled]);
             book(b, out.sessions);
             if (out.text.trim() || tm.tier !== 'fast') {
               console.log(`[YURI:brain] think done in ${((Date.now() - t0) / 1000).toFixed(1)}s — ${lastLabel}, answer=${out.text.length} chars`);
@@ -457,6 +481,10 @@ export class BrainRouter {
           } catch (err) {
             book(b, errorSessions(err));
             failure = err;
+          }
+          if (abort.signal.aborted) {
+            this.tasks.end(taskId, 'cancelled');
+            return 'Okay, I stopped thinking about that.';
           }
           lastErr = failure;
           const msg = errText(failure);
@@ -509,6 +537,7 @@ export class BrainRouter {
       this.tasks.end(taskId, 'failed');
       return spokenFailure(lastErr);
     } finally {
+      this.thinkAborts.delete(taskId);
       const spent: Usage | null = usage;
       if (spent && this.onSpend) {
         try {
@@ -585,6 +614,7 @@ export class BrainRouter {
     const first = this.modelFor(choice, tier, effort) ?? { tier: 'deep' as Tier, model: { model: '' } };
     const taskId = this.tasks.begin({ kind, title: task.split('\n')[0], agent: b.id, model: first.model.model || 'default', tier: first.tier });
     let started = false;
+    if (opts.jobId) this.jobOfTask.set(taskId, opts.jobId);
 
     const run = (tm: { tier: Tier; model: TierModel }): Promise<string> => {
       try { onRoute?.({ agent: b.id, label: this.plain ? null : describeTier(b.id, tm.tier, tm.model) }); } catch (e) { console.error('[YURI:brain] onRoute failed:', e); }
@@ -615,8 +645,9 @@ export class BrainRouter {
         throw err;
       })
       .then(
-        (text) => { this.tasks.end(taskId, 'done'); return text; },
+        (text) => { this.jobOfTask.delete(taskId); this.tasks.end(taskId, 'done'); return text; },
         (err) => {
+          this.jobOfTask.delete(taskId);
           const name = (err as Error)?.name;
           this.tasks.end(taskId, name === 'AbortError' || name === 'JobDeclined' ? 'cancelled' : 'failed');
           throw err;

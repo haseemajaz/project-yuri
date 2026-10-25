@@ -516,6 +516,8 @@ export class DaemonServer {
 
     // Every think and job (opencode, Claude Code, agy, delegated, routine runs) books its spend here.
     brain.onSpend = jobManager.onSpend = (r) => this.spendLedger.record(r);
+    // Live progress ("Yuri is cooking"): already throttled to 4/s by BrainTasks.
+    brain.onTasksChange = (tasks) => this.broadcast({ type: 'brain_tasks', tasks });
     this.spendLedger.onChange(() => this.spendChanged());
 
     // Her CLI brains, registered with the router, which only uses one that `ai.brain` names (no
@@ -1512,6 +1514,7 @@ export class DaemonServer {
         this.routinesStateMessage(),
         this.calendarGlanceMessage(),
         this.tasksStateMessage(),
+        { type: 'brain_tasks', tasks: brain.tasks.list() },
         { type: 'mcp_servers_update', servers: this.mcpManager.getStatus() },
         { type: 'project_dirs', dirs: this.config.projectDirs || [] },
         { type: 'engagement_config', config: this.publicEngagementConfig() },
@@ -3593,6 +3596,11 @@ ${agentsPromptBlock(agents)}` }] }],
         }
         break;
       }
+
+      // The Cancel button on an In-motion row: a running think or job (a roll-up or finished task is not).
+      case 'cancel_brain_task':
+        if (typeof payload.taskId === 'string') brain.cancelTask(payload.taskId, (id) => jobManager.cancel(id));
+        break;
 
       // The Cancel button on a job's tab. The same path as Yuri's cancel_agent_task,
       // so a cancel from either side lands identically (status, log, tab).

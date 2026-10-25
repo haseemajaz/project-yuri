@@ -406,6 +406,35 @@ describe('BrainTasks', () => {
     expect(router.tasks.list()).toHaveLength(1);
   });
 
+  it('cancelTask aborts a running think without falling back, and ends it cancelled', async () => {
+    vi.useFakeTimers();
+    const claude = fakeBrain('claude', { think: () => new Promise(() => {}) });
+    const oc = fakeBrain('opencode');
+    const { router } = setup([oc, claude], [claudeChoice, ocChoice]);
+    const done = router.consult('Compare the plans');
+    await vi.advanceTimersByTimeAsync(1);
+    const [t] = router.tasks.list();
+    expect(router.cancelTask('nope', () => true)).toBe(false);
+    expect(router.cancelTask(t.taskId, () => true)).toBe(true);
+    await done;
+    expect(router.tasks.list()[0].stage).toBe('cancelled');
+    expect(oc.calls).toHaveLength(0);
+    expect(router.cancelTask(t.taskId, () => true)).toBe(false);
+  });
+
+  it('cancelTask on a job goes through the job manager with that job id', async () => {
+    let reject!: (e: Error) => void;
+    const oc = fakeBrain('opencode', { runJob: vi.fn(() => new Promise<string>((_, r) => { reject = r; })) as never });
+    const { router } = setup([oc], [ocChoice], false);
+    const job = router.runJob('build it', '/tmp', { jobId: 'job_7' });
+    const [t] = router.tasks.list();
+    const cancelJob = vi.fn((id: string) => { reject(Object.assign(new Error('aborted'), { name: 'AbortError' })); return id === 'job_7'; });
+    expect(router.cancelTask(t.taskId, cancelJob)).toBe(true);
+    await expect(job).rejects.toThrow();
+    expect(cancelJob).toHaveBeenCalledWith('job_7');
+    expect(router.tasks.list()[0].stage).toBe('cancelled');
+  });
+
   it('caps the log at 50 lines of at most 120 chars', () => {
     const tasks = new BrainTasks({ onChange: () => {} });
     const id = tasks.begin({ kind: 'job', title: 'j', agent: 'opencode', model: 'm', tier: 'deep' });

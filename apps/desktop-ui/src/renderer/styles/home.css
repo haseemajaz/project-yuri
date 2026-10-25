@@ -170,7 +170,24 @@
 .glance .mrow .sub { font-size: 11px; color: var(--mut); font-family: var(--mono); white-space: nowrap; overflow: hidden; text-overflow: ellipsis; }
 .glance .tag { font-size: 10px; letter-spacing: .1em; text-transform: uppercase; border-radius: 999px; padding: 2px 8px; border: 1px solid var(--line2); color: var(--mut); white-space: nowrap; }
 .glance .tag.attn { color: var(--warn); border-color: color-mix(in srgb, var(--warn) 45%, transparent); }
+.glance .tag.bad { color: var(--danger); border-color: color-mix(in srgb, var(--danger) 45%, transparent); }
 .glance .tag.run { color: var(--plan); border-color: color-mix(in srgb, var(--plan) 45%, transparent); }
+
+/* In motion: her own runs (live progress) */
+.glance .mrow.brain { align-items: start; }
+.glance .mrow.brain.fin { opacity: .6; transition: opacity .4s ease; }
+.glance .mmain { display: block; width: 100%; text-align: left; background: none; border: 0; padding: 0; color: inherit; font: inherit; cursor: pointer; min-width: 0; }
+.glance .mmain:focus-visible { outline: 2px solid var(--acc); outline-offset: 2px; border-radius: 4px; }
+.glance .mmain .name, .glance .mmain .sub { display: block; }
+.glance .mmain .sub.last { color: var(--dim); }
+.glance .mrow.brain .stg { color: var(--acc); }
+.glance .mrow.brain[data-stage="waiting_approval"] .stg, .glance .mrow.brain[data-stage="waiting_answer"] .stg { color: var(--warn); }
+.glance .mrow.brain[data-stage="failed"] .stg { color: var(--danger); }
+.glance .mlog { margin: 6px 0 2px; padding: 6px 8px; max-height: 140px; overflow-x: hidden; overflow-y: auto; background: var(--panel); border: 1px solid var(--line); border-radius: 8px; font-family: var(--mono); font-size: 10.5px; line-height: 1.5; color: var(--mut); white-space: pre; text-overflow: clip; }
+.glance .mside { display: flex; flex-direction: column; align-items: flex-end; gap: 4px; }
+.glance .mcancel { background: none; border: 1px solid var(--line2); border-radius: 999px; padding: 1px 8px; color: var(--mut); font-family: var(--body); font-size: 10.5px; cursor: pointer; }
+.glance .mcancel:hover { color: var(--danger); border-color: color-mix(in srgb, var(--danger) 45%, transparent); }
+.glance .mcancel:focus-visible { outline: 2px solid var(--acc); outline-offset: 2px; }
 
 /* Lately */
 .glance .shelf { display: flex; gap: 8px; padding: 0 14px 12px; overflow: hidden; }

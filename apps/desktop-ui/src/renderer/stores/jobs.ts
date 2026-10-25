@@ -21,6 +21,8 @@ export interface JobInfo {
   model?: string
   /** The past job this one continues, in that job's session. */
   continuedFrom?: string
+  /** One of her own runs (a brain's job): it also has a live-progress task. */
+  viaBrain?: boolean
 }
 
 export interface JobView extends JobInfo {

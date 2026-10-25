@@ -76,6 +76,8 @@ export interface ThinkRequest {
   /** Each attempt, appended in order — the Activity entry shows why a think was slow or failed. */
   trace: string[];
   onStage?: (s: StageEvent) => void;
+  /** Aborted by the Cancel button; the router also stops waiting, a brain that can kills its process. */
+  signal?: AbortSignal;
 }
 
 /** A background job's options (opencode's runJob, unchanged) plus live progress. */

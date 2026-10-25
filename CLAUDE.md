@@ -209,6 +209,13 @@ asker). UI → daemon: `get_spend`, `update_spend` (`{dailyBudgetUsd: number | n
 timeout leaves it unstarted, and with no window open it starts anyway (logged). Routine runs and delegated
 jobs never ask.
 
+**Brain progress messages** (`BrainTasks` in `brain/brain-router.ts`; renderer `stores/brainTasks.ts`, `lib/brain-progress.ts`).
+Daemon → UI: `brain_tasks` (`{tasks: BrainProgress[]}`: every think / job / routine / study / roll-up while it runs and for 10
+min after; BROADCAST on change, throttled to 4/s by `BrainTasks`, and in the join snapshot). UI → daemon: `cancel_brain_task`
+(`{taskId}`; `BrainRouter.cancelTask`: a think aborts its controller and ends `cancelled` with no fallback, a job goes through
+`jobManager.cancel`; unknown, finished and roll-up ids are ignored). Drawn by the Home In-motion card (her tasks first) and the
+Doing pill (`liveThinkText`).
+
 **Routines messages** (`routines/ws-contract.ts`, handled by `handleRoutineMessage`). UI → daemon:
 `create_routine`, `update_routine`, `pause_routine`, `resume_routine`, `delete_routine`,
 `run_routine_now`, `skip_routine_today` (skips today's one remaining run), `preview_routine`, `get_routine_runs`, `stop_task`. Daemon → UI: `routines_state`
