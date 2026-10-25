@@ -226,6 +226,7 @@ const TOOL_CATEGORIES: Record<string, string> = {
   web_search: 'web',
   // UI & system
   show_dashboard_modal: 'ui',
+  present_content: 'ui',
   set_mute: 'ui',
   set_conversation_mode: 'ui',
   switch_model: 'system',
@@ -363,16 +364,31 @@ export class ToolAgentImpl implements ToolAgent {
 
     this.registry.register({
       name: 'show_dashboard_modal',
-      description: 'Show a popup modal on the user\'s UI dashboard to present information, text, code snippets, or markdown visually.',
+      description: 'Show a popup modal or docked side-panel on the user\'s UI dashboard to present information, files (PDFs, images), data tables, charts, text, or markdown visually.',
       parameters: {
-        title: param('string', 'The title of the modal window'),
-        content: param('string', 'The content to display (text, code, markdown, or a URL for PDF/iframe)'),
-        type: param('string', 'The type of content: "text", "code", or "markdown"'),
+        title: param('string', 'The title of the modal or viewer window', false),
+        content: param('string', 'The content to display: a local file path (e.g. /path/to/file.pdf, chart.png, data.csv), web URL, raw CSV/JSON data, markdown, code, or text'),
+        type: param('string', 'Optional type of content: "auto" (default: auto-detected), "pdf", "image", "data", "markdown", "code", or "text"', false),
       },
       permissionTier: PermissionTier.Safe,
-      handler: async (args) => {
+      handler: async () => {
         // This is a BROWSER_TOOL, so it's forwarded to the UI. The handler here is a fallback.
         return { id: crypto.randomUUID(), name: 'show_dashboard_modal', success: true, result: 'Dispatched to UI' };
+      },
+    });
+
+    this.registry.register({
+      name: 'present_content',
+      description: 'Present rich visual content (PDF documents, images, data tables/charts, markdown, code, or local files) to the user directly on the desktop app. Content can be an absolute or relative file path (e.g. /path/to/report.pdf, ~/Downloads/data.csv, screenshot.png), a web URL, raw CSV/JSON data, or formatted markdown/code.',
+      parameters: {
+        title: param('string', 'Descriptive title for what is being shown', false),
+        content: param('string', 'The file path, URL, data table (CSV/JSON), markdown, or text to display', true),
+        type: param('string', 'Optional content hint: "auto" (auto-detected), "pdf", "image", "data", "markdown", "code", or "text"', false),
+      },
+      permissionTier: PermissionTier.Safe,
+      handler: async () => {
+        // This is a BROWSER_TOOL, so it's forwarded to the UI. The handler here is a fallback.
+        return { id: crypto.randomUUID(), name: 'present_content', success: true, result: 'Dispatched to UI' };
       },
     });
 

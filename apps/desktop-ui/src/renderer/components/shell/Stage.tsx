@@ -1,4 +1,6 @@
+import { useEffect } from 'react'
 import { useUIStore } from '../../stores/ui'
+import { useShowcaseStore } from '../../stores/showcase'
 import type { DisplayState } from '../../stores/connection'
 import Avatar from './Avatar'
 import TopBar from './TopBar'
@@ -53,8 +55,16 @@ export default function Stage(props: StageProps) {
   const view = useUIStore((s) => s.view)
   const goHome = useUIStore((s) => s.goHome)
 
-  const panelOpen = view !== 'home'
+  const isShowcaseDocked = useShowcaseStore((s) => s.isOpen && s.displayMode === 'docked')
+  const panelOpen = view !== 'home' || isShowcaseDocked
   const engaged = panelOpen
+
+  // If a rail view opens while showcase is docked, minimize showcase so they don't collide
+  useEffect(() => {
+    if (view !== 'home' && isShowcaseDocked) {
+      useShowcaseStore.getState().minimize()
+    }
+  }, [view, isShowcaseDocked])
 
   const toggleScreenShare = () =>
     props.screenSharingActive ? props.onStopScreenShare() : props.onStartScreenShare()

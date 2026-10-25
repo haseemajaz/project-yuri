@@ -1,4 +1,5 @@
 import { useUIStore } from '../stores/ui'
+import { useShowcaseStore } from '../stores/showcase'
 import { useMemoryGraphStore } from '../stores/memoryGraph'
 import { useEffect, useRef, useCallback } from 'react'
 import { PlaybackQueue, AudioStreamer, UtteranceSegmenter, detectHeadphones } from '../lib/audio'
@@ -35,7 +36,7 @@ import { useHarnessStore } from '../stores/harness'
 type ProjectDirsCallback = (dirs: string[]) => void;
 
 /** Browser tools whose whole effect is putting something on screen. */
-const DISPLAY_ONLY_TOOLS = new Set(['show_dashboard_modal'])
+const DISPLAY_ONLY_TOOLS = new Set(['show_dashboard_modal', 'present_content'])
 
 /**
  * Apply a tool's on-screen effect without performing an action or answering it.
@@ -47,8 +48,9 @@ const DISPLAY_ONLY_TOOLS = new Set(['show_dashboard_modal'])
  * in two windows is the point, where opening the same URL twice is a bug.
  */
 function applyDisplayOnlyTool(call: { name: string; args: Record<string, any> }): void {
-  if (call.name !== 'show_dashboard_modal') return
+  if (call.name !== 'show_dashboard_modal' && call.name !== 'present_content') return
   const { title, content, type } = call.args
+  useShowcaseStore.getState().openShowcase(title, content, type || 'auto')
   useUIStore.getState().openModal(title, content, type || 'text')
 }
 
@@ -843,10 +845,11 @@ export function useDaemonSocket(port = 9600, onProjectDirs?: ProjectDirsCallback
           result = { success: true, query, summary: `Search results for "${query}": This is a simulated search response.` }
           break
         }
-        case 'show_dashboard_modal': {
+        case 'show_dashboard_modal':
+        case 'present_content': {
           // Display-only: every window already applied this above. The primary
           // just owns the answer.
-          result = { success: true, message: 'Modal displayed to user' }
+          result = { success: true, message: 'Content displayed to user on dashboard' }
           break
         }
         case 'set_mute': {
