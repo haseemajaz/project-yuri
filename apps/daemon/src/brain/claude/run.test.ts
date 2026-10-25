@@ -153,10 +153,10 @@ describe('runClaude', () => {
     expect((await run.done).kind).toBe('stalled')
   })
 
-  it('idle is suspended while waiting for result after a final text; then done with null result after 60 s', async () => {
+  it('idle is suspended while waiting for result after a final text; then done with null result after 180 s (R32)', async () => {
     const run = make({ idleMs: 1000 })
     child.emitLines(core('stream-think.jsonl').slice(0, 2)) // init + final assistant text, no result
-    await tick(59_000)
+    await tick(179_000)
     expect(killed).toEqual([])
     let settled = false
     void run.done.then(() => (settled = true))
@@ -197,9 +197,9 @@ describe('runClaude', () => {
         parent_tool_use_id: 'toolu_agent1',
       }),
     ])
-    await tick(30_000)
-    expect(killed).toEqual([]) // idle still suspended, 60 s wait still armed
-    await tick(30_000)
+    await tick(90_000)
+    expect(killed).toEqual([]) // idle still suspended, 180 s wait still armed
+    await tick(90_000)
     expect(await run.done).toMatchObject({ kind: 'done', result: null })
   })
 
@@ -291,4 +291,100 @@ describe('runClaude', () => {
     child.exit(2)
     expect(await run.done).toMatchObject({ kind: 'done', result: null, exitCode: 2 })
   })
+
+  // ── R33: waiting on the user ──
+
+  it('hold() suspends the idle cap (a card held 120 s does not stall); release() re-arms it', async () => {
+    const run = make({ idleMs: 35_000 })
+    child.emitLines(core('stream-tool.jsonl').slice(0, 2)) // init + an assistant turn with a tool_use
+    run.hold()
+    await tick(120_000)
+    let settled = false
+    void run.done.then(() => (settled = true))
+    await tick(0)
+    expect(settled).toBe(false)
+    expect(killed).toEqual([])
+    run.release()
+    await tick(34_999)
+    expect(settled).toBe(false)
+    await tick(1)
+    expect((await run.done).kind).toBe('stalled')
+  })
+
+  it('holds are counted: the cap re-arms only when every hold is released', async () => {
+    const run = make({ idleMs: 1000 })
+    child.emitLines(core('stream-tool.jsonl').slice(0, 2))
+    run.hold()
+    run.hold()
+    run.release()
+    await tick(5000)
+    let settled = false
+    void run.done.then(() => (settled = true))
+    await tick(0)
+    expect(settled).toBe(false)
+    run.release()
+    run.release() // an extra release never goes below zero
+    await tick(1000)
+    expect((await run.done).kind).toBe('stalled')
+  })
+
+  // ── R32: the answer before a late result ──
+
+  it('onAnswerReady fires 5 s after a final text with no result; done keeps waiting for the result', async () => {
+    const answers: string[] = []
+    const run = make({ idleMs: 1000, onAnswerReady: (t) => answers.push(t) })
+    const [init, text, result] = core('stream-think.jsonl')
+    child.emitLines([init!, text!])
+    await tick(4999)
+    expect(answers).toEqual([])
+    await tick(1)
+    expect(answers).toHaveLength(1)
+    expect(answers[0]!.length).toBeGreaterThan(0)
+    await tick(115_000) // 120 s after the text
+    child.emitLines([result!])
+    const r = await run.done
+    expect(r.result?.ok).toBe(true)
+    expect(r.result?.usage).not.toBeNull()
+    expect(answers).toHaveLength(1)
+  })
+
+  it('no onAnswerReady when the result comes within 5 s', async () => {
+    const answers: string[] = []
+    const run = make({ onAnswerReady: (t) => answers.push(t) })
+    const ls = core('stream-think.jsonl')
+    child.emitLines(ls.slice(0, 2))
+    await tick(3000)
+    child.emitLines(ls.slice(2))
+    await run.done
+    await tick(10_000)
+    expect(answers).toEqual([])
+  })
+
+  it('the hard cap does not cut the wait for result after a final text', async () => {
+    const run = make({ hardMs: 10_000 })
+    child.emitLines(core('stream-think.jsonl').slice(0, 2))
+    await tick(60_000)
+    let settled = false
+    void run.done.then(() => (settled = true))
+    await tick(0)
+    expect(settled).toBe(false)
+    await tick(120_000)
+    expect(await run.done).toMatchObject({ kind: 'done', result: null })
+  })
+
+  it('signal() reaches the group; exited resolves on close', async () => {
+    const run = make()
+    let exited = false
+    void run.exited.then(() => (exited = true))
+    run.signal('SIGTERM')
+    expect(killed).toEqual([[-4242, 'SIGTERM']])
+    await tick(0)
+    expect(exited).toBe(false)
+    child.exit(143)
+    await tick(0)
+    expect(exited).toBe(true)
+    run.signal('SIGKILL') // after exit: nothing
+    expect(killed).toHaveLength(1)
+  })
 })
+

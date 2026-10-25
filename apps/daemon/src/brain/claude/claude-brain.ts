@@ -43,7 +43,7 @@ import type { BrainRun, BrainRunKind, BrainRuns } from '../runs';
 import type { Worker } from '../workers';
 import { ensureClaudeSettings, persistClaudeAlways } from './always';
 import { claudeArgv } from './argv';
-import { runClaude, type ClaudeRunResult } from './run';
+import { runClaude, type ClaudeRunHandle, type ClaudeRunResult } from './run';
 import { classifyFailure, isNotLoggedIn, type ClaudeEvent, type ClaudeResultEvent } from './stream';
 
 /** What Claude Code can do for the router (lane constants; F0 (a): "Always" persists via --settings). */
@@ -63,6 +63,10 @@ const THINK_IDLE_MS = 35_000;
 const JOB_TIMEOUT_MS = 15 * 60_000;
 const SUMMARY_TIMEOUT_MS = 90_000;
 const STATUS_TTL_MS = 10 * 60_000;
+/** A version check that failed for another reason than "not installed" is retried this soon. */
+const STATUS_RETRY_MS = 30_000;
+/** Shutdown: SIGTERM, then SIGKILL a group still alive after this long. */
+const SHUTDOWN_KILL_MS = 6000;
 const VERSION_TIMEOUT_MS = 10_000;
 const MAX_LOG_LINES = 200;
 const UUID_RE = /^[0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{12}$/i;
@@ -115,6 +119,11 @@ interface RunSpec {
   onSession?: (sessionId: string) => void;
   onStage?: (s: StageEvent) => void;
   onEvent?: (e: ClaudeEvent) => void;
+  /**
+   * R32: set for thinks and roll-ups — the run may return its final text before `result` (5 s with
+   * none), and a `result` that comes later reports its usage here instead of the tally.
+   */
+  onLateUsage?: (u: Usage) => void;
 }
 
 interface RunOutcome {
@@ -124,6 +133,8 @@ interface RunOutcome {
   finalText: string | null;
   /** The user rejected one of its cards (the run was interrupted for it). */
   declined: boolean;
+  /** R32: returned on the answer-ready signal; `res` is then a stand-in with no result. */
+  early: boolean;
   secs: string;
 }
 
@@ -132,6 +143,8 @@ interface LiveRun {
   interrupt(): void;
   declined: boolean;
   feed: StageFeed;
+  /** Set once spawned; cards and questions hold its idle cap (R33). */
+  handle?: ClaudeRunHandle;
 }
 
 const errText = (err: unknown): string => (err as Error)?.message ?? String(err);
@@ -155,6 +168,10 @@ function stderrHint(stderr: string): string {
   const line = stderr.split('\n').map((l) => l.trim()).find(Boolean);
   return line ? `: ${clipLine(redactSecrets(line), 160)}` : '';
 }
+
+/** The model part of a think's spend label (the router adds the tier, which the brain does not know). */
+const spendLabel = (m: TierModel): string =>
+  `claude/${m.model || 'sonnet'}${m.effort && m.effort !== 'default' ? ` (effort ${m.effort})` : ''}`;
 
 /** A tool's name as shown: Yuri's own MCP tools without the `mcp__yuri__` prefix. */
 const toolLabel = (name: string): string => (name.startsWith('mcp__yuri__') ? name.slice('mcp__yuri__'.length) : name || 'tool');
@@ -271,8 +288,12 @@ export class ClaudeBrain implements Brain {
   private readonly now: () => number;
   private readonly tally: UsageTally;
   private readonly persist: ReturnType<typeof persistClaudeAlways>;
-  /** Live runs by token. */
+  /** Live runs by token (until the answer, or the end). */
   private readonly live = new Map<string, LiveRun>();
+  /** Every spawned process until it exits — including runs lingering after their answer (shutdown stops them). */
+  private readonly procs = new Set<ClaudeRunHandle>();
+  /** Card / question id → the run it holds (R33). */
+  private readonly holding = new Map<string, ClaudeRunHandle>();
   private current: BrainStatus = { state: 'idle', binary: null, agent: 'claude' };
   private statusListener: ((s: BrainStatus) => void) | null = null;
   private checkedAt = 0;
@@ -296,16 +317,27 @@ export class ClaudeBrain implements Brain {
       subagentTools: CLAUDE_SUBAGENT_TOOLS,
       ...(deps.approvals.timeoutMs !== undefined ? { timeoutMs: deps.approvals.timeoutMs } : {}),
     });
+    // While a card or a question waits on the user, Claude emits nothing: its run must not read as stalled (R33).
     this.approvals.onPermission = (p) => {
-      this.liveBySession(p.sessionId)?.feed.emit({ stage: 'waiting_approval', detail: 'Waiting for your OK' });
+      const r = this.liveBySession(p.sessionId);
+      r?.feed.emit({ stage: 'waiting_approval', detail: 'Waiting for your OK' });
+      this.hold(p.id, r);
       this.onPermission?.(p);
     };
-    this.approvals.onResolved = (id, reply) => this.onPermissionResolved?.(id, reply);
+    this.approvals.onResolved = (id, reply) => {
+      this.release(id);
+      this.onPermissionResolved?.(id, reply);
+    };
     deps.questions.onForm = (f) => {
-      this.liveBySession(f.sessionId)?.feed.emit({ stage: 'waiting_answer', detail: 'Waiting for your answer' });
+      const r = this.liveBySession(f.sessionId);
+      r?.feed.emit({ stage: 'waiting_answer', detail: 'Waiting for your answer' });
+      this.hold(f.id, r);
       this.onForm?.(f);
     };
-    deps.questions.onResolved = (id) => this.onFormResolved?.(id);
+    deps.questions.onResolved = (id) => {
+      this.release(id);
+      this.onFormResolved?.(id);
+    };
   }
 
   // ── Status ──
@@ -322,12 +354,37 @@ export class ClaudeBrain implements Brain {
     try { await this.ensureStatus(); } catch (e) { console.warn('[YURI:brain] Claude Code status check failed:', errText(e)); }
   }
 
+  /** SIGTERM every process group (lingering ones too), SIGKILL any still alive after 6 s; resolves after. */
   async shutdown(): Promise<void> {
-    for (const [token, r] of [...this.live]) {
-      try { r.interrupt(); } catch { /* already gone */ }
+    for (const token of [...this.live.keys()]) {
       this.approvals.expireRun(token);
       this.deps.questions.expireRun(token);
     }
+    await Promise.all([...this.procs].map((h) => this.stopGroup(h)));
+  }
+
+  private async stopGroup(h: ClaudeRunHandle): Promise<void> {
+    h.signal('SIGTERM');
+    let timer: ReturnType<typeof setTimeout> | undefined;
+    const gone = await Promise.race([
+      h.exited.then(() => true),
+      new Promise<boolean>((r) => { timer = setTimeout(() => r(false), SHUTDOWN_KILL_MS); }),
+    ]);
+    clearTimeout(timer);
+    if (!gone) h.signal('SIGKILL');
+  }
+
+  private hold(id: string, r: LiveRun | undefined): void {
+    if (!r?.handle || this.holding.has(id)) return;
+    r.handle.hold();
+    this.holding.set(id, r.handle);
+  }
+
+  private release(id: string): void {
+    const h = this.holding.get(id);
+    if (!h) return;
+    this.holding.delete(id);
+    h.release();
   }
 
   private setStatus(s: BrainStatus): void {
@@ -360,6 +417,12 @@ export class ClaudeBrain implements Brain {
     } catch (err) {
       const enoent = (err as NodeJS.ErrnoException).code === 'ENOENT';
       s = { state: 'failed', binary: null, agent: 'claude', detail: enoent ? NOT_INSTALLED : `Claude Code could not be checked (${errText(err).slice(0, 120)})` };
+      if (!enoent) {
+        // A slow or flaky check is not "not installed": look again soon instead of latching for 10 min.
+        this.checkedAt = this.now() - STATUS_TTL_MS + STATUS_RETRY_MS;
+        this.setStatus(s);
+        return;
+      }
     }
     this.checkedAt = this.now();
     this.setStatus(s);
@@ -420,10 +483,11 @@ export class ClaudeBrain implements Brain {
         throw new BrainUnavailable(errText(err), /model/i.test(errText(err)));
       }
 
+      // Nothing of Yuri's own (daemon token, Gemini keys) reaches the agent; only what this run sets.
       const env: Record<string, string> = {};
-      for (const [k, v] of Object.entries(process.env)) if (v !== undefined) env[k] = v;
-      delete env[BRAIN_TOKEN_ENV];
-      delete env.YURI_JOB_ID;
+      for (const [k, v] of Object.entries(process.env)) {
+        if (v !== undefined && !k.startsWith('YURI_') && !k.startsWith('GEMINI_')) env[k] = v;
+      }
       if (!summary) env[BRAIN_TOKEN_ENV] = token; // a roll-up has no MCP: it needs no bearer
       env.ECC_GATEGUARD = 'off'; // the user's GateGuard hook would block a headless edit before its card asks
       if (spec.jobId) env.YURI_JOB_ID = spec.jobId;
@@ -440,22 +504,47 @@ export class ClaudeBrain implements Brain {
       spec.onSession?.(sessionId);
       const entry: LiveRun = { sessionId, interrupt: () => {}, declined: false, feed };
       this.live.set(token, entry);
+      // R32: one flag picks the usage channel — the tally while the caller still waits, onLateUsage after.
+      let answeredEarly = false;
+      let early!: (text: string) => void;
+      const answered = new Promise<string>((r) => (early = r));
+      const lateUsage = spec.onLateUsage;
       const handle = this.run({
         argv, cwd: spec.cwd, env, hardMs: spec.hardMs, onEvent,
         ...(spec.idleMs ? { idleMs: spec.idleMs } : {}),
         ...(spec.signal ? { signal: spec.signal } : {}),
+        ...(lateUsage ? { onAnswerReady: (text: string) => { answeredEarly = true; early(text); } } : {}),
       });
+      entry.handle = handle;
       entry.interrupt = () => handle.interrupt();
-      const res = await handle.done;
-      // Booked once, from the run's own result; a run killed before it books nothing.
-      if (res.result?.usage) this.tally.add(sessionId, res.result.usage);
-      if (res.result?.ok === false && isNotLoggedIn(res.result, res.stderr)) this.markNotSignedIn();
-      if (res.kind === 'spawn_error') {
-        this.checkedAt = 0; // look again: most likely the binary is gone
-        void this.warm();
+      this.procs.add(handle);
+      void handle.exited.then(() => this.procs.delete(handle));
+      const ended = handle.done.then((res) => {
+        // Booked once, from the run's own result; a run killed before it books nothing.
+        const usage = res.result?.usage;
+        if (usage) {
+          if (!answeredEarly) this.tally.add(sessionId, usage);
+          else {
+            try { lateUsage?.(usage); } catch (e) { console.error('[YURI:brain] late Claude usage failed:', e); }
+          }
+        }
+        if (res.result?.ok === false && isNotLoggedIn(res.result, res.stderr)) this.markNotSignedIn();
+        if (res.kind === 'spawn_error') {
+          this.checkedAt = 0; // look again: most likely the binary is gone
+          void this.warm();
+        }
+        return res;
+      });
+      const first = await Promise.race([ended.then((res) => ({ res })), answered.then((text) => ({ text }))]);
+      const secs = ((this.now() - t0) / 1000).toFixed(1);
+      if ('text' in first) {
+        // The answer stands; the process keeps running until its `result` (or RESULT_WAIT_MS) in the background.
+        const res: ClaudeRunResult = { kind: 'done', result: null, exitCode: null, stderr: '' };
+        return { sessionId, res, finalText: first.text, declined: entry.declined, early: true, secs };
       }
-      return { sessionId, res, finalText, declined: entry.declined, secs: ((this.now() - t0) / 1000).toFixed(1) };
+      return { sessionId, res: first.res, finalText, declined: entry.declined, early: false, secs };
     } finally {
+      // At the answer or the end, whichever is first: bearer revoked, files gone, cards and questions closed.
       this.live.delete(token);
       this.deps.runs.end(token, 'done');
       files?.cleanup();
@@ -526,6 +615,12 @@ export class ClaudeBrain implements Brain {
         hardMs: Math.min(req.timeoutMs, req.capMs ?? Infinity), idleMs: THINK_IDLE_MS,
         onSession: (sid) => sessions.push(sid),
         ...(req.onStage ? { onStage: req.onStage } : {}),
+        // A result after the answer was returned: booked as the router books an on-time think (R32).
+        onLateUsage: (usage) => {
+          try {
+            this.onSpend?.({ source: 'think', agent: 'claude', refId: sessions[0]!, label: `${req.task.split('\n')[0]} · ${spendLabel(req.model)}`, usage });
+          } catch (e) { console.error('[YURI:brain] onSpend failed:', e); }
+        },
       });
       if (o.declined) {
         req.trace.push(`${label}: you declined, stopped after ${o.secs}s`);
@@ -533,7 +628,7 @@ export class ClaudeBrain implements Brain {
       }
       const text = ClaudeBrain.answer(o);
       if (text?.trim()) {
-        req.trace.push(`${label}: answered in ${o.secs}s${o.res.result ? '' : ' (no result event; no usage)'}`);
+        req.trace.push(`${label}: answered in ${o.secs}s${o.early ? ' (result still pending; its usage is booked when it comes)' : o.res.result ? '' : ' (no result event; no usage)'}`);
         return { text, sessions };
       }
       const why = o.res.kind === 'timeout' ? `timed out after ${o.secs}s`
@@ -558,6 +653,8 @@ export class ClaudeBrain implements Brain {
     const o = await this.execute({
       kind: 'summary', prompt, cwd: this.thinkDir(), title: 'summary', profile: 'summary', model: opts.model,
       workers: [], hardMs: timeoutMs, ...(opts.onStage ? { onStage: opts.onStage } : {}),
+      // Roll-ups book no spend (the router books none for them); a late result only ends the process.
+      onLateUsage: () => {},
     });
     const answer = ClaudeBrain.answer(o);
     if (answer?.trim()) return answer.trim();
@@ -569,6 +666,9 @@ export class ClaudeBrain implements Brain {
     const timeoutMs = opts.timeoutMs ?? JOB_TIMEOUT_MS;
     if (opts.resumeSessionId !== undefined && !UUID_RE.test(opts.resumeSessionId)) {
       throw new Error(`the session ${JSON.stringify(opts.resumeSessionId).slice(0, 60)} can't be continued in Claude Code — start a new job instead`);
+    }
+    if (opts.resumeSessionId && this.deps.runs.bySession(opts.resumeSessionId)?.state === 'running') {
+      throw new Error('that Claude Code session is still running — wait for it to finish, or start a new job');
     }
     await this.assertUsable();
     const lines: string[] = [];

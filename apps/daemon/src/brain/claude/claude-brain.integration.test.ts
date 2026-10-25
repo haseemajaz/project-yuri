@@ -8,7 +8,8 @@
  * by Claude from its env), two probes that stop at `init` (which sub-agent name --disallowedTools
  * matches; a prompt starting with `-` after `--`), and one think that tries to Read a file under
  * ~/.yuri/brain-runs (R30's `Read(//…)` deny). Prints what it saw (tokens, cost, findings) as one
- * JSON line, for the playbook. Work dirs are temp dirs; the probe file is removed after.
+ * JSON line, for the playbook. Work dirs are temp dirs; the probe file is removed after. The card
+ * handler allows only `touch yuri-it-ok` (once) and rejects any other card.
  */
 import { afterAll, beforeAll, describe, expect, test } from 'vitest';
 import { randomUUID } from 'node:crypto';
@@ -28,7 +29,8 @@ import type { Usage } from '../../spend/usage';
 
 const IT = process.env.YURI_CLAUDE_IT === '1';
 const MODEL = { model: 'haiku', effort: 'low' as const };
-const LIVE_MS = 180_000;
+const LIVE_MS = 300_000;
+const EXPECTED_BASH = 'touch yuri-it-ok';
 
 describe.skipIf(!IT)('ClaudeBrain live (claude CLI, haiku)', () => {
   let tmp: string;
@@ -64,10 +66,12 @@ describe.skipIf(!IT)('ClaudeBrain live (claude CLI, haiku)', () => {
       briefFor: async () => 'You are a terse test assistant. Answer in as few words as possible.',
       run: recordingRun,
     });
-    // The fake card handler: every card is answered "once", and recorded.
+    // The fake card handler: only the expected Bash command is allowed (once); anything else is rejected
+    // (which ends that run). Every card is recorded.
     brain.onPermission = (p) => {
       cards.push(p);
-      void brain.replyPermission(p.id, 'once');
+      const expected = p.kind === 'bash' && p.target === EXPECTED_BASH;
+      void brain.replyPermission(p.id, expected ? 'once' : 'reject');
     };
     await brain.warm();
     findings.status = brain.status;

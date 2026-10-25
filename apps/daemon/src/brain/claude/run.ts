@@ -13,7 +13,23 @@ export interface ClaudeRunOptions {
   idleMs?: number
   signal?: AbortSignal
   onEvent?(e: ClaudeEvent): void
+  /** R32: a final top-level text has had no `result` for ANSWER_READY_MS; called once with that text. `done` keeps waiting. */
+  onAnswerReady?(text: string): void
   spawn?: typeof nodeSpawn
+}
+
+export interface ClaudeRunHandle {
+  done: Promise<ClaudeRunResult>
+  /** SIGINT the group (then SIGTERM); the run settles `aborted` unless a `result` arrives first. */
+  interrupt(): void
+  /** R33: the run is waiting on the user (a card, a question): the idle cap is suspended. Counted. */
+  hold(): void
+  /** Ends one hold; the idle cap re-arms when none is left. */
+  release(): void
+  /** Sends a signal to the process group (no-op once it exited). For shutdown. */
+  signal(sig: NodeJS.Signals): void
+  /** Resolves when the process has exited (or never started). */
+  exited: Promise<void>
 }
 
 export interface ClaudeRunResult {
@@ -27,11 +43,13 @@ export interface ClaudeRunResult {
 export const POST_RESULT_KILL_MS = 5000
 /** SIGINT → SIGTERM grace. */
 export const TERM_AFTER_MS = 5000
-/** How long to wait for `result` after a final assistant message before accepting the text without it. */
-export const RESULT_WAIT_MS = 60_000
+/** How long to wait for `result` after a final assistant message before accepting the text without it (R32). */
+export const RESULT_WAIT_MS = 180_000
+/** After a final text with no `result` this long, the answer is ready (onAnswerReady); the result is still awaited. */
+export const ANSWER_READY_MS = 5000
 const STDERR_CAP = 16_000
 
-export function runClaude(o: ClaudeRunOptions): { done: Promise<ClaudeRunResult>; interrupt(): void } {
+export function runClaude(o: ClaudeRunOptions): ClaudeRunHandle {
   const spawnFn = o.spawn ?? nodeSpawn
   let child: ChildProcess | null = null
   let stderr = ''
@@ -42,6 +60,12 @@ export function runClaude(o: ClaudeRunOptions): { done: Promise<ClaudeRunResult>
   let interrupted = false
   let sawAssistant = false
   let awaitingResult = false
+  let holds = 0
+  let finalText = ''
+  let answerTimer: NodeJS.Timeout | null = null
+  let answerSent = false
+  let markExited!: () => void
+  const exitedP = new Promise<void>((r) => (markExited = r))
   let resolveDone!: (r: ClaudeRunResult) => void
   const done = new Promise<ClaudeRunResult>((r) => (resolveDone = r))
   const timers = new Set<NodeJS.Timeout>()
@@ -81,6 +105,7 @@ export function runClaude(o: ClaudeRunOptions): { done: Promise<ClaudeRunResult>
     if (idleTimer) clearTimeout(idleTimer)
     if (waitTimer) clearTimeout(waitTimer)
     if (hardTimer) clearTimeout(hardTimer)
+    if (answerTimer) clearTimeout(answerTimer)
     o.signal?.removeEventListener('abort', onAbort)
     // Only the post-kill timers stay alive; the rest are moot.
     resolveDone({ kind, result, exitCode, stderr })
@@ -89,7 +114,7 @@ export function runClaude(o: ClaudeRunOptions): { done: Promise<ClaudeRunResult>
     if (idleTimer) clearTimeout(idleTimer)
     idleTimer = null
     // Counts only after the first assistant event, and not while waiting on `result` after a final text.
-    if (!o.idleMs || !sawAssistant || awaitingResult || settled) return
+    if (!o.idleMs || !sawAssistant || awaitingResult || holds > 0 || settled) return
     idleTimer = setTimeout(() => {
       if (settled) return
       stop()
@@ -110,6 +135,21 @@ export function runClaude(o: ClaudeRunOptions): { done: Promise<ClaudeRunResult>
       sawAssistant = true
       // A top-level message without tool_use is the final text: only `result` is left, which can be slow.
       awaitingResult = e.toolUses.length === 0 && e.text !== ''
+      if (awaitingResult) {
+        finalText = e.text
+        if (answerTimer) clearTimeout(answerTimer)
+        answerTimer = o.onAnswerReady && !answerSent
+          ? setTimeout(() => {
+              answerTimer = null
+              if (settled || !awaitingResult || answerSent) return
+              answerSent = true
+              try { o.onAnswerReady?.(finalText) } catch { /* the caller's problem */ }
+            }, ANSWER_READY_MS)
+          : null
+      } else if (answerTimer) {
+        clearTimeout(answerTimer)
+        answerTimer = null
+      }
       if (awaitingResult && !waitTimer) {
         waitTimer = setTimeout(() => {
           if (settled) return
@@ -126,6 +166,8 @@ export function runClaude(o: ClaudeRunOptions): { done: Promise<ClaudeRunResult>
         awaitingResult = false
         if (waitTimer) clearTimeout(waitTimer)
         waitTimer = null
+        if (answerTimer) clearTimeout(answerTimer)
+        answerTimer = null
       }
     }
     armIdle()
@@ -141,7 +183,8 @@ export function runClaude(o: ClaudeRunOptions): { done: Promise<ClaudeRunResult>
     child = spawnFn(cmd, args, { cwd: o.cwd, env: o.env, detached: true, stdio: ['ignore', 'pipe', 'pipe'] })
   } catch {
     finish('spawn_error')
-    return { done, interrupt() {} }
+    markExited()
+    return { done, interrupt() {}, hold() {}, release() {}, signal() {}, exited: exitedP }
   }
   const lines = new LineSplitter()
   child.stdout?.setEncoding?.('utf8')
@@ -151,9 +194,13 @@ export function runClaude(o: ClaudeRunOptions): { done: Promise<ClaudeRunResult>
   child.stderr?.on('data', (c: string | Buffer) => {
     if (stderr.length < STDERR_CAP) stderr += String(c).slice(0, STDERR_CAP - stderr.length)
   })
-  child.on('error', () => finish('spawn_error'))
+  child.on('error', () => {
+    finish('spawn_error')
+    if (!child?.pid) markExited() // never started: no close will follow
+  })
   child.on('close', (code: number | null) => {
     exited = true
+    markExited()
     exitCode = code
     for (const l of lines.flush()) for (const e of parseClaudeLines(l)) handle(e)
     for (const t of timers) clearTimeout(t)
@@ -163,7 +210,8 @@ export function runClaude(o: ClaudeRunOptions): { done: Promise<ClaudeRunResult>
   })
 
   hardTimer = setTimeout(() => {
-    if (settled) return
+    // Waiting on `result` after the final text is governed by RESULT_WAIT_MS, not the hard cap (R32).
+    if (settled || awaitingResult) return
     stop()
     finish('timeout')
   }, o.hardMs)
@@ -178,5 +226,17 @@ export function runClaude(o: ClaudeRunOptions): { done: Promise<ClaudeRunResult>
       interrupted = true
       if (!settled) stop()
     },
+    hold() {
+      holds++
+      if (idleTimer) clearTimeout(idleTimer)
+      idleTimer = null
+    },
+    release() {
+      if (holds === 0) return
+      holds--
+      if (holds === 0) armIdle()
+    },
+    signal: signalGroup,
+    exited: exitedP,
   }
 }

@@ -23,6 +23,15 @@ interface Call {
   files: { mcp?: string; brief?: string; settings?: string };
   interrupted: boolean;
   onInterrupt?: () => void;
+  holds: number;
+  releases: number;
+  signals: string[];
+  onSignal?: (sig: string) => void;
+  /** Keep the process "alive" after finish (it exits only by exit() or a signal handler). */
+  linger?: boolean;
+  exit(): void;
+  /** runClaude's R32 signal: the final text has waited 5 s for its result. */
+  answerReady(text: string): void;
   emit(e: ClaudeEvent): void;
   finish(r?: Partial<ClaudeRunResult>): void;
 }
@@ -46,11 +55,18 @@ function fakeRunner(
     const arg = (flag: string) => { const i = o.argv.indexOf(flag); return i >= 0 ? o.argv[i + 1] : undefined; };
     const read = (f?: string) => (f && fs.existsSync(f) ? fs.readFileSync(f, 'utf8') : undefined);
     let settled = false;
+    let markExited!: () => void;
+    const exited = new Promise<void>((r) => (markExited = r));
     const c: Call = {
       o,
       run: (() => { const r = lookup(o.env.YURI_BRAIN_TOKEN ?? ''); return r ? { ...r } : undefined; })(),
       files: { mcp: read(arg('--mcp-config')), brief: read(arg('--append-system-prompt-file')), settings: read(arg('--settings')) },
       interrupted: false,
+      holds: 0,
+      releases: 0,
+      signals: [],
+      exit: () => markExited(),
+      answerReady: (text) => o.onAnswerReady?.(text),
       emit: (e) => { if (!settled) o.onEvent?.(e); },
       // As runClaude does: a `result` reaches onEvent, then the run settles.
       finish: (r = {}) => {
@@ -58,11 +74,19 @@ function fakeRunner(
         if (r.result) o.onEvent?.(r.result);
         settled = true;
         resolve({ kind: 'done', result: null, exitCode: 0, stderr: '', ...r });
+        if (!c.linger) markExited();
       },
     };
     calls.push(c);
     setTimeout(() => void script(c), 0);
-    return { done, interrupt() { c.interrupted = true; c.onInterrupt?.(); } };
+    return {
+      done,
+      exited,
+      interrupt() { c.interrupted = true; c.onInterrupt?.(); },
+      hold() { c.holds++; },
+      release() { c.releases++; },
+      signal(sig: NodeJS.Signals) { c.signals.push(sig); c.onSignal?.(sig); },
+    };
   }) as unknown as typeof runClaude;
   return { run, calls };
 }
@@ -649,3 +673,188 @@ describe('Always', () => {
     expect(s.activity.record.mock.calls[0]![0]).toMatchObject({ status: 'info' });
   });
 });
+
+describe('R33: waiting on the user holds the idle cap', () => {
+  it('a card and a question hold the run while shown and release it when resolved', async () => {
+    let s!: ReturnType<typeof setup>;
+    const counts: Array<[number, number]> = [];
+    s = setup({
+      script: async (c) => {
+        const run = s.runs.byToken(c.o.env.YURI_BRAIN_TOKEN!)!;
+        const a = s.brain.approvals.ask(run, 'Bash', { command: 'make' }, new AbortController().signal);
+        await new Promise((r) => setTimeout(r, 0));
+        counts.push([c.holds, c.releases]);
+        await s.brain.replyPermission(s.brain.listPermissions()[0]!.id, 'once');
+        await a;
+        counts.push([c.holds, c.releases]);
+        const q = s.questions.ask(run, 'Which?', ['a']);
+        counts.push([c.holds, c.releases]);
+        s.brain.replyForm(s.brain.listForms()[0]!.id, { 'Which?': 'a' });
+        await q;
+        counts.push([c.holds, c.releases]);
+        c.emit(assistant('ok'));
+        c.finish({ result: result({ text: 'ok' }) });
+      },
+    });
+    await s.brain.attemptThink(think({ profile: 'default' }));
+    expect(counts).toEqual([[1, 0], [1, 1], [2, 1], [2, 2]]);
+  });
+});
+
+describe('R32: an answer before a late result', () => {
+  it('on-time result → booked in the tally once, never through onSpend', async () => {
+    const s = setup();
+    const spent = vi.fn();
+    s.brain.onSpend = spent;
+    const out = await s.brain.attemptThink(think());
+    expect(s.brain.takeUsage(out.sessions)).toEqual(USAGE);
+    expect(spent).not.toHaveBeenCalled();
+    expect(s.calls[0]!.o.onAnswerReady).toBeTypeOf('function');
+  });
+
+  it('answer ready → the think returns at once (token revoked, cards expired); a late result goes to onSpend only', async () => {
+    let s!: ReturnType<typeof setup>;
+    let finishLate!: () => void;
+    const resolved: string[] = [];
+    s = setup({
+      script: async (c) => {
+        c.linger = true;
+        const run = s.runs.byToken(c.o.env.YURI_BRAIN_TOKEN!)!;
+        void s.brain.approvals.ask(run, 'Write', { file_path: '/a.ts', content: 'x' }, new AbortController().signal);
+        await new Promise((r) => setTimeout(r, 0));
+        c.emit(assistant('early words'));
+        c.answerReady('early words');
+        finishLate = () => c.finish({ result: result({ text: 'early words' }) });
+      },
+    });
+    const spent = vi.fn();
+    s.brain.onSpend = spent;
+    s.brain.onPermissionResolved = (id, r) => resolved.push(r);
+    const out = await s.brain.attemptThink(think({ task: 'what is up\nmore context', model: { model: 'haiku', effort: 'low' } }));
+    expect(out.text).toBe('early words');
+    const c = s.calls[0]!;
+    expect(s.runs.byToken(c.o.env.YURI_BRAIN_TOKEN!)).toBeUndefined();
+    expect(resolved).toEqual(['expired']);
+    expect(fs.readdirSync(s.deps.dirs.runFiles)).toEqual([]);
+    expect(spent).not.toHaveBeenCalled();
+    finishLate(); // "120 s" later
+    await new Promise((r) => setTimeout(r, 0));
+    expect(spent).toHaveBeenCalledTimes(1);
+    expect(spent.mock.calls[0]![0]).toEqual({
+      source: 'think', agent: 'claude', refId: out.sessions[0], label: 'what is up · claude/haiku (effort low)', usage: USAGE,
+    });
+    expect(s.brain.takeUsage(out.sessions)).toBeNull();
+  });
+
+  it('no result by the end of the wait → nothing booked anywhere', async () => {
+    let s!: ReturnType<typeof setup>;
+    let end!: () => void;
+    s = setup({
+      script: (c) => {
+        c.emit(assistant('words'));
+        c.answerReady('words');
+        end = () => c.finish({ result: null });
+      },
+    });
+    const spent = vi.fn();
+    s.brain.onSpend = spent;
+    const out = await s.brain.attemptThink(think());
+    end();
+    await new Promise((r) => setTimeout(r, 0));
+    expect(spent).not.toHaveBeenCalled();
+    expect(s.brain.takeUsage(out.sessions)).toBeNull();
+  });
+
+  it('jobs never answer early: they wait for result', async () => {
+    const s = setup();
+    await s.brain.runJob('x', '/tmp', { model: { model: 'sonnet' } });
+    expect(s.calls[0]!.o.onAnswerReady).toBeUndefined();
+  });
+});
+
+describe('shutdown', () => {
+  it('SIGTERMs every process group (lingering ones too), SIGKILLs after 6 s, then resolves', async () => {
+    let s!: ReturnType<typeof setup>;
+    s = setup({
+      script: (c) => {
+        if (s.calls.length === 1) {
+          // Answered early, still running its hooks.
+          c.linger = true;
+          c.emit(assistant('answer'));
+          c.answerReady('answer');
+        }
+        // The second: a job that ignores SIGINT and SIGTERM alike.
+      },
+    });
+    await s.brain.attemptThink(think());
+    const job = s.brain.runJob('x', '/tmp', { model: { model: 'sonnet' } }).catch((e) => e);
+    await new Promise((r) => setTimeout(r, 5));
+    expect(s.calls).toHaveLength(2);
+    // The lingering think exits on SIGTERM; the job ignores everything until SIGKILL.
+    s.calls[0]!.onSignal = (sig) => { if (sig === 'SIGTERM') s.calls[0]!.exit(); };
+    s.calls[1]!.onSignal = (sig) => { if (sig === 'SIGKILL') { s.calls[1]!.finish({ kind: 'aborted' }); s.calls[1]!.exit(); } };
+    vi.useFakeTimers();
+    let done = false;
+    const p = s.brain.shutdown().then(() => (done = true));
+    await vi.advanceTimersByTimeAsync(0);
+    expect(s.calls[0]!.signals).toEqual(['SIGTERM']);
+    expect(s.calls[1]!.signals).toEqual(['SIGTERM']);
+    await vi.advanceTimersByTimeAsync(5999);
+    expect(done).toBe(false);
+    expect(s.calls[1]!.signals).toEqual(['SIGTERM']);
+    await vi.advanceTimersByTimeAsync(1);
+    await p;
+    expect(s.calls[0]!.signals).toEqual(['SIGTERM']);
+    expect(s.calls[1]!.signals).toEqual(['SIGTERM', 'SIGKILL']);
+    vi.useRealTimers();
+    expect((await job).name).toBe('AbortError');
+  });
+});
+
+describe('minors', () => {
+  it('a --version that times out is retried after 30 s, not latched for 10 min', async () => {
+    let t = 1_000_000;
+    let fail = true;
+    const exec = vi.fn(async () => {
+      if (fail) throw Object.assign(new Error('timed out'), { code: 'ETIMEDOUT', killed: true });
+      return { code: 0, stdout: '2.1.310' };
+    });
+    const s = setup({ exec, now: () => t });
+    await s.brain.warm();
+    expect(s.brain.status.state).toBe('failed');
+    fail = false;
+    t += 29_000;
+    await s.brain.warm();
+    expect(exec).toHaveBeenCalledTimes(1);
+    t += 1_001;
+    await s.brain.warm();
+    expect(exec).toHaveBeenCalledTimes(2);
+    expect(s.brain.status.state).toBe('ready');
+  });
+
+  it('refuses to resume a session another run is still running', async () => {
+    const s = setup();
+    const sid = '1df889f1-2133-435d-ab1e-78435287f1cd';
+    s.runs.start({ agent: 'claude', sessionId: sid, kind: 'job', cwd: '/tmp', title: 't', workers: [] });
+    await expect(s.brain.runJob('x', '/tmp', { model: { model: 'sonnet' }, resumeSessionId: sid })).rejects.toThrow(/still running/);
+    expect(s.calls).toHaveLength(0);
+  });
+
+  it("the child env drops GEMINI_* and YURI_* keys except the run's own", async () => {
+    const saved = { ...process.env };
+    Object.assign(process.env, { GEMINI_API_KEY: 'g', YURI_DAEMON_TOKEN: 'd', YURI_BRAIN_TOKEN: 'stale', YURI_JOB_ID: 'stale', YURI_X: 'x', AGENT_WATCH_SKIP: '1' });
+    try {
+      const s = setup();
+      await s.brain.runJob('x', '/tmp', { model: { model: 'sonnet' }, jobId: 'job_1' });
+      const env = s.calls[0]!.o.env;
+      expect(Object.keys(env).filter((k) => k.startsWith('GEMINI_') || k.startsWith('YURI_')).sort()).toEqual(['YURI_BRAIN_TOKEN', 'YURI_JOB_ID']);
+      expect(env.YURI_JOB_ID).toBe('job_1');
+      expect(env.YURI_BRAIN_TOKEN).not.toBe('stale');
+      expect(env.AGENT_WATCH_SKIP).toBe('1');
+    } finally {
+      for (const k of Object.keys(process.env)) if (!(k in saved)) delete process.env[k];
+      Object.assign(process.env, saved);
+    }
+  });
+});
+

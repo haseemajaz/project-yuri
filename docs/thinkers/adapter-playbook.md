@@ -154,3 +154,19 @@ Defaults so far: Claude Code fast `haiku`/low, deep `sonnet`/default, max `opus`
   latches `failed` until the next check, and runs are refused at once while `failed`.
 - 2026-10-25 · C4 · **Live cost.** One full live run: 6 spawns (2 stop at `init`, no tokens), $0.0112 total
   (think $0.0098 — 48.8k cache tokens: the user's plugins/skills load into every run; roll-up $0.0015).
+- 2026-10-25 · C4 fix · **A run waiting on the user emits nothing.** Symptom (review): a think's 35 s idle cap would
+  fire while its card or `yuri_ask_user` question waited, killing the run and expiring the card. Rule (R33):
+  `runClaude` `hold()`/`release()` (counted) suspend and re-arm the idle cap; ClaudeBrain holds on every card /
+  question it shows for that run and releases on resolve (answered, expired or withdrawn).
+- 2026-10-25 · C4 fix · **Late `result` (R32).** `RESULT_WAIT_MS` is now 180 s; 5 s after a final top-level text with
+  no `result`, `onAnswerReady` lets a think or roll-up return that text while `done` keeps waiting. The bearer, run
+  files, cards and questions end at the answer; a `result` arriving later books its usage through the brain's
+  `onSpend` (think only; label `<task> · claude/<model> (effort …)` — the brain does not know the tier), never the
+  tally, chosen by one per-run `answeredEarly` flag. The hard cap no longer cuts that wait. Live: the Bash job
+  (126 s) now booked usage ($0.0081) where it booked none at 60 s.
+- 2026-10-25 · C4 fix · **Shutdown and env.** Shutdown SIGTERMs every tracked process group (including runs lingering
+  after their answer), waits for exit up to 6 s, then SIGKILLs. The child env drops every `YURI_*` and `GEMINI_*`
+  key except the `YURI_BRAIN_TOKEN` / `YURI_JOB_ID` the run sets. A `claude --version` that fails for a reason other
+  than ENOENT is retried after 30 s, not latched for 10 min. A resume of a session whose run is still running is
+  refused.
+
