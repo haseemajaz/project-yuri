@@ -105,6 +105,29 @@ export const DEFAULT_GEMINI_MODEL_GROUPS: GeminiModelGroups = {
   voice: ['gemini-3.1-flash-live-preview'],
 };
 
+export type BrainId = 'opencode' | 'claude' | 'agy';
+export type ReasoningEffort = 'default' | 'low' | 'medium' | 'high' | 'xhigh' | 'max';
+/** One tier's model and reasoning effort. opencode: model = "provider/model". */
+export interface TierModel { model: string; effort?: ReasoningEffort }
+
+/**
+ * A brain choice as written in config.json: the tiers form, or the flat forms
+ * (Claude/agy `model`/`fastModel`/`maxModel`; opencode `providerID`+`modelID`, `fast`, `max`).
+ * `agent` is a plain string here because a hand-edited file may hold anything;
+ * `resolveBrainChoices` drops what it does not know.
+ */
+export interface RawBrainChoice {
+  agent: string;
+  model?: string;
+  fastModel?: string;
+  maxModel?: string;
+  providerID?: string;
+  modelID?: string;
+  fast?: { providerID: string; modelID: string };
+  max?: { providerID: string; modelID: string };
+  tiers?: { fast?: TierModel; deep?: TierModel; max?: TierModel };
+}
+
 /** All AI/model/provider configuration. */
 export interface AiConfig {
   /** Which provider serves text/reasoning roles. Only the Gemini key pool exists today. */
@@ -117,6 +140,8 @@ export interface AiConfig {
   };
   /** opencode "thinker" brain override (undefined → opencode default). */
   thinker?: { providerID?: string; modelID?: string };
+  /** Pluggable brain: primary plus up to 3 fallbacks (undefined → opencode, exactly as before). */
+  brain?: { primary: RawBrainChoice; fallbacks?: RawBrainChoice[]; smartTiers?: boolean };
 }
 
 export interface MCPServerEntry {
@@ -384,6 +409,8 @@ export interface SettingsDto {
   server: ServerConfig;
   voice: { language: string; voiceName: string; systemPrompt: string };
   thinker: { providerID?: string; modelID?: string };
+  /** `ai.brain` as saved; absent when unset. */
+  brain?: AiConfig['brain'];
   opencode: OpencodeConfig;
 }
 

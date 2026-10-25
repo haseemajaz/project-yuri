@@ -93,6 +93,7 @@ export function loadConfig(): YuriConfig {
         models: { ...DEFAULT_GEMINI_MODEL_GROUPS, ...raw.ai?.gemini?.models },
       },
       thinker: raw.ai?.thinker,
+      brain: raw.ai?.brain,
     },
     usage: { ...DEFAULT_CONFIG.usage, ...raw.usage },
     spend: { ...DEFAULT_CONFIG.spend, ...raw.spend },

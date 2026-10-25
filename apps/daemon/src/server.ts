@@ -1259,7 +1259,7 @@ export class DaemonServer {
   private handleUpdateSettings(incoming: unknown): void {
     if (!incoming || typeof incoming !== 'object') return;
     const res = applySettings(this.config, incoming as SettingsUpdate);
-    const changed = res.reconnectVoice || res.thinker || res.restart.length > 0;
+    const changed = res.reconnectVoice || res.thinker || res.brain || res.restart.length > 0;
     if (changed) this.saveConfig();
     this.broadcast({ type: 'settings_config', settings: settingsDto(this.config), errors: res.errors, restart: res.restart });
     if (res.errors.length) {
@@ -1271,7 +1271,7 @@ export class DaemonServer {
     }
     // Language, voice and personality are fixed when the voice session connects.
     if (res.reconnectVoice && this.activeSession) void this.reconnectLiveSession('voice settings changed');
-    if (changed) activityLog.record({ kind: 'system', status: 'ok', title: 'settings · saved', detail: [res.reconnectVoice && 'voice', res.thinker && 'thinker', ...res.restart].filter(Boolean).join(', ') });
+    if (changed) activityLog.record({ kind: 'system', status: 'ok', title: 'settings · saved', detail: [res.reconnectVoice && 'voice', res.thinker && 'thinker', res.brain && 'brain', ...res.restart].filter(Boolean).join(', ') });
   }
 
   /** A mode switch she made by voice: reconnect once her confirming turn ends. */

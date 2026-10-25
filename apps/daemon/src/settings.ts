@@ -8,6 +8,7 @@
 // It used to OVERRIDE config.json on every start, which would have silently undone
 // any change made in the UI to a value .env also set.
 
+import { parseBrainSetting } from './brain/brain-choice';
 import { DEFAULT_SYSTEM_PROMPT, GEMINI_LIVE_VOICES, type SettingsDto, type YuriConfig } from '@yuri/shared-types';
 
 type Env = Record<string, string | undefined>;
@@ -73,6 +74,7 @@ export function settingsDto(c: YuriConfig): SettingsDto {
       systemPrompt: c.voice.systemPrompt || DEFAULT_SYSTEM_PROMPT,
     },
     thinker: { providerID: c.ai.thinker?.providerID, modelID: c.ai.thinker?.modelID },
+    ...(c.ai.brain ? { brain: c.ai.brain } : {}),
     opencode: { port: c.opencode?.port },
   };
 }
@@ -81,6 +83,8 @@ export interface SettingsUpdate {
   server?: Partial<SettingsDto['server']>;
   voice?: Partial<SettingsDto['voice']>;
   thinker?: { providerID?: string; modelID?: string };
+  /** `null` clears `ai.brain` (back to opencode alone). */
+  brain?: unknown;
   /** `port: null` (or '') clears it back to "pick a free port". */
   opencode?: { port?: number | string | null };
 }
@@ -91,6 +95,8 @@ export interface SettingsApplied {
   reconnectVoice: boolean;
   /** The thinker's model pin changed. */
   thinker: boolean;
+  /** `ai.brain` changed. */
+  brain: boolean;
   /** Takes effect only after Yuri restarts (ports, host). */
   restart: string[];
 }
@@ -106,7 +112,7 @@ const HOST_RE = /^[A-Za-z0-9.\-:\[\]]{1,253}$/;
  * were and reported; valid ones are applied, so one bad field does not lose the rest.
  */
 export function applySettings(c: YuriConfig, u: SettingsUpdate): SettingsApplied {
-  const res: SettingsApplied = { errors: [], reconnectVoice: false, thinker: false, restart: [] };
+  const res: SettingsApplied = { errors: [], reconnectVoice: false, thinker: false, brain: false, restart: [] };
 
   if (u.server?.port !== undefined && u.server.port !== c.server.port) {
     const p = toPort(u.server.port);
@@ -148,6 +154,15 @@ export function applySettings(c: YuriConfig, u: SettingsUpdate): SettingsApplied
     if (ok && (next.providerID !== c.ai.thinker?.providerID || next.modelID !== c.ai.thinker?.modelID)) {
       c.ai.thinker = next.providerID || next.modelID ? next : undefined;
       res.thinker = true;
+    }
+  }
+
+  if (u.brain !== undefined) {
+    const parsed = parseBrainSetting(u.brain);
+    if (!parsed.ok) res.errors.push(parsed.error);
+    else if (JSON.stringify(parsed.brain ?? null) !== JSON.stringify(c.ai.brain ?? null)) {
+      if (parsed.brain) c.ai.brain = parsed.brain; else delete c.ai.brain;
+      res.brain = true;
     }
   }
 
