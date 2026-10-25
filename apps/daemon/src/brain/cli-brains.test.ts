@@ -2,7 +2,7 @@ import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest';
 import fs from 'node:fs';
 import os from 'node:os';
 import path from 'node:path';
-import { createCliBrains, type CliBrainsDeps } from './cli-brains';
+import { agyHookChanged, createCliBrains, type CliBrainsDeps } from './cli-brains';
 import { BrainRuns, type BrainRun } from './runs';
 import type { PermissionRequest } from './permissions';
 import type { YuriForm } from './forms';
@@ -124,6 +124,23 @@ describe('createCliBrains', () => {
     // An unknown or Claude run id is denied without a card.
     expect(await cli.agyApprove(`brain_${job(cli.runs, 'claude').id}`, body)).toMatchObject({ decision: 'deny' });
     expect(cards).toHaveLength(1);
+  });
+
+  it('agy hook installed: only a chosen agy re-checks its status; otherwise the capability updates with no exec or status change', async () => {
+    const exec = vi.fn(async () => ({ code: 0, stdout: 'agy 1.4.7' }));
+    const { cli } = make({ agy: { run: vi.fn() as never, exec, nodePath: process.execPath } });
+    const statuses = vi.fn();
+    cli.agy.setOnStatusChange(statuses);
+    expect(cli.agy.capabilities.approvals).toBe('none');
+    fs.writeFileSync(path.join(tmp, 'hooks.json'), JSON.stringify({
+      'yuri-approvals': { enabled: true, PreToolUse: [{ matcher: 'run_command', hooks: [{ type: 'command', command: '/x/bridge' }] }] },
+    }));
+    await agyHookChanged(cli, false);
+    expect(cli.agy.capabilities.approvals).toBe('shell-only');
+    expect(exec).not.toHaveBeenCalled();
+    expect(statuses).not.toHaveBeenCalled();
+    await agyHookChanged(cli, true);
+    expect(exec).toHaveBeenCalledWith('agy', ['--version']);
   });
 
   it('shutdown gate: a Claude run still in setup when shutdown begins never spawns', async () => {

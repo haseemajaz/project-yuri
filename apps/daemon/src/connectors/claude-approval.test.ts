@@ -74,6 +74,10 @@ describe('claudeJobForHint', () => {
     expect(claudeJobForHint('job_run', jobs)?.id).toBe('job_run');
     for (const h of ['job_done', 'job_agy', 'job_nope', undefined]) expect(claudeJobForHint(h, jobs), String(h)).toBeUndefined();
   });
+  it("never names her own Claude-brain job (it runs by its own bearer, not the shared one's hint)", () => {
+    const brainJobs = [{ id: 'job_b', agent: 'claude', status: 'running', task: 't', viaBrain: true }];
+    expect(claudeJobForHint('job_b', brainJobs)).toBeUndefined();
+  });
 });
 
 describe('toolApprovalNeed', () => {

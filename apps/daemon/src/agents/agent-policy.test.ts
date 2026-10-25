@@ -105,6 +105,22 @@ describe('resolveContinuation', () => {
     if (!wrong.ok) expect(wrong.error).toContain('only be continued by opencode');
     expect(resolveContinuation('', past, undefined, undefined).ok).toBe(false);
   });
+  it("her own job that ran on a CLI brain continues as her own job, by the brain's id, its worker alias or opencode", () => {
+    const onClaude = { id: 'job_c', agent: 'opencode', brain: 'claude', sessionId: 'c-1', directory: '/repo' };
+    for (const asked of [undefined, 'claude', 'Claude', 'opencode']) {
+      expect(resolveContinuation('job_c', onClaude, asked, undefined), String(asked)).toEqual({ ok: true, agent: 'opencode', sessionId: 'c-1', cwd: '/repo' });
+    }
+    const onAgy = { id: 'job_a', agent: 'opencode', brain: 'agy', sessionId: 'a-1', directory: '/repo' };
+    for (const asked of [undefined, 'agy', 'antigravity', 'opencode']) {
+      expect(resolveContinuation('job_a', onAgy, asked, undefined), String(asked)).toMatchObject({ ok: true, agent: 'opencode' });
+    }
+    const wrong = resolveContinuation('job_c', onClaude, 'antigravity', undefined);
+    expect(wrong.ok).toBe(false);
+    if (!wrong.ok) expect(wrong.error).toBe('Job job_c ran on her Claude Code brain; it can only be continued there, not by antigravity.');
+    const wrongAgy = resolveContinuation('job_a', onAgy, 'claude', undefined);
+    if (!wrongAgy.ok) expect(wrongAgy.error).toContain('her Antigravity brain');
+    expect(wrongAgy.ok).toBe(false);
+  });
   it('respects a disabled agent', () => {
     const r = resolveContinuation('job_1', past, undefined, { opencode: { enabled: false } });
     expect(r.ok).toBe(false);

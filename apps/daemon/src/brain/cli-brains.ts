@@ -70,6 +70,16 @@ export interface CliBrains {
   sweep(): BrainRun[];
 }
 
+/**
+ * The user installed or removed agy's approval hook: a brain `ai.brain` chooses re-checks its whole
+ * status (the hook and `agy --version`); one nobody chose only re-reads the hook — no agy exec, no
+ * status change broadcast.
+ */
+export async function agyHookChanged(cli: Pick<CliBrains, 'agy'>, chosen: boolean): Promise<void> {
+  if (chosen) await cli.agy.warm();
+  else cli.agy.refreshApprovals();
+}
+
 export function createCliBrains(d: CliBrainsDeps): CliBrains {
   const runFilesDir = d.runFilesDir ?? BRAIN_RUNS_DIR;
   const runs = new BrainRuns(d.runsFile);

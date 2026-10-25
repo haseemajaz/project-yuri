@@ -37,7 +37,7 @@ import { removeTokenFile, verifyUpgrade, writeTokenFile, type SocketAuth } from 
 import { opencodeBrain, type Worker } from './brain/opencode-brain';
 import { applyBrainConfig, brain } from './brain/brain-router';
 import { resolveBrainChoices } from './brain/brain-choice';
-import { createCliBrains, type CliBrains } from './brain/cli-brains';
+import { agyHookChanged, createCliBrains, type CliBrains } from './brain/cli-brains';
 import { isBrainJob } from './brain/agy/approve';
 import type { BrainRun } from './brain/runs';
 import { hooksPath as agyHooksPath } from './agy/approval-hook';
@@ -646,15 +646,19 @@ export class DaemonServer {
       },
     };
     this.toolAgent.setProjectHooks(this.projectHooks);
-    // Her own job that ran on a CLI brain is continued as her own job again ('opencode' dispatch):
-    // the router resumes it on the brain that owns its session. A worker's job keeps its agent.
-    const ownAgent = (agent: string, sessionId?: string): string =>
-      (agent === 'claude' || agent === 'agy') && sessionId && brain.ownerOf(sessionId)?.id === agent ? 'opencode' : agent;
+    // Her own job that ran on a CLI brain is continued as her own job again ('opencode' dispatch,
+    // naming the brain): the router resumes it on the brain that owns its session, never as a worker
+    // process. A worker's job keeps its agent.
+    const ownJob = (agent: string, viaBrain: boolean, sessionId?: string): { agent: string; brain?: 'claude' | 'agy' } => {
+      if (agent !== 'claude' && agent !== 'agy') return { agent };
+      const hers = viaBrain || (!!sessionId && brain.ownerOf(sessionId)?.id === agent);
+      return hers ? { agent: 'opencode', brain: agent } : { agent };
+    };
     this.toolAgent.setPastJobLookup((id) => {
       const live = jobManager.list().find((j) => j.id === id);
-      if (live) return { id: live.id, agent: live.viaBrain ? 'opencode' : live.agent, sessionId: live.sessionId, directory: live.cwd, status: live.status };
+      if (live) return { id: live.id, ...ownJob(live.agent, !!live.viaBrain, live.sessionId), sessionId: live.sessionId, directory: live.cwd, status: live.status };
       const past = this.workLog.get(id);
-      return past ? { id: past.id, agent: ownAgent(past.agent, past.sessionId), sessionId: past.sessionId, directory: past.directory, status: past.status } : undefined;
+      return past ? { id: past.id, ...ownJob(past.agent, false, past.sessionId), sessionId: past.sessionId, directory: past.directory, status: past.status } : undefined;
     });
     this.toolAgent.setSwitchModel((model) => {
       const current = this.currentModelsConfig();
@@ -3584,8 +3588,8 @@ ${agentsPromptBlock(agents)}` }] }],
         if (action === 'get') replyTo(message);
         else {
           this.broadcast(message);
-          // The agy brain reads whether this hook is in (its approvals capability) at its status check.
-          void this.cliBrains.agy.warm();
+          // The agy brain's approvals capability follows this hook; only a chosen agy is re-checked in full.
+          void agyHookChanged(this.cliBrains, resolveBrainChoices(this.config).choices.some((c) => c.agent === 'agy'));
         }
         break;
       }

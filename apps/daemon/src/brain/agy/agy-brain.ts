@@ -420,6 +420,11 @@ export class AgyBrain implements Brain {
     return this.questions.ask(run, question, options, signal);
   }
 
+  /** Re-reads whether the user's approval hook is installed (its `approvals` capability), with no exec. */
+  refreshApprovals(): void {
+    this.hookInstalled = agyApprovalsInstalled(this.d.hooksFile);
+  }
+
   // ---- status -------------------------------------------------------------------------------
 
   private setStatus(s: BrainStatus): void {

@@ -65,8 +65,11 @@ export function withClaudeJob<T extends { directory: string }>(
   return { ...req, directory: job.cwd ?? req.directory, job: { id: job.id, agent: 'claude', task: job.task } };
 }
 
-/** The X-Yuri-Job hint names a card only when it is a RUNNING Claude Code job; anything else is ignored. */
-export function claudeJobForHint<J extends { id: string; agent: string; status: string }>(hint: string | undefined, jobs: J[]): J | undefined {
+/**
+ * The X-Yuri-Job hint names a card only when it is a RUNNING Claude Code worker job; anything else is
+ * ignored — her own Claude-brain jobs too (they run by their own bearer, never the shared one's hint).
+ */
+export function claudeJobForHint<J extends { id: string; agent: string; status: string; viaBrain?: boolean }>(hint: string | undefined, jobs: J[]): J | undefined {
   if (!hint) return undefined;
-  return jobs.find((j) => j.id === hint && j.agent === 'claude' && j.status === 'running');
+  return jobs.find((j) => j.id === hint && j.agent === 'claude' && j.status === 'running' && !j.viaBrain);
 }

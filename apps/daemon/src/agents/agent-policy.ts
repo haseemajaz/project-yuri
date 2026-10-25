@@ -101,10 +101,19 @@ export function applyAgentsUpdate(
 /** A past job as the work log remembers it — just what continuing one needs. */
 export interface PastJob {
   id: string;
+  /** What continuing it dispatches as: 'opencode' for her own job, whichever brain ran it. */
   agent: string;
+  /** Her own job that ran on a CLI brain: that brain (it resumes there, never as a worker process). */
+  brain?: 'claude' | 'agy';
   sessionId?: string;
   directory?: string;
 }
+
+/** What the model may call her CLI brain's job when continuing it: the brain's id, its worker alias, or her own. */
+const BRAIN_ALIASES: Record<'claude' | 'agy', { names: string[]; label: string }> = {
+  claude: { names: ['claude', 'opencode'], label: 'her Claude Code brain' },
+  agy: { names: ['agy', 'antigravity', 'opencode'], label: 'her Antigravity brain' },
+};
 
 export type ContinuationCheck =
   | { ok: true; agent: string; sessionId: string; cwd: string }
@@ -129,7 +138,11 @@ export function resolveContinuation(
     return { ok: false, error: `Job ${id} has no saved session to continue (it may have failed to start). Start a new job instead.` };
   }
   const asked = typeof requestedAgent === 'string' && requestedAgent.trim() ? requestedAgent.trim().toLowerCase() : past.agent;
-  if (asked !== past.agent) {
+  const viaBrain = past.brain ? BRAIN_ALIASES[past.brain] : undefined;
+  if (viaBrain && !viaBrain.names.includes(asked)) {
+    return { ok: false, error: `Job ${id} ran on ${viaBrain.label}; it can only be continued there, not by ${asked}.` };
+  }
+  if (!viaBrain && asked !== past.agent) {
     return { ok: false, error: `Job ${id} ran on ${past.agent}; it can only be continued by ${past.agent}, not ${asked}.` };
   }
   const allowed = checkDispatch(past.agent, cfg);
