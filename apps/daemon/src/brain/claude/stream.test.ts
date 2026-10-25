@@ -128,8 +128,9 @@ describe('classifyFailure', () => {
     'API Error: 529 overloaded_error',
     "You've hit your limit \u00b7 resets 3pm",
     '5-hour limit reached',
-    'Claude AI usage limit reached|1790000000',
     "You've hit your weekly limit",
+    'limit reached \u00b7 resets 3pm',
+    'resets at 11:30 PM',
   ])('limit shape %s → unavailable', (text) => {
     expect(classifyFailure(r(text), '')).toBe('unavailable')
     expect(classifyFailure(r(null), text)).toBe('unavailable')
@@ -138,6 +139,26 @@ describe('classifyFailure', () => {
     '%s → model_unavailable',
     (text) => expect(classifyFailure(r(text), '')).toBe('model_unavailable'),
   )
+  it.each([
+    'Max turns limit reached',
+    'error: context limit reached, compacting',
+    'Tool output limit reached',
+    'Read failed: line limit reached',
+    'cache resets 2 times',
+    'Bash command timed out; resets 3 retries',
+  ])('benign text %s → error (result text, errors and stderr)', (text) => {
+    expect(classifyFailure(r(text), '')).toBe('error')
+    expect(classifyFailure(r(null, [text]), '')).toBe('error')
+    expect(classifyFailure(r(null), text)).toBe('error')
+  })
+  it('subtype error_max_turns → error, never unavailable', () => {
+    expect(classifyFailure({ ...r('Reached max turns (1)'), subtype: 'error_max_turns' }, '')).toBe('error')
+    expect(classifyFailure({ ...r('rate limit'), subtype: 'error_max_turns' }, '')).toBe('error')
+  })
+  it('stderr is a source only when the result carries no failure text', () => {
+    expect(classifyFailure(r('boom'), 'API Error: 429')).toBe('error')
+    expect(classifyFailure(r(null), 'API Error: 429')).toBe('unavailable')
+  })
   it('anything else → error', () => {
     expect(classifyFailure(r('boom'), '')).toBe('error')
     expect(classifyFailure(r(null), 'Unknown --effort value')).toBe('error')

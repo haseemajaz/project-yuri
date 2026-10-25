@@ -101,13 +101,29 @@ export function parseClaudeLines(line: string): ClaudeEvent[] {
 export const parseClaudeLine = (line: string): ClaudeEvent | null => parseClaudeLines(line)[0] ?? null
 
 const NOT_LOGGED_IN = /not logged in|please run \/login|invalid api key|oauth token has expired/i
-const LIMIT = /usage limit|rate limit|\b429\b|overloaded|hit your .{0,30}limit|limit reached|resets \d/i
+const LIMIT = new RegExp(
+  [
+    'usage limit',
+    'rate limit',
+    '\\b429\\b',
+    'overloaded',
+    'hit your (\\d+-hour |weekly |daily |session )?(usage )?limit',
+    '\\d+-hour limit reached',
+    'limit reached.{0,40}resets',
+    'resets (at )?\\d{1,2}(:\\d{2})?\\s?(am|pm)',
+  ].join('|'),
+  'i',
+)
 const MODEL_GONE = /\bmodel\b[^\n]{0,80}\bnot (found|available)\b|\b(unknown|invalid) model\b/i
 
 /** Why a failed run failed. `unavailable` = this agent cannot answer now (next brain may); `model_unavailable` =
  *  the tier's model is gone (step down); anything else is a plain error. Conservative: unknown text → 'error'. */
 export function classifyFailure(r: ClaudeResultEvent, stderr: string): 'unavailable' | 'model_unavailable' | 'error' {
-  const hay = [r.text ?? '', ...r.errors, stderr].join('\n')
+  // A run that merely ran out of turns is not an availability problem, whatever its text says.
+  if (r.subtype === 'error_max_turns') return 'error'
+  // stderr is noisy (warnings, logs): read it only when the result itself carries no failure text.
+  const own = [r.text ?? '', ...r.errors].join('\n')
+  const hay = own.trim() ? own : stderr
   if (MODEL_GONE.test(hay)) return 'model_unavailable'
   if (NOT_LOGGED_IN.test(hay) || LIMIT.test(hay)) return 'unavailable'
   return 'error'
