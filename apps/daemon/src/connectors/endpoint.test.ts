@@ -2,6 +2,13 @@ import { afterEach, describe, expect, it, vi } from 'vitest';
 import type { AddressInfo } from 'node:net';
 import { formatToolHits, handleRpc, startConnectorEndpoint, takeSession, type ConnectorEndpoint } from './endpoint';
 import type { CallOrigin, Consumer, HubTool } from './hub';
+import fs from 'node:fs';
+import os from 'node:os';
+import path from 'node:path';
+import { BrainRuns, type BrainRun } from '../brain/runs';
+import { BRAIN_TOOLS } from './brain-tools';
+import { pluginHandlers } from './plugin-routes';
+import { RoutineGrants } from '../routines/grants';
 
 const tool: HubTool = {
   name: 'github__list_issues', connectorId: 'github', tool: 'list_issues', description: 'List issues',
@@ -405,5 +412,148 @@ describe('approval_prompt (Claude Code --permission-prompt-tool)', () => {
     expect((await rpc(prompt(writeArgs), {}, 'brain-tok')).json.result.isError).toBe(true);
     expect((await rpc(prompt(writeArgs), { 'x-yuri-job': 'job_9' }, 'agent-tok')).json.result.isError).toBe(true);
     expect(seen).toHaveLength(1);
+  });
+});
+
+describe('CLI-brain runs (consumer "Yuri (<agent>)", identified only by the run token)', () => {
+  const names = (r: any) => r.result.tools.map((t: any) => t.name);
+  const call = (name: string, args: Record<string, unknown>, meta?: Record<string, unknown>) =>
+    ({ jsonrpc: '2.0', id: 3, method: 'tools/call', params: { name, arguments: args, ...(meta ? { _meta: meta } : {}) } });
+
+  function setup(o: { approve?: (run: BrainRun, toolName: string, input: unknown, signal: AbortSignal) => Promise<{ allow: boolean; message?: string }>; grants?: RoutineGrants } = {}) {
+    const dir = fs.mkdtempSync(path.join(os.tmpdir(), 'yuri-ep-runs-'));
+    const runs = new BrainRuns(path.join(dir, 'runs.json'));
+    const hub = makeHub();
+    const saveMemory = vi.fn(async () => ({ ok: true as const, memory: {} }));
+    const handlers = pluginHandlers({
+      context: async (q) => `about ${q}`, sessionInfo: async () => null, projectBrief: async () => undefined, userName: () => 'Ankur',
+      saveMemory, person: () => 'nobody', searchNotes: async () => '', readNote: () => '', updateNote: () => '',
+      reach: { ask: async () => 'x', remember: async () => ({ ok: true, memory: {} }), notify: () => {}, record: () => {} },
+      sessionWorkers: async () => [], sessionKind: async () => undefined, runDelegate: async () => '',
+      grants: o.grants ?? new RoutineGrants(), record: () => {},
+    });
+    return {
+      dir, runs, hub, saveMemory,
+      start: () => startConnectorEndpoint(hub, undefined, {
+        brainRun: (t) => runs.byToken(t), brainTools: handlers, grants: o.grants,
+        ...(o.approve ? { approveBrainTool: o.approve } : {}),
+        claudeApprove: async () => ({ allow: true }),
+      }),
+      cleanup: () => fs.rmSync(dir, { recursive: true, force: true }),
+    };
+  }
+
+  it('a live run token is consumer "Yuri (<agent>)" with hub + meta + approval_prompt + Yuri\'s tools; an ended one is 401', async () => {
+    const s = setup({ approve: async () => ({ allow: true }) });
+    ep = await s.start();
+    const claude = s.runs.start({ agent: 'claude', sessionId: 'ses_c', kind: 'job', cwd: '/w', title: 't', workers: [] });
+    const agy = s.runs.start({ agent: 'agy', sessionId: null, kind: 'think', cwd: '/w', title: 't', workers: [] });
+    const list = await rpc({ jsonrpc: '2.0', id: 1, method: 'tools/list' }, {}, claude.token);
+    expect(names(list.json)).toEqual([
+      'github__list_issues', 'github__create_issue', 'find_connected_tools', 'use_connected_tool', 'approval_prompt',
+      ...BRAIN_TOOLS.map((t) => t.name),
+    ]);
+    await rpc(call('github__list_issues', {}), {}, claude.token);
+    await rpc(call('github__list_issues', {}), {}, agy.token);
+    expect(s.hub.calls.map((c) => c.who)).toEqual(['Yuri (claude)', 'Yuri (agy)']);
+    // Yuri's own tools answer for the run.
+    const recall = await rpc(call('yuri_recall', { query: 'tea' }), {}, claude.token);
+    expect(recall.json.result).toEqual({ content: [{ type: 'text', text: 'about tea' }], isError: false });
+    await rpc(call('yuri_remember', { content: 'likes tea', type: 'preference' }), {}, agy.token);
+    expect(s.saveMemory).toHaveBeenCalledWith('likes tea (via Antigravity)', 'Antigravity: likes tea', 'preference');
+    s.runs.end(claude.token, 'done');
+    expect((await rpc({ jsonrpc: '2.0', id: 1, method: 'tools/list' }, {}, claude.token)).status).toBe(401);
+    expect((await rpc({ jsonrpc: '2.0', id: 1, method: 'tools/list' }, {}, agy.token)).status).toBe(200);
+    s.cleanup();
+  });
+
+  it('X-Yuri-Consumer "Yuri (claude)" with the shared bearer is still "Claude Code", and sees no Yuri tools', async () => {
+    const s = setup();
+    ep = await s.start();
+    const list = await rpc({ jsonrpc: '2.0', id: 1, method: 'tools/list' }, { 'x-yuri-consumer': 'Yuri (claude)' });
+    expect(names(list.json)).not.toContain('yuri_recall');
+    await rpc(call('github__list_issues', {}), { 'x-yuri-consumer': 'Yuri (claude)' });
+    expect(s.hub.calls.map((c) => c.who)).toEqual(['Claude Code']);
+    const r = await rpc(call('yuri_recall', { query: 'x' }), { 'x-yuri-consumer': 'Yuri (agy)' });
+    expect(r.json.result.isError).toBe(true);
+    s.cleanup();
+  });
+
+  it('a summary run is refused on every tools/call', async () => {
+    let asked = 0;
+    const s = setup({ approve: async () => { asked++; return { allow: true }; } });
+    ep = await s.start();
+    const sum = s.runs.start({ agent: 'claude', sessionId: 'ses_s', kind: 'summary', cwd: '/w', title: 'Summarising', workers: ['claude'] });
+    for (const [name, args] of [
+      ['github__list_issues', {}], ['find_connected_tools', { query: 'issue' }], ['use_connected_tool', { tool: 'github__list_issues', arguments: {} }],
+      ['approval_prompt', { tool_name: 'Write', input: { file_path: '/x' } }], ['yuri_recall', { query: 'x' }],
+      ['yuri_remember', { content: 'x', type: 'fact' }], ['yuri_delegate', { worker: 'claude', task: 't' }],
+    ] as const) {
+      const r = await rpc(call(name, args), {}, sum.token);
+      expect(r.json.result.isError, name).toBe(true);
+      expect(r.json.result.content[0].text, name).toContain('summary session');
+    }
+    expect(s.hub.calls).toEqual([]);
+    expect(s.saveMemory).not.toHaveBeenCalled();
+    expect(asked).toBe(0);
+    s.cleanup();
+  });
+
+  it("approval_prompt goes to approveBrainTool with the run, in Claude Code's answer shape", async () => {
+    const seen: any[] = [];
+    const s = setup({ approve: async (run, toolName, input, signal) => { seen.push({ run: run.id, toolName, input, signal }); return toolName === 'Write' ? { allow: true } : { allow: false, message: 'The user declined.' }; } });
+    ep = await s.start();
+    const r = s.runs.start({ agent: 'claude', sessionId: 'ses_c', kind: 'job', cwd: '/w', title: 't', workers: [] });
+    const ok = await rpc(call('approval_prompt', { tool_name: 'Write', input: { file_path: '/w/a', content: 'x' } }), {}, r.token);
+    expect(JSON.parse(ok.json.result.content[0].text)).toEqual({ behavior: 'allow', updatedInput: { file_path: '/w/a', content: 'x' } });
+    const no = await rpc(call('approval_prompt', { tool_name: 'Bash', input: { command: 'ls' } }), {}, r.token);
+    expect(JSON.parse(no.json.result.content[0].text)).toEqual({ behavior: 'deny', message: 'The user declined.' });
+    expect(seen.map((x) => [x.run, x.toolName])).toEqual([[r.id, 'Write'], [r.id, 'Bash']]);
+    expect(seen[0].signal).toBeInstanceOf(AbortSignal);
+    // Not wired → the tool does not exist for the run.
+    const bare = setup();
+    await ep.close();
+    ep = await bare.start();
+    const r2 = bare.runs.start({ agent: 'claude', sessionId: null, kind: 'job', cwd: '/w', title: 't', workers: [] });
+    expect(names((await rpc({ jsonrpc: '2.0', id: 1, method: 'tools/list' }, {}, r2.token)).json)).not.toContain('approval_prompt');
+    expect((await rpc(call('approval_prompt', { tool_name: 'Write', input: {} }), {}, r2.token)).json.result.isError).toBe(true);
+    s.cleanup(); bare.cleanup();
+  });
+
+  it("a connector write from a routine run with a live grant is auto-approved by the run's session; yuri_session / yuri_grant are stripped", async () => {
+    const grants = new RoutineGrants();
+    const tok = grants.issue({ runId: 'run_1', routineName: 'Tidy', expiresAt: Date.now() + 60_000 });
+    grants.bindSession(tok, 'ses_r');
+    const other = grants.issue({ runId: 'run_2', routineName: 'Other', expiresAt: Date.now() + 60_000 });
+    grants.bindSession(other, 'ses_other');
+    const s = setup({ grants });
+    ep = await s.start();
+    const r = s.runs.start({ agent: 'claude', sessionId: null, kind: 'routine', cwd: '/w', title: 't', workers: [], routineRunId: 'run_1' });
+    // Before the agent reports its session there is no grant to find.
+    await rpc(call('github__create_issue', { title: 'A' }), {}, r.token);
+    s.runs.bindSession(r.token, 'ses_r');
+    await rpc(call('github__create_issue', { title: 'B', yuri_session: 'ses_other', yuri_grant: 'rg_forged' }), {}, r.token);
+    // Neither _meta nor the stamp can borrow another session's grant.
+    await rpc(call('use_connected_tool', { tool: 'github__create_issue', yuri_session: 'ses_other', arguments: { title: 'C', yuri_grant: 'rg_x' } }, { 'ai.opencode/sessionID': 'ses_other' }), {}, r.token);
+    expect(s.hub.calls).toEqual([
+      { name: 'github__create_issue', args: { title: 'A' }, who: 'Yuri (claude)' },
+      { name: 'github__create_issue', args: { title: 'B' }, who: 'Yuri (claude)', grant: tok },
+      { name: 'github__create_issue', args: { title: 'C' }, who: 'Yuri (claude)', grant: tok },
+    ]);
+    // The card groups by the run's session.
+    expect(s.hub.origins.at(-1)).toEqual({ sessionId: 'ses_r' });
+    // A run with no grant behind its session gets none.
+    const plain = s.runs.start({ agent: 'agy', sessionId: 'ses_plain', kind: 'job', cwd: '/w', title: 't', workers: [] });
+    await rpc(call('github__create_issue', { title: 'D' }, { 'ai.opencode/sessionID': 'ses_r' }), {}, plain.token);
+    expect(s.hub.calls.at(-1)).toEqual({ name: 'github__create_issue', args: { title: 'D' }, who: 'Yuri (agy)' });
+    s.cleanup();
+  });
+
+  it('without brainRun wired, a run token is just an unknown bearer', async () => {
+    const s = setup();
+    ep = await startConnectorEndpoint(s.hub);
+    const r = s.runs.start({ agent: 'claude', sessionId: null, kind: 'job', cwd: '/w', title: 't', workers: [] });
+    expect((await rpc({ jsonrpc: '2.0', id: 1, method: 'ping' }, {}, r.token)).status).toBe(401);
+    s.cleanup();
   });
 });

@@ -34,11 +34,14 @@ function writePrivate(file: string, body: unknown): void {
   fs.chmodSync(file, 0o600); // writeFileSync's mode is masked by umask and ignored on overwrite
 }
 
+/** The `--mcp-config` body: the one `yuri` server. Shared with CLI-brain runs (brain/run-files.ts). */
+export function yuriMcpConfig(url: string, headers: Record<string, string>): object {
+  return { mcpServers: { [SERVER_NAME]: { type: 'http', url, headers } } };
+}
+
 export function writeAgentMcpFiles(ep: ConnectorEndpoint, dir: string): { claudeConfig: string } {
   const claudeConfig = path.join(dir, 'claude-mcp.json');
-  writePrivate(claudeConfig, {
-    mcpServers: { [SERVER_NAME]: { type: 'http', url: ep.url, headers: headers(ep, 'Claude Code') } },
-  });
+  writePrivate(claudeConfig, yuriMcpConfig(ep.url, headers(ep, 'Claude Code')));
   return { claudeConfig };
 }
 

@@ -10,6 +10,8 @@ import type { RoutineGrants } from '../routines/grants';
 import { noteAutoApprovedPermission, routineGrantForPermission } from '../routines/auto-approve';
 import { callReachTool, type ReachDeps } from './reach-tools';
 import type { ActivityLog } from '../activity-log';
+import type { BrainRun } from '../brain/runs';
+import type { BrainConsumer } from './hub';
 
 export interface PluginRouteDeps {
   brief(sessionID: string): Promise<string>;
@@ -21,7 +23,7 @@ export interface PluginRouteDeps {
   noteUpdate(sessionID: string, p: string, bullets: string[]): Promise<string>;
   notify(sessionID: string, m: string): Promise<string>;
   /** `signal` aborts when the plugin hangs up (its turn was cancelled). */
-  ask(sessionID: string, q: string, signal?: AbortSignal): Promise<string>;
+  ask(sessionID: string, q: string, signal?: AbortSignal, options?: string[]): Promise<string>;
   delegate(sessionID: string, worker: Worker, task: string, directory?: string, signal?: AbortSignal): Promise<string>;
   grantCheck(sessionID: string, action: string, resources: string[]): Promise<{ allow: boolean }>;
 }
@@ -68,7 +70,12 @@ export async function handlePluginCall(
         return ok(await deps.noteUpdate(need('sessionID'), need('path'), bullets));
       }
       case 'notify': return ok(await deps.notify(need('sessionID'), need('message')));
-      case 'ask': return ok(await deps.ask(need('sessionID'), need('question'), signal));
+      case 'ask': {
+        // Choices are offered only by CLI-brain runs' yuri_ask_user; the opencode plugin sends none.
+        const options = Array.isArray(b.options) ? b.options.filter((x): x is string => typeof x === 'string' && !!x.trim()) : [];
+        const [sessionID, question] = [need('sessionID'), need('question')];
+        return ok(await (options.length ? deps.ask(sessionID, question, signal, options) : deps.ask(sessionID, question, signal)));
+      }
       case 'delegate': {
         const worker = need('worker');
         if (!isWorker(worker)) throw new BadRequest('"worker" must be claude or antigravity.');
@@ -143,101 +150,183 @@ function workersLine(workers: Worker[]): string {
   return `If the user asked you to use ${names} for part of this task, hand that part to it with the yuri_delegate tool instead of doing it yourself.`;
 }
 
-export function createPluginDeps(src: PluginSources, now: () => number = Date.now): PluginRouteDeps {
+/** What CLI-brain runs add to the sources; without them a run's question or delegation is refused. */
+export interface BrainRunSources {
+  /** A run's `yuri_ask_user`: Yuri's own question card (RunQuestions), never the ReachLimiter path. */
+  askUser?(run: BrainRun, question: string, options: string[] | undefined, signal?: AbortSignal): Promise<string>;
+  /** Runs an allowed delegation for a run and resolves with the worker's result. */
+  delegateForRun?(run: BrainRun, worker: Worker, task: string, directory?: string, signal?: AbortSignal): Promise<string>;
+}
+
+/**
+ * One handler table, two kinds of caller. `opencode` serves /plugin/* (her opencode sessions, each
+ * named by the sessionID in the body). `forRun` serves the same methods as the `yuri_*` MCP tools
+ * of one CLI-brain run, known only by its bearer: the sessionID argument is ignored there, and
+ * the run (kind, workers, folder) answers every question the opencode path asks of the session.
+ */
+export interface PluginHandlers {
+  opencode: PluginRouteDeps;
+  forRun(run: BrainRun): PluginRouteDeps;
+}
+
+/** Who a call is from, as each method needs it. */
+interface Caller {
+  /** Brief cache key. */
+  key(sessionID: string): string;
+  /** Provenance on saved memories, e.g. "opencode", "Claude Code". */
+  via: string;
+  /** The ReachLimiter bucket and label of its notifications. */
+  reachAs: string;
+  info(sessionID: string): Promise<{ directory?: string; title?: string } | null>;
+  isSummary(sessionID: string): Promise<boolean>;
+  workers(sessionID: string): Promise<Worker[]>;
+  ask(sessionID: string, q: string, options: string[] | undefined, signal?: AbortSignal): Promise<string>;
+  delegate(sessionID: string, worker: Worker, task: string, directory?: string, signal?: AbortSignal): Promise<string>;
+  /** The session a routine grant is looked up by. */
+  grantSession(sessionID: string): string;
+}
+
+/** How a run's memories are tagged, as `(via opencode)` tags hers. */
+const RUN_VIA: Record<string, string> = { claude: 'Claude Code', agy: 'Antigravity' };
+
+/** The endpoint consumer of a CLI-brain run: `Yuri (claude)`, `Yuri (agy)`. */
+export const brainConsumerFor = (run: Pick<BrainRun, 'agent'>): BrainConsumer => `Yuri (${run.agent as 'claude' | 'agy'})`;
+
+export function pluginHandlers(src: PluginSources & BrainRunSources, now: () => number = Date.now): PluginHandlers {
   const briefs = new Map<string, { at: number; text: string }>();
   // `<runId>\0<action>` → when it was last recorded.
   const recentGrants = new Map<string, number>();
 
-  const reach = async (tool: 'yuri_notify' | 'yuri_ask_user', args: Record<string, unknown>, signal?: AbortSignal): Promise<string> => {
-    const r = await callReachTool(tool, args, CONSUMER, src.reach, signal);
+  const reach = async (who: string, tool: 'yuri_notify' | 'yuri_ask_user', args: Record<string, unknown>, signal?: AbortSignal): Promise<string> => {
+    const r = await callReachTool(tool, args, who, src.reach, signal);
     if (r.isError) throw new PluginError(r.text);
     return r.text;
   };
-  // A roll-up session must never write, ask, notify or delegate, even if v2's rule order let a
-  // tool through its deny-only permissions. Her summary sessions are always in the brain's
-  // in-memory set, so a failed lookup is not one of them.
-  const isSummary = async (sessionID: string) => (await src.sessionKind(sessionID).catch(() => undefined)) === 'summary';
-  const refuseSummary = async (sessionID: string) => {
-    if (await isSummary(sessionID)) throw new PluginError(SUMMARY_REFUSAL);
+
+  const opencodeCaller: Caller = {
+    key: (sid) => sid,
+    via: CONSUMER,
+    reachAs: CONSUMER,
+    info: (sid) => src.sessionInfo(sid),
+    // A roll-up session must never write, ask, notify or delegate, even if v2's rule order let a
+    // tool through its deny-only permissions. Her summary sessions are always in the brain's
+    // in-memory set, so a failed lookup is not one of them.
+    isSummary: async (sid) => (await src.sessionKind(sid).catch(() => undefined)) === 'summary',
+    // Only a worker the user named for this task (tagged on the session when it was made).
+    workers: (sid) => src.sessionWorkers(sid),
+    ask: (_sid, q, _options, signal) => reach(CONSUMER, 'yuri_ask_user', { question: q }, signal),
+    delegate: (sid, worker, task, directory, signal) => src.runDelegate(sid, worker, task, directory, signal),
+    grantSession: (sid) => sid,
   };
 
-  return {
-    async brief(sessionID) {
-      const hit = briefs.get(sessionID);
-      if (hit && now() - hit.at < BRIEF_TTL_MS) return hit.text;
-      // A roll-up summarises only the day summaries in its prompt: no memories, no project notes.
-      if (await isSummary(sessionID)) return '';
-      const info = await src.sessionInfo(sessionID).catch(() => null);
-      const task = (info?.title ?? '').replace(/^Yuri · /, '');
-      const [context, project, workers] = await Promise.all([
-        task ? src.context(task).catch(() => '') : Promise.resolve(''),
-        src.projectBrief(info?.directory, task).catch(() => undefined),
-        src.sessionWorkers(sessionID).catch(() => [] as Worker[]),
-      ]);
-      const text = [
-        `You work for Yuri on behalf of ${src.userName() || 'the user'}. Report results plainly so she can say them.`,
-        workersLine(workers), context, project ?? '',
-      ].filter((s) => s.trim()).join('\n\n');
-      if (briefs.size >= BRIEF_CACHE_MAX) briefs.delete(briefs.keys().next().value as string);
-      briefs.set(sessionID, { at: now(), text });
-      return text;
+  const runCaller = (run: BrainRun): Caller => ({
+    key: () => `brain:${run.id}`,
+    via: RUN_VIA[run.agent] ?? run.agent,
+    reachAs: brainConsumerFor(run),
+    info: async () => ({ directory: run.cwd, title: run.title }),
+    isSummary: async () => run.kind === 'summary',
+    workers: async () => run.workers,
+    ask: async (_sid, q, options, signal) => {
+      if (!src.askUser) throw new PluginError('Questions to the user are not available here; carry on without asking.');
+      return src.askUser(run, q, options, signal);
     },
-    async recall(q) {
-      return (await src.context(q)) || 'Nothing relevant remembered.';
+    delegate: async (_sid, worker, task, directory, signal) => {
+      if (!src.delegateForRun) throw new PluginError('Delegation is not available here; do the work yourself.');
+      return src.delegateForRun(run, worker, task, directory, signal);
     },
-    async remember(sessionID, { content, type }) {
-      await refuseSummary(sessionID);
-      const c = content.slice(0, MAX_CONTENT);
-      if (type !== 'fact' && type !== 'preference' && type !== 'task') throw new PluginError('"type" must be fact, preference or task.');
-      // Provenance travels with the note, as yuri_remember's does: it is replayed to Yuri later.
-      const r = await src.saveMemory(`${c} (via ${CONSUMER})`, `${CONSUMER}: ${c.slice(0, 50)}`, type);
-      if (!r.ok) throw new PluginError(r.error);
-      return 'Saved.';
-    },
-    async person(name) { return src.person(name); },
-    async notesSearch(q) { return refusal(await src.searchNotes(q)); },
-    async noteRead(p) { return refusal(src.readNote(p)); },
-    async noteUpdate(sessionID, p, bullets) {
-      await refuseSummary(sessionID);
-      return refusal(src.updateNote(p, bullets));
-    },
-    async notify(sessionID, m) {
-      await refuseSummary(sessionID);
-      await reach('yuri_notify', { message: m });
-      return 'Shown to the user.';
-    },
-    async ask(sessionID, q, signal) {
-      await refuseSummary(sessionID);
-      return reach('yuri_ask_user', { question: q }, signal);
-    },
-    async delegate(sessionID, worker, task, directory, signal) {
-      await refuseSummary(sessionID);
-      // Only a worker the user named for this task (tagged on the session when it was made).
-      const allowed = await src.sessionWorkers(sessionID).catch(() => [] as Worker[]);
-      if (!allowed.includes(worker)) throw new PluginError(`The user didn't ask for ${WORKER_NAMES[worker]} on this task.`);
-      return src.runDelegate(sessionID, worker, task, directory, signal);
-    },
-    async grantCheck(sessionID, action, resources) {
-      // Every other permission of the grant's own session is lifted (as v1 auto-approved them), but
-      // not these two. A subagent waits for an approval nobody will give. A shell command inherits
-      // her server's env, which holds its password and the endpoint tokens, so an unattended one
-      // could answer her cards itself: shell always asks on screen. (Denies cannot be lifted here
-      // anyway: the plugin only raises `ask`.)
-      if (action === 'subagent' || action === 'shell') return { allow: false };
-      if (await isSummary(sessionID)) return { allow: false };
-      // Only the session the run's grant was bound to; a subagent child is a separate, unbound session.
-      const grant = routineGrantForPermission(src.grants, sessionID);
-      if (!grant) return { allow: false };
-      const target = resources.filter((r) => r && r !== '*').join(', ');
-      const what = `${action}${target ? `: ${target}` : ''}`;
-      const key = `${grant.runId}\0${what}`;
-      const t = now();
-      for (const [k, at] of recentGrants) if (t - at >= GRANT_DEDUPE_MS) recentGrants.delete(k);
-      if (!recentGrants.has(key)) {
-        noteAutoApprovedPermission(grant, what, src.record);
-        recentGrants.set(key, t);
-      }
-      return { allow: true };
-    },
+    // Read when asked: an agent may report its session after the run started.
+    grantSession: () => run.sessionId ?? '',
+  });
+
+  const methods = (c: Caller): PluginRouteDeps => {
+    const refuseSummary = async (sessionID: string) => {
+      if (await c.isSummary(sessionID)) throw new PluginError(SUMMARY_REFUSAL);
+    };
+    return {
+      async brief(sessionID) {
+        const key = c.key(sessionID);
+        const hit = briefs.get(key);
+        if (hit && now() - hit.at < BRIEF_TTL_MS) return hit.text;
+        // A roll-up summarises only the day summaries in its prompt: no memories, no project notes.
+        if (await c.isSummary(sessionID)) return '';
+        const info = await c.info(sessionID).catch(() => null);
+        const task = (info?.title ?? '').replace(/^Yuri · /, '');
+        const [context, project, workers] = await Promise.all([
+          task ? src.context(task).catch(() => '') : Promise.resolve(''),
+          src.projectBrief(info?.directory, task).catch(() => undefined),
+          c.workers(sessionID).catch(() => [] as Worker[]),
+        ]);
+        const text = [
+          `You work for Yuri on behalf of ${src.userName() || 'the user'}. Report results plainly so she can say them.`,
+          workersLine(workers), context, project ?? '',
+        ].filter((s) => s.trim()).join('\n\n');
+        if (briefs.size >= BRIEF_CACHE_MAX) briefs.delete(briefs.keys().next().value as string);
+        briefs.set(key, { at: now(), text });
+        return text;
+      },
+      async recall(q) {
+        return (await src.context(q)) || 'Nothing relevant remembered.';
+      },
+      async remember(sessionID, { content, type }) {
+        await refuseSummary(sessionID);
+        const ct = content.slice(0, MAX_CONTENT);
+        if (type !== 'fact' && type !== 'preference' && type !== 'task') throw new PluginError('"type" must be fact, preference or task.');
+        // Provenance travels with the note, as yuri_remember's does: it is replayed to Yuri later.
+        const r = await src.saveMemory(`${ct} (via ${c.via})`, `${c.via}: ${ct.slice(0, 50)}`, type);
+        if (!r.ok) throw new PluginError(r.error);
+        return 'Saved.';
+      },
+      async person(name) { return src.person(name); },
+      async notesSearch(q) { return refusal(await src.searchNotes(q)); },
+      async noteRead(p) { return refusal(src.readNote(p)); },
+      async noteUpdate(sessionID, p, bullets) {
+        await refuseSummary(sessionID);
+        return refusal(src.updateNote(p, bullets));
+      },
+      async notify(sessionID, m) {
+        await refuseSummary(sessionID);
+        await reach(c.reachAs, 'yuri_notify', { message: m });
+        return 'Shown to the user.';
+      },
+      async ask(sessionID, q, signal, options) {
+        await refuseSummary(sessionID);
+        return c.ask(sessionID, q, options, signal);
+      },
+      async delegate(sessionID, worker, task, directory, signal) {
+        await refuseSummary(sessionID);
+        const allowed = await c.workers(sessionID).catch(() => [] as Worker[]);
+        if (!allowed.includes(worker)) throw new PluginError(`The user didn't ask for ${WORKER_NAMES[worker]} on this task.`);
+        return c.delegate(sessionID, worker, task, directory, signal);
+      },
+      async grantCheck(sessionID, action, resources) {
+        // Every other permission of the grant's own session is lifted (as v1 auto-approved them), but
+        // not these two. A subagent waits for an approval nobody will give. A shell command inherits
+        // her server's env, which holds its password and the endpoint tokens, so an unattended one
+        // could answer her cards itself: shell always asks on screen. (Denies cannot be lifted here
+        // anyway: the plugin only raises `ask`.)
+        if (action === 'subagent' || action === 'shell') return { allow: false };
+        if (await c.isSummary(sessionID)) return { allow: false };
+        // Only the session the run's grant was bound to; a subagent child is a separate, unbound session.
+        const grant = routineGrantForPermission(src.grants, c.grantSession(sessionID));
+        if (!grant) return { allow: false };
+        const target = resources.filter((r) => r && r !== '*').join(', ');
+        const what = `${action}${target ? `: ${target}` : ''}`;
+        const key = `${grant.runId}\0${what}`;
+        const t = now();
+        for (const [k, at] of recentGrants) if (t - at >= GRANT_DEDUPE_MS) recentGrants.delete(k);
+        if (!recentGrants.has(key)) {
+          noteAutoApprovedPermission(grant, what, src.record);
+          recentGrants.set(key, t);
+        }
+        return { allow: true };
+      },
+    };
   };
+
+  return { opencode: methods(opencodeCaller), forRun: (run) => methods(runCaller(run)) };
+}
+
+/** The /plugin/* deps of her opencode sessions. */
+export function createPluginDeps(src: PluginSources & BrainRunSources, now: () => number = Date.now): PluginRouteDeps {
+  return pluginHandlers(src, now).opencode;
 }
