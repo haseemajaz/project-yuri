@@ -120,7 +120,7 @@ export function runClaude(o: ClaudeRunOptions): { done: Promise<ClaudeRunResult>
         clearTimeout(waitTimer)
         waitTimer = null
       }
-    } else if ((e.type === 'tool_result' || e.type === 'init') && !e.parentToolUseId) {
+    } else if (e.type === 'init' || (e.type === 'tool_result' && !e.parentToolUseId)) {
       // a top-level tool ran after all (a sub-agent's activity says nothing about the top-level turn): not waiting for the end any more
       if (awaitingResult) {
         awaitingResult = false

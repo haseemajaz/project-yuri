@@ -116,6 +116,6 @@ Defaults so far: Claude Code fast `haiku`/low, deep `sonnet`/default, max `opus`
 - 2026-10-25 · C1 · **`result.subtype` lies on failures.** Not-logged-in is `subtype:"success"` + `is_error:true`.
   Rule: `ok = !is_error && subtype === "success"`; classify failures by text (`classifyFailure`: "Not logged in",
   `/login`, usage/rate limit, 429, overloaded → unavailable; "model … not found/available" → model_unavailable).
-  The usage-limit shapes are inferred, not observed; verify in the live test when one can be forced.
+  The usage-limit shapes (incl. "hit your limit · resets 3pm", "limit reached") are inferred, not observed; live verification is still owed.
 - 2026-10-25 · C1 · **Synthetic fixtures** (`__fixtures__/stream-{deny,subagent,sigint}.jsonl`) are built from the
   spike prose, not captured; re-record them from a real run when the live test (`YURI_CLAUDE_IT=1`) lands.
