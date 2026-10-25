@@ -1506,7 +1506,11 @@ export class OpencodeBrain {
     try {
       const plan = await this.planTier(client, req.model);
       single = !!plan.only;
-      const session = { profile: req.profile, ...(req.workers.length ? { workers: req.workers } : {}) };
+      const session = {
+        profile: req.profile,
+        ...(req.workers.length ? { workers: req.workers } : {}),
+        ...(req.capMs !== undefined ? { capMs: req.capMs } : {}),
+      };
       const text = await this.think(client, req.task, req.prompt, req.cwd || this.thinkDir(), req.timeoutMs, session, req.trace, sessions, {
         plan,
         ...(req.onStage ? { onStage: req.onStage } : {}),
@@ -1545,11 +1549,20 @@ export class OpencodeBrain {
   ): Promise<string> {
     const timeoutMs = opts.timeoutMs ?? 90_000;
     const prompt = `Summarise these day summaries into one paragraph of at most ${maxChars} characters. Keep names, decisions, open threads and dates. Use only what is written here.\n\n${text}`;
-    const client = await this.ensureServer();
-    if (!client) throw new Error(this.failureDetail || "Yuri's opencode server is not running");
+    // As the Brain contract's errors (same messages), so the router can hand an unreachable or
+    // out-of-models roll-up to the next brain.
+    let client: OpenCodeClient | null;
+    try {
+      client = await this.ensureServer();
+    } catch (err) {
+      throw new BrainUnavailable(errText(err));
+    }
+    if (!client) throw new BrainUnavailable(this.failureDetail || "Yuri's opencode server is not running");
     const sessions: string[] = [];
+    let single = false;
     try {
       const plan = await this.planTier(client, opts.model);
+      single = !!plan.only;
       const answer = await this.think(client, 'summary', prompt, this.thinkDir(), timeoutMs, { kind: 'summary', profile: 'summary', capMs: timeoutMs }, [], sessions, {
         plan,
         ...(opts.onStage ? { onStage: opts.onStage } : {}),
@@ -1557,6 +1570,8 @@ export class OpencodeBrain {
       // Nothing in a summary session can be rejected (it has no tools), but never store this text.
       if (answer === DECLINED || !answer.trim()) throw new Error(answer === DECLINED ? 'declined' : 'empty answer from opencode');
       return answer.trim();
+    } catch (err) {
+      throw OpencodeBrain.brainError(err, single);
     } finally {
       for (const s of sessions) this.archive(client, s);
     }

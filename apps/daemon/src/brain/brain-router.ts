@@ -193,6 +193,12 @@ export type RouterJobOptions = Omit<RunJobOptions, 'kind'> & {
 
 const AGENT_NAME: Record<BrainId, string> = { opencode: 'opencode', claude: 'Claude', agy: 'Antigravity' };
 const DEFAULT_CHOICE: BrainChoice = { agent: 'opencode', tiers: {} };
+/** A brain's usual hard cap on one think attempt (opencode's active cap). */
+const THINK_ACTIVE_CAP_MS = 240_000;
+/** A whole think, fallbacks included, ends by t0 + max(timeout, active cap) + this (R21). */
+const THINK_SLACK_MS = 90_000;
+/** Less than this left: no new attempt, the think ends as timed out. */
+const MIN_ATTEMPT_MS = 15_000;
 const errText = (err: unknown): string => (err as Error)?.message ?? String(err);
 
 interface Candidate { brain: Brain; choice: BrainChoice }
@@ -204,6 +210,8 @@ export class BrainRouter {
   private statusListener: ((s: BrainStatus) => void) | null = null;
   /** Skip notes already in the Activity log (one per agent and kind of work, per process). */
   private readonly skipNoted = new Set<string>();
+  /** Effort notes already in the Activity log (one per agent, model and effort, per process). */
+  private readonly effortNoted = new Set<string>();
   readonly tasks: BrainTasks;
   /** Live progress changed (throttled). The `brain_tasks` broadcast subscribes here (I2). */
   onTasksChange: ((tasks: BrainProgress[]) => void) | null = null;
@@ -344,7 +352,9 @@ export class BrainRouter {
     const tm = tierModel(choice, tier, effort);
     if (tm && choice.agent === 'agy') {
       const asked = effort ?? choice.tiers[tm.tier]?.effort;
-      if (asked && asked !== 'default') {
+      const key = `${choice.agent}:${tm.model.model}:${asked}`;
+      if (asked && asked !== 'default' && !this.effortNoted.has(key)) {
+        this.effortNoted.add(key);
         this.deps.activity.record({ kind: 'think', status: 'info', title: `effort ${asked} isn't available for agy/${tm.model.model}` });
       }
     }
@@ -367,10 +377,16 @@ export class BrainRouter {
     const prompt = context.trim()
       ? `${context.trim()}\n\n---\n\nUser request: ${task}\n\nAnswer directly and concisely. If this needs multi-step work, do the reasoning and give the final answer/result.`
       : task;
-    const tier = pickTier({ kind: 'think', task, cwd: opts.cwd, projectDirs: this.deps.projectDirs(), smart: this.smart, ...(opts.depth ? { depth: opts.depth } : {}) });
+    // Today's routing ignores the voice model's depth and effort entirely (R22).
+    const depth = this.plain ? undefined : opts.depth;
+    const effort = this.plain ? undefined : opts.effort;
+    const tier = pickTier({ kind: 'think', task, cwd: opts.cwd, projectDirs: this.deps.projectDirs(), smart: this.smart, ...(depth ? { depth } : {}) });
     const trace: string[] = [];
     const plan = this.plan('think', trace);
     const t0 = Date.now();
+    // One deadline for the whole think: fallbacks and escalations share it (R21).
+    const attemptCap = Math.max(timeoutMs, THINK_ACTIVE_CAP_MS);
+    const deadline = t0 + attemptCap + THINK_SLACK_MS;
     const taskId = this.tasks.begin({ kind: 'think', title: task.split('\n')[0], agent: plan[0]?.brain.id ?? 'opencode', model: '', tier });
     const tried: string[] = [];
     let usage: Usage | null = null;
@@ -400,7 +416,13 @@ export class BrainRouter {
         const { brain: b, choice } = plan[i];
         let runTier: Tier = tier;
         for (;;) {
-          const tm = this.modelFor(choice, runTier, opts.effort);
+          const left = deadline - Date.now();
+          if (left < MIN_ATTEMPT_MS) {
+            trace.push(`out of time: ${Math.max(0, Math.round(left / 1000))}s left of the think's deadline`);
+            lastErr = new BrainTimeout();
+            break walk;
+          }
+          const tm = this.modelFor(choice, runTier, effort);
           if (!tm) {
             trace.push(`${b.id} skipped: no ${runTier} model`);
             continue walk;
@@ -413,7 +435,8 @@ export class BrainRouter {
           let failure: unknown;
           try {
             const out = await b.attemptThink({
-              task, prompt, timeoutMs, ...(opts.cwd ? { cwd: opts.cwd } : {}),
+              task, prompt, timeoutMs: Math.min(timeoutMs, left), ...(left < attemptCap ? { capMs: left } : {}),
+              ...(opts.cwd ? { cwd: opts.cwd } : {}),
               profile: opts.profile ?? 'readonly', workers: opts.workers ?? [], model: tm.model, trace,
               onStage: (s) => this.stage(taskId, s),
             });
@@ -439,7 +462,7 @@ export class BrainRouter {
           const msg = errText(failure);
           // A quick think that failed, timed out or came back empty: once more on this brain's deep model.
           if (tm.tier === 'fast') {
-            const deep = tierModel(choice, 'deep', opts.effort);
+            const deep = tierModel(choice, 'deep', effort);
             if (deep && deep.tier === 'deep') {
               const to = describeTier(b.id, 'deep', deep.model);
               trace.push(`${lastLabel} failed → ${to} (${msg.slice(0, 160)})`);
@@ -450,7 +473,7 @@ export class BrainRouter {
           }
           // A max model that is out (usage limit, not offered): the same brain's deep model.
           if (tm.tier === 'max' && failure instanceof BrainUnavailable && failure.modelUnavailable) {
-            const deep = tierModel(choice, 'deep', opts.effort);
+            const deep = tierModel(choice, 'deep', effort);
             if (deep && deep.tier === 'deep') {
               const to = describeTier(b.id, 'deep', deep.model);
               trace.push(`${lastLabel} unavailable → ${to} (${msg.slice(0, 160)})`);
@@ -462,7 +485,7 @@ export class BrainRouter {
           if (!(failure instanceof BrainUnavailable || failure instanceof BrainTimeout)) break walk;
           const next = plan[i + 1];
           if (next) {
-            const nt = tierModel(next.choice, tier, opts.effort);
+            const nt = tierModel(next.choice, tier, effort);
             const to = nt ? describeTier(next.brain.id, nt.tier, nt.model) : next.brain.id;
             trace.push(`${lastLabel} failed → ${to} (${msg.slice(0, 160)})`);
             this.stage(taskId, { stage: 'retrying', detail: `${AGENT_NAME[b.id]} was busy — trying ${AGENT_NAME[next.brain.id]}` });
@@ -541,7 +564,10 @@ export class BrainRouter {
    * synchronously, so `onSession` and the call itself happen as they did on opencode.
    */
   runJob(task: string, cwd: string, opts: RouterJobOptions = {}): Promise<string> {
-    const { depth, effort, kind: wanted, onRoute, onSession, onStage, ...rest } = opts;
+    const { depth: askedDepth, effort: askedEffort, kind: wanted, onRoute, onSession, onStage, ...rest } = opts;
+    // Today's routing ignores the voice model's depth and effort entirely (R22).
+    const depth = this.plain ? undefined : askedDepth;
+    const effort = this.plain ? undefined : askedEffort;
     const kind: 'job' | 'routine' | 'bootstrap' = wanted ?? (opts.routineRunId ? 'routine' : 'job');
     const work: WorkKind = opts.profile === 'routine-allow' ? 'routine-allow' : kind;
     const trace: string[] = [];

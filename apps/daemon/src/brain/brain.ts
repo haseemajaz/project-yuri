@@ -66,6 +66,8 @@ export interface ThinkRequest {
   /** What the model is sent: the task with its context. */
   prompt: string;
   timeoutMs: number;
+  /** Hard cap on this attempt (ms) when the think's own deadline is nearer than the brain's usual cap. */
+  capMs?: number;
   cwd?: string;
   profile: Profile;
   workers: Worker[];

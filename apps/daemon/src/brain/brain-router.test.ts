@@ -476,6 +476,99 @@ describe('opencodeChain (R1)', () => {
   });
 });
 
+describe('fix round 1', () => {
+  const TIMEOUT_SENTENCE = 'That one is taking me longer than expected to think through. Want me to try a smaller version, or should I keep going?';
+  /** A brain that hangs until its attempt cap, then times out (as a brain honouring capMs does). */
+  const hanging = (id: BrainId) => fakeBrain(id, {
+    think: (r) => new Promise((_, rej) => setTimeout(() => rej(Object.assign(new BrainTimeout(), { sessions: [`${id}_1`] })), (r as any).capMs ?? 240_000)),
+  });
+
+  it('R21: a hanging first brain then a second → bounded by one think-wide deadline', async () => {
+    vi.useFakeTimers();
+    const claude = hanging('claude');
+    const agy = hanging('agy');
+    const oc = fakeBrain('opencode');
+    const { router, record, spend } = setup([oc, claude, agy], [claudeChoice, agyChoice, ocChoice], false);
+    const t0 = Date.now();
+    const p = router.consult('Compare the plans');
+    await vi.advanceTimersByTimeAsync(400_000);
+    expect(await p).toBe(TIMEOUT_SENTENCE);
+    // Deadline = t0 + max(90 s, 240 s) + 90 s = 330 s: claude gets its 240 s, agy the 90 s left, opencode nothing.
+    expect((claude.calls[0] as any).capMs ?? 240_000).toBe(240_000);
+    expect((agy.calls[0] as any).capMs).toBe(90_000);
+    expect(agy.calls[0].timeoutMs).toBe(90_000);
+    expect(oc.attemptThink).not.toHaveBeenCalled();
+    expect(Date.now() - t0).toBeLessThanOrEqual(400_000);
+    const failed = record.mock.calls.map((c) => c[0]).filter((e) => e.title === 'think · failed');
+    expect(failed).toHaveLength(1);
+    expect(failed[0].detail.startsWith('Timed out — Compare the plans')).toBe(true);
+    expect(spend).toHaveBeenCalledTimes(1);
+    expect(spend.mock.calls[0][0].usage.costUsd).toBe(2);
+  });
+
+  it('R21: a walk that runs out of time stops with the timeout sentence before another attempt', async () => {
+    vi.useFakeTimers();
+    const claude = fakeBrain('claude', {
+      think: () => new Promise((_, rej) => setTimeout(() => rej(new BrainUnavailable('limit')), 320_000)),
+    });
+    const oc = fakeBrain('opencode');
+    const { router } = setup([oc, claude], [claudeChoice, ocChoice], false);
+    const p = router.consult('Compare the plans');
+    await vi.advanceTimersByTimeAsync(330_000);
+    expect(await p).toBe(TIMEOUT_SENTENCE);
+    expect(oc.attemptThink).not.toHaveBeenCalled(); // 10 s left < 15 s
+  });
+
+  it('R21: today\'s single opencode think passes no cap (its own stays)', async () => {
+    const oc = fakeBrain('opencode');
+    const { router } = setup([oc], [ocChoice], false);
+    await router.consult('q');
+    expect(oc.calls[0]).not.toHaveProperty('capMs');
+    expect(oc.calls[0].timeoutMs).toBe(90_000);
+  });
+
+  it('roll-up: opencode unreachable → the next brain summarises; the message is unchanged', async () => {
+    const b = new OpencodeBrain({ ensureServer: async () => { throw new Error('did not become healthy'); }, makeClient: (() => fakeClient()) as never, home: null });
+    const claude = fakeBrain('claude');
+    const { router } = setup([], [ocChoice, claudeChoice]);
+    router.register(opencodeAsBrain(b));
+    router.register(claude);
+    try {
+      expect(await router.summarise('days', 450)).toBe('claude summary');
+      const err = await b.summarise('days', 450).catch((e) => e);
+      expect(err).toBeInstanceOf(BrainUnavailable);
+      expect(err.message).toMatch(/opencode|healthy/);
+    } finally {
+      await b.shutdown();
+    }
+  });
+
+  it('R22: default routing ignores voice depth and effort', async () => {
+    const oc = fakeBrain('opencode');
+    const { router } = setup([oc], [{ agent: 'opencode', tiers: { deep: { model: 'p/m' } } }], false);
+    await router.consult('q');
+    await router.consult('q', '', { depth: 'max', effort: 'high' });
+    expect(oc.calls[1].model).toEqual(oc.calls[0].model);
+    expect(oc.calls[1].model).toEqual({ model: 'p/m' });
+    void router.runJob('refactor everything', '/w', {});
+    void router.runJob('refactor everything', '/w', { depth: 'max', effort: 'high' });
+    const jobs = (oc.runJob as any).mock.calls.map((c: any[]) => c[2].model);
+    expect(jobs).toEqual([{ model: 'p/m' }, { model: 'p/m' }]);
+  });
+
+  it('R23: the agy effort note is recorded once per agent, model and effort', async () => {
+    const agy = fakeBrain('agy');
+    const { router, record } = setup([agy], [agyChoice]);
+    await router.consult('Compare the plans', '', { effort: 'max' });
+    await router.consult('Compare the plans', '', { effort: 'max' });
+    await router.consult('Compare the plans', '', { effort: 'high' });
+    expect(titles(record)).toEqual([
+      "effort max isn't available for agy/gemini-3.8-flash-high",
+      "effort high isn't available for agy/gemini-3.8-flash-high",
+    ]);
+  });
+});
+
 // ─── R14: router.consult == OpencodeBrain.consult with only opencode configured ────────────────
 
 const fx = (n: string) => JSON.parse(readFileSync(new URL(`./__fixtures__/v2/${n}.json`, import.meta.url), 'utf8')).value;
