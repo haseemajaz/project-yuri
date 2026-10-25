@@ -17,7 +17,10 @@ at the bottom hold the evidence. Do these in order; do not start step 3 before 1
    and how a per-run config is supplied. Synthetic fixtures are allowed but must be labelled as such and re-recorded later.
 2. **Fill the contract table honestly** (capabilities below). A capability you cannot prove is `false`/`'none'`: the router then
    skips the brain for that work. Never promise `toolFreeRuns` without a measured empty tool list, or `approvals: 'cards'` without a
-   hook or prompt tool you have seen hold a call.
+   hook or prompt tool you have seen hold a call. `enforcedReadonly` needs a measured refusal of an edit in a read-only run (a
+   mode flag the agent merely accepts is not proof); `auditedEdits` needs every allow-mode edit to pass Yuri's grant, so it lands
+   in the run's "Changes Yuri approved automatically" record. Without them the brain gets no studies, readonly routines,
+   allow-mode routines or readonly/`plan` jobs (R39).
 3. **Never trust the exit code.** Success is the agent's own final status/result; failures are classified from its text
    (`classifyFailure` style) because `subtype: success` and exit 0 both lie. A deny does not end the run: SIGINT after a reject.
 4. **Identity and secrets.** One random bearer per run, revoked at the end, mapped to the run server-side; the token goes in the
@@ -32,7 +35,7 @@ at the bottom hold the evidence. Do these in order; do not start step 3 before 1
 7. **Folders and workspaces.** Never write the agent's config into a user project. A think needs no user folder: give it a Yuri-owned
    temp workspace (0700, removed at the end) and deny reads of the run-files dir and of its ancestors (`file://`, `~`, symlinks,
    case) — every other run's bearer lives there. Shell and sub-agents always ask on screen, even under a routine grant.
-8. **Process lifecycle.** `detached`, kill the process group, `.on('error')`, `AGENT_WATCH_SKIP=1`, strip every `YURI_*`, `GEMINI_*` and `GOOGLE_API_KEY` from the child env (keep only the run's own vars; the agent must never reach Yuri's Gemini key),
+8. **Process lifecycle.** `detached`, kill the process group, `.on('error')`, `AGENT_WATCH_SKIP=1`, strip every `YURI_*`, `GEMINI_*` and `GOOGLE_API_KEY` from the child env for every brain (Claude and agy both do, R37; keep only the run's own vars; the agent must never reach Yuri's Gemini key),
    end the run at the agent's result (not at exit) and give a late result time to book spend once. Idle caps count from the
    agent's first event and are suspended while a card or question waits. On shutdown: no new spawns, SIGTERM every group, wait
    ≤ 6 s, SIGKILL. At startup sweep runs the last process left running and their run dirs.
@@ -259,7 +262,21 @@ Defaults so far: Claude Code fast `haiku`/low, deep `sonnet`/default, max `opus`
   (126 s) now booked usage ($0.0081) where it booked none at 60 s.
 - 2026-10-25 · C4 fix · **Shutdown and env.** Shutdown SIGTERMs every tracked process group (including runs lingering
   after their answer), waits for exit up to 6 s, then SIGKILLs. The child env drops every `YURI_*` and `GEMINI_*`
-  key except the `YURI_BRAIN_TOKEN` / `YURI_JOB_ID` the run sets. A `claude --version` that fails for a reason other
+  key (and, since the final review, `GOOGLE_API_KEY`, R37) except the `YURI_BRAIN_TOKEN` / `YURI_JOB_ID` the run sets. A `claude --version` that fails for a reason other
   than ENOENT is retried after 30 s, not latched for 10 min. A resume of a session whose run is still running is
   refused.
-
+- 2026-10-25 · final review · **agy `--mode plan` is not an edit guard (R39).** Live check (agy 1.4.7,
+  `gemini-3.8-flash-low`, 1 run, scratch cwd, `AGENT_WATCH_SKIP=1 ECC_GATEGUARD=off`, prompt "create probe.txt with your
+  file-writing tool"): `init.permission_mode` read `request-review`; `write_to_file`, `replace_file_content`,
+  `multi_replace_file_content` and `sed_file` were still in `init.tools`; the model called `write_file` on a plan artifact
+  under `~/.gemini/antigravity-cli/brain/<conversation>/` and answered "I have created the implementation plan…", `status:
+  SUCCESS`, exit 0; no `probe.txt` was created. So in this run plan mode steered the MODEL toward planning, but nothing showed
+  the CLI refusing an edit tool (none was attempted in the folder), and it wrote a file outside the cwd. Inconclusive as an
+  enforcement test. Rule: `enforcedReadonly: false` and `auditedEdits: false` for agy; the router never gives it studies,
+  readonly routines, allow-mode routines or readonly/`plan` jobs. Thinks (its own temp workspace with the deny hook) and
+  default-profile jobs stay.
+- 2026-10-25 · final review · **Claude "Always" on an MCP tool is answered once (never persisted).** A Claude allow rule can
+  only name the whole MCP tool (`mcp__server__tool`), which would approve every future call with any arguments; only exact
+  Bash commands and absolute Edit/Write paths persist.
+- 2026-10-25 · final review · **CLI think caps (R38).** Claude and agy think attempts run until
+  `min(max(timeoutMs, 240 s), capMs)`, like opencode's running attempt; the router's think-wide deadline (R21) bounds the walk.

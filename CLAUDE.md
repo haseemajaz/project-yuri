@@ -629,13 +629,28 @@ allowance; the user wants to pick which agent is her brain, with the same behavi
   `[opencode from ai.thinker]`, R11). Thinks and roll-ups walk the list (`BrainUnavailable` or a think's `BrainTimeout` → next
   brain, the Activity trace names each agent tried); jobs, routines and studies run on the FIRST capable brain with no mid-job
   fallback (a job's side effects make a silent re-run unsafe). One think-wide deadline `t0 + max(timeoutMs, 240 s) + 90 s`
-  (R21), each attempt gets what is left, and `capMs`/`timeoutMs` are hard caps every brain must honour. A think cancelled from
-  the UI ends `cancelled` with no fallback.
+  (R21), each attempt gets what is left, and `capMs` is a hard cap every brain must honour. A Claude or agy think attempt runs
+  until `min(max(timeoutMs, 240 s), capMs)` (R38, parity with opencode's running-attempt cap; agy's `--print-timeout` is that).
+  A think cancelled from the UI ends `cancelled` with no fallback; the attempt it cut short is still booked, once, when it
+  settles (≤ 30 s grace, then earlier attempts are booked and a later settle books its own row).
 - **Capabilities, not assumptions.** `BrainCapabilities` = `toolFreeRuns · approvals ('cards'|'shell-only'|'none') · yuriTools ·
-  chooseSessionId · reportsCost · persistsAlways`. A roll-up needs `toolFreeRuns` (agy has none → skipped with "no tool-free
-  mode", next brain summarises); a job or a routine in allow mode needs `approvals !== 'none'` (agy without its approval hook is
-  skipped, never run unguarded); thinks run anywhere. If nothing configured can do the work, opencode is the implicit last
-  resort when ready. Cards show `canAlways: false` when `persistsAlways` is false.
+  chooseSessionId · reportsCost · persistsAlways · enforcedReadonly · auditedEdits`. A roll-up needs `toolFreeRuns` (agy has
+  none → skipped with "no tool-free mode", next brain summarises); a job or a routine in allow mode needs `approvals !== 'none'`
+  (agy without its approval hook is skipped, never run unguarded). **Read-only work in the user's folder** — a project study
+  (`bootstrap`), a readonly routine run, and a job on the `readonly` profile or the `plan` agent (`job-readonly`) — needs
+  `enforcedReadonly`; **an allow-mode routine** also needs `auditedEdits` (R39). opencode and Claude have both; agy has neither,
+  so it is skipped for all four ("can't keep a read-only run from editing your files" / "its edits can't be recorded for your
+  review", one Activity note each) and keeps thinks (its own temp workspace) and default-profile jobs. Why: agy's `--mode plan`
+  is not proven to block edits (`init.permission_mode` reads `request-review` whatever `--mode` says, and `write_to_file`/
+  `replace_file_content` stay in its tool list), and `accept-edits` edits never pass Yuri's grant, so they would never reach
+  the run's "Changes Yuri approved automatically" record. If no configured brain can do the work, opencode is added as the
+  implicit last resort whatever its state (a failed opencode then fails the work with today's error); `runJob` and
+  `statusFor` pass over a configured brain whose status is `failed`. Cards show `canAlways: false` when `persistsAlways` is false.
+- **The user's own agent settings apply to her runs**, as the user's saved opencode "always" rules do: Claude runs load the
+  user's `~/.claude/settings.json` (its `permissions.allow`, hooks and MCP servers) next to Yuri's `--settings`, and agy runs
+  load the user's agy settings and allow rules. So an allow rule there (e.g. `Bash(git status)` or an agy command allow) lets
+  that tool run in her runs **without a card**, shell included (a routine grant never auto-approves shell, but the user's own
+  rule can) — the user's choice, not something Yuri filters. Roll-ups are the exception: `--tools "" --strict-mcp-config`.
 - **Tiers and effort.** Every choice has fast/deep (required) and max (optional; `max: null` = none, runs as deep, for every
   agent) models, each with a reasoning effort (`default|low|medium|high|xhigh|max`). Defaults: Claude haiku/low · sonnet/default ·
   opus/high; agy `gemini-3.8-flash-low` · `gemini-3.8-flash-high` · `claude-opus-4-6-thinking` (agy never gets `--effort`: the
@@ -657,7 +672,8 @@ allowance; the user wants to pick which agent is her brain, with the same behavi
     R30); readonly and routine profiles deny Read/Grep/Glob on `~/.yuri/brain-runs/**` (other runs' run files live there).
   - "Always" is **exact-only** (R31): persisted to Yuri's own `--settings` file only for a Bash command with none of
     the characters `* ? [ ] { } ( ) $` or a backtick, no edge whitespace, one line, ≤ 300 chars, or an absolute Edit/Write path with no glob characters;
-    anything else is answered once, and a failed save says so once in Activity. The `--settings` file must exist
+    anything else is answered once, and a failed save says so once in Activity. An MCP tool is never persisted: a rule can
+    only name the whole tool (every future call with any arguments), so "Always" on one is answered once. The `--settings` file must exist
     (`ensureClaudeSettings`: Claude exits before `init` otherwise). Never the user's `~/.claude/settings.json`.
   - agy approvals fail closed (`agyBrainApprove`): an unknown/ended/non-agy run, a tool that is not `run_command`, an unreadable
     body or an unknown folder-like arg is denied with no card; the card shows the command plus its own `Cwd` when it differs; the
@@ -674,7 +690,8 @@ allowance; the user wants to pick which agent is her brain, with the same behavi
     only for a `routine` run whose id matches the grant's (R25); a session id already bound to another live run is refused (R26).
   - A plain reject ends the run (Claude: deny then SIGINT, think → "You declined…", job → `JobDeclined`; agy: SIGINT).
   - Spawn hygiene: `detached`, kill the process GROUP, always `.on('error')`, `AGENT_WATCH_SKIP=1` inherited, `ECC_GATEGUARD=off`
-    for Claude, child env stripped of every `YURI_*`/`GEMINI_*` key (and `GOOGLE_API_KEY` for agy) except the run's own, so no agent can use her Gemini key. A Claude run ends at `result`, not at
+    for Claude, child env stripped of every `YURI_*`/`GEMINI_*` key and `GOOGLE_API_KEY` for every brain, except the run's own
+    vars, so no agent can use her Gemini key (R37). A Claude run ends at `result`, not at
     process exit (SIGTERM +5 s); a think idle cap counts from the first assistant event and is suspended while a card or question
     waits (R33); a think answers on the final top-level text 5 s after it if `result` is late and books the usage late through
     `onSpend` (R32, never double-booked); jobs wait ≤ 180 s for `result`.
@@ -684,7 +701,8 @@ allowance; the user wants to pick which agent is her brain, with the same behavi
   - Summaries run with no tools (Claude `--tools "" --strict-mcp-config`, init lists `[]`) and the endpoint refuses every call from
     a `summary` run; agy has no tool-free mode, so it never summarises.
   - Spend is booked once per run (failed runs with a `result` too); cost is the CLI's own estimate, agy reports tokens only
-    (never invent cost). No new `generateContent` call anywhere (§6).
+    (never invent cost). A project study on a CLI brain books as `brain-job` (like her other CLI-brain jobs, R35); on opencode
+    it stays `job`. No new `generateContent` call anywhere (§6).
 - **What is per-brain.** Claude: `--session-id` chosen by Yuri (so `onSession` fires before spawn), resume rebuilds the full argv and
   prepends the brief to the prompt (`--append-system-prompt-file` is ignored on `--resume`), Yuri's tools over MCP
   (`--mcp-config`), approvals via `--permission-prompt-tool mcp__yuri__approval_prompt`. agy: conversation id captured from the
