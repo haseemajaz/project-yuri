@@ -5,6 +5,49 @@ Every gotcha met while plugging an agent in as Yuri's brain. **Read this before 
 
 Format: **Symptom** → **Cause** → **Rule / check**.
 
+## Checklist for the next agent (Codex, Gemini CLI, …)
+
+Distilled from the Claude Code and agy adapters (state of 2026-10-25). Each line names the failure it prevents; the dated entries
+at the bottom hold the evidence. Do these in order; do not start step 3 before 1 and 2 are written down.
+
+1. **Spike first, with the cheapest model and the fewest runs.** Record real streams as fixtures (one per CLI version). Answer, from
+   a real run: how a session id is chosen or captured · what a deny, a reject (SIGINT) and a sub-agent call look like on the wire ·
+   not-signed-in and usage-limit shapes · whether `result` can lag the answer · whether the process outlives `result` · whether
+   it loads the user's hooks/plugins · whether a leading `-` in the prompt is parsed as an option · whether MCP works headless
+   and how a per-run config is supplied. Synthetic fixtures are allowed but must be labelled as such and re-recorded later.
+2. **Fill the contract table honestly** (capabilities below). A capability you cannot prove is `false`/`'none'`: the router then
+   skips the brain for that work. Never promise `toolFreeRuns` without a measured empty tool list, or `approvals: 'cards'` without a
+   hook or prompt tool you have seen hold a call.
+3. **Never trust the exit code.** Success is the agent's own final status/result; failures are classified from its text
+   (`classifyFailure` style) because `subtype: success` and exit 0 both lie. A deny does not end the run: SIGINT after a reject.
+4. **Identity and secrets.** One random bearer per run, revoked at the end, mapped to the run server-side; the token goes in the
+   child env only if the agent expands env in its MCP headers (else a 0600 file in a per-run 0700 dir, removed at the end). Nothing
+   a model can write (a tool argument, a header, a body field) chooses identity, session or grant. No secret in argv or logs.
+5. **Argv hygiene.** Prompt last behind `--` (or a guard so it can never start with `-`); validate model and session ids against a
+   plain regex before they reach argv; always pass the permission mode explicitly; rebuild the full argv on every resume; state
+   what resume forgets (flags, system prompt) and re-send it.
+6. **Paths and rules.** Check the agent's absolute-path syntax before writing an allow/deny rule (`//` for Claude; a wrong form
+   matches nothing and fails silently). An "Always" may be persisted only if it is exactly what was approved: no globs or shell
+   metacharacters, absolute paths, one line, length cap; only in a Yuri-owned file, never the user's config. Otherwise: once.
+7. **Folders and workspaces.** Never write the agent's config into a user project. A think needs no user folder: give it a Yuri-owned
+   temp workspace (0700, removed at the end) and deny reads of the run-files dir and of its ancestors (`file://`, `~`, symlinks,
+   case) — every other run's bearer lives there. Shell and sub-agents always ask on screen, even under a routine grant.
+8. **Process lifecycle.** `detached`, kill the process group, `.on('error')`, `AGENT_WATCH_SKIP=1`, strip `YURI_*` from the child env,
+   end the run at the agent's result (not at exit) and give a late result time to book spend once. Idle caps count from the
+   agent's first event and are suspended while a card or question waits. On shutdown: no new spawns, SIGTERM every group, wait
+   ≤ 6 s, SIGKILL. At startup sweep runs the last process left running and their run dirs.
+9. **Tiers and efforts.** Provide a default fast and deep model, max optional (None → runs as deep); map the effort to the native
+   control, or ignore it with one Activity note. Report "model unavailable" distinctly so max can step down. Check whether the
+   model id already carries the effort (agy) before passing a flag.
+10. **Wire it.** Add the id to `BRAIN_IDS`/`BRAIN_DEFAULTS`, register in `cli-brains.ts`, give cards and questions their own id prefix
+    (`xperm_`, `yuri-form-cq_x_`), emit `BrainProgress` stages from the agent's own stream (user-safe log lines only), book usage
+    through `Usage` (cost null if the agent reports none), expose models for Settings, and keep the no-`ai.brain` path untouched.
+11. **Tests.** Unit tests inject `spawn` and replay fixtures (parser, argv, profiles, approvals, lifecycle, security refusals).
+    One opt-in live test (`YURI_<AGENT>_IT=1`) covering status, a think with usage, a summary if supported, a shell approval round
+    trip, a read of the runs dir being blocked, and a `-`-leading prompt read as text. Add the agent's walk to
+    `docs/TESTING-pluggable-brain.md`, including any packaged-build or user-config-diff check you could not script.
+12. **Write down what you learned** below, dated, in Symptom → Cause → Rule form, in the same commit.
+
 ## Contract checklist for a new brain
 
 Each item is a row in the spec's mapping table; an adapter is not done until each has an answer:

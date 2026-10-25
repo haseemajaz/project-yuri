@@ -56,7 +56,17 @@ Quick local typecheck of one app without turbo overhead:
 | Shared config/types (single source of truth) | `packages/shared-types/src/config.ts` |
 | Live system prompt assembly | `apps/daemon/src/system-instruction.ts` |
 | Voice-callable tools | `apps/daemon/src/agents/tool-agent.ts` |
-| The "thinker" brain | `apps/daemon/src/brain/opencode-brain.ts` |
+| The "thinker" brain, opencode (one brain of several now: see "The brain (pluggable)") | `apps/daemon/src/brain/opencode-brain.ts`; the router-facing wrapper `opencode-adapter.ts` (`opencodeAsBrain`) |
+| The `Brain` contract (interface, capabilities, `BrainUnavailable`/`BrainTimeout`, `StageEvent`, `ThinkerStatus`/`BrainStatus`, spoken failure strings) | `apps/daemon/src/brain/brain.ts` |
+| `ai.brain` → ordered `BrainChoice[]` (parse/validate, per-agent `BRAIN_DEFAULTS`, tiers + efforts) | `apps/daemon/src/brain/brain-choice.ts` (types in `packages/shared-types/src/config.ts`) |
+| Tier choice (`thinkTier`, `jobTier`, `pickTier`, `tierModel`, `describeTier`; pure, no model call) | `apps/daemon/src/brain/tiers.ts` |
+| `BrainRouter` (the one thing callers see: fallback walk, capability skips, tier escalation/step-down, think-wide deadline, id routing, `BrainTasks` live progress, `cancelTask`, `agentsInfo`) | `apps/daemon/src/brain/brain-router.ts` |
+| CLI brains, built once for the daemon (run registry, per-brain approvals + questions with distinct id prefixes, the endpoint's `ask`/`approval_prompt`/`/agy/approve` hooks, startup sweep) | `apps/daemon/src/brain/cli-brains.ts` |
+| Per-run plumbing shared by Claude and agy: run registry + bearer tokens, 0600 run files, approval cards, `yuri_ask_user` forms | `apps/daemon/src/brain/{runs,run-files,run-approvals,run-questions}.ts` |
+| Claude Code brain (`claude -p` stream-json: argv, `runClaude`, stream parser, exact-only "Always" rules in Yuri's own `--settings`, `ClaudeBrain`) | `apps/daemon/src/brain/claude/*` |
+| Antigravity (agy) brain (argv, `runAgy`, stream parser, `/agy/approve` `brain_` handler, Yuri-owned think workspace + hooks, `AgyBrain`) | `apps/daemon/src/brain/agy/*` |
+| Yuri's tools (`yuri_recall`, `yuri_remember`, `yuri_ask_user`, `yuri_delegate`, …) served as MCP to CLI-brain runs, by the same handlers as `/plugin/*` | `apps/daemon/src/connectors/brain-tools.ts`, `plugin-routes.ts` |
+| Renderer: brain choice ⇄ settings (`fromSetting`/`toSetting`), progress text and stage chips, `brain_tasks` store, Settings → Her brain | `apps/desktop-ui/src/renderer/lib/{brain-choice,brain-progress}.ts`, `stores/brainTasks.ts`, `components/views/SettingsSections.tsx`, `components/home/InMotionCard.tsx` |
 | Pinned opencode binary (`OPENCODE_VERSION`, npm tarball URLs + sha256, fetch into `~/.yuri/opencode/<version>/`) | `apps/daemon/src/brain/opencode-binary.ts` |
 | Yuri's private opencode server (spawn/reuse/stop, ownership proof, schema check, state/password/root files, retiring the v1 shared server) | `apps/daemon/src/brain/opencode-runtime.ts` |
 | That server's config + env (`OPENCODE_CONFIG_CONTENT`: plugin, `yuri` MCP, disabled `yuri-notch`; `OPENCODE_DB`; isolated XDG dirs) | `apps/daemon/src/brain/brain-config.ts` |
@@ -79,7 +89,7 @@ Quick local typecheck of one app without turbo overhead:
 | MCP lifecycle in daemon | `apps/daemon/src/mcp/server-manager.ts` |
 | Connector hub (Integrations: platform servers, Keychain secrets, OAuth, write approvals) | `apps/daemon/src/connectors/{hub,secret-store,oauth-flow,local-process,sign-in,tool-index}.ts`; wired in `server.ts startConnectors()` |
 | Pure connector logic (catalog, manifests, write policy, OAuth/PKCE, summaries) | `packages/connectors/src/*` (`@yuri/connectors`) |
-| Loopback endpoint (the `yuri` MCP for opencode and Claude Code, `/plugin/*`, `/agy/approve`, Reach) + Claude Code's per-run `--mcp-config` (none for the Antigravity CLI (agy), whose headless mode denies MCP) | `apps/daemon/src/connectors/{endpoint,consumers}.ts` |
+| Loopback endpoint (the `yuri` MCP for opencode and Claude Code, `/plugin/*`, per-run-bearer `yuri_*` brain tools, `/agy/approve`, Reach) + Claude Code's per-run `--mcp-config` (agy reaches it through a Yuri-owned workspace `.agents/mcp_config.json`, thinks only: agy's headless mode does run MCP, each call just needs a permission, which that workspace's hook grants) | `apps/daemon/src/connectors/{endpoint,consumers}.ts` |
 | The `yuri` plugin's calls into the daemon (brief, memory, notes, notify/ask, delegate, `grant.check`) | `apps/daemon/src/connectors/plugin-routes.ts` |
 | The `yuri` opencode plugin (loaded only by Yuri's server: tools, context hook, evaluate hook, `execute.before` session stamp; bundled to `dist/index.js` + `dist/package.json`, loaded as that DIRECTORY) | `packages/opencode-plugin/src/*` |
 | Voice connector tools | `apps/daemon/src/connectors/voice-tools.ts` |
@@ -148,7 +158,21 @@ only), `user_interrupted` (barge-in), `audio_route` (`{headphones}`). History re
 `ready` | `idle` | `downloading` (first fetch of the pinned binary) | `version_mismatch` (`{found, schema}`:
 `schema: true` = the user's opencode migrated the shared DB past the pin) | `failed` (`{detail?}`)). UI →
 daemon: `brain_open_terminal` (`{sessionId, directory}`), answered to the ASKING window only by
-`brain_open_terminal_result` (`{ok, error?}`). Questions from Yuri's OWN opencode sessions (v2 forms) ride
+`brain_open_terminal_result` (`{ok, error?}`). **Pluggable brain additions.** `thinker_status` also carries `statuses`
+(`BrainStatus[]`, primary first, one per configured brain: `{agent, state, detail?, version?}`); `status` stays the primary's,
+exactly as before. A CLI brain's states are `ready` | `idle` (not checked yet) | `failed {detail}` (not installed, too old,
+not signed in). UI → daemon `update_settings` accepts `settings.brain` (`{primary, fallbacks?, smartTiers?}`, validated by
+`parseBrainSetting`; an invalid field is answered through `settings_config.errors`, valid ones still save); a save re-announces
+`thinker_status` and warms a newly chosen brain. `get_thinker_models` takes `{force?: true}` (Settings → Refresh re-checks a
+FAILED CLI agent, not just its models) and is answered by `thinker_models` with opencode's `providers`/`available` as before plus
+`agents[]` (`{agent, status, capabilities, models (with the efforts each offers), defaults}`). `brain_tasks` /
+`cancel_brain_task`: see "Brain progress messages". Card ids by owner: opencode `per_…`, Claude `cperm_<uuid>`, agy `aperm_<uuid>`;
+CLI-brain questions are `yuri-form-cq_c_<uuid>` (Claude) / `yuri-form-cq_a_<uuid>` (agy), so the prefix names the brain and
+`handlePermissionReply` / the form reply path keep their order (`aw-` → `yuri-` → brain, the router dispatching by prefix).
+`/agy/approve` hands ids `brain_<run id>` (the `YURI_AGY_JOB` of a brain run) to `agyBrainApprove`, everything else to the agy
+WORKER path as before. Spend rows from her own CLI-brain jobs carry `source: 'brain-job'` (workers' jobs stay `job`, `delegated`
+is unchanged), which is how the Spend panel shows "Yuri (Claude Code)" / "Yuri (Antigravity)" apart from workers; the renderer
+`SpendSource` mirrors it. Questions from Yuri's OWN opencode sessions (v2 forms) ride
 the agent-question messages: `agent_question` with `who: 'Yuri'` and an id prefixed `yuri-form-`
 (broadcast, and replayed in the join snapshot; a question may carry `custom: true`, which adds an "Other…"
 field, and `askedAt` stays fixed across snapshots so a half-filled card is not remounted),
@@ -471,6 +495,10 @@ Gemini key and microphone permission; everything else is offered and never gates
 
 ### The thinker (opencode)
 
+opencode is now **one brain of several** (see "The brain (pluggable)"); everything below describes it. With no `ai.brain`
+in `config.json` the router has one choice, opencode from `ai.thinker`, smart tiers off, and every think, roll-up, job,
+routine and study is today's opencode path word for word (voice `depth`/`effort` are ignored, R22).
+
 The brain is **Yuri's own pinned opencode v2 server**, separate from anything the user runs. The user's
 own `opencode` is still theirs: Yuri never runs or updates it, and only watches their background service
 for the notch (Agent watch above).
@@ -588,6 +616,89 @@ for the notch (Agent watch above).
 - **PATH.** A Finder-launched app inherits `/usr/bin:/bin:/usr/sbin:/sbin`. `installSystemPath()`
   (src/system-path.ts) widens the daemon's OWN `process.env.PATH` at startup, and everything it spawns
   inherits it. That module is the single source for this; it had drifted into three copies.
+
+### The brain (pluggable)
+
+Spec `docs/superpowers/specs/2026-10-25-pluggable-brain-design.md`; spike evidence `…-brain-spikes.md`; every gotcha per agent
+in `docs/thinkers/adapter-playbook.md` (read it, and its checklist, before adding an agent). Manual walk:
+`docs/TESTING-pluggable-brain.md`. Why it exists: on 2026-10-24 every think failed because opencode's one free model hit its
+allowance; the user wants to pick which agent is her brain, with the same behaviour.
+
+- **One router, many brains.** Callers (tool-agent, period roller, job manager, server, endpoint) only see `BrainRouter`;
+  `ai.brain` = `{primary, fallbacks ≤ 3, smartTiers}` resolves to `BrainChoice[]` (`brain-choice.ts`; an empty list falls back to
+  `[opencode from ai.thinker]`, R11). Thinks and roll-ups walk the list (`BrainUnavailable` or a think's `BrainTimeout` → next
+  brain, the Activity trace names each agent tried); jobs, routines and studies run on the FIRST capable brain with no mid-job
+  fallback (a job's side effects make a silent re-run unsafe). One think-wide deadline `t0 + max(timeoutMs, 240 s) + 90 s`
+  (R21), each attempt gets what is left, and `capMs`/`timeoutMs` are hard caps every brain must honour. A think cancelled from
+  the UI ends `cancelled` with no fallback.
+- **Capabilities, not assumptions.** `BrainCapabilities` = `toolFreeRuns · approvals ('cards'|'shell-only'|'none') · yuriTools ·
+  chooseSessionId · reportsCost · persistsAlways`. A roll-up needs `toolFreeRuns` (agy has none → skipped with "no tool-free
+  mode", next brain summarises); a job or a routine in allow mode needs `approvals !== 'none'` (agy without its approval hook is
+  skipped, never run unguarded); thinks run anywhere. If nothing configured can do the work, opencode is the implicit last
+  resort when ready. Cards show `canAlways: false` when `persistsAlways` is false.
+- **Tiers and effort.** Every choice has fast/deep (required) and max (optional; `max: null` = none, runs as deep, for every
+  agent) models, each with a reasoning effort (`default|low|medium|high|xhigh|max`). Defaults: Claude haiku/low · sonnet/default ·
+  opus/high; agy `gemini-3.8-flash-low` · `gemini-3.8-flash-high` · `claude-opus-4-6-thinking` (agy never gets `--effort`: the
+  model id carries it, R5, and an effort set on an agy tier is ignored with ONE Activity note per agent/model/effort, R23);
+  opencode's effort is the model variant, set at session create (R9). Chosen once in the router, no model call (§6): the voice
+  model's `depth` (`quick|deep|max`) wins, else `thinkTier` (short and no deep signal → fast, unsure → deep); roll-ups → fast,
+  studies/jobs/routines → deep; a job reaches max by `depth: 'max'` or a heavy-coding signal in one of the user's project
+  folders; **a think reaches max only by explicit `depth: 'max'`**. A quick think that fails is retried once on deep before
+  another agent; an unavailable max steps down to deep on the same brain. Max runs pass the same over-budget gate.
+- **Safety invariants, as enforced** (each has a test; do not weaken one without the playbook's rule for it):
+  - A Claude run's bearer lives ONLY in the child env (`YURI_BRAIN_TOKEN`, expanded in `--mcp-config` headers, R24); never in a
+    file, argv or log. agy's thinks keep it in their per-run 0700 workspace file, removed at the run's end. Roll-ups get no token.
+    One bearer per run, revoked at run end (an early answer under R32 ends the bearer, run files, cards and questions at the
+    answer, not at process exit); a model-supplied `yuri_session`/`yuri_grant`/`sessionID` argument is overwritten, never trusted.
+  - The prompt follows `--` as the last Claude argv entries (`-p` is boolean in 2.1.310: a leading `-` would otherwise be an
+    option, R29); agy's `-p` value never starts with `-` (a `Task:\n` prefix) and model/conversation/session ids are validated
+    before they enter argv (a bad model id is `BrainUnavailable(…, modelUnavailable)`).
+  - Claude absolute-path rules use the `//` form (`Read(//abs/**)`; one slash is project-relative and silently matches nothing,
+    R30); readonly and routine profiles deny Read/Grep/Glob on `~/.yuri/brain-runs/**` (other runs' run files live there).
+  - "Always" is **exact-only** (R31): persisted to Yuri's own `--settings` file only for a Bash command with none of
+    the characters `* ? [ ] { } ( ) $` or a backtick, no edge whitespace, one line, ≤ 300 chars, or an absolute Edit/Write path with no glob characters;
+    anything else is answered once, and a failed save says so once in Activity. The `--settings` file must exist
+    (`ensureClaudeSettings`: Claude exits before `init` otherwise). Never the user's `~/.claude/settings.json`.
+  - agy approvals fail closed (`agyBrainApprove`): an unknown/ended/non-agy run, a tool that is not `run_command`, an unreadable
+    body or an unknown folder-like arg is denied with no card; the card shows the command plus its own `Cwd` when it differs; the
+    session comes only from agy's stream (the shared bearer's body `conversationId` is never trusted); timing: card 120 s <
+    bridge 145 s < hook 150 s. Exit code never means success (agy soft-denies with 0): read `result.status`, tool steps, stderr.
+  - A think has no folder: Claude thinks run in `~/.yuri/workspace`; agy thinks in a Yuri-owned 0700 temp workspace under
+    `BRAIN_RUNS_DIR` holding `.agents/mcp_config.json` (server `yuri-brain`) and `.agents/hooks.json` (a Node hook run by
+    `ELECTRON_RUN_AS_NODE=1 <execPath>`) that auto-approves ONLY `call_mcp_tool` for `yuri-brain`, denies edit / sub-agent /
+    non-`run_command` shell tools and **denies read/list/search tools whose path is the runs dir, inside it outside the run's own
+    workspace, or any ancestor of it** (file:// decoded, case-insensitive, any throw denies). Never write `.agents/` into a user
+    folder; a think session reports no directory and has no "Open in terminal" (RA5).
+  - Shell and sub-agents ask on screen even in a routine grant (R27/R28: Claude `Bash BashOutput KillShell KillBash` and
+    `Agent`/`Task`; agy `run_command send_command_input notebook_execution` and its four sub-agent tools). A grant is looked up
+    only for a `routine` run whose id matches the grant's (R25); a session id already bound to another live run is refused (R26).
+  - A plain reject ends the run (Claude: deny then SIGINT, think → "You declined…", job → `JobDeclined`; agy: SIGINT).
+  - Spawn hygiene: `detached`, kill the process GROUP, always `.on('error')`, `AGENT_WATCH_SKIP=1` inherited, `ECC_GATEGUARD=off`
+    for Claude, child env stripped of every `YURI_*`/`GEMINI_*` key except the run's own. A Claude run ends at `result`, not at
+    process exit (SIGTERM +5 s); a think idle cap counts from the first assistant event and is suspended while a card or question
+    waits (R33); a think answers on the final top-level text 5 s after it if `result` is late and books the usage late through
+    `onSpend` (R32, never double-booked); jobs wait ≤ 180 s for `result`.
+  - Shutdown: no new spawn once `stopping` ("Yuri is shutting down"); every tracked process group (including runs lingering after
+    their answer) gets SIGTERM, ≤ 6 s to exit, then SIGKILL (R33/RA7). At startup `sweep()` marks runs the last process left
+    `running` as interrupted and removes leftover `run-*`/`agy-*` dirs under `~/.yuri/brain-runs` (their cards died with the process).
+  - Summaries run with no tools (Claude `--tools "" --strict-mcp-config`, init lists `[]`) and the endpoint refuses every call from
+    a `summary` run; agy has no tool-free mode, so it never summarises.
+  - Spend is booked once per run (failed runs with a `result` too); cost is the CLI's own estimate, agy reports tokens only
+    (never invent cost). No new `generateContent` call anywhere (§6).
+- **What is per-brain.** Claude: `--session-id` chosen by Yuri (so `onSession` fires before spawn), resume rebuilds the full argv and
+  prepends the brief to the prompt (`--append-system-prompt-file` is ignored on `--resume`), Yuri's tools over MCP
+  (`--mcp-config`), approvals via `--permission-prompt-tool mcp__yuri__approval_prompt`. agy: conversation id captured from the
+  stream, `--print-timeout` as the hard cap, brief prepended to the prompt, Yuri's tools only in a think (jobs/routines/studies
+  in the user's folder get none), approvals via the user's `yuri-approvals` PreToolUse hook (`approvals: 'shell-only'`, `'none'`
+  when not installed; Settings offers the install); minimum agy 1.4.7. Both: status = cached `--version` (ENOENT → "isn't
+  installed"); a not-logged-in result latches `failed` until Refresh or a recheck.
+- **Live progress** is built from each brain's own stream (no model call) into `BrainProgress` (§4); log lines are user-safe.
+- **Adding an agent (Codex, …):** follow the checklist at the top of `docs/thinkers/adapter-playbook.md`: add the id to
+  `BRAIN_IDS`/`BRAIN_DEFAULTS`, implement `Brain` with honest capabilities, register it in `cli-brains.ts`, give it its own
+  card and question id prefixes, and add a live opt-in test (`YURI_<AGENT>_IT=1`) plus its walk in `docs/TESTING-pluggable-brain.md`.
+- **Live tests are opt-in:** `YURI_CLAUDE_IT=1` / `YURI_AGY_IT=1` (real binaries, cheapest models; run with
+  `AGENT_WATCH_SKIP=1 ECC_GATEGUARD=off`). Unit tests inject `spawn`; none runs a real agent. Several fixtures are synthetic
+  (see the playbook); re-record from a live run when one drifts.
 
 ### Routines
 
