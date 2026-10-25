@@ -27,6 +27,17 @@ export interface AgyRunResult {
   softDenied: string[]
 }
 
+/**
+ * Soft-denied tools: the union of `result.denied_actions` and stderr notices, de-duplicated.
+ * Convention: the bare permission/action name (`mcp`, `shell`), the form stderr uses; a structured
+ * `mcp:CallMcpTool` is reduced to its action part. Either source alone suffices, so a reworded
+ * stderr notice in a later agy cannot hide a denial.
+ */
+function softDenied(result: AgyResultEvent | null, stderr: string): string[] {
+  const fromResult = (result?.deniedActions ?? []).map((d) => d.split(':')[0]).filter(Boolean)
+  return [...new Set([...fromResult, ...softDenials(stderr)])]
+}
+
 export const SIGTERM_AFTER_MS = 5000
 const SIGKILL_AFTER_MS = 5000
 const STDERR_CAP = 64 * 1024
@@ -76,7 +87,7 @@ export function runAgy(o: AgyRunOptions): { done: Promise<AgyRunResult>; interru
       timers.forEach(clearTimeout)
       if (idleTimer) clearTimeout(idleTimer)
       o.signal?.removeEventListener('abort', onAbort)
-      resolve({ kind, result, exitCode, stderr, softDenied: softDenials(stderr) })
+      resolve({ kind, result, exitCode, stderr, softDenied: softDenied(result, stderr) })
     }
     const onAbort = (): void => stop('aborted')
     const bumpIdle = (): void => {

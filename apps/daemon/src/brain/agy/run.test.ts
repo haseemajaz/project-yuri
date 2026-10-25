@@ -60,6 +60,27 @@ describe('runAgy', () => {
     expect(seen.map((e) => e.type)).toEqual(['init', 'step', 'result'])
   })
 
+  it('softDenied comes from result.denied_actions when stderr has no notice', async () => {
+    const { spawn } = fakeSpawn((c) => {
+      for (const l of fixtureLines('stream-softdeny.jsonl')) c.stdout.write(l + '\n')
+      c.stderr.write('some reworded notice\n')
+      c.exit(0)
+    })
+    const r = await runAgy({ ...base, spawn }).done
+    expect(r.softDenied).toEqual(['mcp'])
+  })
+
+  it('softDenied is the de-duplicated union of denied_actions and stderr notices', async () => {
+    const { spawn } = fakeSpawn((c) => {
+      for (const l of fixtureLines('stream-softdeny.jsonl')) c.stdout.write(l + '\n')
+      c.stderr.write('a tool required the "mcp" permission that headless mode cannot prompt for\n')
+      c.stderr.write('a tool required the "shell" permission that headless mode cannot prompt for\n')
+      c.exit(0)
+    })
+    const r = await runAgy({ ...base, spawn }).done
+    expect(r.softDenied).toEqual(['mcp', 'shell'])
+  })
+
   it('handles lines split across chunks and a final line with no newline', async () => {
     const [init, , , , res] = fixtureLines('stream-think.jsonl')
     const { spawn } = fakeSpawn((c) => {
