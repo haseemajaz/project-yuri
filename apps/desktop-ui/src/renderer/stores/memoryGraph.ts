@@ -1,7 +1,7 @@
 import { create } from 'zustand'
 
 /** Mirrors apps/daemon/src/memory-graph/graph.ts (the renderer does not import daemon code). */
-export type GraphNodeType = 'yuri' | 'project' | 'note' | 'user-note' | 'person' | 'conversation' | 'fact' | 'preference' | 'task'
+export type GraphNodeType = 'yuri' | 'project' | 'note' | 'user-note' | 'person' | 'conversation' | 'fact' | 'preference' | 'task' | 'skill' | 'tip'
 export interface GraphNode { id: string; type: GraphNodeType; label: string; project?: string; weight: number; updatedAt?: number }
 export interface GraphLink { source: string; target: string; kind: 'owns' | 'wikilink' | 'about' | 'similar' }
 export interface MemoryGraph { nodes: GraphNode[]; links: GraphLink[] }
@@ -13,6 +13,7 @@ export interface MemoryNodeDetail {
   meta: {
     type: string; project?: string; path?: string; updated?: number; sources?: string | string[]
     obsidianUri?: string; editable: boolean; links: Record<string, string>
+    harness?: { version?: string; runId?: string; attempts?: number }
   }
 }
 

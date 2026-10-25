@@ -13,8 +13,9 @@ type Graph = ForceGraph3DInstance<SimNode, SimLink>
 const TYPE_TOKEN: Record<GraphNode['type'], string> = {
   yuri: '--acc', project: '--plan', note: '--good', 'user-note': '--mut', person: '--warn',
   conversation: '--dim', fact: '--ink', preference: '--danger', task: '--warn',
+  skill: '--plan', tip: '--good',
 }
-const TYPE_SIZE: Partial<Record<GraphNode['type'], number>> = { yuri: 14, project: 6 }
+const TYPE_SIZE: Partial<Record<GraphNode['type'], number>> = { yuri: 14, project: 6, skill: 7 }
 const REL_SIZE = 3
 const valOf = (n: GraphNode) => TYPE_SIZE[n.type] ?? 1 + Math.min(4, n.weight / 4)
 
@@ -208,6 +209,42 @@ export default function MemoryGraphCanvas({ graph, focusId, onSelect, selectedId
     })
   }, [])
 
+  const handleZoomIn = () => {
+    const g = fg.current
+    if (!g) return
+    const pos = g.cameraPosition()
+    g.cameraPosition({ x: pos.x * 0.72, y: pos.y * 0.72, z: pos.z * 0.72 }, undefined, 300)
+  }
+  const handleZoomOut = () => {
+    const g = fg.current
+    if (!g) return
+    const pos = g.cameraPosition()
+    g.cameraPosition({ x: pos.x * 1.38, y: pos.y * 1.38, z: pos.z * 1.38 }, undefined, 300)
+  }
+  const handleFit = () => {
+    const g = fg.current
+    if (!g) return
+    g.zoomToFit(600, 40)
+  }
+  const handleReset = () => {
+    const g = fg.current
+    if (!g) return
+    g.cameraPosition({ x: 0, y: 0, z: 320 }, { x: 0, y: 0, z: 0 }, 600)
+    g.zoomToFit(600, 40)
+  }
+
   if (failed) return <p className="viewsub">The 3D view could not start here — use the list.</p>
-  return <div ref={host} className="memgraph" />
+  return (
+    <div className="memgraph-wrap">
+      <div ref={host} className="memgraph" />
+      <div className="mem-hud">
+        <button type="button" className="mem-hud-btn" onClick={handleZoomIn} title="Zoom In">+</button>
+        <button type="button" className="mem-hud-btn" onClick={handleZoomOut} title="Zoom Out">−</button>
+        <span className="mem-hud-divider" />
+        <button type="button" className="mem-hud-btn" onClick={handleFit} title="Fit to Screen">⛶</button>
+        <button type="button" className="mem-hud-btn" onClick={handleReset} title="Reset Camera">⊙</button>
+        <span className="mem-hud-tag">3D</span>
+      </div>
+    </div>
+  )
 }

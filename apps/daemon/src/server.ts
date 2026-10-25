@@ -106,7 +106,7 @@ import { handleRoutineMessage } from './routines/ws-contract';
 import { isHarnessEnabled } from './harness/harness-flag';
 import { HarnessLearner } from './harness/learner';
 import { buildHarnessStateUI } from './harness/harness-state';
-import { rollbackActiveVersion, getHarnessDir } from './harness/harness-files';
+import { rollbackActiveVersion, getHarnessDir, loadActiveHarness } from './harness/harness-files';
 import { approveConnectorWrite } from './routines/auto-approve';
 import { routineJobOptions, type RoutineJobRequest } from './routines/runner';
 import { getTaskScheduler } from './tasks/task-scheduler';
@@ -1035,6 +1035,29 @@ export class DaemonServer {
     const summarized = this.threadStore.listDaySummaries().filter((d) => d.summary.trim());
     const recentDays = this.recentGraphDays(today, new Set(summarized.map((d) => d.day)));
     const recentMessages = this.recentGraphMessages(recentDays);
+    let harnessSkills: Array<{ id: string; name: string; project?: string; updatedAt?: number }> = [];
+    let harnessTips: Array<{ id: string; title: string; updatedAt?: number }> = [];
+    try {
+      const bundle = loadActiveHarness(getHarnessDir());
+      harnessSkills = bundle.skills.map((s) => ({
+        id: s.name,
+        name: `skill:${s.name}`,
+        updatedAt: Date.now(),
+      }));
+      const tipLines = bundle.tipsMd.split('\n').filter((l) => l.trim().startsWith('- ['));
+      harnessTips = tipLines.map((line, idx) => {
+        const match = line.match(/^-\s*\[([^\]]+)\]\s*(.*)$/);
+        const id = match ? match[1] : `tip-${idx + 1}`;
+        const title = match ? match[2].split('(')[0].trim() : line.replace(/^-\s*/, '');
+        return {
+          id,
+          title: title.slice(0, 48),
+          updatedAt: Date.now(),
+        };
+      });
+    } catch {
+      // Harness uninitialized or directory unreadable; skip gracefully
+    }
     return buildMemoryGraph({
       projects: this.projectStore.list(200),
       notes: this.vaultIndex.list(),
@@ -1050,6 +1073,8 @@ export class DaemonServer {
       noteVectors: this.vaultIndex.embeddings({ owner: 'yuri' }),
       includeWholeVault,
       now: Date.now(),
+      skills: harnessSkills,
+      tips: harnessTips,
     });
   }
 
@@ -1114,6 +1139,47 @@ export class DaemonServer {
     if (p.kind === 'mem') {
       const m = persistentMemory.getMemories().find((x) => x.id === p.ref);
       return { ...base, title: m ? m.content.slice(0, 60) : 'Memory', markdown: m ? memoryMarkdown(m) : '', meta: { type: m?.type ?? 'fact', updated: m ? Date.parse(m.timestamp) : undefined, editable: !!m, links: {} } };
+    }
+    if (p.kind === 'skill') {
+      try {
+        const bundle = loadActiveHarness(getHarnessDir());
+        const skill = bundle.skills.find((s) => s.name === p.ref);
+        if (skill) {
+          return {
+            ...base,
+            title: `skill:${skill.name}`,
+            markdown: skill.raw,
+            meta: {
+              type: 'skill',
+              editable: false,
+              links: { Yuri: 'yuri' },
+              harness: { version: bundle.version },
+            },
+          };
+        }
+      } catch {}
+      return { ...base, title: `skill:${p.ref}`, markdown: '_Skill not found._', meta: { type: 'skill', editable: false, links: {} } };
+    }
+    if (p.kind === 'tip') {
+      try {
+        const bundle = loadActiveHarness(getHarnessDir());
+        const tipLines = bundle.tipsMd.split('\n').filter((l) => l.trim().startsWith('- ['));
+        const line = tipLines.find((l) => l.includes(`[${p.ref}]`));
+        if (line) {
+          return {
+            ...base,
+            title: `tip:${p.ref}`,
+            markdown: `### Harness Learned Tip\n\n${line}\n\n*Active in Harness ${bundle.version}*`,
+            meta: {
+              type: 'tip',
+              editable: false,
+              links: { Yuri: 'yuri' },
+              harness: { version: bundle.version },
+            },
+          };
+        }
+      } catch {}
+      return { ...base, title: `tip:${p.ref}`, markdown: '_Tip not found._', meta: { type: 'tip', editable: false, links: {} } };
     }
     return { ...base, title: 'Yuri', markdown: this.readYuriFile('identity.md') ?? 'This is me.', meta: { type: 'yuri', editable: false, links: {} } };
   }

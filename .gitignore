@@ -14,3 +14,4 @@ apps/desktop-ui/resources/
 .DS_Store
 **/.DS_Store
 .devboard
+.worktrees/

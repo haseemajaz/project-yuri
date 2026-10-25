@@ -8,10 +8,13 @@ import { cosineSim, localDayBounds, type MemoryEntry, type ProjectRecord, type V
 import { makeLinkResolver } from '../vault/note-format';
 import { dayLabel } from '../thread/day-label';
 
-export type GraphNodeType = 'yuri' | 'project' | 'note' | 'user-note' | 'person' | 'conversation' | 'fact' | 'preference' | 'task';
+export type GraphNodeType = 'yuri' | 'project' | 'note' | 'user-note' | 'person' | 'conversation' | 'fact' | 'preference' | 'task' | 'skill' | 'tip';
 
 export interface GraphNode { id: string; type: GraphNodeType; label: string; project?: string; weight: number; updatedAt?: number }
 export interface GraphLink { source: string; target: string; kind: 'owns' | 'wikilink' | 'about' | 'similar' }
+
+export interface HarnessSkillGraphItem { id: string; name: string; project?: string; updatedAt?: number }
+export interface HarnessTipGraphItem { id: string; title: string; updatedAt?: number }
 
 export interface GraphSources {
   projects: ProjectRecord[];
@@ -31,6 +34,8 @@ export interface GraphSources {
   includeWholeVault: boolean;
   now: number;
   maxNodes?: number;
+  skills?: HarnessSkillGraphItem[];
+  tips?: HarnessTipGraphItem[];
 }
 
 const RECENT_USER_NOTE_MS = 30 * 86_400_000;
@@ -53,6 +58,25 @@ export function buildMemoryGraph(s: GraphSources): { nodes: GraphNode[]; links: 
   for (const p of s.projects) {
     add({ id: `project:${p.slug}`, type: 'project', label: p.name, project: p.slug, weight: 0, updatedAt: p.lastActiveAt });
     link('yuri', `project:${p.slug}`, 'owns');
+  }
+
+  if (s.skills) {
+    for (const sk of s.skills) {
+      const id = `skill:${sk.id}`;
+      add({ id, type: 'skill', label: sk.name, project: sk.project, weight: 0, updatedAt: sk.updatedAt });
+      link('yuri', id, 'owns');
+      if (sk.project && nodes.has(`project:${sk.project}`)) {
+        link(`project:${sk.project}`, id, 'owns');
+      }
+    }
+  }
+
+  if (s.tips) {
+    for (const tip of s.tips) {
+      const id = `tip:${tip.id}`;
+      add({ id, type: 'tip', label: tip.title, weight: 0, updatedAt: tip.updatedAt });
+      link('yuri', id, 'owns');
+    }
   }
 
   // Wikilinks resolved over every note's path.

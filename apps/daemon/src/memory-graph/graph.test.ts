@@ -77,4 +77,24 @@ describe('buildMemoryGraph', () => {
     expect(capped.nodes.some((n) => n.id === 'yuri')).toBe(true);
     expect(capped.links.every((l) => capped.nodes.some((n) => n.id === l.source) && capped.nodes.some((n) => n.id === l.target))).toBe(true);
   });
+
+  it('includes harness skills and tips linked to yuri and project', () => {
+    const g = buildMemoryGraph({
+      ...base(),
+      skills: [{ id: 'repo-checks', name: 'skill:repo-checks', project: 'app', updatedAt: now }],
+      tips: [{ id: 'tip-1', title: 'Check git diff', updatedAt: now }],
+    });
+    const skillNode = g.nodes.find((n) => n.id === 'skill:repo-checks');
+    expect(skillNode).toBeDefined();
+    expect(skillNode?.type).toBe('skill');
+    expect(skillNode?.project).toBe('app');
+
+    const tipNode = g.nodes.find((n) => n.id === 'tip:tip-1');
+    expect(tipNode).toBeDefined();
+    expect(tipNode?.type).toBe('tip');
+
+    expect(g.links).toContainEqual({ source: 'yuri', target: 'skill:repo-checks', kind: 'owns' });
+    expect(g.links).toContainEqual({ source: 'project:app', target: 'skill:repo-checks', kind: 'owns' });
+    expect(g.links).toContainEqual({ source: 'yuri', target: 'tip:tip-1', kind: 'owns' });
+  });
 });
