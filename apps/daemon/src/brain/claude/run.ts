@@ -61,6 +61,8 @@ export function runClaude(o: ClaudeRunOptions): ClaudeRunHandle {
   let sawAssistant = false
   let awaitingResult = false
   let holds = 0
+  /** The hard cap passed while waiting on `result`; any resumed top-level work then ends the run. */
+  let hardExpired = false
   let finalText = ''
   let answerTimer: NodeJS.Timeout | null = null
   let answerSent = false
@@ -170,6 +172,11 @@ export function runClaude(o: ClaudeRunOptions): ClaudeRunHandle {
         answerTimer = null
       }
     }
+    if (hardExpired && !awaitingResult) {
+      stop()
+      finish('timeout')
+      return
+    }
     armIdle()
   }
 
@@ -210,8 +217,13 @@ export function runClaude(o: ClaudeRunOptions): ClaudeRunHandle {
   })
 
   hardTimer = setTimeout(() => {
-    // Waiting on `result` after the final text is governed by RESULT_WAIT_MS, not the hard cap (R32).
-    if (settled || awaitingResult) return
+    // Waiting on `result` after the final text is governed by RESULT_WAIT_MS, not the hard cap (R32);
+    // should the run resume top-level work after all, the passed cap ends it then.
+    if (settled) return
+    if (awaitingResult) {
+      hardExpired = true
+      return
+    }
     stop()
     finish('timeout')
   }, o.hardMs)

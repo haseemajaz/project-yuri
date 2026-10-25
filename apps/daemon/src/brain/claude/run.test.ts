@@ -386,5 +386,23 @@ describe('runClaude', () => {
     run.signal('SIGKILL') // after exit: nothing
     expect(killed).toHaveLength(1)
   })
+
+  it('a hard cap that passed during the result wait ends the run as timeout once top-level work resumes', async () => {
+    const run = make({ hardMs: 10_000 })
+    const ls = core('stream-think.jsonl')
+    child.emitLines(ls.slice(0, 2)) // final text: waiting on result
+    await tick(20_000) // the hard cap passes during the wait
+    let settled = false
+    void run.done.then(() => (settled = true))
+    await tick(0)
+    expect(settled).toBe(false)
+    // A Stop hook blocked and Claude carries on: a top-level tool_result.
+    child.emitLines([
+      JSON.stringify({ type: 'user', message: { role: 'user', content: [{ type: 'tool_result', tool_use_id: 't', is_error: false, content: '' }] } }),
+    ])
+    const r = await run.done
+    expect(r.kind).toBe('timeout')
+    expect(killed[0]).toEqual([-4242, 'SIGINT'])
+  })
 })
 
