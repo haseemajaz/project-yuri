@@ -549,6 +549,24 @@ describe('RoutineRunner', () => {
       t.runner.stop();
     });
 
+    it("on a CLI brain the grant is found by the run before any session, and binds to agy's session when it is captured", () => {
+      vi.setSystemTime(at(9));
+      const t = setup();
+      t.store.save(routine({ allowChanges: true }));
+      t.runner.start();
+      const req = t.startJob.mock.calls[0][0];
+      const [run] = t.runsOf();
+      const opts = routineJobOptions(req, t.grants, () => {});
+      // A brain run's cards look the grant up by its routine run id (RunApprovals), session or not.
+      expect(t.grants.forRun(run.id)).toMatchObject({ runId: run.id });
+      // agy reports its conversation id only from its stream, after the spawn: the bind happens then,
+      // and connector writes from that session (looked up by session) find the grant from that moment.
+      expect(t.grants.forSession('conv-late')).toBeNull();
+      opts.onSession!('conv-late');
+      expect(t.grants.forSession('conv-late')).toMatchObject({ runId: run.id });
+      t.runner.stop();
+    });
+
     it('revokes the grant when the run is ready', async () => {
       vi.setSystemTime(at(9));
       const t = setup();

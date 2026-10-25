@@ -115,7 +115,7 @@ export default function Home({ away, displayState, screenSharing, onSend, onSend
           className="glance right" data-away={away} aria-hidden={away} inert={away} aria-label="In motion"
           style={{ maxHeight: layout.rightMax }}
         >
-          <InMotionCard now={now} />
+          <InMotionCard now={now} onSend={onSend} />
           <LatelyCard now={now} />
         </section>
       )}

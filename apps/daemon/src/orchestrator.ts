@@ -1,8 +1,7 @@
 import type { YuriConfig } from '@yuri/shared-types';
 import type { ToolAgent } from './agents/tool-agent';
 import type { MCPServerManager } from './mcp/server-manager';
-import { opencodeBrain } from './brain/opencode-brain';
-import { resolveThinkerModels } from './brain/thinker-model';
+import { applyBrainConfig, brain } from './brain/brain-router';
 import { initTaskScheduler, getTaskScheduler } from './tasks/task-scheduler';
 import { TaskStore, getDb } from '@yuri/memory-engine';
 import { activityLog } from './activity-log';
@@ -43,10 +42,10 @@ export class AgentOrchestrator {
       activityLog,
     });
 
-    // The model is an explicit opencode pin (+ its fallbacks) or the opencode default.
-    const thinkerModels = resolveThinkerModels(this.config);
-    // The opencode port is read from config.json by the brain at each server start.
-    opencodeBrain.configure(thinkerModels[0], thinkerModels.slice(1));
+    // The brains to use (ai.brain, else opencode), and opencode's own model chain: an explicit
+    // pin (+ its fallbacks) or the opencode default. The opencode port is read from config.json
+    // by the brain at each server start.
+    applyBrainConfig(this.config);
   }
 
   /**
@@ -59,12 +58,12 @@ export class AgentOrchestrator {
   }
 
   /**
-   * Warm the opencode "thinker" brain so the first `think` call isn't slow. Called by
+   * Warm the configured "thinker" brains so the first `think` call isn't slow. Called by
    * index.ts AFTER the connector endpoint is registered: warming starts opencode's
    * server, and its MCP config (the connector hub) is fixed at that moment.
    */
   warmThinker(): Promise<void> {
-    return opencodeBrain.warm();
+    return brain.warm();
   }
 
   async shutdown(): Promise<void> {
@@ -77,6 +76,6 @@ export class AgentOrchestrator {
     if (this._toolAgent) {
       await this._toolAgent.shutdown();
     }
-    await opencodeBrain.shutdown();
+    await brain.shutdown();
   }
 }

@@ -3,7 +3,10 @@ import type { Readable } from 'stream';
 import * as fs from 'fs';
 import * as path from 'path';
 import * as os from 'os';
-import { opencodeBrain, type Worker } from './brain/opencode-brain';
+import type { Worker } from './brain/opencode-brain';
+import { brain } from './brain/brain-router';
+import type { Depth } from './brain/tiers';
+import type { ReasoningEffort } from './brain/brain-choice';
 import type { ProfileName } from './brain/permission-profiles';
 import { expandedPath, findExecutable } from './system-path';
 import { AgyEventFormatter, DECLINED_TEXT, agyArgs, agyBlockedMessage, agyEndedBlocked, agyEnv, agyCloseMessage, agyDeniedTools, agyFailureMessage, agyRunFailed, formatClaudeEvent, LineSplitter, quotaError } from './job-progress';
@@ -23,8 +26,13 @@ const formatWait = (ms: number): string => {
 /** Under the plugin client's 10 min 30 s wait, with room for the answer to travel back. */
 const DELEGATE_WAIT_MS = 9 * 60_000 + 30_000;
 
+/** How her own job's brain is named in its log and messages. */
+const BRAIN_LABEL: Record<string, string> = { opencode: 'opencode', claude: 'Claude Code', agy: 'Antigravity' };
+const brainLabel = (agent: string): string => BRAIN_LABEL[agent] ?? agent;
+
 export interface Job {
   id: string;
+  /** opencode / claude / antigravity for a dispatched worker; for her own job (`viaBrain`), the brain that ran it (opencode, claude, agy). */
   agent: string;
   task: string;
   /** Yuri's project context, prepended to the task the agent receives (shown in its tab). */
@@ -51,8 +59,10 @@ export interface Job {
   origin?: 'routine';
   /** Run for an opencode session (dispatchAndWait): its spend is booked as `delegated`. */
   delegated?: boolean;
-  /** What a CLI agent reported at the end of its run (opencode jobs read the brain's tally instead). */
+  /** What a CLI agent reported at the end of its run (her own jobs read the brain's tally instead). */
   usage?: Usage;
+  /** Her own job, run on her chosen brain (dispatched as 'opencode'), not a named worker's process. */
+  viaBrain?: boolean;
 }
 
 export interface DispatchOpts {
@@ -80,6 +90,9 @@ export interface DispatchOpts {
   onSettled?: (job: Job, text: string) => void;
   /** The opencode session the run lands in, as soon as it exists. opencode jobs only. */
   onSession?: (sessionId: string) => void;
+  /** Model tier (the router picks one when omitted) and a per-run reasoning effort. Her own jobs only. */
+  depth?: Depth;
+  effort?: ReasoningEffort;
 }
 
 /** A job that stopped because the user rejected one of its approvals (status cancelled). */
@@ -132,6 +145,8 @@ export class JobManager {
   /** `git status` of each job's folder when it started — so its end can say which
    *  files the job changed. Kept off Job itself, which is broadcast to the UI. */
   private gitBaselines = new Map<string, Promise<string[] | null>>();
+  /** The tier/model text a brain job's spend row carries (none on today's single opencode). */
+  private routeLabels = new Map<string, string>();
 
   /** Snapshot the folder's git status as the job starts. Async and cheap; an
    *  agent takes seconds to make its first edit, so the race is not a real one. */
@@ -433,7 +448,10 @@ export class JobManager {
     return job;
   }
 
-  /** Run an opencode job on Yuri's own opencode server (no child process, no PID). */
+  /**
+   * Her own job on the brain the router picks (opencode's server, or a Claude Code / agy run): no
+   * child process or PID here, the brain owns it. `agent` becomes that brain once it is chosen.
+   */
   private dispatchViaSdk(id: string, task: string, prompt: string, cwd: string, logFile: string, opts: DispatchOpts): Job {
     const { resume, brief } = opts;
     const job: Job = {
@@ -448,18 +466,19 @@ export class JobManager {
       sessionId: resume?.sessionId,
       continuedFrom: resume?.fromJob,
       origin: opts.origin,
+      viaBrain: true,
     };
     this.jobs.set(id, job);
     this.changed(job);
-    fs.appendFileSync(logFile, "[via Yuri's opencode server]\n");
 
     const controller = new AbortController();
     this.sdkAborts.set(id, controller);
 
-    if (resume?.sessionId) opencodeBrain.reopenUsage(resume.sessionId);
+    if (resume?.sessionId) brain.reopenUsage(resume.sessionId);
     // True once runJob has a session (new or resumed): before that nothing ran, so nothing is booked.
     let started = false;
-    opencodeBrain
+    let routed = false;
+    brain
       .runJob(prompt, cwd, {
         signal: controller.signal,
         onProgress: (t) => this.emit(id, t, 'replace'),
@@ -474,6 +493,19 @@ export class JobManager {
         ...(opts.workers?.length ? { workers: opts.workers } : {}),
         ...(opts.routineRunId ? { routineRunId: opts.routineRunId } : {}),
         ...(opts.timeoutMs ? { timeoutMs: opts.timeoutMs } : {}),
+        ...(opts.depth ? { depth: opts.depth } : {}),
+        ...(opts.effort ? { effort: opts.effort } : {}),
+        // Called as the brain is chosen (before it starts), and again on a step-down to another model.
+        onRoute: (r) => {
+          if (r.label) this.routeLabels.set(id, r.label);
+          else this.routeLabels.delete(id);
+          if (job.agent !== r.agent || !routed) {
+            routed = true;
+            job.agent = r.agent;
+            fs.appendFileSync(logFile, r.agent === 'opencode' ? "[via Yuri's opencode server]\n" : `[via ${brainLabel(r.agent)}]\n`);
+            if (r.agent !== 'opencode') this.changed(job);
+          }
+        },
         jobId: id,
       })
       .then((text) => {
@@ -504,37 +536,41 @@ export class JobManager {
         fs.appendFileSync(logFile, `\n--- ${j.status}: ${msg} ---\n`);
         this.emit(id, declined ? `■ ${msg}` : `✗ ${j.status}: ${msg}`, 'append');
         this.changed(j);
-        if (declined) console.log(`[YURI:jobs] opencode job ${id} declined`);
-        else console.error(`[YURI:jobs] opencode job ${id} ${j.status}:`, msg);
+        if (declined) console.log(`[YURI:jobs] ${j.agent} job ${id} declined`);
+        else console.error(`[YURI:jobs] ${j.agent} job ${id} ${j.status}:`, msg);
         if (!aborted && j.origin !== 'routine') {
-          const tail = declined ? msg : `The opencode job failed: ${msg.slice(0, 400)}`;
+          const tail = declined ? msg : `The ${brainLabel(j.agent)} job failed: ${msg.slice(0, 400)}`;
           try { this.onComplete?.(j, tail); } catch (e) { console.error('[YURI:jobs] onComplete failed:', e); }
         }
         this.settle(j, declined ? msg : '');
       })
       .finally(() => {
         this.sdkAborts.delete(id);
+        this.routeLabels.delete(id);
       });
 
     return job;
   }
 
   /**
-   * Hands a job's spend to `onSpend`, once: an opencode job reads the brain's tally, a CLI job
+   * Hands a job's spend to `onSpend`, once: her own job reads its brain's tally, a worker's CLI job
    * what its stream reported. A cancelled or failed one still cost what it ran.
    */
   private reportSpend(j: Job | undefined): void {
     if (!j || !this.onSpend || this.spendReported.has(j.id)) return;
     this.spendReported.add(j.id);
+    const route = this.routeLabels.get(j.id);
+    this.routeLabels.delete(j.id);
     try {
       this.onSpend({
-        source: j.origin === 'routine' ? 'routine' : j.delegated ? 'delegated' : 'job',
+        // Her own job on Claude Code / agy is marked so the spend panel can tell it from a worker's.
+        source: j.origin === 'routine' ? 'routine' : j.delegated ? 'delegated' : j.viaBrain && j.agent !== 'opencode' ? 'brain-job' : 'job',
         agent: j.agent,
         refId: j.id,
-        label: j.task.split('\n')[0],
+        label: j.task.split('\n')[0] + (route ? ` · ${route}` : ''),
         model: j.model,
-        usage: j.agent === 'opencode'
-          ? (j.sessionId ? opencodeBrain.takeUsage([j.sessionId]) : null)
+        usage: j.viaBrain || j.agent === 'opencode'
+          ? (j.sessionId ? brain.takeUsage([j.sessionId]) : null)
           : j.usage ?? null,
       });
     } catch (e) { console.error('[YURI:jobs] onSpend failed:', e); }

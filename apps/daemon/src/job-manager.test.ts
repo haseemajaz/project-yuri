@@ -1,4 +1,4 @@
-import { describe, it, expect, vi, beforeEach } from 'vitest';
+import { describe, it, expect, vi, beforeEach, afterAll, onTestFinished } from 'vitest';
 import * as fs from 'fs';
 import * as path from 'path';
 
@@ -31,6 +31,11 @@ vi.mock('./tools/git-tools', () => ({
 }));
 
 import { opencodeBrain } from './brain/opencode-brain';
+import { brain as router } from './brain/brain-router';
+import type { Brain } from './brain/brain';
+import type { BrainId } from './brain/brain-choice';
+import { RoutineGrants } from './routines/grants';
+import { routineJobOptions } from './routines/runner';
 import { JobManager, jobDeclined, routineJobOutcome } from './job-manager';
 import { agyBlockedMessage } from './job-progress';
 import { composeAgentPrompt } from './projects/agent-brief';
@@ -645,5 +650,129 @@ describe('JobManager CLI job spend', () => {
       agent: 'antigravity', usage: { costUsd: null, tokensIn: 10880, tokensOut: 1, tokensCache: 0 },
     }));
     (sp.findExecutable as any).mockReturnValue(null);
+  });
+});
+
+describe('JobManager: her own jobs follow the chosen brain', () => {
+  /** A CLI brain as the router sees it; `runJob` is the test's to drive. */
+  function fakeBrain(id: BrainId, usage: { costUsd: number | null; tokensIn: number; tokensOut: number; tokensCache: number }) {
+    const sessions = new Set<string>();
+    const b = {
+      id,
+      capabilities: { toolFreeRuns: id === 'claude', approvals: id === 'claude' ? 'cards' : 'shell-only', yuriTools: id === 'claude', chooseSessionId: id === 'claude', reportsCost: id === 'claude', persistsAlways: id === 'claude', enforcedReadonly: id === 'claude', auditedEdits: id === 'claude' },
+      status: { state: 'ready', binary: id, agent: id },
+      setOnStatusChange: () => {}, warm: async () => {}, shutdown: async () => {},
+      attemptThink: vi.fn(), summarise: vi.fn(),
+      runJob: vi.fn(),
+      takeUsage: vi.fn((ids: string[]) => (ids.some((x) => sessions.has(x)) ? usage : null)),
+      reopenUsage: vi.fn(),
+      onSpend: null, onPermission: null, onPermissionResolved: null, onForm: null, onFormResolved: null,
+      listPermissions: () => [], replyPermission: async () => ({ ok: false }),
+      ownsPermission: () => false, ownsForm: () => false, ownsSession: (sid: string) => sessions.has(sid),
+      listForms: () => [], replyForm: async () => false,
+      sessionInfo: async () => null, sessionKind: async () => undefined, sessionWorkers: async () => [],
+      digestSession: async () => null, openInTerminalCommand: async () => null, listModels: async () => null,
+    };
+    return { b: b as unknown as Brain & { runJob: ReturnType<typeof vi.fn> }, sessions };
+  }
+  const claude = fakeBrain('claude', { costUsd: 0.12, tokensIn: 40, tokensOut: 9, tokensCache: 0 });
+  const agy = fakeBrain('agy', { costUsd: null, tokensIn: 300, tokensOut: 20, tokensCache: 0 });
+  router.register(claude.b);
+  router.register(agy.b);
+  const use = (agent: BrainId) => router.configure({ choices: [{ agent, tiers: { deep: { model: agent === 'claude' ? 'sonnet' : 'gemini-3.8-flash-high' } } }], smartTiers: false });
+
+  beforeEach(() => {
+    runJob.mockReset();
+    claude.b.runJob.mockReset();
+    agy.b.runJob.mockReset();
+  });
+  afterAll(() => router.configure({ choices: [], smartTiers: false }));
+
+  it('brain=claude: a job with no named worker runs ClaudeBrain.runJob; job.agent and spend agent are claude', async () => {
+    use('claude');
+    claude.b.runJob.mockImplementation((_t: string, _c: string, o: any) => {
+      claude.sessions.add('c-1'); o.onSession('c-1'); o.onProgress('▸ started\n→ Read /w/a.ts'); return Promise.resolve('done');
+    });
+    const jm = new JobManager();
+    const onSpend = vi.fn();
+    const outputs: string[] = [];
+    jm.onSpend = onSpend;
+    jm.onOutput = (_id, text) => outputs.push(text);
+    const job = jm.dispatch('opencode', 'Tidy the repo', undefined, { prompt: 'P' });
+    expect(claude.b.runJob).toHaveBeenCalledWith('P', workspace, expect.objectContaining({ jobId: job.id, model: { model: 'sonnet' } }));
+    expect(runJob).not.toHaveBeenCalled();
+    expect(job.agent).toBe('claude');
+    await flush();
+    expect(job.status).toBe('completed');
+    expect(job.sessionId).toBe('c-1');
+    expect(outputs).toContain('▸ started\n→ Read /w/a.ts');
+    expect(onSpend).toHaveBeenCalledTimes(1);
+    expect(onSpend).toHaveBeenCalledWith(expect.objectContaining({ source: 'brain-job', agent: 'claude', refId: job.id, usage: { costUsd: 0.12, tokensIn: 40, tokensOut: 9, tokensCache: 0 } }));
+  });
+
+  it('brain=agy: job.agent is agy and its spend has tokens with a null cost', async () => {
+    use('agy');
+    agy.b.runJob.mockImplementation((_t: string, _c: string, o: any) => { agy.sessions.add('a-1'); o.onSession('a-1'); return Promise.resolve('ok'); });
+    const jm = new JobManager();
+    const onSpend = vi.fn();
+    jm.onSpend = onSpend;
+    const job = jm.dispatch('opencode', 'Look into it', undefined, { prompt: 'P' });
+    await flush();
+    expect(job.agent).toBe('agy');
+    expect(onSpend).toHaveBeenCalledWith(expect.objectContaining({ source: 'brain-job', agent: 'agy', usage: { costUsd: null, tokensIn: 300, tokensOut: 20, tokensCache: 0 } }));
+  });
+
+  it('a failed brain job names its brain, not opencode', async () => {
+    use('claude');
+    claude.b.runJob.mockImplementation((_t: string, _c: string, o: any) => { o.onSession('c-2'); return Promise.reject(new Error('usage limit')); });
+    const jm = new JobManager();
+    const onComplete = vi.fn();
+    jm.onComplete = onComplete;
+    const job = jm.dispatch('opencode', 'X', undefined, { prompt: 'P' });
+    await flush();
+    expect(job.status).toBe('failed');
+    expect(onComplete).toHaveBeenCalledWith(job, 'The Claude Code job failed: usage limit');
+  });
+
+  it('a named worker still runs the plain worker job, never the brain', () => {
+    use('claude');
+    const jm = new JobManager();
+    // The worker path spawns the CLI (mocked to throw): the brain is not involved.
+    expect(() => jm.dispatch('claude', 'Use Claude Code to fix it')).toThrow('tests must not spawn a real process');
+    expect(claude.b.runJob).not.toHaveBeenCalled();
+  });
+
+  it('a routine run in allow mode never runs on agy (R39: its edits would miss the audit record)', async () => {
+    use('agy');
+    runJob.mockImplementation(() => Promise.resolve('done'));
+    const grants = new RoutineGrants();
+    const grant = grants.issue({ runId: 'rr_0', routineName: 'Tidy', expiresAt: Date.now() + 60_000 });
+    const jm = new JobManager();
+    const req = { label: 'Routine · Tidy', prompt: 'P', allowChanges: true, timeoutMs: 600_000, routineRunId: 'rr_0', grant };
+    jm.dispatch('opencode', req.label, undefined, routineJobOptions(req, grants, () => {}));
+    expect(agy.b.runJob).not.toHaveBeenCalled();
+    await flush();
+  });
+
+  it("a routine run in allow mode binds its grant to the brain's session when the brain reports it after spawn", async () => {
+    // A stand-in for a brain whose session id comes from its stream (as agy's does) but whose edits are audited.
+    const caps = agy.b.capabilities as { auditedEdits: boolean };
+    caps.auditedEdits = true;
+    onTestFinished(() => { caps.auditedEdits = false; });
+    use('agy');
+    let report!: (sid: string) => void;
+    agy.b.runJob.mockImplementation((_t: string, _c: string, o: any) => new Promise((res) => {
+      report = (sid) => { agy.sessions.add(sid); o.onSession(sid); res('done'); };
+    }));
+    const grants = new RoutineGrants();
+    const grant = grants.issue({ runId: 'rr_1', routineName: 'Tidy', expiresAt: Date.now() + 60_000 });
+    const jm = new JobManager();
+    const req = { label: 'Routine · Tidy', prompt: 'P', allowChanges: true, timeoutMs: 600_000, routineRunId: 'rr_1', grant };
+    jm.dispatch('opencode', req.label, undefined, routineJobOptions(req, grants, () => {}));
+    expect(agy.b.runJob).toHaveBeenCalledWith('P', workspace, expect.objectContaining({ profile: 'routine-allow', routineRunId: 'rr_1' }));
+    expect(grants.forSession('conv-9')).toBeNull();
+    report('conv-9'); // agy's conversation id, captured from its stream after the spawn
+    expect(grants.forSession('conv-9')?.runId).toBe('rr_1');
+    await flush();
   });
 });

@@ -1,15 +1,18 @@
-import type { ThinkerStatus } from './opencode-brain'
+import type { BrainStatus, ThinkerStatus } from './brain'
 
 // A type alias, not an interface: broadcast() takes Record<string, unknown>, which interfaces don't satisfy.
 // No `attach` any more: the v1 shared server it joined is gone, and "Open in terminal"
 // (OpencodeBrain.openInTerminalCommand) replaces it per session.
 export type ThinkerStatusMessage = {
   type: 'thinker_status'
+  /** The primary brain's status, as it always was. */
   status: ThinkerStatus
+  /** Every configured brain's status, primary first (pluggable brain). */
+  statuses?: BrainStatus[]
 }
 
-export function thinkerStatusMessage(status: ThinkerStatus): ThinkerStatusMessage {
-  return { type: 'thinker_status', status }
+export function thinkerStatusMessage(status: ThinkerStatus, statuses?: BrainStatus[]): ThinkerStatusMessage {
+  return { type: 'thinker_status', status, ...(statuses ? { statuses } : {}) }
 }
 
 /**

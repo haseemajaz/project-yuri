@@ -528,6 +528,38 @@ describe('think', () => {
     expect(client.session.update).toHaveBeenCalledWith({ sessionID: 'ses_1', archived: true });
   });
 
+  it('attemptThink: an aborted signal interrupts the attempt session, expires its card, and never falls back', async () => {
+    vi.useFakeTimers();
+    const client = fakeClient();
+    client.model.list.mockResolvedValue({
+      location: {},
+      data: [
+        { id: 'first', modelID: 'first', providerID: 'opencode', name: 'First', enabled: true, status: 'active' },
+        { id: 'second', modelID: 'second', providerID: 'opencode', name: 'Second', enabled: true, status: 'active' },
+      ],
+    });
+    const { brain: b } = makeBrain(client);
+    brain = b;
+    b.configure({ providerID: 'opencode', modelID: 'first' }, [{ providerID: 'opencode', modelID: 'second' }]);
+    const resolved = vi.fn();
+    b.onPermissionResolved = resolved;
+    b.onPermission = vi.fn();
+    onPrompt(client, b, (sid) => { b.dispatchEvent(forSession('permission-asked-shell', sid)); });
+    const ac = new AbortController();
+    const out = b.attemptThink({
+      task: 'q', prompt: 'q', timeoutMs: 120_000, profile: 'readonly', workers: [], model: { model: '' }, trace: [], signal: ac.signal,
+    }).catch((e: Error) => e);
+    await vi.advanceTimersByTimeAsync(100);
+    expect(client.session.interrupt).not.toHaveBeenCalled();
+    ac.abort();
+    await vi.advanceTimersByTimeAsync(2000);
+    const err = await out;
+    expect((err as Error).name).toBe('AbortError');
+    expect(client.session.interrupt).toHaveBeenCalledWith({ sessionID: 'ses_1' });
+    expect(resolved).toHaveBeenCalledWith(expect.any(String), 'expired');
+    expect(client.session.prompt).toHaveBeenCalledTimes(1);
+  });
+
   it('consult aborts a stalled attempt and falls back to the next model', async () => {
     vi.useFakeTimers();
     const client = fakeClient();

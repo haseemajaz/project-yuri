@@ -1,6 +1,7 @@
 import { useEffect, useState } from 'react'
 import type { JobView } from '../../stores/jobs'
 import { useThinkerStore } from '../../stores/thinker'
+import { agentLabel, canOpenInTerminal } from '../../lib/brain-progress'
 
 /** "1m 04s" — a running job's age, or how long a finished one took. */
 export function elapsed(job: Pick<JobView, 'startTime' | 'endTime'>, now: number): string {
@@ -49,7 +50,7 @@ export default function JobPanel({ job, onCancel, onOpenOpencode, onOpenTerminal
     <div className="jobpanel">
       <div className="jobpanel-head">
         <span className={`dotmark ${jobTone(job.status)}`} aria-hidden="true" />
-        <b>{job.agent}</b>
+        <b>{agentLabel(job.agent)}</b>
         <span className="jobpanel-status">{job.status} · {elapsed(job, now)}{job.model ? ` · ${job.model}` : ''}</span>
         <span className="jobpanel-actions">
           {job.agent === 'opencode' && job.sessionId && (
@@ -57,7 +58,7 @@ export default function JobPanel({ job, onCancel, onOpenOpencode, onOpenTerminal
               Open in opencode
             </button>
           )}
-          {job.agent === 'opencode' && job.sessionId && (
+          {canOpenInTerminal(job) && (
             <button type="button" className="btn" onClick={() => onOpenTerminal(job)} title="Join this session from a new iTerm tab">
               Open in terminal
             </button>

@@ -69,6 +69,18 @@ describe('applySettings', () => {
     expect(c.voice.voiceName).toBe('Puck');
   });
 
+  it('sets, rejects and clears ai.brain', () => {
+    const c = fresh();
+    const brain = { primary: { agent: 'claude' } };
+    expect(applySettings(c, { brain }).brain).toBe(true);
+    expect(c.ai.brain).toEqual(brain);
+    expect(settingsDto(c).brain).toEqual(brain);
+    expect(applySettings(c, { brain: { primary: { agent: 'gemini' } } }).errors).toHaveLength(1);
+    expect(c.ai.brain).toEqual(brain);
+    expect(applySettings(c, { brain: null }).brain).toBe(true);
+    expect(c.ai.brain).toBeUndefined();
+  });
+
   it('sets and clears the thinker pin', () => {
     const c = fresh();
     expect(applySettings(c, { thinker: { providerID: 'openai', modelID: 'gpt-5' } }).thinker).toBe(true);

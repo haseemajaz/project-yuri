@@ -6,6 +6,7 @@ import { useToolsStore } from '../../stores/tools'
 import { useJobsStore, visibleJobs } from '../../stores/jobs'
 import Waveform from '../Waveform'
 import JobPanel, { jobTone } from './JobPanel'
+import { agentLabel } from '../../lib/brain-progress'
 
 /**
  * The dock: the bottom-right panel that carries the live conversation.
@@ -152,11 +153,11 @@ export default function Dock({ displayState, onSendText, onCancelJob, onOpenOpen
                 title={j.task}
               >
                 <span className={`dotmark ${jobTone(j.status)}`} aria-hidden="true" />
-                {j.agent} · {j.id.replace(/^job_/, '').slice(0, 4)}
+                {agentLabel(j.agent)} · {j.id.replace(/^job_/, '').slice(0, 4)}
               </button>
               {j.status !== 'running' && (
                 <button
-                  type="button" className="tab-close" aria-label={`Close ${j.agent} job tab`}
+                  type="button" className="tab-close" aria-label={`Close ${agentLabel(j.agent)} job tab`}
                   onClick={() => jobsState.dismiss(j.id)}
                 >
                   ×

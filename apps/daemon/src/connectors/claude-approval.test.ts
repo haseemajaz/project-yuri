@@ -1,5 +1,5 @@
 import { describe, expect, it } from 'vitest';
-import { claudeApprovalNeed, claudeApprovalOutcome, claudeJobForHint, withClaudeJob } from './claude-approval';
+import { claudeApprovalNeed, claudeApprovalOutcome, claudeJobForHint, toolApprovalNeed, withClaudeJob } from './claude-approval';
 
 describe('claudeApprovalNeed', () => {
   const need = (t: string, i: Record<string, unknown>) => {
@@ -73,5 +73,16 @@ describe('claudeJobForHint', () => {
   it('accepts only a running Claude Code job', () => {
     expect(claudeJobForHint('job_run', jobs)?.id).toBe('job_run');
     for (const h of ['job_done', 'job_agy', 'job_nope', undefined]) expect(claudeJobForHint(h, jobs), String(h)).toBeUndefined();
+  });
+  it("never names her own Claude-brain job (it runs by its own bearer, not the shared one's hint)", () => {
+    const brainJobs = [{ id: 'job_b', agent: 'claude', status: 'running', task: 't', viaBrain: true }];
+    expect(claudeJobForHint('job_b', brainJobs)).toBeUndefined();
+  });
+});
+
+describe('toolApprovalNeed', () => {
+  it('uses the named shell tools, reading command or CommandLine', () => {
+    expect(toolApprovalNeed('run_command', { CommandLine: 'touch x' }, ['run_command'])).toMatchObject({ ok: true, need: { kind: 'agent_shell', target: 'touch x' } });
+    expect(toolApprovalNeed('Bash', { command: 'ls' }, ['run_command'])).toMatchObject({ ok: true, need: { kind: 'agent_tool' } });
   });
 });

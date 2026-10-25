@@ -29,7 +29,7 @@ const AGENT_LABEL: Record<string, string> = { claude: 'Claude Code', antigravity
 /** The panel's "Biggest" rows: a ledger source as words; a delegated run names its agent. */
 export function topSourceLabel(source: string, agent?: string): string {
   if (source === 'think') return 'Think'
-  if (source === 'job') return 'Job'
+  if (source === 'job' || source === 'brain-job') return 'Job'
   if (source === 'routine') return 'Routine'
   if (source === 'delegated') return (agent && AGENT_LABEL[agent]) || 'Claude Code'
   return source
@@ -76,7 +76,7 @@ export function sparkPoints(days: { costUsd: number }[], w = 42, h = 14): string
 }
 
 export interface SourceGroup {
-  key: 'think' | 'job' | 'claude' | 'routine' | 'antigravity'
+  key: 'think' | 'job' | 'claude' | 'routine' | 'antigravity' | 'yuri-claude' | 'yuri-agy'
   label: string
   runs: number
   /** null = every run reported no cost ("not reported"). */
@@ -89,18 +89,25 @@ export interface SourceGroup {
 
 const GROUP_LABEL: Record<SourceGroup['key'], string> = {
   think: 'Thinks', job: 'Jobs', claude: 'Claude Code jobs', routine: 'Routines', antigravity: 'Antigravity jobs',
+  'yuri-claude': 'Yuri (Claude Code)', 'yuri-agy': 'Yuri (Antigravity)',
 }
-const GROUP_ORDER: SourceGroup['key'][] = ['think', 'job', 'claude', 'routine', 'antigravity']
+const GROUP_ORDER: SourceGroup['key'][] = ['think', 'job', 'claude', 'routine', 'antigravity', 'yuri-claude', 'yuri-agy']
 
 interface SourceRowLike { source: string; agent: string; runs: number; costUsd: number; tokens: number; unpriced: number }
 
 /** Folds the ledger's (source, agent) rows into the panel's rows. Antigravity
- *  is listed only when it ran; an unpriced group with no cost reads null. */
+ *  is listed only when it ran; an unpriced group with no cost reads null.
+ *
+ *  Her own brain is booked as agent 'claude' / 'agy'; a worker CLI job as 'claude' /
+ *  'antigravity'. So 'agy' is always her brain; a 'claude' think or 'brain-job' is too.
+ *  A worker's Claude Code job books source 'job' / 'delegated' and stays under "Claude Code jobs". */
 export function groupSources(rows: SourceRowLike[]): SourceGroup[] {
   const acc = new Map<SourceGroup['key'], SourceRowLike[]>()
   for (const r of rows) {
     const key: SourceGroup['key'] =
-      r.agent === 'claude' ? 'claude'
+      r.agent === 'agy' ? 'yuri-agy'
+      : r.agent === 'claude' && (r.source === 'think' || r.source === 'brain-job') ? 'yuri-claude'
+      : r.agent === 'claude' ? 'claude'
       : r.agent === 'antigravity' ? 'antigravity'
       : r.source === 'think' ? 'think'
       : r.source === 'routine' ? 'routine'
@@ -110,7 +117,7 @@ export function groupSources(rows: SourceRowLike[]): SourceGroup[] {
   const out: SourceGroup[] = []
   for (const key of GROUP_ORDER) {
     const rs = acc.get(key)
-    if (!rs && key === 'antigravity') continue
+    if (!rs && (key === 'antigravity' || key === 'yuri-claude' || key === 'yuri-agy')) continue
     const list = rs ?? []
     const cost = list.reduce((a, r) => a + r.costUsd, 0)
     const unpriced = list.reduce((a, r) => a + r.unpriced, 0)

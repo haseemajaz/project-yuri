@@ -1,5 +1,7 @@
 import { useEffect, useMemo, useState } from 'react'
 import { useToolsStore, type ToolCallLog } from '../../stores/tools'
+import { useBrainTasksStore } from '../../stores/brainTasks'
+import { liveThinkText } from '../../lib/brain-progress'
 import { Icon } from '../ui'
 
 /** How long a finished tool stays visible before it fades out. */
@@ -35,7 +37,7 @@ function label(name: string): string {
   return map[name] ?? `Using ${name}`
 }
 
-function Pill({ log }: { log: ToolCallLog }) {
+function Pill({ log, live }: { log: ToolCallLog; live: string | null }) {
   const running = log.status === 'pending'
   const failed = log.status === 'failed'
   return (
@@ -45,7 +47,7 @@ function Pill({ log }: { log: ToolCallLog }) {
         size={12}
         className={running ? 'spin' : undefined}
       />
-      {label(log.name)}{running ? '…' : failed ? ' — failed' : ''}
+      {log.name === 'think' && running && live ? live : label(log.name)}{running ? '…' : failed ? ' — failed' : ''}
     </span>
   )
 }
@@ -58,6 +60,8 @@ function Pill({ log }: { log: ToolCallLog }) {
  */
 export default function Doing() {
   const logs = useToolsStore((s) => s.logs)
+  const brainTasks = useBrainTasksStore((s) => s.tasks)
+  const live = useMemo(() => liveThinkText(brainTasks), [brainTasks])
   const [now, setNow] = useState(() => Date.now())
 
   // Tick only while something is actually active or recent, so an idle app
@@ -80,7 +84,7 @@ export default function Doing() {
   return (
     <div className="doing" role="status">
       <span className="doing-lead">Yuri is</span>
-      {visible.map((l) => <Pill key={l.id} log={l} />)}
+      {visible.map((l) => <Pill key={l.id} log={l} live={live} />)}
     </div>
   )
 }

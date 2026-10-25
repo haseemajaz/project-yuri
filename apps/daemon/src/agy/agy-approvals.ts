@@ -58,8 +58,8 @@ export interface AgyApproveDeps {
   ask(job: string, commandLine: string): Promise<AgyReply>;
 }
 
-/** `{}` = no decision, so agy's own policy applies. */
-export type AgyApproveHandler = (job: string, body: unknown) => Promise<Record<string, unknown>>;
+/** `{}` = no decision, so agy's own policy applies. `signal` aborts when the bridge hangs up. */
+export type AgyApproveHandler = (job: string, body: unknown, signal?: AbortSignal) => Promise<Record<string, unknown>>;
 
 const isObj = (v: unknown): v is Record<string, unknown> => typeof v === 'object' && v !== null && !Array.isArray(v);
 

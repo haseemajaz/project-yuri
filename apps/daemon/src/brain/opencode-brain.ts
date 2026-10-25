@@ -25,20 +25,23 @@ import { profileRules, type ProfileName } from './permission-profiles';
 import { UsageTally } from './usage-tally';
 import { fromOpencodeStep, type Usage } from '../spend/usage';
 import type { SpendRecord } from '../spend/ledger';
+import { redactGrants } from '../job-progress';
+import { REASONING_EFFORTS, type ReasoningEffort, type TierModel } from './brain-choice';
+import {
+  BrainTimeout,
+  BrainUnavailable,
+  spokenFailure,
+  UNREACHABLE_MSG,
+  UNREACHABLE_TEXT,
+  type BrainModelOption,
+  type RunJobOptions,
+  type StageEvent,
+  type ThinkRequest,
+  type ThinkerStatus,
+} from './brain';
+import { OPENCODE_CAPABILITIES } from './opencode-adapter';
 
-/**
- * Whether the thinker can run, and why not when it cannot.
- *
- * Yuri fetches and runs her own pinned opencode, so "not installed" is gone: the first
- * start is `downloading`, and a user's opencode that migrated the shared database past
- * what the pin understands is `version_mismatch` (fixed by a Yuri update, not a retry).
- */
-export type ThinkerStatus =
-  | { state: 'ready'; binary: string | null }
-  | { state: 'idle'; binary: string | null }
-  | { state: 'downloading' }
-  | { state: 'version_mismatch'; found: string | null; schema: boolean }
-  | { state: 'failed'; binary: string | null; detail?: string };
+export type { ThinkerStatus };
 
 /**
  * Default working directory for reasoning runs. Deliberately a small, neutral
@@ -67,6 +70,79 @@ export interface BrainModel {
   modelID: string;
 }
 
+/**
+ * What a run's TierModel means here (rulings R1/R2): `only` null = today's chain (`''` or the deep
+ * pin), else that one model; `variants` = the effort's variant per model that lists it (R9).
+ */
+interface TierPlan { only: BrainModel | null; variants: Map<string, string> }
+const NO_TIER: TierPlan = { only: null, variants: new Map() };
+const modelKey = (m: BrainModel) => `${m.providerID}/${m.modelID}`;
+
+/** `provider/model` (the model id may hold more slashes), with an optional `#variant`. */
+function parseTierModel(model: string): { model: BrainModel | null; variant?: string } {
+  const [ref, variant] = model.split('#', 2);
+  const slash = ref.indexOf('/');
+  if (slash <= 0 || slash === ref.length - 1) return { model: null };
+  return { model: { providerID: ref.slice(0, slash), modelID: ref.slice(slash + 1) }, ...(variant ? { variant } : {}) };
+}
+
+/** One line, at most `n` chars (the ellipsis included). */
+function clipLine(s: string, n = 120): string {
+  const one = s.replace(/\s+/g, ' ').trim();
+  return one.length > n ? `${one.slice(0, n - 1)}…` : one;
+}
+
+/** Stage text never carries a credential: routine grants, bearer tokens, `*_KEY=`-style env and `--password`. */
+export function redactSecrets(s: string): string {
+  return redactGrants(s)
+    .replace(/\bBearer\s+\S+/gi, 'Bearer ***')
+    .replace(/\b([A-Z0-9_]*(?:KEY|TOKEN|SECRET|PASSWORD))=\S+/g, '$1=***')
+    .replace(/--password(?:=|\s+)\S+/g, '--password ***');
+}
+
+/**
+ * A tool call as a stage: "Reading <path>" / "Editing <path>" / "Running: <cmd>". Only the path
+ * or the command is shown (redacted, one line) — never the tool's output or other input.
+ */
+function toolStage(name: string, input: unknown): StageEvent {
+  const o = input && typeof input === 'object' ? (input as Record<string, unknown>) : {};
+  const s = (v: unknown) => (typeof v === 'string' && v.trim() ? v : undefined);
+  const command = s(o.command);
+  const file = s(o.filePath) ?? s(o.file_path) ?? s(o.path);
+  const tool = name || 'tool';
+  let detail: string;
+  let what = '';
+  if (command) { what = command; detail = `Running: ${command}`; }
+  else if (file) { what = file; detail = `${/write|edit|patch/i.test(tool) ? 'Editing' : 'Reading'} ${file}`; }
+  else detail = `Using ${tool}`;
+  return {
+    stage: 'using_tool',
+    detail: clipLine(redactSecrets(detail)),
+    logLine: clipLine(redactSecrets(what ? `${tool} ${what}` : tool)),
+  };
+}
+
+/** Maps one run's opencode events to live stages (spec "Live progress"); repeats are dropped. */
+function stageMapper(onStage: (s: StageEvent) => void): (ev: any) => void {
+  const names = new Map<string, string>();
+  let last: StageEvent['stage'] | null = null;
+  const emit = (s: StageEvent) => {
+    if (s.stage !== 'using_tool' && s.stage === last) return;
+    last = s.stage;
+    try { onStage(s); } catch (e) { console.error('[YURI:brain] onStage failed:', e); }
+  };
+  return (ev) => {
+    const type = typeof ev?.type === 'string' ? ev.type : '';
+    const d = ev?.data ?? {};
+    if (type === 'session.step.started') emit({ stage: 'thinking' });
+    else if (type === 'session.tool.input.started' && typeof d.id === 'string') names.set(d.id, typeof d.name === 'string' ? d.name : '');
+    else if (type === 'session.tool.called') emit(toolStage((typeof d.name === 'string' && d.name) || names.get(d.id) || '', d.input));
+    else if (type === 'permission.asked') emit({ stage: 'waiting_approval', detail: 'Waiting for your OK' });
+    else if (type === 'form.created') emit({ stage: 'waiting_answer', detail: 'Waiting for your answer' });
+    else if (type === 'session.text.delta') emit({ stage: 'writing' });
+  };
+}
+
 /** Where Yuri's connector endpoint is, for her opencode server's plugin and `yuri` MCP. */
 export interface BrainEndpoint {
   mcpUrl: string;
@@ -84,7 +160,7 @@ export interface CreateSessionOptions {
   profile: ProfileName;
   title: string;
   agent?: string;
-  model?: BrainModel;
+  model?: BrainModel & { variant?: string };
   workers?: Worker[];
   jobId?: string;
   routineRunId?: string;
@@ -173,7 +249,6 @@ export function realServerOps(home: string): BrainServerOps {
 const SESSION_GONE = 'opencode was restarted while this was running; its session is gone.';
 /** How often a job's progress is re-read from message.list, behind the event stream. */
 const JOB_BACKSTOP_MS = 5000;
-const UNREACHABLE = "I couldn't reach my reasoning brain (opencode) just now. Give it a moment and ask me again.";
 /** How long a start waits for the connector endpoint before going without it. */
 const ENDPOINT_WAIT_MS = 10_000;
 /**
@@ -227,6 +302,8 @@ const shq = (s: string) => `'${s.replace(/'/g, `'\\''`)}'`;
  * are hers reach her approval cards and forms.
  */
 export class OpencodeBrain {
+  readonly id = 'opencode' as const;
+  readonly capabilities = OPENCODE_CAPABILITIES;
   private readonly deps: BrainDeps;
   private readonly ops: BrainServerOps | null;
   private readonly tally = new UsageTally();
@@ -308,6 +385,8 @@ export class OpencodeBrain {
   private executions = new Map<string, ExecutionWaiter>();
   /** A running job's live transcript, fed each of its session's events. */
   private jobFeeds = new Map<string, (ev: any) => void>();
+  /** A running think or job's live stages (onStage), fed each of its session's events. */
+  private stageFeeds = new Map<string, (ev: any) => void>();
   /** A session stopped to ask for approval — shown as a toast in Yuri. */
   public onPermission: ((req: PermissionRequest) => void) | null = null;
   /** It was answered — here, in the opencode window, or by the session ending. */
@@ -423,6 +502,77 @@ export class OpencodeBrain {
       console.warn('[YURI:brain] could not list opencode models:', errText(err));
       return null;
     }
+  }
+
+  /** v2 `model.list()` entries; null when unreadable. */
+  private async modelEntries(client: OpenCodeClient): Promise<any[] | null> {
+    try {
+      const res: any = await client.model.list({ location: { directory: this.thinkDir() } });
+      return Array.isArray(res?.data) ? res.data : Array.isArray(res) ? res : null;
+    } catch (err) {
+      console.warn('[YURI:brain] could not read opencode models:', errText(err));
+      return null;
+    }
+  }
+
+  /** Every model opencode can run as `provider/model`, with the efforts its variants offer (R9). */
+  async listModelOptions(): Promise<BrainModelOption[] | null> {
+    const client = await this.ensureServer();
+    if (!client) return null;
+    const list = await this.modelEntries(client);
+    if (!list) return null;
+    return list
+      .filter((m) => m && m.enabled !== false && typeof m.providerID === 'string' && typeof m.id === 'string')
+      .map((m) => {
+        const ids = Array.isArray(m.variants) ? m.variants.map((v: any) => v?.id) : [];
+        return {
+          model: `${m.providerID}/${m.id}`,
+          label: typeof m.name === 'string' && m.name ? m.name : m.id,
+          efforts: REASONING_EFFORTS.filter((e): e is ReasoningEffort => e !== 'default' && ids.includes(e)),
+        };
+      })
+      .sort((a, b) => a.model.localeCompare(b.model));
+  }
+
+  /**
+   * What a run's TierModel means (R1/R2/R9). No tier, `''` or the deep pin → today's chain; any
+   * other model → that model alone, refused with BrainUnavailable(modelUnavailable) when opencode
+   * lists it as not runnable. An effort becomes the model's variant only when the model lists a
+   * variant of that name; otherwise it runs without one and the Activity log says so, once.
+   */
+  private async planTier(client: OpenCodeClient, tier: TierModel | undefined): Promise<TierPlan> {
+    if (!tier) return NO_TIER;
+    const spec = parseTierModel(tier.model);
+    const pin = this.models[0];
+    const only = spec.model && !(pin && modelKey(pin) === modelKey(spec.model)) ? spec.model : null;
+    if (tier.model && !spec.model) throw new BrainUnavailable(`"${tier.model}" is not a provider/model opencode can run`, true);
+    const want = spec.variant ?? (tier.effort && tier.effort !== 'default' ? tier.effort : undefined);
+    if (!only && !want) return NO_TIER;
+    const list = await this.modelEntries(client);
+    if (only && list) {
+      const { keep } = runnableModels([only], OpencodeBrain.providersOf(list));
+      if (!keep.length) throw new BrainUnavailable(`opencode has no provider/model for ${modelKey(only)}`, true);
+    }
+    const variants = new Map<string, string>();
+    if (want) {
+      const targets = only ? [only] : await this.usableModels(client);
+      const missing: string[] = targets.length ? [] : ["opencode's default model"];
+      for (const m of targets) {
+        const entry = list?.find((e) => e?.providerID === m.providerID && e?.id === m.modelID);
+        const ids = Array.isArray(entry?.variants) ? entry.variants.map((v: any) => v?.id) : [];
+        if (ids.includes(want)) variants.set(modelKey(m), want);
+        else missing.push(modelKey(m));
+      }
+      if (missing.length) {
+        activityLog.record({ kind: 'think', status: 'info', title: `effort ${want} isn't available for ${missing.join(', ')}` });
+      }
+    }
+    return { only, variants };
+  }
+
+  private static withVariant(m: BrainModel, plan: TierPlan): BrainModel & { variant?: string } {
+    const variant = plan.variants.get(modelKey(m));
+    return variant ? { ...m, variant } : m;
   }
 
   /** Why the thinker is unavailable, if it is. Surfaced in the UI. */
@@ -835,7 +985,7 @@ export class OpencodeBrain {
       title: `Yuri · ${o.title}`,
       location: { directory },
       ...(o.agent ? { agent: o.agent } : {}),
-      ...(o.model ? { model: { id: o.model.modelID, providerID: o.model.providerID } } : {}),
+      ...(o.model ? { model: { id: o.model.modelID, providerID: o.model.providerID, ...(o.model.variant ? { variant: o.model.variant } : {}) } } : {}),
       metadata: { yuri },
       permissions: profileRules(o.profile),
     });
@@ -1109,6 +1259,10 @@ export class OpencodeBrain {
       if (feed) {
         try { feed(ev); } catch (e) { console.error('[YURI:brain] job progress failed:', e); }
       }
+      const stages = this.stageFeeds.get(sid);
+      if (stages) {
+        try { stages(ev); } catch (e) { console.error('[YURI:brain] stage progress failed:', e); }
+      }
     }
     if (sid && (type === 'session.execution.succeeded' || type === 'session.execution.failed' || type === 'session.execution.interrupted')) {
       const outcome = type.slice('session.execution.'.length) as ExecutionEnd['outcome'];
@@ -1185,6 +1339,16 @@ export class OpencodeBrain {
     if (!ms) return null;
     const diffs = Array.isArray(df) ? df : Array.isArray((df as any)?.data) ? (df as any).data : [];
     return sessionDigest(ms, diffs);
+  }
+
+  /** Whether this approval id is one of hers that is waiting. */
+  ownsPermission(id: string): boolean {
+    return this.pending.has(id);
+  }
+
+  /** Whether this form id (raw or the UI's `yuri-form-` id) is one of hers that is waiting. */
+  ownsForm(id: string): boolean {
+    return this.forms.has(isYuriFormId(id) ? id.slice('yuri-form-'.length) : id);
   }
 
   /** Approvals still waiting for an answer, oldest first. */
@@ -1268,7 +1432,7 @@ export class OpencodeBrain {
     );
 
     const client = await this.ensureServer();
-    if (!client) return UNREACHABLE;
+    if (!client) return UNREACHABLE_TEXT;
 
     // Every attempt, in order — the same lines the console gets, but kept so the
     // Activity view can show WHY a think was slow or failed without a terminal.
@@ -1310,14 +1474,12 @@ export class OpencodeBrain {
         console.error(
           `[YURI:brain] think timed out after ${((Date.now() - t0) / 1000).toFixed(0)}s — model=${modelDesc}, prompt≈${Math.round(prompt.length / 4)} tokens.`,
         );
-        return 'That one is taking me longer than expected to think through. Want me to try a smaller version, or should I keep going?';
-      }
-      if (msg === 'provider-unavailable') {
+      } else if (msg === 'provider-unavailable') {
         console.error('[YURI:brain] opencode provider unavailable after retries');
-        return "My reasoning model is temporarily unavailable — it kept returning a provider error. Give it a moment and ask again, or switch my thinking model.";
+      } else {
+        console.error('[YURI:brain] think failed:', msg);
       }
-      console.error('[YURI:brain] think failed:', msg);
-      return `My reasoning brain hit an error on that one (${msg.slice(0, 160)}). Ask me again in a moment.`;
+      return spokenFailure(err);
     } finally {
       const usage = this.tally.take(sessions);
       if (usage && this.onSpend) {
@@ -1330,23 +1492,87 @@ export class OpencodeBrain {
   }
 
   /**
+   * One think on this brain, for the router: the task at the given tier (R1/R2/R9), every
+   * attempt's session archived after. Throws BrainUnavailable (unreachable, schema, provider
+   * errors on every model, a tier model opencode cannot run) or BrainTimeout; any other failure
+   * as it came. A thrown error carries the run's `sessions` (see errorSessions) so its spend is
+   * still booked. Records nothing in the Activity log beyond an unavailable effort: the caller does.
+   */
+  async attemptThink(req: ThinkRequest): Promise<{ text: string; sessions: string[] }> {
+    const client = await this.ensureServer();
+    if (!client) throw Object.assign(new BrainUnavailable(UNREACHABLE_MSG), { sessions: [] as string[] });
+    const sessions: string[] = [];
+    let single = false;
+    try {
+      const plan = await this.planTier(client, req.model);
+      single = !!plan.only;
+      const session = {
+        profile: req.profile,
+        ...(req.workers.length ? { workers: req.workers } : {}),
+        ...(req.capMs !== undefined ? { capMs: req.capMs } : {}),
+      };
+      const text = await this.think(client, req.task, req.prompt, req.cwd || this.thinkDir(), req.timeoutMs, session, req.trace, sessions, {
+        plan,
+        ...(req.onStage ? { onStage: req.onStage } : {}),
+        ...(req.signal ? { signal: req.signal } : {}),
+      });
+      return { text, sessions };
+    } catch (err) {
+      throw Object.assign(OpencodeBrain.brainError(err, single), { sessions: [...sessions] });
+    } finally {
+      for (const s of sessions) this.archive(client, s);
+    }
+  }
+
+  /** think()'s plain errors as the Brain contract's (BrainTimeout / BrainUnavailable); others unchanged. */
+  private static brainError(err: unknown, single: boolean): Error {
+    if (err instanceof BrainUnavailable || err instanceof BrainTimeout) return err;
+    const msg = errText(err);
+    if (msg === 'timeout') return new BrainTimeout();
+    // On a single tier model, a provider error means THAT model is out (the router may step down).
+    if (msg === 'provider-unavailable') return new BrainUnavailable(msg, single);
+    if (err instanceof BrainVersionMismatch || (err as Error)?.name === 'BrainVersionMismatch') return new BrainUnavailable(msg);
+    if (msg === "Yuri's opencode server is not running") return new BrainUnavailable(msg);
+    return err instanceof Error ? err : new Error(msg);
+  }
+
+  /**
    * A background roll-up of day summaries (thread/period-roller.ts). Same runs as a think (one
    * session per model attempt, completion from events, archived after), but in a `summary`
    * session: every tool denied and no brief, so it sees only `text`. Unlike consult it THROWS on
    * an unreachable server, a timeout, an error or an empty answer, and its run is capped at
    * `timeoutMs` (no think-style 240 s active cap). Records nothing: the roller does.
    */
-  async summarise(text: string, maxChars: number, opts: { timeoutMs?: number } = {}): Promise<string> {
+  async summarise(
+    text: string,
+    maxChars: number,
+    opts: { timeoutMs?: number; model?: TierModel; onStage?: (s: StageEvent) => void } = {},
+  ): Promise<string> {
     const timeoutMs = opts.timeoutMs ?? 90_000;
     const prompt = `Summarise these day summaries into one paragraph of at most ${maxChars} characters. Keep names, decisions, open threads and dates. Use only what is written here.\n\n${text}`;
-    const client = await this.ensureServer();
-    if (!client) throw new Error(this.failureDetail || "Yuri's opencode server is not running");
-    const sessions: string[] = [];
+    // As the Brain contract's errors (same messages), so the router can hand an unreachable or
+    // out-of-models roll-up to the next brain.
+    let client: OpenCodeClient | null;
     try {
-      const answer = await this.think(client, 'summary', prompt, this.thinkDir(), timeoutMs, { kind: 'summary', profile: 'summary', capMs: timeoutMs }, [], sessions);
+      client = await this.ensureServer();
+    } catch (err) {
+      throw new BrainUnavailable(errText(err));
+    }
+    if (!client) throw new BrainUnavailable(this.failureDetail || "Yuri's opencode server is not running");
+    const sessions: string[] = [];
+    let single = false;
+    try {
+      const plan = await this.planTier(client, opts.model);
+      single = !!plan.only;
+      const answer = await this.think(client, 'summary', prompt, this.thinkDir(), timeoutMs, { kind: 'summary', profile: 'summary', capMs: timeoutMs }, [], sessions, {
+        plan,
+        ...(opts.onStage ? { onStage: opts.onStage } : {}),
+      });
       // Nothing in a summary session can be rejected (it has no tools), but never store this text.
       if (answer === DECLINED || !answer.trim()) throw new Error(answer === DECLINED ? 'declined' : 'empty answer from opencode');
       return answer.trim();
+    } catch (err) {
+      throw OpencodeBrain.brainError(err, single);
     } finally {
       for (const s of sessions) this.archive(client, s);
     }
@@ -1367,11 +1593,55 @@ export class OpencodeBrain {
     session: { profile: ProfileName; workers?: Worker[]; kind?: Extract<SessionKind, 'think' | 'summary'>; capMs?: number },
     trace: string[],
     sessions: string[],
+    run: { plan?: TierPlan; onStage?: (s: StageEvent) => void; signal?: AbortSignal } = {},
   ): Promise<string> {
-    const usable = await this.usableModels(client);
-    const skipped = this.models.filter((m) => !usable.includes(m));
-    if (skipped.length) trace.push(`skipped (opencode has no such provider/model): ${skipped.map((m) => `${m.providerID}/${m.modelID}`).join(', ')}`);
-    const candidates: (BrainModel | null)[] = [...usable, null];
+    const plan = run.plan ?? NO_TIER;
+    // Cancel: stop the attempt's session(s) now and clear their cards; the loop then ends instead of falling back.
+    const cancelled = (): Error => Object.assign(new Error('cancelled'), { name: 'AbortError' });
+    const onCancel = () => { void this.cancelSessions(client, sessions); };
+    if (run.signal) {
+      if (run.signal.aborted) throw cancelled();
+      run.signal.addEventListener('abort', onCancel, { once: true });
+    }
+    try {
+      return await this.thinkAttempts(client, task, prompt, cwd, timeoutMs, session, trace, sessions, run, plan);
+    } finally {
+      run.signal?.removeEventListener('abort', onCancel);
+    }
+  }
+
+  /** Interrupts these sessions, ends their waits as interrupted, and expires their pending cards. */
+  private async cancelSessions(client: OpenCodeClient, sessionIds: string[]): Promise<void> {
+    for (const sid of sessionIds) {
+      for (const [id, p] of [...this.pending]) if (p.sessionId === sid) this.permissionGone(id);
+      for (const [id, f] of [...this.forms]) if (f.sessionId === sid) this.formGone(id);
+      this.endExecution(sid, { outcome: 'interrupted', reason: 'cancelled' });
+      await this.interrupt(client, sid);
+    }
+  }
+
+  private async thinkAttempts(
+    client: OpenCodeClient,
+    task: string,
+    prompt: string,
+    cwd: string,
+    timeoutMs: number,
+    session: { profile: ProfileName; workers?: Worker[]; kind?: Extract<SessionKind, 'think' | 'summary'>; capMs?: number },
+    trace: string[],
+    sessions: string[],
+    run: { onStage?: (s: StageEvent) => void; signal?: AbortSignal },
+    plan: TierPlan,
+  ): Promise<string> {
+    let candidates: (BrainModel | null)[];
+    if (plan.only) {
+      // A fast/max tier model: that model alone (R1); the router steps down if it is out.
+      candidates = [plan.only];
+    } else {
+      const usable = await this.usableModels(client);
+      const skipped = this.models.filter((m) => !usable.includes(m));
+      if (skipped.length) trace.push(`skipped (opencode has no such provider/model): ${skipped.map((m) => `${m.providerID}/${m.modelID}`).join(', ')}`);
+      candidates = [...usable, null];
+    }
     let candidateIdx = 0;
     const maxAttempts = candidates.length + 1;
     let sawProviderError = false;
@@ -1393,20 +1663,32 @@ export class OpencodeBrain {
       candidateIdx++;
       trace.push(`${label(from)} failed: ${reason}`);
       console.warn(`[YURI:brain] ${label(from)} failed (${reason.slice(0, 160)}) — falling back to ${label(candidates[candidateIdx])}`);
+      try {
+        run.onStage?.({ stage: 'retrying', detail: `${label(from)} failed — trying ${label(candidates[candidateIdx])}` });
+      } catch (e) { console.error('[YURI:brain] onStage failed:', e); }
       return true;
     };
 
     for (let attempt = 1; attempt <= maxAttempts; attempt++) {
+      if (run.signal?.aborted) throw Object.assign(new Error('cancelled'), { name: 'AbortError' });
       if (deadline - Date.now() < 5_000) throw new Error('timeout');
       const current = candidates[candidateIdx];
       const { kind = 'think', capMs: _cap, ...rest } = session;
       const sessionId = await this.createSession({
-        directory: cwd, kind, ...rest, title: task.split('\n')[0].slice(0, 60) || 'think', ...(current ? { model: current } : {}),
+        directory: cwd, kind, ...rest, title: task.split('\n')[0].slice(0, 60) || 'think',
+        ...(current ? { model: OpencodeBrain.withVariant(current, plan) } : {}),
       });
       sessions.push(sessionId);
       const attemptStart = Date.now();
-      const result = await this.runAttempt(client, sessionId, prompt, attemptStart, IDLE_CAP_MS, hardDeadline);
+      if (run.onStage) this.stageFeeds.set(sessionId, stageMapper(run.onStage));
+      let result: Awaited<ReturnType<OpencodeBrain['runAttempt']>>;
+      try {
+        result = await this.runAttempt(client, sessionId, prompt, attemptStart, IDLE_CAP_MS, hardDeadline);
+      } finally {
+        this.stageFeeds.delete(sessionId);
+      }
       const secs = ((Date.now() - attemptStart) / 1000).toFixed(1);
+      if (run.signal?.aborted) throw Object.assign(new Error('cancelled'), { name: 'AbortError' });
 
       if (result.kind === 'out_of_time') {
         // Still working when the whole think ran out of time — not a dead route, so falling
@@ -1435,6 +1717,8 @@ export class OpencodeBrain {
         // rather than re-hitting the same wall.
         sawProviderError = true;
         if (advance(end.error ?? 'provider error')) continue;
+        // A fast/max tier model is one attempt (R1): the router steps down instead.
+        if (plan.only) break;
         await new Promise((r) => setTimeout(r, 700));
         continue;
       }
@@ -1442,6 +1726,7 @@ export class OpencodeBrain {
       if (error) {
         sawProviderError = true;
         if (advance(error)) continue;
+        if (plan.only) break;
         await new Promise((r) => setTimeout(r, 700));
         continue;
       }
@@ -1519,27 +1804,7 @@ export class OpencodeBrain {
   async runJob(
     task: string,
     cwd: string,
-    opts: {
-      timeoutMs?: number;
-      signal?: AbortSignal;
-      onProgress?: (transcript: string) => void;
-      /** The opencode session the job runs in — for "Open in opencode". */
-      onSession?: (sessionId: string) => void;
-      /** Continue this existing session (a past job) instead of starting fresh. */
-      resumeSessionId?: string;
-      /** opencode agent to run as (e.g. 'plan'); default is the user's default agent. */
-      agent?: string;
-      /** Permission profile; wins over the default chosen from `agent`. */
-      profile?: ProfileName;
-      /** Background CLIs this session may hand work to (tagged in its metadata). */
-      workers?: Worker[];
-      /** The job manager's id for this run (tagged in its metadata). */
-      jobId?: string;
-      /** The routine run this is: the session is then tagged `routine` with the run's id. */
-      routineRunId?: string;
-      /** What the session is tagged as when not a routine run; `job` unless named (project bootstrap). */
-      kind?: Extract<SessionKind, 'job' | 'bootstrap'>;
-    } = {},
+    opts: RunJobOptions & { model?: TierModel } = {},
   ): Promise<string> {
     const timeoutMs = opts.timeoutMs ?? 15 * 60_000; // heavy builds get 15 min
     // First, so a newer DB schema says so (a resumed session creates none, and would skip it).
@@ -1558,7 +1823,8 @@ export class OpencodeBrain {
       this.ownSessions.add(sessionId);
       console.log(`[YURI:brain] job continuing session: ${sessionId} (cwd=${cwd})`);
     } else {
-      const model = (await this.usableModels(client))[0];
+      const plan = await this.planTier(client, opts.model);
+      const model = plan.only ?? (await this.usableModels(client))[0];
       sessionId = await this.createSession({
         directory: cwd,
         kind: opts.routineRunId ? 'routine' : opts.kind ?? 'job',
@@ -1568,7 +1834,7 @@ export class OpencodeBrain {
         profile: opts.profile ?? (opts.agent === 'plan' ? 'readonly' : 'default'),
         title: task.split('\n')[0].slice(0, 80) || 'job',
         ...(opts.agent ? { agent: opts.agent } : {}),
-        ...(model ? { model } : {}),
+        ...(model ? { model: OpencodeBrain.withVariant(model, plan) } : {}),
         ...(opts.workers?.length ? { workers: opts.workers } : {}),
         ...(opts.jobId ? { jobId: opts.jobId } : {}),
         ...(opts.routineRunId ? { routineRunId: opts.routineRunId } : {}),
@@ -1593,11 +1859,13 @@ export class OpencodeBrain {
     };
     // Progress is event-driven: each of the session's events updates the transcript at once.
     this.jobFeeds.set(sid, (ev) => { if (transcript.apply(ev)) report(); });
+    if (opts.onStage) this.stageFeeds.set(sid, stageMapper(opts.onStage));
     const ended = this.watchExecution(sid, t0);
     this.lastReply.delete(sid); // a resumed session's earlier reject must not end this run as declined
     const stop = () => {
       this.executions.delete(sid);
       this.jobFeeds.delete(sid);
+      this.stageFeeds.delete(sid);
     };
     // session.prompt only queues the input (it returns an inbox entry); the run's end comes
     // from the execution events. Never a blocking prompt + wait: Node's fetch (undici) gives
@@ -1697,3 +1965,7 @@ export class OpencodeBrain {
 }
 
 export const opencodeBrain = new OpencodeBrain();
+
+// The Brain view of this class lives in its own module (no runtime import of this one), so the
+// router can be loaded where tests mock this module. Re-exported for existing importers.
+export { OPENCODE_CAPABILITIES, opencodeAsBrain } from './opencode-adapter';

@@ -22,6 +22,7 @@ import { applyAgentMessage } from '../lib/agent-watch-messages'
 import { useChatHistoryStore } from '../stores/chat-history'
 import { useUsageStore } from '../stores/usage'
 import { useSpendStore } from '../stores/spend'
+import { useBrainTasksStore } from '../stores/brainTasks'
 import { useCalendarStore } from '../stores/calendar'
 import { useModelsStore } from '../stores/models'
 import { useThinkerStore } from '../stores/thinker'
@@ -405,6 +406,7 @@ export function useDaemonSocket(port = 9600, onProjectDirs?: ProjectDirsCallback
             useSettingsStore.getState().setThinkerModels({
               available: payload.available === true,
               providers: Array.isArray(payload.providers) ? payload.providers : [],
+              agents: Array.isArray(payload.agents) ? payload.agents : [],
             })
             break
           case 'settings_config':
@@ -617,6 +619,9 @@ export function useDaemonSocket(port = 9600, onProjectDirs?: ProjectDirsCallback
           case 'calendar_glance':
             if (payload.glance) useCalendarStore.getState().setGlance(payload.glance);
             break;
+          case 'brain_tasks':
+            useBrainTasksStore.getState().setTasks(payload.tasks);
+            break;
           case 'spend_state':
             if (payload.state) useSpendStore.getState().setState(payload.state);
             break;
@@ -637,7 +642,7 @@ export function useDaemonSocket(port = 9600, onProjectDirs?: ProjectDirsCallback
             break;
           }
           case 'thinker_status':
-            if (payload.status) useThinkerStore.getState().setStatus(payload.status);
+            if (payload.status) useThinkerStore.getState().setStatus(payload.status, Array.isArray(payload.statuses) ? payload.statuses : undefined);
             break;
           // Answer to an "Open in terminal" click (sent only to this window).
           case 'brain_open_terminal_result':

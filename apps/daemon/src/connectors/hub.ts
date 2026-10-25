@@ -33,7 +33,9 @@ export type { SpawnedProcess } from './local-process';
 export type { OAuthOps } from './sign-in';
 
 export type ConnectionStatus = 'disconnected' | 'connecting' | 'connected' | 'needs_auth' | 'error' | 'not_installed';
-export type Consumer = 'Yuri' | 'opencode' | 'Claude Code' | YoursConsumer;
+export type Consumer = 'Yuri' | 'opencode' | 'Claude Code' | YoursConsumer | BrainConsumer;
+/** One of Yuri's own CLI-brain runs, identified only by its per-run bearer (never by header). */
+export type BrainConsumer = 'Yuri (claude)' | 'Yuri (agy)';
 /** The user's own agents, identified only by their per-agent token (never by header). Every call asks, once-only. */
 export type YoursConsumer = 'Claude Code (yours)' | 'OpenCode (yours)';
 export const isYours = (c: Consumer): c is YoursConsumer => c === 'Claude Code (yours)' || c === 'OpenCode (yours)';

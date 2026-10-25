@@ -6,7 +6,7 @@ import { useEngagementStore, type EngagementConfig } from '../../stores/engageme
 import { useSettingsStore, type SettingsUpdate } from '../../stores/settings'
 import { useUIStore } from '../../stores/ui'
 import { Icon, Section, Switch } from '../ui'
-import { AdvancedSettings, MemoryVaultSettings, NotchSettingsSection, ThinkerSettings, VoiceSettings } from './SettingsSections'
+import { AdvancedSettings, MemoryVaultSettings, NotchSettingsSection, BrainSettings, VoiceSettings } from './SettingsSections'
 
 interface SettingsViewProps {
   projectDirs: string[]
@@ -241,7 +241,7 @@ export default function SettingsView({
         </div>
       </Section>
 
-      {settings && <ThinkerSettings settings={settings} onSave={onUpdateSettings} onSend={onSend} />}
+      {settings && <BrainSettings settings={settings} onSave={onUpdateSettings} onSend={onSend} />}
 
       <Section
         title="Project directories"

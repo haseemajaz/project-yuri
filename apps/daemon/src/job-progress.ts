@@ -17,7 +17,7 @@ const GRANT_TOKEN_RE = new RegExp(`${ROUTINE_GRANT_PREFIX}[0-9a-f]{8,}`, 'gi');
 /** A routine run's write grant is a live credential while the run lasts. Prompts no longer carry
  *  it, but a session resumed from before that change (v1 run prompts did) can still show it, so the job tab and its
  *  log file show `[redacted]` instead, whether it sits under `yuri_grant` or anywhere in text. */
-function redactGrants(s: string): string {
+export function redactGrants(s: string): string {
   return s.replace(GRANT_TOKEN_RE, '[redacted]');
 }
 

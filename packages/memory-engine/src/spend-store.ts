@@ -2,7 +2,7 @@ import type { DB } from './db';
 import { getDb } from './db';
 import { addDays } from './day-key';
 
-export type SpendSource = 'think' | 'job' | 'routine' | 'delegated';
+export type SpendSource = 'think' | 'job' | 'routine' | 'delegated' | 'brain-job';
 
 export interface SpendEntryInput {
   at: number;

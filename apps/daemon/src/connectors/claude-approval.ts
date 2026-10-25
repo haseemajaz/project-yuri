@@ -28,7 +28,17 @@ const str = (v: unknown): string => (typeof v === 'string' ? v.trim() : '');
 export function claudeApprovalNeed(
   toolName: string, input: Record<string, unknown>,
 ): { ok: true; need: ApprovalNeed } | { ok: false; message: string } {
-  const command = toolName === 'Bash' ? str(input.command) : '';
+  return toolApprovalNeed(toolName, input, ['Bash']);
+}
+
+/**
+ * The same card for any agent's tool request (CLI brains too, brain/run-approvals.ts): `shellTools`
+ * names the agent's shell tools (Claude's `Bash`, agy's `run_command`, whose command is `CommandLine`).
+ */
+export function toolApprovalNeed(
+  toolName: string, input: Record<string, unknown>, shellTools: readonly string[],
+): { ok: true; need: ApprovalNeed } | { ok: false; message: string } {
+  const command = shellTools.includes(toolName) ? str(input.command) || str(input.CommandLine) : '';
   const file = FILE_ACTIONS[toolName] ? str(input.file_path) || str(input.notebook_path) : '';
   const need: ApprovalNeed = command
     ? { kind: 'agent_shell', action: 'wants to run a command', target: command, once: true }
@@ -55,8 +65,11 @@ export function withClaudeJob<T extends { directory: string }>(
   return { ...req, directory: job.cwd ?? req.directory, job: { id: job.id, agent: 'claude', task: job.task } };
 }
 
-/** The X-Yuri-Job hint names a card only when it is a RUNNING Claude Code job; anything else is ignored. */
-export function claudeJobForHint<J extends { id: string; agent: string; status: string }>(hint: string | undefined, jobs: J[]): J | undefined {
+/**
+ * The X-Yuri-Job hint names a card only when it is a RUNNING Claude Code worker job; anything else is
+ * ignored — her own Claude-brain jobs too (they run by their own bearer, never the shared one's hint).
+ */
+export function claudeJobForHint<J extends { id: string; agent: string; status: string; viaBrain?: boolean }>(hint: string | undefined, jobs: J[]): J | undefined {
   if (!hint) return undefined;
-  return jobs.find((j) => j.id === hint && j.agent === 'claude' && j.status === 'running');
+  return jobs.find((j) => j.id === hint && j.agent === 'claude' && j.status === 'running' && !j.viaBrain);
 }

@@ -46,9 +46,12 @@ export interface RoutineJobRequest {
 
 /**
  * The job-manager options for a run: read-only (`plan`, readonly rules) unless the routine may
- * make changes (routine-allow rules). An allow-mode run's grant is bound in `onSession`, which
- * runJob calls as soon as the session exists and before its first prompt, so no permission can be
- * asked before the bind; the plugin's grant check and the endpoint then find it by session.
+ * make changes (routine-allow rules). It runs on the chosen brain (the router). An allow-mode run's
+ * grant is bound in `onSession`: opencode and Claude Code call it as soon as the session exists,
+ * before the first prompt, so no permission can be asked before the bind; agy names its session only
+ * once it is running, so it binds on capture — and its cards find the grant by the routine run id
+ * (RunApprovals, grants.forRun), never by session. The plugin's grant check and the endpoint find it
+ * by session.
  */
 export function routineJobOptions(
   req: RoutineJobRequest, grants: Pick<RoutineGrants, 'bindSession'>, onSettled: (job: Job, text: string) => void,

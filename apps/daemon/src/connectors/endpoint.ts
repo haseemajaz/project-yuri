@@ -4,7 +4,8 @@
 // hub to coding agents (opencode, Claude Code). Bound to 127.0.0.1 on a free
 // port, guarded by random bearers. Yuri's own opencode server has its own bearer, which alone
 // makes a caller `opencode` (and so able to carry a routine grant); the shared bearer's callers
-// name themselves with X-Yuri-Consumer, but never as `opencode`.
+// name themselves with X-Yuri-Consumer, but never as `opencode`. A CLI-brain run (Claude Code, agy)
+// is `Yuri (<agent>)` by its own per-run bearer alone (brain/runs.ts): no header names one.
 
 import { createServer, type IncomingMessage, type Server, type ServerResponse } from 'node:http';
 import type { Socket } from 'node:net';
@@ -13,7 +14,9 @@ import type { CallOrigin, ConnectorHub, Consumer, HubTool, YoursConsumer } from 
 import { STRAY_GRANT_ARG, type RoutineGrants } from '../routines/grants';
 import type { AgyApproveHandler } from '../agy/agy-approvals';
 import { REACH_TOOLS, callReachTool, isReachTool, type ReachDeps } from './reach-tools';
-import { handlePluginCall, type PluginRouteDeps } from './plugin-routes';
+import { brainConsumerFor, handlePluginCall, type PluginHandlers, type PluginRouteDeps } from './plugin-routes';
+import { BRAIN_TOOLS, callBrainTool, isBrainTool } from './brain-tools';
+import type { BrainRun } from '../brain/runs';
 
 type HubLike = Pick<ConnectorHub, 'tools' | 'searchTools' | 'callTool'>;
 
@@ -38,6 +41,24 @@ export interface ClaudeApproveRequest {
 }
 export interface ClaudeApproveResult { allow: boolean; message?: string }
 export type ClaudeApproveFn = (r: ClaudeApproveRequest) => Promise<ClaudeApproveResult>;
+
+/** A CLI-brain run's permission prompt (its `approval_prompt`), answered with a card (brain/run-approvals.ts). */
+export interface ApprovalAnswer {
+  allow: boolean;
+  /** Not sent back: an allow returns the input exactly as the user saw it. */
+  updatedInput?: unknown;
+  message?: string;
+}
+export type ApproveBrainToolFn = (run: BrainRun, toolName: string, input: Record<string, unknown>, signal: AbortSignal) => Promise<ApprovalAnswer>;
+
+/** What handleRpc needs to serve one CLI-brain run (its bearer matched a live run). */
+export interface BrainCallDeps {
+  run: BrainRun;
+  /** Yuri's own tools (`yuri_*`); absent → not listed. */
+  tools?: PluginHandlers;
+  /** Its `approval_prompt`; absent → not listed. */
+  approve?: ApproveBrainToolFn;
+}
 
 /** What handleRpc needs for `approval_prompt`; absent → the tool does not exist. */
 export interface ClaudePromptDeps {
@@ -68,7 +89,7 @@ export interface EndpointOptions {
    * a header claim must not be able to borrow a live routine's grant.
    */
   brainToken?: string;
-  /** Her opencode session's `metadata.yuri.kind` (opencodeBrain.sessionKind); a `summary` session's calls are refused. */
+  /** Her brain session's kind (`brain.sessionKind`, by the brain that owns it); a `summary` session's calls are refused. */
   sessionKind?: SessionKindFn;
   /**
    * Answers Yuri's own Claude Code jobs' permission prompts (`approval_prompt`, their
@@ -76,6 +97,12 @@ export interface EndpointOptions {
    * consumer only: never `opencode`, `Yuri` or a "(yours)" agent.
    */
   claudeApprove?: ClaudeApproveFn;
+  /** The live CLI-brain run behind a bearer (`BrainRuns.byToken`); a match fixes the consumer to `Yuri (<agent>)`. */
+  brainRun?: (token: string) => BrainRun | undefined;
+  /** Serves a run's `yuri_*` tools: the same handlers as /plugin/*. */
+  brainTools?: PluginHandlers;
+  /** Answers a run's `approval_prompt` (Claude Code's --permission-prompt-tool) with a card. */
+  approveBrainTool?: ApproveBrainToolFn;
 }
 
 const YOURS: Record<'claude' | 'opencode', YoursConsumer> = { claude: 'Claude Code (yours)', opencode: 'OpenCode (yours)' };
@@ -109,9 +136,19 @@ const APPROVAL_PROMPT = {
   annotations: { readOnlyHint: true },
 };
 
-/** Only Yuri's own Claude Code jobs (the shared bearer's default consumer) get the prompt tool. */
-const promptsFor = (who: Consumer, deps?: ClaudePromptDeps): ClaudeApproveFn | undefined =>
-  (who === 'Claude Code' ? deps?.claudeApprove : undefined);
+/** Only Yuri's own Claude Code jobs (the shared bearer's default consumer) and her CLI-brain runs get the prompt tool. */
+const promptsFor = (who: Consumer, deps?: ClaudePromptDeps, brain?: BrainCallDeps): ClaudeApproveFn | undefined => {
+  if (brain) {
+    const { run, approve } = brain;
+    if (!approve) return undefined;
+    // The same answer path as her Claude Code jobs; the run (from its bearer) is the only identity.
+    return async (r) => {
+      const a = await approve(run, r.toolName, r.input, r.signal ?? new AbortController().signal);
+      return { allow: a.allow, ...(a.message ? { message: a.message } : {}) };
+    };
+  }
+  return who === 'Claude Code' ? deps?.claudeApprove : undefined;
+};
 
 async function answerPrompt(args: Record<string, unknown>, approve: ClaudeApproveFn, jobHint?: string, signal?: AbortSignal): Promise<string> {
   const deny = (message: string) => JSON.stringify({ behavior: 'deny', message });
@@ -186,23 +223,38 @@ const isYours = (who: Consumer): boolean => who.endsWith(' (yours)');
 export type SessionKindFn = (sessionId: string) => Promise<string | undefined>;
 const SUMMARY_REFUSAL = 'This is a summary session: it only writes the summary of the text it was given, and has no tools.';
 
+/**
+ * `brain` is set only when the bearer was a live CLI-brain run's: then `who` must be that run's
+ * `Yuri (<agent>)` consumer, and the run — never `_meta` or an argument — is the calling session.
+ */
 export async function handleRpc(
   msg: unknown, hub: HubLike, who: Consumer, reach?: ReachDeps, signal?: AbortSignal, grants?: Pick<RoutineGrants, 'forSession'>,
-  prompts?: ClaudePromptDeps, sessionKind?: SessionKindFn,
+  prompts?: ClaudePromptDeps, sessionKind?: SessionKindFn, brain?: BrainCallDeps,
 ): Promise<object | null> {
   if (!isObject(msg) || typeof msg.method !== 'string') return rpcError(isObject(msg) ? msg.id : null, -32600, 'Invalid request');
   const { method, id } = msg;
   const params = isObject(msg.params) ? msg.params : {};
   const meta = isObject(params._meta) ? params._meta : undefined;
-  // Only Yuri's own opencode server runs routines, so only its calls can carry a run's grant.
-  const grantFor = (sessionId?: string): string | undefined =>
-    (sessionId && who === 'opencode' ? grants?.forSession(sessionId)?.token : undefined);
-  // Where the call came from, for its approval card only: her opencode session (other callers'
-  // sessions are not hers, so their cards stay alone) and the Claude Code job hint.
-  const originFor = (sessionId?: string): CallOrigin => ({
-    ...(sessionId && who === 'opencode' ? { sessionId } : {}),
-    ...(prompts?.jobHint ? { jobHint: prompts.jobHint } : {}),
-  });
+  // Her session behind a call: the opencode `_meta`/stamp for her own server; for a CLI-brain run,
+  // the session its registry entry holds (a `_meta` or argument from it is ignored).
+  const herSession = (sessionId?: string): string | undefined =>
+    (brain ? brain.run.sessionId ?? undefined : who === 'opencode' ? sessionId : undefined);
+  // Only her own runs can carry a routine run's grant: her opencode server's by session, and a
+  // CLI-brain run only when it IS that routine run (kind and routine run id), not merely its session.
+  const grantFor = (sessionId?: string): string | undefined => {
+    const sid = herSession(sessionId);
+    if (!sid) return undefined;
+    const g = grants?.forSession(sid);
+    if (!g) return undefined;
+    if (brain && (brain.run.kind !== 'routine' || !brain.run.routineRunId || g.runId !== brain.run.routineRunId)) return undefined;
+    return g.token;
+  };
+  // Where the call came from, for its approval card only: her session (other callers' sessions
+  // are not hers, so their cards stay alone) and the Claude Code job hint.
+  const originFor = (sessionId?: string): CallOrigin => {
+    const sid = herSession(sessionId);
+    return { ...(sid ? { sessionId: sid } : {}), ...(prompts?.jobHint && !brain ? { jobHint: prompts.jobHint } : {}) };
+  };
   // A message with no id is a notification: never answered.
   if (id === undefined || id === null) return null;
 
@@ -226,7 +278,8 @@ export async function handleRpc(
           })),
           ...META_TOOLS,
           ...(reach && isYours(who) ? REACH_TOOLS : []),
-          ...(promptsFor(who, prompts) ? [APPROVAL_PROMPT] : []),
+          ...(promptsFor(who, prompts, brain) ? [APPROVAL_PROMPT] : []),
+          ...(brain?.tools ? BRAIN_TOOLS : []),
         ],
       });
     case 'tools/call': {
@@ -235,9 +288,17 @@ export async function handleRpc(
       const args = isObject(params.arguments) ? params.arguments : {};
       // A roll-up session must never reach a connector, even if v2's rule order let a call through
       // its deny-only permissions. Only her own server's sessions can be hers (brain token only).
+      // A CLI-brain summary run is refused everything, by its registry kind.
+      if (brain?.run.kind === 'summary') return rpcResult(id, textResult(SUMMARY_REFUSAL, true));
       const caller = takeSession(args, meta).sessionId;
       if (caller && who === 'opencode' && sessionKind && (await sessionKind(caller).catch(() => undefined)) === 'summary') {
         return rpcResult(id, textResult(SUMMARY_REFUSAL, true));
+      }
+      // Yuri's own tools, for her CLI-brain runs only (the reach tools share some names, so first).
+      if (brain && isBrainTool(name)) {
+        if (!brain.tools) return rpcResult(id, textResult(`Unknown tool "${name}".`, true));
+        const r = await callBrainTool(name, args, brain.run, brain.tools, signal);
+        return rpcResult(id, textResult(r.text, r.isError));
       }
       // Agent-only tools: for any other caller they simply do not exist (and never fall through to the hub).
       if (isReachTool(name)) {
@@ -246,9 +307,9 @@ export async function handleRpc(
         return rpcResult(id, textResult(r.text, r.isError));
       }
       if (name === APPROVAL_PROMPT_TOOL) {
-        const approve = promptsFor(who, prompts);
+        const approve = promptsFor(who, prompts, brain);
         if (!approve) return rpcResult(id, textResult(`Unknown tool "${name}".`, true));
-        return rpcResult(id, textResult(await answerPrompt(args, approve, prompts?.jobHint, signal), false));
+        return rpcResult(id, textResult(await answerPrompt(args, approve, brain ? undefined : prompts?.jobHint, signal), false));
       }
       if (name === FIND_TOOL) {
         const q = typeof args.query === 'string' ? args.query : '';
@@ -347,7 +408,10 @@ export function startConnectorEndpoint(hub: HubLike, agyApprove?: AgyApproveHand
         let parsed: unknown = null;
         try { parsed = JSON.parse(raw); } catch { /* not JSON: no decision */ }
         const job = new URLSearchParams(query).get('job') ?? '';
-        return send(res, 200, await agyApprove(job, parsed));
+        // The bridge hanging up (agy's hook timed out, the run was killed) withdraws a pending card.
+        const ac = new AbortController();
+        res.on('close', () => { if (!res.writableFinished) ac.abort(); });
+        return send(res, 200, await agyApprove(job, parsed, ac.signal));
       }
       if (pathname.startsWith('/plugin/') && opts.plugin && opts.pluginToken) {
         if (!bearerOk(req.headers.authorization, opts.pluginToken)) {
@@ -372,12 +436,22 @@ export function startConnectorEndpoint(hub: HubLike, agyApprove?: AgyApproveHand
       // header-chosen consumer, never `opencode`; an agent token fixes its "(yours)" label.
       let who: Consumer | null = null;
       let jobHint: string | undefined;
+      let brain: BrainCallDeps | undefined;
       if (opts.brainToken && bearerOk(req.headers.authorization, opts.brainToken)) who = 'opencode';
       else if (bearerOk(req.headers.authorization, token)) { who = consumerOf(req); jobHint = jobOf(req); }
       else {
         const t = bearerOf(req.headers.authorization);
-        const agent = t && opts.agentTokens ? opts.agentTokens.agentForToken(t) : null;
-        if (agent) who = YOURS[agent];
+        // A live run's bearer (compared in constant time by the registry); an ended run's is 401.
+        const run = t && opts.brainRun ? opts.brainRun(t) : undefined;
+        if (run && run.state === 'running' && (run.agent === 'claude' || run.agent === 'agy')) {
+          who = brainConsumerFor(run);
+          // Only Claude Code has a permission-prompt tool; agy's shell reaches cards through /agy/approve.
+          const approve = run.agent === 'claude' ? opts.approveBrainTool : undefined;
+          brain = { run, ...(opts.brainTools ? { tools: opts.brainTools } : {}), ...(approve ? { approve } : {}) };
+        } else {
+          const agent = t && opts.agentTokens ? opts.agentTokens.agentForToken(t) : null;
+          if (agent) who = YOURS[agent];
+        }
       }
       if (!who) return send(res, 401, rpcError(null, -32001, 'Unauthorized'));
       if (req.method !== 'POST') return send(res, 405, undefined, { allow: 'POST' });
@@ -388,7 +462,7 @@ export function startConnectorEndpoint(hub: HubLike, agyApprove?: AgyApproveHand
       // A client that hangs up (agent cancelled) aborts its pending ask.
       const ac = new AbortController();
       res.on('close', () => { if (!res.writableFinished) ac.abort(); });
-      const out = await handleRpc(msg, hub, who, opts.reach, ac.signal, opts.grants, { claudeApprove: opts.claudeApprove, jobHint }, opts.sessionKind);
+      const out = await handleRpc(msg, hub, who, opts.reach, ac.signal, opts.grants, { claudeApprove: opts.claudeApprove, jobHint }, opts.sessionKind, brain);
       if (out === null) return send(res, 202);
       send(res, 200, out);
     })().catch(() => {
