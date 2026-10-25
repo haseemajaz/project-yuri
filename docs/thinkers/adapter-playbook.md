@@ -40,6 +40,10 @@ Defaults so far: Claude Code fast `haiku`/low, deep `sonnet`/default, max `opus`
   what Yuri already uses for Claude Code jobs). *Rule: pin behaviour with a recorded fixture + live test.*
 - **Sub-agents and the prompt tool:** not documented whether `Task` sub-agents route through it. *Rule:
   deny sub-agents in readonly profiles until verified.*
+- **Claude "Always" rules** live in Yuri's own `--settings` file (`permissions.allow`), never the user's. An
+  absolute path needs `//` (`Edit(//a/b.ts)`; one slash is project-relative). Bash rules are the exact
+  command only (multi-line or > 300 chars stays "once"); sub-agent, question and unknown tools never
+  persist. *Rule: an "always" can never be wider than the call that was approved.*
 - **Cost is an estimate** (`total_cost_usd`, client side). Book it as reported; never invent cost when
   missing (agy reports none).
 - **No stream fixture existed** for Claude before this work. *Rule: record a real fixture per CLI version.*
