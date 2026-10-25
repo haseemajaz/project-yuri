@@ -6,7 +6,7 @@ import { useThinkerStore } from '../../stores/thinker'
 import {
   addFallback, agentOptions, capabilityNotes, draftForAgent, effortOptions, fallbackCandidates, fromSetting, MAX_FALLBACKS,
   opencodeOnly, setTierModel, toUpdate, withLiveStatus,
-  type AgentDraft, type AgentId, type AgentInfo, type Effort, type ModelOption, type Tier, type TierDraft,
+  type AgentDraft, type AgentId, type BrainForm, type AgentInfo, type Effort, type ModelOption, type Tier, type TierDraft,
 } from '../../lib/brain-choice'
 import { Section, Switch } from '../ui'
 import SearchSelect from '../ui/SearchSelect'
@@ -114,7 +114,7 @@ const TIERS: Array<{ tier: Tier; label: string; hint: string }> = [
 /** A model picker: searchable when the agent listed models, free text when it listed none (opencode unreachable). */
 function ModelPicker({ id, models, value, none, onChange }: { id: string; models: ModelOption[]; value: string; none?: string; onChange: (v: string) => void }) {
   if (models.length === 0) {
-    return <input id={id} type="text" value={value} onChange={(e) => onChange(e.target.value.trim())} placeholder={none ?? 'provider/model'} />
+    return <input id={id} type="text" value={value} onChange={(e) => onChange(e.target.value)} placeholder={none ?? 'provider/model'} />
   }
   const byProvider = new Map<string, ModelOption[]>()
   for (const m of models) {
@@ -160,7 +160,7 @@ function TierField({ id, label, hint, info, agents, tier, noneLabel, onChange }:
           {efforts.map((e) => <option key={e} value={e}>{e === 'default' ? 'Effort: default' : `Effort: ${e}`}</option>)}
         </select>
       )}
-      <span className="fhint">{hint}</span>
+      {hint && <span className="fhint">{hint}</span>}
     </div>
   )
 }
@@ -202,8 +202,15 @@ export function BrainSettings({ onSave, settings, onSend }: Props & { onSend: (m
     if (!list) return []
     return withLiveStatus(list.agents.length > 0 ? list.agents : opencodeOnly(list.providers), live)
   }, [list, live])
+  // Agent defaults are filled at render; the draft is keyed on what is saved, so a refreshed
+  // list never wipes an unsaved edit.
   const saved = useMemo(() => fromSetting(settings.brain, settings.thinker, agents), [settings.brain, settings.thinker, agents])
-  const [form, setForm, dirty] = useDraft(saved)
+  const [edit, setEdit] = useState<BrainForm | null>(null)
+  const savedKey = JSON.stringify([settings.brain ?? null, settings.thinker])
+  useEffect(() => { setEdit(null) }, [savedKey])
+  const form = edit ?? saved
+  const setForm = (f: BrainForm) => setEdit(f)
+  const dirty = edit !== null && JSON.stringify(edit) !== JSON.stringify(saved)
   const info = (a: AgentId) => agents.find((x) => x.agent === a)
 
   if (list === null) {
@@ -230,7 +237,7 @@ export function BrainSettings({ onSave, settings, onSend }: Props & { onSend: (m
         <TierField
           key={t.tier} id={`brain-${t.tier}`} label={t.label} hint={t.hint} info={primaryInfo} agents={agents}
           tier={form.primary[t.tier]}
-          noneLabel={primaryInfo.agent === 'opencode' ? (t.tier === 'deep' ? 'opencode default' : t.tier === 'fast' ? 'Same as deep' : 'None (use deep)') : undefined}
+          noneLabel={t.tier === 'max' ? 'None (use deep)' : primaryInfo.agent === 'opencode' ? (t.tier === 'deep' ? 'opencode default' : 'Same as deep') : undefined}
           onChange={(v) => setPrimary({ [t.tier]: v })}
         />
       ))}
@@ -249,7 +256,7 @@ export function BrainSettings({ onSave, settings, onSend }: Props & { onSend: (m
             <Notes info={fi} />
             {fi && (
               <TierField
-                id={`brain-fb-${i}-deep`} label="Deep model" hint="" info={fi} agents={agents} tier={f.deep}
+                id={`brain-fb-${i}-deep`} label={`Fallback ${i + 1} deep model`} hint="" info={fi} agents={agents} tier={f.deep}
                 noneLabel={fi.agent === 'opencode' ? 'opencode default' : undefined}
                 onChange={(v) => setFallback(i, { ...f, deep: v })}
               />
@@ -279,7 +286,7 @@ export function BrainSettings({ onSave, settings, onSend }: Props & { onSend: (m
       <div className="frow">
         <button type="button" className="btn" disabled={!dirty} onClick={() => onSave(toUpdate(form))}>Save brain</button>
         <button type="button" className="btn" disabled={!settings.brain} onClick={() => onSave(toUpdate(null))}>Use opencode only (today&apos;s setup)</button>
-        <button type="button" className="linkbtn" onClick={() => onSend({ type: 'get_thinker_models' })}>Refresh list</button>
+        <button type="button" className="linkbtn" onClick={() => onSend({ type: 'get_thinker_models', force: true })}>Refresh list</button>
       </div>
       <SaveResult match={/brain|fallback|tier|effort|model|provider/i} />
     </Section>

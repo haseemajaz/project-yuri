@@ -1310,7 +1310,12 @@ export class DaemonServer {
     if (res.errors.length) {
       activityLog.record({ kind: 'error', status: 'failed', title: 'settings · not saved', detail: res.errors.join(' ') });
     }
-    if (res.thinker || res.brain) this.applyModelSwitch();
+    if (res.thinker || res.brain) {
+      this.applyModelSwitch();
+      // The windows' brain list follows the new choice now, and again once a newly chosen CLI brain's version check lands.
+      this.announceThinkerStatus();
+      void brain.warm().then(() => this.announceThinkerStatus());
+    }
     if (res.restart.length) {
       activityLog.record({ kind: 'system', status: 'info', title: 'settings · restart needed', detail: `Restart Yuri to apply the new ${res.restart.join(' and ')}.` });
     }
@@ -3755,7 +3760,7 @@ ${agentsPromptBlock(agents)}` }] }],
 
       // Settings → Her thinker: the providers/models the user's opencode can run.
       case 'get_thinker_models':
-        void this.handleGetThinkerModels(ws);
+        void this.handleGetThinkerModels(ws, payload.force === true);
         break;
 
       case 'get_available_models':
@@ -3938,20 +3943,9 @@ ${agentsPromptBlock(agents)}` }] }],
    * (with the efforts each offers) and tier defaults. A brain that is not installed is not asked
    * for models; a never-checked one only runs its cached `--version` check (`warm`).
    */
-  private async handleGetThinkerModels(ws: WebSocket): Promise<void> {
+  private async handleGetThinkerModels(ws: WebSocket, force = false): Promise<void> {
     const providers = await opencodeBrain.listModels();
-    const agents = await Promise.all(brain.registered().map(async (b) => {
-      if (b.status.state === 'idle' && b.id !== 'opencode') await b.warm();
-      const status = b.status;
-      const models = status.state === 'failed' ? [] : ((await b.listModels().catch(() => null)) ?? []);
-      return {
-        agent: b.id,
-        status: { state: status.state, ...('detail' in status && status.detail ? { detail: status.detail } : {}) },
-        capabilities: b.capabilities,
-        models,
-        defaults: b.id === 'opencode' ? {} : BRAIN_DEFAULTS[b.id],
-      };
-    }));
+    const agents = await brain.agentsInfo({ force });
     this.send(ws, { type: 'thinker_models', providers: providers ?? [], available: providers !== null, agents });
   }
 

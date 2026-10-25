@@ -56,6 +56,21 @@ describe('resolveBrainChoices', () => {
   });
 });
 
+describe('max: null (no max tier)', () => {
+  it('is kept instead of refilled from the defaults, for every agent', () => {
+    for (const agent of ['claude', 'agy', 'opencode']) {
+      const { choices } = resolveBrainChoices(cfg({ brain: { primary: { agent, tiers: { max: null } } } }));
+      expect(choices[0].tiers.max).toBeUndefined();
+    }
+    const { choices } = resolveBrainChoices(cfg({ brain: { primary: { agent: 'claude', tiers: { max: null } } } }));
+    expect(choices[0].tiers.fast).toEqual(BRAIN_DEFAULTS.claude.fast);
+  });
+  it('is accepted by the validator and round-trips', () => {
+    const v = { primary: { agent: 'claude', tiers: { deep: { model: 'sonnet' }, max: null } } };
+    expect(parseBrainSetting(v)).toEqual({ ok: true, brain: v });
+  });
+});
+
 describe('parseBrainSetting', () => {
   it('null clears', () => expect(parseBrainSetting(null)).toEqual({ ok: true, brain: null }));
   it('accepts a valid choice', () => {

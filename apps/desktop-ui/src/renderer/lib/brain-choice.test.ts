@@ -60,14 +60,22 @@ describe('toSetting / toUpdate', () => {
     expect(toUpdate(form)).toEqual({
       brain: {
         primary: { agent: 'claude', tiers: { fast: { model: 'haiku', effort: 'low' }, deep: { model: 'sonnet' }, max: { model: 'opus', effort: 'high' } } },
-        fallbacks: [{ agent: 'opencode', tiers: { deep: { model: 'zen/free' } } }],
+        fallbacks: [{ agent: 'opencode', tiers: { deep: { model: 'zen/free' }, max: null } }],
         smartTiers: true,
       },
     })
   })
-  it('max "none" is allowed and left out', () => {
-    const u = toUpdate({ ...form, primary: { ...form.primary, max: { model: '', effort: 'default' } } })
-    expect((u.brain as any).primary.tiers.max).toBeUndefined()
+  it('max "none" is sent as null (no max tier) for every agent, and reads back as none', () => {
+    const none = { model: '', effort: 'default' as const }
+    const u = toUpdate({ ...form, primary: { ...form.primary, max: none } })
+    expect((u.brain as any).primary.tiers.max).toBeNull()
+    const back = fromSetting(u.brain as any, {}, agents)
+    expect(back.primary.max).toEqual(none)
+    expect(back.primary.fast).toEqual({ model: 'haiku', effort: 'low' })
+  })
+  it('trims model ids', () => {
+    const u = toUpdate({ ...form, fallbacks: [{ ...form.fallbacks[0], deep: { model: '  zen/free ', effort: 'default' } }] })
+    expect((u.brain as any).fallbacks[0].tiers.deep).toEqual({ model: 'zen/free' })
   })
   it('clearing sends brain: null', () => {
     expect(toUpdate(null)).toEqual({ brain: null })

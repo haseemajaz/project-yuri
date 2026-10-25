@@ -707,7 +707,7 @@ describe('JobManager: her own jobs follow the chosen brain', () => {
     expect(job.sessionId).toBe('c-1');
     expect(outputs).toContain('▸ started\n→ Read /w/a.ts');
     expect(onSpend).toHaveBeenCalledTimes(1);
-    expect(onSpend).toHaveBeenCalledWith(expect.objectContaining({ source: 'job', agent: 'claude', refId: job.id, usage: { costUsd: 0.12, tokensIn: 40, tokensOut: 9, tokensCache: 0 } }));
+    expect(onSpend).toHaveBeenCalledWith(expect.objectContaining({ source: 'brain-job', agent: 'claude', refId: job.id, usage: { costUsd: 0.12, tokensIn: 40, tokensOut: 9, tokensCache: 0 } }));
   });
 
   it('brain=agy: job.agent is agy and its spend has tokens with a null cost', async () => {
@@ -719,7 +719,7 @@ describe('JobManager: her own jobs follow the chosen brain', () => {
     const job = jm.dispatch('opencode', 'Look into it', undefined, { prompt: 'P' });
     await flush();
     expect(job.agent).toBe('agy');
-    expect(onSpend).toHaveBeenCalledWith(expect.objectContaining({ agent: 'agy', usage: { costUsd: null, tokensIn: 300, tokensOut: 20, tokensCache: 0 } }));
+    expect(onSpend).toHaveBeenCalledWith(expect.objectContaining({ source: 'brain-job', agent: 'agy', usage: { costUsd: null, tokensIn: 300, tokensOut: 20, tokensCache: 0 } }));
   });
 
   it('a failed brain job names its brain, not opencode', async () => {

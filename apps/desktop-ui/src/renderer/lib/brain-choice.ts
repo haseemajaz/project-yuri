@@ -40,7 +40,8 @@ export interface RawChoice {
   modelID?: string
   fast?: { providerID: string; modelID: string }
   max?: { providerID: string; modelID: string }
-  tiers?: { fast?: TierModelValue; deep?: TierModelValue; max?: TierModelValue }
+  /** `max: null` = no max tier. */
+  tiers?: { fast?: TierModelValue; deep?: TierModelValue; max?: TierModelValue | null }
 }
 export interface BrainSetting { primary: RawChoice; fallbacks?: RawChoice[]; smartTiers?: boolean }
 
@@ -65,7 +66,7 @@ function draftFor(raw: RawChoice, info: AgentInfo | undefined, thinker: { provid
     agent,
     fast: t.fast ? draftOf(t.fast) : raw.fastModel ? { model: raw.fastModel, effort: 'default' } : draftOf(d.fast),
     deep: t.deep ? draftOf(t.deep) : raw.model ? { model: raw.model, effort: 'default' } : draftOf(d.deep),
-    max: t.max ? draftOf(t.max) : raw.maxModel ? { model: raw.maxModel, effort: 'default' } : draftOf(d.max),
+    max: t.max === null ? { ...NONE } : t.max ? draftOf(t.max) : raw.maxModel ? { model: raw.maxModel, effort: 'default' } : draftOf(d.max),
   }
 }
 
@@ -84,15 +85,19 @@ export function fromSetting(brain: BrainSetting | undefined, thinker: { provider
   }
 }
 
-const tierValue = (t: TierDraft): TierModelValue | undefined =>
-  t.model ? (t.effort === 'default' ? { model: t.model } : { model: t.model, effort: t.effort }) : undefined
+const tierValue = (t: TierDraft): TierModelValue | undefined => {
+  const model = t.model.trim()
+  return model ? (t.effort === 'default' ? { model } : { model, effort: t.effort }) : undefined
+}
 
 function choiceOf(d: AgentDraft): RawChoice {
   const tiers: NonNullable<RawChoice['tiers']> = {}
-  for (const k of ['fast', 'deep', 'max'] as const) {
+  for (const k of ['fast', 'deep'] as const) {
     const v = tierValue(d[k])
     if (v) tiers[k] = v
   }
+  // No max model is said explicitly, or the daemon would refill the agent's default max.
+  tiers.max = tierValue(d.max) ?? null
   return { agent: d.agent, tiers }
 }
 
@@ -146,7 +151,7 @@ export function fallbackCandidates(form: BrainForm, agents: AgentInfo[]): AgentI
 /** A fallback is an agent plus its deep model (the daemon fills its other tiers with defaults). */
 export function newFallback(info: AgentInfo): AgentDraft {
   const deep = info.defaults.deep?.model ? draftOf(info.defaults.deep) : { model: info.models[0]?.model ?? '', effort: 'default' as Effort }
-  return { agent: info.agent, fast: { ...NONE }, deep, max: { ...NONE } }
+  return { ...draftForAgent(info), deep }
 }
 
 /** The form with one more fallback, or the same object when none may be added. */

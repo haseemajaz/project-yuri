@@ -357,6 +357,12 @@ export class ClaudeBrain implements Brain {
     try { await this.ensureStatus(); } catch (e) { console.warn('[YURI:brain] Claude Code status check failed:', errText(e)); }
   }
 
+  /** Settings → Refresh: `--version` again now, even inside the cache window. */
+  async recheck(): Promise<void> {
+    this.checkedAt = 0;
+    await this.warm();
+  }
+
   /** SIGTERM every process group (lingering ones too), SIGKILL any still alive after 6 s; resolves after. */
   async shutdown(): Promise<void> {
     this.stopping = true;

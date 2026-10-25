@@ -563,7 +563,8 @@ export class JobManager {
     this.routeLabels.delete(j.id);
     try {
       this.onSpend({
-        source: j.origin === 'routine' ? 'routine' : j.delegated ? 'delegated' : 'job',
+        // Her own job on Claude Code / agy is marked so the spend panel can tell it from a worker's.
+        source: j.origin === 'routine' ? 'routine' : j.delegated ? 'delegated' : j.viaBrain && j.agent !== 'opencode' ? 'brain-job' : 'job',
         agent: j.agent,
         refId: j.id,
         label: j.task.split('\n')[0] + (route ? ` · ${route}` : ''),

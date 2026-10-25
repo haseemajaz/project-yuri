@@ -125,7 +125,8 @@ export interface RawBrainChoice {
   modelID?: string;
   fast?: { providerID: string; modelID: string };
   max?: { providerID: string; modelID: string };
-  tiers?: { fast?: TierModel; deep?: TierModel; max?: TierModel };
+  /** `max: null` = no max tier (max runs as deep), even for agents that have a default. */
+  tiers?: { fast?: TierModel; deep?: TierModel; max?: TierModel | null };
 }
 
 /** All AI/model/provider configuration. */

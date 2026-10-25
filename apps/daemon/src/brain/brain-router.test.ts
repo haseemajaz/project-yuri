@@ -697,3 +697,36 @@ describe('router.consult matches OpencodeBrain.consult (R14)', () => {
     });
   }
 });
+
+describe('Settings support: agentsInfo and warm', () => {
+  it('lists every registered brain with status, capabilities, models and defaults; failed ones get no models', async () => {
+    const oc = fakeBrain('opencode', { listModels: vi.fn(async () => [{ model: 'a/b', label: 'B', efforts: [] }]) });
+    const claude = fakeBrain('claude', { listModels: vi.fn(async () => [{ model: 'sonnet', label: 'Sonnet', efforts: ['low'] }]) as never });
+    const agy = fakeBrain('agy', { state: 'failed' });
+    const { router } = setup([oc, claude, agy], [ocChoice]);
+    const info = await router.agentsInfo();
+    expect(info.map((a) => [a.agent, a.status.state, a.models.length])).toEqual([['opencode', 'ready', 1], ['claude', 'ready', 1], ['agy', 'failed', 0]]);
+    expect(info[1].defaults.deep).toEqual({ model: 'sonnet' });
+    expect(agy.listModels).not.toHaveBeenCalled();
+  });
+  it('force re-checks a failed CLI brain (recheck, else warm) before listing', async () => {
+    const recheck = vi.fn(async () => {});
+    const claude = Object.assign(fakeBrain('claude', { state: 'failed' }), { recheck });
+    const agy = fakeBrain('agy', { state: 'failed' });
+    const { router } = setup([fakeBrain('opencode'), claude, agy], [ocChoice]);
+    await router.agentsInfo({ force: true });
+    expect(recheck).toHaveBeenCalledTimes(1);
+    expect(agy.warm).toHaveBeenCalledTimes(1);
+    await router.agentsInfo();
+    expect(recheck).toHaveBeenCalledTimes(1);
+  });
+  it('warm() covers a newly configured brain', async () => {
+    const claude = fakeBrain('claude');
+    const { router } = setup([fakeBrain('opencode'), claude], [ocChoice]);
+    await router.warm();
+    expect(claude.warm).not.toHaveBeenCalled();
+    router.configure({ choices: [claudeChoice, ocChoice], smartTiers: true });
+    await router.warm();
+    expect(claude.warm).toHaveBeenCalledTimes(1);
+  });
+});

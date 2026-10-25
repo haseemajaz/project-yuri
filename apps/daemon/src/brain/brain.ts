@@ -157,6 +157,8 @@ export interface Brain {
   digestSession(sid: string, dir: string): Promise<SessionDigest | null>;
   openInTerminalCommand(sid: string, dir: string): Promise<{ command: string; env: Record<string, string> } | null>;
   listModels(): Promise<BrainModelOption[] | null>;
+  /** Re-run the install/version check now, ignoring its cache (Settings → Refresh). CLI brains only. */
+  recheck?(): Promise<void>;
 }
 
 /** A think's sessions travel on its error too, so a failed think's spend is still booked. */

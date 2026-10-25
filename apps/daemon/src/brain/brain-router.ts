@@ -25,6 +25,8 @@ import {
   spokenFailure,
   UNREACHABLE_MSG,
   type Brain,
+  type BrainCapabilities,
+  type BrainModelOption,
   type BrainStage,
   type BrainStatus,
   type RunJobOptions,
@@ -32,7 +34,7 @@ import {
   type StageEvent,
   type Tier,
 } from './brain';
-import { resolveBrainChoices, type BrainChoice, type BrainId, type ReasoningEffort, type TierModel } from './brain-choice';
+import { BRAIN_DEFAULTS, resolveBrainChoices, type BrainChoice, type BrainId, type ReasoningEffort, type TierModel } from './brain-choice';
 import { describeTier, pickTier, tierModel, type Depth } from './tiers';
 import { resolveThinkerModels } from './thinker-model';
 import { opencodeBrain, type BrainModel, type ConsultOptions } from './opencode-brain';
@@ -268,6 +270,36 @@ export class BrainRouter {
   /** Every registered brain, configured or not (Settings lists them all). */
   registered(): Brain[] {
     return [...this.brains.values()];
+  }
+
+  /**
+   * Settings → Her brain: what every registered brain can run. A never-checked CLI brain only runs
+   * its version check; `force` (the Refresh button) re-runs that check for one that is `failed`
+   * (a fresh install or sign-in). A `failed` brain is not asked for models.
+   */
+  async agentsInfo(o: { force?: boolean } = {}): Promise<Array<{
+    agent: BrainId
+    status: { state: string; detail?: string }
+    capabilities: BrainCapabilities
+    models: BrainModelOption[]
+    defaults: Partial<(typeof BRAIN_DEFAULTS)['claude']>
+  }>> {
+    return Promise.all(this.registered().map(async (b) => {
+      if (b.id !== 'opencode') {
+        const st = b.status.state;
+        if (st === 'idle') await b.warm();
+        else if (o.force && st === 'failed') await (b.recheck ? b.recheck() : b.warm());
+      }
+      const status = b.status;
+      const models = status.state === 'failed' ? [] : ((await b.listModels().catch(() => null)) ?? []);
+      return {
+        agent: b.id,
+        status: { state: status.state, ...('detail' in status && status.detail ? { detail: status.detail } : {}) },
+        capabilities: b.capabilities,
+        models,
+        defaults: b.id === 'opencode' ? {} : BRAIN_DEFAULTS[b.id],
+      };
+    }));
   }
 
   brainFor(id: string): Brain | null {

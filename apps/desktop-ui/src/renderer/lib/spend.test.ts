@@ -91,12 +91,12 @@ describe('groupSources', () => {
   it('buckets her own Claude Code / Antigravity brain apart from workers', () => {
     const g = groupSources([
       row('think', 'claude', 0.4), row('think', 'agy', 0.2), row('routine', 'agy', 0.1),
-      row('delegated', 'claude', 0.7), row('job', 'antigravity', 0.3), row('think', 'opencode', 0.9),
+      row('brain-job', 'claude', 0.5), row('job', 'claude', 0.2), row('delegated', 'claude', 0.7), row('job', 'antigravity', 0.3), row('think', 'opencode', 0.9),
     ])
     const by = Object.fromEntries(g.map((x) => [x.label, x]))
-    expect(by['Yuri (Claude Code)']).toMatchObject({ runs: 2, costUsd: 0.4 })
+    expect(by['Yuri (Claude Code)']).toMatchObject({ runs: 4, costUsd: expect.closeTo(0.9, 5) })
     expect(by['Yuri (Antigravity)']).toMatchObject({ runs: 4, costUsd: expect.closeTo(0.3, 5) })
-    expect(by['Claude Code jobs']).toMatchObject({ runs: 2, costUsd: 0.7 })
+    expect(by['Claude Code jobs']).toMatchObject({ runs: 4, costUsd: expect.closeTo(0.9, 5) })
     expect(by['Antigravity jobs']).toMatchObject({ runs: 2, costUsd: 0.3 })
     expect(by['Thinks']).toMatchObject({ runs: 2, costUsd: 0.9 })
   })

@@ -493,6 +493,18 @@ describe('status', () => {
     expect(seen).toEqual(['ready']);
   });
 
+  it('recheck() runs --version again even inside the cache window', async () => {
+    const exec = vi.fn()
+      .mockRejectedValueOnce(Object.assign(new Error('spawn claude ENOENT'), { code: 'ENOENT' }))
+      .mockResolvedValue({ code: 0, stdout: '2.1.310 (Claude Code)\n' });
+    const s = setup({ exec });
+    await s.brain.warm();
+    expect(s.brain.status.state).toBe('failed');
+    await s.brain.recheck();
+    expect(exec).toHaveBeenCalledTimes(2);
+    expect(s.brain.status.state).toBe('ready');
+  });
+
   it('ENOENT → failed "Claude Code isn\'t installed"; a think is refused without spawning', async () => {
     const exec = vi.fn(async () => { throw Object.assign(new Error('spawn claude ENOENT'), { code: 'ENOENT' }); });
     const s = setup({ exec });

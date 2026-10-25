@@ -69,7 +69,7 @@ function normalise(raw: RawBrainChoice, thinker: AiConfig['thinker']): BrainChoi
     const flat = pairOf(raw) ?? pairOf(thinker);
     const deep = tierOf(t?.deep) ?? flat;
     const fast = tierOf(t?.fast) ?? pairOf(raw.fast);
-    const max = tierOf(t?.max) ?? pairOf(raw.max);
+    const max = t?.max === null ? undefined : tierOf(t?.max) ?? pairOf(raw.max);
     if (fast) tiers.fast = fast;
     if (deep) tiers.deep = deep;
     if (max) tiers.max = max;
@@ -80,7 +80,8 @@ function normalise(raw: RawBrainChoice, thinker: AiConfig['thinker']): BrainChoi
   const flat = (m: unknown): TierModel | undefined => { const model = str(m); return model ? { model } : undefined; };
   tiers.fast = tierOf(t?.fast) ?? flat(raw.fastModel) ?? { ...defaults.fast };
   tiers.deep = tierOf(t?.deep) ?? flat(raw.model) ?? { ...defaults.deep };
-  tiers.max = tierOf(t?.max) ?? flat(raw.maxModel) ?? { ...defaults.max };
+  // `tiers.max: null` is an explicit "no max tier": it is not refilled from the defaults.
+  if (t?.max !== null) tiers.max = tierOf(t?.max) ?? flat(raw.maxModel) ?? { ...defaults.max };
   return { agent, tiers };
 }
 
@@ -97,7 +98,7 @@ export function resolveBrainChoices(config: YuriConfig): { choices: BrainChoice[
 }
 
 function checkTier(v: unknown, where: string): string | null {
-  if (v === undefined) return null;
+  if (v === undefined || (v === null && where.includes('max'))) return null;
   if (!isObj(v)) return `${where} must be an object with a model.`;
   const m = str(v.model);
   if (!m || !MODEL_RE.test(m)) return `${where} has an invalid model id.`;
