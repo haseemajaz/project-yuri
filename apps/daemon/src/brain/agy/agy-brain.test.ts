@@ -222,6 +222,16 @@ describe('AgyBrain.attemptThink', () => {
     expect(call.argv[call.argv.indexOf('--print-timeout') + 1]).toBe('30s');
   });
 
+  it('R38: hard cap = min(max(timeoutMs, 240 s), capMs) → --print-timeout', async () => {
+    const timeout = { conv: CONV, events: [], result: { kind: 'timeout', exitCode: 1 } };
+    const s = setup({ scripts: [timeout, timeout, timeout] });
+    await s.brain.attemptThink(thinkReq({ timeoutMs: 60_000 })).catch(() => {});
+    await s.brain.attemptThink(thinkReq({ timeoutMs: 300_000 })).catch(() => {});
+    await s.brain.attemptThink(thinkReq({ timeoutMs: 60_000, capMs: 100_000 })).catch(() => {});
+    expect(s.fake.calls.map((c) => c.hardMs)).toEqual([240_000, 300_000, 100_000]);
+    expect(s.fake.calls.map((c) => c.argv[c.argv.indexOf('--print-timeout') + 1])).toEqual(['240s', '300s', '100s']);
+  });
+
   it('a model id agyArgv refuses → BrainUnavailable(modelUnavailable), nothing spawned, run ended', async () => {
     const s = setup();
     const err = await s.brain.attemptThink(thinkReq({ model: { model: '--dangerously-skip-permissions' } })).catch((e) => e);
@@ -407,6 +417,7 @@ describe('AgyBrain.status', () => {
     const s = setup({ hook: false });
     expect(s.brain.capabilities).toEqual({
       toolFreeRuns: false, approvals: 'none', yuriTools: false, chooseSessionId: false, reportsCost: false, persistsAlways: false,
+      enforcedReadonly: false, auditedEdits: false,
     });
     fs.writeFileSync(hooksFile, JSON.stringify({ [AGY_HOOK_NAME]: hookEntry('/x/yuri-agy-approve', 150) }));
     await s.brain.warm();

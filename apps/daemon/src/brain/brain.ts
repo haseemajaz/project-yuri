@@ -47,6 +47,16 @@ export interface BrainCapabilities {
   reportsCost: boolean;
   /** An "Always" answer can be kept in a Yuri-owned place. */
   persistsAlways: boolean;
+  /**
+   * A read-only run in the user's folder is PROVEN unable to edit (permission rules the agent
+   * enforces). Without it, studies, readonly routines and readonly/`plan` jobs skip this brain (R39).
+   */
+  enforcedReadonly: boolean;
+  /**
+   * Every edit an allow-mode routine run makes passes through Yuri's grant, so it lands in the run's
+   * "Changes Yuri approved automatically" record. Without it, allow-mode routines skip this brain (R39).
+   */
+  auditedEdits: boolean;
 }
 
 export type BrainStage =
@@ -159,6 +169,17 @@ export interface Brain {
   listModels(): Promise<BrainModelOption[] | null>;
   /** Re-run the install/version check now, ignoring its cache (Settings → Refresh). CLI brains only. */
   recheck?(): Promise<void>;
+}
+
+/** A CLI brain's usual hard cap on one think attempt, as opencode's running attempt (R38). */
+export const CLI_THINK_ACTIVE_CAP_MS = 240_000;
+
+/**
+ * R38: a CLI brain's think attempt runs until min(max(timeoutMs, 240 s), capMs). The router's
+ * think-wide deadline (R21) still bounds the whole walk through `capMs`.
+ */
+export function thinkHardCap(req: Pick<ThinkRequest, 'timeoutMs' | 'capMs'>): number {
+  return Math.min(Math.max(req.timeoutMs, CLI_THINK_ACTIVE_CAP_MS), req.capMs ?? Infinity);
 }
 
 /** A think's sessions travel on its error too, so a failed think's spend is still booked. */

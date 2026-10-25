@@ -324,7 +324,7 @@ describe('opencodeAsBrain', () => {
     const b = makeBrain(client);
     const view = opencodeAsBrain(b);
     expect(view.id).toBe('opencode');
-    expect(view.capabilities).toEqual({ toolFreeRuns: true, approvals: 'cards', yuriTools: true, chooseSessionId: true, reportsCost: true, persistsAlways: true });
+    expect(view.capabilities).toEqual({ toolFreeRuns: true, approvals: 'cards', yuriTools: true, chooseSessionId: true, reportsCost: true, persistsAlways: true, enforcedReadonly: true, auditedEdits: true });
     expect(view.status).toEqual({ state: 'idle', binary: null, agent: 'opencode' });
     await b.ensureServer();
     expect(view.status).toMatchObject({ state: 'ready', agent: 'opencode' });

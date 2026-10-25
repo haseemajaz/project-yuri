@@ -2,17 +2,16 @@
 //
 // "Always" answers for Claude brain runs, kept in a Yuri-owned settings file (passed with `--settings`
 // on every run; Claude merges its permissions.allow with the user's own). The path is injected: this
-// module never touches ~/.claude/settings.json. A rule is only ever as wide as the call that was approved.
+// module never touches ~/.claude/settings.json. A rule is only ever as wide as the call that was approved:
+// an MCP tool has no exact form (a rule names the whole tool, every future call), so its "Always" stays once.
 
 import { chmodSync, existsSync, mkdirSync, readFileSync, renameSync, rmSync, writeFileSync } from 'node:fs';
 import { dirname } from 'node:path';
 
 const MAX_COMMAND = 300;
-const MCP_RE = /^mcp__[\w-]+__[\w-]+$/;
 
 /** The allow rule for one approved call, or null (→ the answer stays "once"). */
 export function claudeAllowRule(toolName: string, input: unknown): string | null {
-  if (MCP_RE.test(toolName)) return toolName;
   const obj = input && typeof input === 'object' ? (input as Record<string, unknown>) : {};
   if (toolName === 'Bash') {
     const cmd = obj.command;

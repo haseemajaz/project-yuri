@@ -22,7 +22,7 @@ import { DECLINED_TEXT as DECLINED, redactGrants } from '../../job-progress';
 import type { Usage } from '../../spend/usage';
 import type { BrainId, TierModel } from '../brain-choice';
 import {
-  BrainTimeout, BrainUnavailable,
+  BrainTimeout, BrainUnavailable, thinkHardCap,
   type Brain, type BrainCapabilities, type BrainModelOption, type BrainStatus, type Profile,
   type RunJobOptions, type SessionDigest, type SpendInput, type StageEvent, type ThinkRequest,
 } from '../brain';
@@ -367,6 +367,11 @@ export class AgyBrain implements Brain {
       chooseSessionId: false,
       reportsCost: false,
       persistsAlways: false,
+      // R39: `--mode plan` is not proven to block edits, and accept-edits edits never pass Yuri's
+      // grant (no "Changes Yuri approved automatically" record): no read-only or allow-mode work in
+      // the user's folders.
+      enforcedReadonly: false,
+      auditedEdits: false,
     };
   }
 
@@ -646,7 +651,7 @@ export class AgyBrain implements Brain {
   }
 
   async attemptThink(req: ThinkRequest): Promise<{ text: string; sessions: string[] }> {
-    const hardMs = Math.min(req.timeoutMs, req.capMs ?? Infinity);
+    const hardMs = thinkHardCap(req);
     let o: Outcome;
     try {
       o = await this.execute({

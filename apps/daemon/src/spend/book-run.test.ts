@@ -34,9 +34,10 @@ describe('runBooked', () => {
       onSession('c-1')
       return 'notes'
     }, { label: 'Study yuri', takeUsage: () => usage, record })
-    expect(record).toHaveBeenCalledWith({ source: 'job', agent: 'claude', refId: 'c-1', label: 'Study yuri · claude/sonnet (deep)', usage })
+    // A study on a CLI brain is her own brain's job: booked as 'brain-job' (R35), so the panel buckets it as Yuri's.
+    expect(record).toHaveBeenCalledWith({ source: 'brain-job', agent: 'claude', refId: 'c-1', label: 'Study yuri · claude/sonnet (deep)', usage })
     record.mockClear()
     await runBooked(async (onSession, onRoute) => { onRoute({ agent: 'opencode', label: null }); onSession('s'); return '' }, { label: 'Study x', takeUsage: () => null, record })
-    expect(record).toHaveBeenCalledWith(expect.objectContaining({ agent: 'opencode', label: 'Study x' }))
+    expect(record).toHaveBeenCalledWith(expect.objectContaining({ source: 'job', agent: 'opencode', label: 'Study x' }))
   })
 })

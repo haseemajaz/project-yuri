@@ -9,6 +9,7 @@ import type { Brain, BrainCapabilities, BrainStatus, ThinkerStatus } from './bra
 /** What opencode can do for the router (spec "Capabilities"). */
 export const OPENCODE_CAPABILITIES: BrainCapabilities = {
   toolFreeRuns: true, approvals: 'cards', yuriTools: true, chooseSessionId: true, reportsCost: true, persistsAlways: true,
+  enforcedReadonly: true, auditedEdits: true,
 };
 
 /**

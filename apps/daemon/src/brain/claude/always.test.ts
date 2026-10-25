@@ -33,9 +33,9 @@ describe('claudeAllowRule', () => {
     expect(claudeAllowRule('Edit', { file_path: '/a/b).ts' })).toBeNull();
     expect(claudeAllowRule('Edit', { file_path: '/a/\nb' })).toBeNull();
   });
-  it('MCP: the tool name as given when well-formed', () => {
-    expect(claudeAllowRule('mcp__yuri__x', {})).toBe('mcp__yuri__x');
-    expect(claudeAllowRule('mcp__a-b__do_it', undefined)).toBe('mcp__a-b__do_it');
+  it('MCP: never a standing rule (a whole-tool allow would cover every future call) → answered once', () => {
+    expect(claudeAllowRule('mcp__yuri__x', {})).toBeNull();
+    expect(claudeAllowRule('mcp__a-b__do_it', undefined)).toBeNull();
     expect(claudeAllowRule('mcp__yuri', {})).toBeNull();
     expect(claudeAllowRule('mcp__yuri__x(y)', {})).toBeNull();
   });
@@ -66,11 +66,12 @@ describe('persistClaudeAlways', () => {
     const d = tmp();
     const file = join(d, 'settings.json');
     writeFileSync(file, JSON.stringify({ model: 'x', permissions: { allow: ['Read(src/**)'], deny: ['Bash(rm)'] } }));
-    persistClaudeAlways(file)('mcp__yuri__x', {});
+    expect(persistClaudeAlways(file)('mcp__yuri__x', {})).toBe('not_exact');
+    expect(persistClaudeAlways(file)('Bash', { command: 'git status' })).toBe('saved');
     const j = JSON.parse(readFileSync(file, 'utf8'));
     expect(j.model).toBe('x');
     expect(j.permissions.deny).toEqual(['Bash(rm)']);
-    expect(j.permissions.allow).toEqual(['Read(src/**)', 'mcp__yuri__x']);
+    expect(j.permissions.allow).toEqual(['Read(src/**)', 'Bash(git status)']);
   });
 
   it('tightens an existing dir to 0700', () => {

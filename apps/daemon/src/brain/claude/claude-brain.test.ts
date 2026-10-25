@@ -146,7 +146,7 @@ describe('ClaudeBrain basics', () => {
   it('capabilities match the lane constants', () => {
     const { brain } = setup();
     expect(brain.id).toBe('claude');
-    expect(CLAUDE_CAPABILITIES).toEqual({ toolFreeRuns: true, approvals: 'cards', yuriTools: true, chooseSessionId: true, reportsCost: true, persistsAlways: true });
+    expect(CLAUDE_CAPABILITIES).toEqual({ toolFreeRuns: true, approvals: 'cards', yuriTools: true, chooseSessionId: true, reportsCost: true, persistsAlways: true, enforcedReadonly: true, auditedEdits: true });
     expect(brain.capabilities).toBe(CLAUDE_CAPABILITIES);
   });
 });
@@ -184,13 +184,38 @@ describe('attemptThink', () => {
     expect(c.files.brief).toBe('BRIEF for think');
     expect(c.o.env.ECC_GATEGUARD).toBe('off');
     expect(c.o.env.YURI_JOB_ID).toBeUndefined();
-    // Think caps: hard = timeoutMs, idle 35 s.
-    expect(c.o.hardMs).toBe(90_000);
+    // Think caps: hard = max(timeoutMs, 240 s) (R38), idle 35 s.
+    expect(c.o.hardMs).toBe(240_000);
     expect(c.o.idleMs).toBe(35_000);
     // Ended: token revoked, run files gone.
     expect(s.runs.byToken(token)).toBeUndefined();
     expect(s.runs.bySession(sid)?.state).toBe('done');
     expect(fs.readdirSync(s.deps.dirs.runFiles)).toEqual([]);
+  });
+
+  it('R38: hard cap = min(max(timeoutMs, 240 s), capMs)', async () => {
+    const s = setup();
+    await s.brain.attemptThink(think({ timeoutMs: 300_000 }));
+    await s.brain.attemptThink(think({ timeoutMs: 90_000, capMs: 100_000 }));
+    await s.brain.attemptThink(think({ timeoutMs: 90_000, capMs: 500_000 }));
+    expect(s.calls.map((c) => c.o.hardMs)).toEqual([300_000, 100_000, 240_000]);
+  });
+
+  it('R37: the child env has no YURI_*, GEMINI_* or GOOGLE_API_KEY of the daemon\'s', async () => {
+    const saved = { ...process.env };
+    Object.assign(process.env, { GOOGLE_API_KEY: 'g-key', GEMINI_API_KEY: 'gm-key', YURI_DAEMON_TOKEN: 'd-tok', KEEP_ME: '1' });
+    try {
+      const s = setup();
+      await s.brain.attemptThink(think());
+      const env = s.calls[0]!.o.env;
+      expect(env.GOOGLE_API_KEY).toBeUndefined();
+      expect(env.GEMINI_API_KEY).toBeUndefined();
+      expect(env.YURI_DAEMON_TOKEN).toBeUndefined();
+      expect(env.KEEP_ME).toBe('1');
+    } finally {
+      for (const k of ['GOOGLE_API_KEY', 'GEMINI_API_KEY', 'YURI_DAEMON_TOKEN', 'KEEP_ME']) if (!(k in saved)) delete process.env[k];
+      Object.assign(process.env, saved);
+    }
   });
 
   it('capMs below timeoutMs is the hard cap', async () => {

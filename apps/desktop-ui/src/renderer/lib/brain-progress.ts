@@ -62,6 +62,14 @@ export function taskElapsed(t: Pick<BrainProgress, 'stage' | 'startedAt' | 'upda
 }
 
 /** One product name per agent: 'agy' (her brain) and 'antigravity' (a worker) are both Antigravity. */
+/**
+ * Whether a job's panel offers "Open in terminal": her own brain's jobs (any agent) and opencode jobs.
+ * A worker Claude/agy job (dispatch_subagent) has no terminal path, so the button would only fail.
+ */
+export function canOpenInTerminal(job: { agent: string; viaBrain?: boolean; sessionId?: string }): boolean {
+  return Boolean(job.sessionId) && (job.viaBrain === true || job.agent === 'opencode')
+}
+
 export function agentLabel(agent: string): string {
   switch (agent) {
     case 'agy':

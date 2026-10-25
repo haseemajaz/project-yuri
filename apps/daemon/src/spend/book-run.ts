@@ -22,7 +22,8 @@ export async function runBooked(
   } finally {
     if (sid) {
       try {
-        deps.record({ source: 'job', agent, refId: sid, label: deps.label + (route ? ` · ${route}` : ''), usage: deps.takeUsage([sid]) })
+        // A study on one of her CLI brains is her own brain's job (R35); opencode's stays 'job'.
+        deps.record({ source: agent === 'opencode' ? 'job' : 'brain-job', agent, refId: sid, label: deps.label + (route ? ` · ${route}` : ''), usage: deps.takeUsage([sid]) })
       } catch (e) {
         console.error('[YURI:spend] booking a run failed:', e)
       }

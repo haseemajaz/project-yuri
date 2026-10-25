@@ -93,8 +93,9 @@ describe.skipIf(!IT)('ClaudeBrain live (claude CLI, haiku)', () => {
   test('a quick think answers, with usage', async () => {
     const trace: string[] = [];
     // A late `result` books its usage once through onSpend (R32); wait for it, at most the 180 s window.
+    let timer: ReturnType<typeof setTimeout> | undefined;
     const lateSpend = new Promise<Usage | null>((resolve) => {
-      const timer = setTimeout(() => resolve(null), 180_000);
+      timer = setTimeout(() => resolve(null), 180_000);
       brain.onSpend = (r) => { clearTimeout(timer); resolve(r.usage); };
     });
     const out = await brain.attemptThink({
@@ -104,6 +105,7 @@ describe.skipIf(!IT)('ClaudeBrain live (claude CLI, haiku)', () => {
     expect(out.text.toLowerCase()).toContain('pong');
     // R32: a think answers before a late `result`; its usage then arrives through onSpend, never takeUsage.
     usages.think = brain.takeUsage(out.sessions);
+    if (usages.think) clearTimeout(timer); // booked on time: nothing waits on the late window
     if (!usages.think) {
       const late = await lateSpend;
       expect(late).not.toBeNull();

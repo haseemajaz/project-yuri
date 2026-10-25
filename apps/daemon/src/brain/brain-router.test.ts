@@ -15,7 +15,7 @@ import { opencodeAsBrain } from './opencode-adapter';
 import { activityLog, type ActivityLog } from '../activity-log';
 import type { Usage } from '../spend/usage';
 
-const FULL: BrainCapabilities = { toolFreeRuns: true, approvals: 'cards', yuriTools: true, chooseSessionId: true, reportsCost: true, persistsAlways: true };
+const FULL: BrainCapabilities = { toolFreeRuns: true, approvals: 'cards', yuriTools: true, chooseSessionId: true, reportsCost: true, persistsAlways: true, enforcedReadonly: true, auditedEdits: true };
 const u = (cost: number): Usage => ({ costUsd: cost, tokensIn: 1, tokensOut: 1, tokensCache: 0 });
 
 type ThinkFn = (req: ThinkRequest) => Promise<{ text: string; sessions: string[] }>;
@@ -381,7 +381,8 @@ describe('ids and handlers', () => {
     expect(oc.setOnStatusChange).toHaveBeenCalledTimes(1);
     (claude.setOnStatusChange as any).mock.calls[0][0]({ state: 'ready' });
     expect(fn).toHaveBeenCalledWith(expect.objectContaining({ agent: 'claude' }));
-    expect(router.statusFor('summary').agent).toBe('claude');
+    // A failed primary is passed over for the work itself (as runJob does).
+    expect(router.statusFor('summary').agent).toBe('opencode');
   });
 });
 
@@ -728,5 +729,87 @@ describe('Settings support: agentsInfo and warm', () => {
     router.configure({ choices: [claudeChoice, ocChoice], smartTiers: true });
     await router.warm();
     expect(claude.warm).toHaveBeenCalledTimes(1);
+  });
+});
+
+describe('final review fixes', () => {
+  const AGY_CAPS: Partial<BrainCapabilities> = { toolFreeRuns: false, approvals: 'shell-only', enforcedReadonly: false, auditedEdits: false };
+
+  it('R39: canRun keeps agy (no enforced read-only, no audited edits) off user-folder work that must not edit unaudited', () => {
+    const agy = fakeBrain('agy', { caps: AGY_CAPS });
+    expect(canRun(agy, 'think')).toBe(true);
+    expect(canRun(agy, 'job')).toBe(true);
+    expect(canRun(agy, 'bootstrap')).toBe(false);
+    expect(canRun(agy, 'routine')).toBe(false);
+    expect(canRun(agy, 'routine-allow')).toBe(false);
+    expect(canRun(agy, 'job-readonly')).toBe(false);
+    const claude = fakeBrain('claude');
+    for (const k of ['bootstrap', 'routine', 'routine-allow', 'job-readonly', 'job'] as const) expect(canRun(claude, k)).toBe(true);
+  });
+
+  it('R39: a study, a readonly routine, an allow-mode routine and a readonly/plan job skip agy with a trace note; a default job runs on it', () => {
+    const agy = fakeBrain('agy', { caps: AGY_CAPS });
+    const oc = fakeBrain('opencode');
+    const { router, record } = setup([oc, agy], [agyChoice, ocChoice]);
+    void router.runJob('study it', '/w', { agent: 'plan', profile: 'readonly', kind: 'bootstrap' });
+    void router.runJob('check mail', '/w', { routineRunId: 'r1', profile: 'readonly' });
+    void router.runJob('tidy mail', '/w', { routineRunId: 'r2', profile: 'routine-allow' });
+    void router.runJob('look around', '/w', { agent: 'plan' });
+    void router.runJob('look around', '/w', { profile: 'readonly' });
+    expect(agy.runJob).not.toHaveBeenCalled();
+    expect(oc.runJob).toHaveBeenCalledTimes(5);
+    expect(titles(record)).toEqual([
+      "agy skipped: can't keep a read-only run from editing your files",
+      "agy skipped: can't keep a read-only run from editing your files",
+      "agy skipped: its edits can't be recorded for your review",
+      "agy skipped: can't keep a read-only run from editing your files",
+    ]);
+    void router.runJob('fix it', '/w', { jobId: 'j1' });
+    expect(agy.runJob).toHaveBeenCalledTimes(1);
+  });
+
+  it('statusFor skips a failed brain, as runJob does', () => {
+    const claude = fakeBrain('claude', { state: 'failed' });
+    const oc = fakeBrain('opencode');
+    const { router } = setup([oc, claude], [claudeChoice, ocChoice]);
+    expect(router.statusFor('summary')).toMatchObject({ agent: 'opencode', state: 'ready' });
+    expect(router.statusFor('bootstrap')).toMatchObject({ agent: 'opencode', state: 'ready' });
+    expect(router.status.agent).toBe('claude'); // the primary's own status is unchanged
+  });
+
+  it('a cancelled think books the in-flight attempt\'s spend, exactly once', async () => {
+    vi.useFakeTimers();
+    const claude = fakeBrain('claude', {
+      think: (req) => new Promise((_, reject) => {
+        req.signal!.addEventListener('abort', () => setTimeout(() => reject(Object.assign(new Error('interrupted'), { sessions: ['claude_7'] })), 10));
+      }),
+    });
+    const oc = fakeBrain('opencode');
+    const { router, spend } = setup([oc, claude], [claudeChoice, ocChoice]);
+    const done = router.consult('Compare the plans');
+    await vi.advanceTimersByTimeAsync(1);
+    const [t] = router.tasks.list();
+    expect(router.cancelTask(t.taskId, () => true)).toBe(true);
+    expect(await done).toBe('Okay, I stopped thinking about that.');
+    await vi.advanceTimersByTimeAsync(120_000);
+    expect(spend).toHaveBeenCalledTimes(1);
+    expect(spend.mock.calls[0][0]).toMatchObject({ source: 'think', agent: 'claude', refId: 'claude_7', usage: u(1) });
+    expect(claude.takeUsage).toHaveBeenCalledWith(['claude_7']);
+  });
+
+  it('a cancelled think whose attempt never settles still books what earlier attempts spent', async () => {
+    vi.useFakeTimers();
+    let n = 0;
+    const claude = fakeBrain('claude', {
+      think: () => (++n === 1 ? Promise.reject(Object.assign(new BrainTimeout(), { sessions: ['claude_1'] })) : new Promise(() => {})),
+    });
+    const { router, spend } = setup([claude], [claudeChoice]);
+    const done = router.consult('hi'); // fast → deep on the same brain
+    await vi.advanceTimersByTimeAsync(1);
+    router.cancelTask(router.tasks.list()[0].taskId, () => true);
+    await done;
+    await vi.advanceTimersByTimeAsync(120_000);
+    expect(spend).toHaveBeenCalledTimes(1);
+    expect(spend.mock.calls[0][0]).toMatchObject({ refId: 'claude_1', usage: u(1) });
   });
 });

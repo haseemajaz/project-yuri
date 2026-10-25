@@ -1,5 +1,5 @@
 import { describe, expect, it } from 'vitest'
-import { agentLabel, formatElapsed, isCancellable, liveThinkText, stageLabel, taskElapsed, type BrainProgress } from './brain-progress'
+import { agentLabel, canOpenInTerminal, formatElapsed, isCancellable, liveThinkText, stageLabel, taskElapsed, type BrainProgress } from './brain-progress'
 
 const task = (over: Partial<BrainProgress> = {}): BrainProgress => ({
   taskId: 't', kind: 'think', title: 'x', stage: 'thinking', agent: 'opencode', model: 'm', tier: 'deep',
@@ -64,5 +64,16 @@ describe('liveThinkText (the Doing pill)', () => {
       task({ taskId: 'a', startedAt: 1, stage: 'using_tool', detail: 'Reading a.ts' }),
       task({ taskId: 'b', startedAt: 5, stage: 'using_tool', detail: 'Running: pnpm test' }),
     ])).toBe('Thinking — running: pnpm test')
+  })
+})
+
+describe('canOpenInTerminal', () => {
+  it('only her own brain jobs and opencode jobs with a session (worker Claude/agy jobs have no terminal path)', () => {
+    expect(canOpenInTerminal({ agent: 'opencode', sessionId: 's' })).toBe(true)
+    expect(canOpenInTerminal({ agent: 'claude', viaBrain: true, sessionId: 's' })).toBe(true)
+    expect(canOpenInTerminal({ agent: 'agy', viaBrain: true, sessionId: 's' })).toBe(true)
+    expect(canOpenInTerminal({ agent: 'claude', sessionId: 's' })).toBe(false)
+    expect(canOpenInTerminal({ agent: 'agy', viaBrain: false, sessionId: 's' })).toBe(false)
+    expect(canOpenInTerminal({ agent: 'opencode' })).toBe(false)
   })
 })

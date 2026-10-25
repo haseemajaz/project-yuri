@@ -540,8 +540,7 @@ export class DaemonServer {
         .filter(Boolean),
     });
     this.cliBrains.sweep();
-    brain.register(this.cliBrains.claude);
-    brain.register(this.cliBrains.agy);
+    this.registerCliBrains(this.cliBrains);
 
     // Let Yuri bind a name to the current speaker's voiceprint (quota-free DB write),
     // so a recognized voice is greeted by name instead of being asked every session.
@@ -1654,6 +1653,16 @@ export class DaemonServer {
         throw err;
       }
     }
+  }
+
+  /**
+   * Register her CLI brains with the router and wire its one status listener now, at startup, so a
+   * status a CLI brain reaches while warming up is broadcast too (not only after a model/brain switch).
+   */
+  private registerCliBrains(cli: Pick<CliBrains, 'claude' | 'agy'>): void {
+    brain.register(cli.claude);
+    brain.register(cli.agy);
+    brain.setOnStatusChange(() => this.announceThinkerStatus());
   }
 
   /** Apply a provider/model or brain switch everywhere: reconfigure the router and opencode's chain. */

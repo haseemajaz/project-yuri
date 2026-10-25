@@ -157,20 +157,28 @@ export class BrainTasks {
 
 // ─── Capabilities ───────────────────────────────────────────────────────────────────────────────
 
-export type WorkKind = 'think' | 'summary' | 'job' | 'routine-allow' | 'routine' | 'bootstrap';
+/** `job-readonly`: a job on the readonly profile or opencode's `plan` agent (it must not edit). */
+export type WorkKind = 'think' | 'summary' | 'job' | 'job-readonly' | 'routine-allow' | 'routine' | 'bootstrap';
+
+/** Read-only work in the user's folder: it must not be able to edit (R39). */
+const READONLY_WORK: ReadonlySet<WorkKind> = new Set(['routine', 'bootstrap', 'job-readonly']);
 
 /** Whether a brain may safely be given this kind of work (spec "Capabilities"). */
 export function canRun(b: Brain, kind: WorkKind): boolean {
-  switch (kind) {
-    case 'summary': return b.capabilities.toolFreeRuns;
-    case 'job':
-    case 'routine-allow': return b.capabilities.approvals !== 'none';
-    default: return true;
-  }
+  return !skipWhy(b, kind);
 }
 
-function skipReason(kind: WorkKind): string {
-  return kind === 'summary' ? 'no tool-free mode for roll-ups' : "can't send its approvals to your cards";
+/** Why a brain may not do this work, or null when it may. */
+function skipWhy(b: Brain, kind: WorkKind): string | null {
+  const c = b.capabilities;
+  if (kind === 'summary') return c.toolFreeRuns ? null : 'no tool-free mode for roll-ups';
+  if (READONLY_WORK.has(kind)) return c.enforcedReadonly ? null : "can't keep a read-only run from editing your files";
+  if (kind === 'job' || kind === 'routine-allow') {
+    if (c.approvals === 'none') return "can't send its approvals to your cards";
+    // An allow-mode run's edits must land in its "Changes Yuri approved automatically" record.
+    if (kind === 'routine-allow' && !c.auditedEdits) return "its edits can't be recorded for your review";
+  }
+  return null;
 }
 
 // ─── Router ─────────────────────────────────────────────────────────────────────────────────────
@@ -199,6 +207,8 @@ const DEFAULT_CHOICE: BrainChoice = { agent: 'opencode', tiers: {} };
 const THINK_ACTIVE_CAP_MS = 240_000;
 /** A whole think, fallbacks included, ends by t0 + max(timeout, active cap) + this (R21). */
 const THINK_SLACK_MS = 90_000;
+/** A cancelled think waits this long for its running attempt to settle before booking without it. */
+const CANCEL_SETTLE_MS = 30_000;
 /** Less than this left: no new attempt, the think ends as timed out. */
 const MIN_ATTEMPT_MS = 15_000;
 const errText = (err: unknown): string => (err as Error)?.message ?? String(err);
@@ -335,9 +345,9 @@ export class BrainRouter {
     return out;
   }
 
-  /** The status of the brain that would run this kind of work now. */
+  /** The status of the brain that would run this kind of work now (a failed one is passed over, as runJob does). */
   statusFor(kind: WorkKind): BrainStatus {
-    return (this.candidates(kind, null)[0]?.brain ?? this.opencode)?.status ?? this.status;
+    return (this.candidates(kind, null).find((c) => c.brain.status.state !== 'failed')?.brain ?? this.opencode)?.status ?? this.status;
   }
 
   /** One listener for every brain's status changes; called with the primary's. */
@@ -375,9 +385,10 @@ export class BrainRouter {
         trace?.push(`${choice.agent} skipped: not set up`);
         continue;
       }
-      if (!canRun(b, kind)) {
+      const why = skipWhy(b, kind);
+      if (why) {
         if (trace) {
-          const line = `${choice.agent} skipped: ${skipReason(kind)}`;
+          const line = `${choice.agent} skipped: ${why}`;
           trace.push(line);
           const key = `${choice.agent}:${kind}`;
           if (!this.skipNoted.has(key)) {
@@ -444,8 +455,9 @@ export class BrainRouter {
     const taskId = this.tasks.begin({ kind: 'think', title: task.split('\n')[0], agent: plan[0]?.brain.id ?? 'opencode', model: '', tier });
     const abort = new AbortController();
     this.thinkAborts.set(taskId, abort);
+    const cancelErr = Object.assign(new Error('cancelled'), { name: 'AbortError' });
     const cancelled = new Promise<never>((_, reject) => {
-      abort.signal.addEventListener('abort', () => reject(Object.assign(new Error('cancelled'), { name: 'AbortError' })), { once: true });
+      abort.signal.addEventListener('abort', () => reject(cancelErr), { once: true });
     });
     cancelled.catch(() => { /* observed through the race below */ });
     const tried: string[] = [];
@@ -455,6 +467,8 @@ export class BrainRouter {
     let lastLabel = '';
     let lastErr: unknown = new BrainUnavailable(UNREACHABLE_MSG);
     let attempts = 0;
+    /** The attempt still running when Cancel won the race: its spend is booked when it settles. */
+    let inFlight: { brain: Brain; sessions: Promise<string[]> } | null = null;
 
     const book = (b: Brain, sessions: string[]) => {
       if (!refId && sessions.length) refId = sessions[0];
@@ -494,13 +508,18 @@ export class BrainRouter {
           this.tasks.stage(taskId, { stage: 'starting', agent: b.id, model: tm.model.model || 'default', tier: tm.tier });
           let failure: unknown;
           try {
-            const out = await Promise.race([b.attemptThink({
+            const attempt = b.attemptThink({
               task, prompt, timeoutMs: Math.min(timeoutMs, left), ...(left < attemptCap ? { capMs: left } : {}),
               ...(opts.cwd ? { cwd: opts.cwd } : {}),
               profile: opts.profile ?? 'readonly', workers: opts.workers ?? [], model: tm.model, trace,
               onStage: (s) => this.stage(taskId, s),
               signal: abort.signal,
-            }), cancelled]);
+            });
+            const sessions = attempt.then((o) => o.sessions, (e) => errorSessions(e));
+            const out = await Promise.race([attempt, cancelled]).catch((err) => {
+              if (err === cancelErr) inFlight = { brain: b, sessions };
+              throw err;
+            });
             book(b, out.sessions);
             if (out.text.trim() || tm.tier !== 'fast') {
               console.log(`[YURI:brain] think done in ${((Date.now() - t0) / 1000).toFixed(1)}s — ${lastLabel}, answer=${out.text.length} chars`);
@@ -516,7 +535,7 @@ export class BrainRouter {
             }
             failure = new Error('empty answer');
           } catch (err) {
-            book(b, errorSessions(err));
+            if (err !== cancelErr) book(b, errorSessions(err));
             failure = err;
           }
           if (abort.signal.aborted) {
@@ -575,11 +594,32 @@ export class BrainRouter {
       return spokenFailure(lastErr);
     } finally {
       this.thinkAborts.delete(taskId);
-      const spent: Usage | null = usage;
-      if (spent && this.onSpend) {
+      const emit = (u: Usage | null) => {
+        if (!u || !this.onSpend) return;
         try {
-          this.onSpend({ source: 'think', agent: spendAgent, refId: refId ?? taskId, label: task.split('\n')[0] + suffix(), usage: spent });
+          this.onSpend({ source: 'think', agent: spendAgent, refId: refId ?? taskId, label: task.split('\n')[0] + suffix(), usage: u });
         } catch (e) { console.error('[YURI:brain] onSpend failed:', e); }
+      };
+      const late = inFlight as { brain: Brain; sessions: Promise<string[]> } | null;
+      if (!late) emit(usage);
+      else {
+        // Cancelled mid-attempt: the brain stops its run, then its sessions are known. One row for
+        // the whole think once it settles; if it never does, what earlier attempts spent is booked
+        // after a grace period and the attempt books its own row should it settle later.
+        let booked = false;
+        const grace = setTimeout(() => { booked = true; emit(usage); }, CANCEL_SETTLE_MS);
+        grace.unref?.();
+        void late.sessions.then((sids) => {
+          if (!booked) {
+            booked = true;
+            clearTimeout(grace);
+            book(late.brain, sids);
+            emit(usage);
+            return;
+          }
+          if (!refId && sids.length) refId = sids[0];
+          emit(late.brain.takeUsage(sids));
+        });
       }
     }
   }
@@ -635,7 +675,9 @@ export class BrainRouter {
     const depth = this.plain ? undefined : askedDepth;
     const effort = this.plain ? undefined : askedEffort;
     const kind: 'job' | 'routine' | 'bootstrap' = wanted ?? (opts.routineRunId ? 'routine' : 'job');
-    const work: WorkKind = opts.profile === 'routine-allow' ? 'routine-allow' : kind;
+    const work: WorkKind = opts.profile === 'routine-allow' ? 'routine-allow'
+      : kind === 'job' && (opts.profile === 'readonly' || opts.agent === 'plan') ? 'job-readonly'
+      : kind;
     const trace: string[] = [];
     let pick: Candidate | null = null;
     if (opts.resumeSessionId) {

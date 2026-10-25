@@ -21,6 +21,7 @@ import type { Usage } from '../../spend/usage';
 import {
   BrainTimeout,
   BrainUnavailable,
+  thinkHardCap,
   type Brain,
   type BrainCapabilities,
   type BrainModelOption,
@@ -49,6 +50,7 @@ import { classifyFailure, isNotLoggedIn, type ClaudeEvent, type ClaudeResultEven
 /** What Claude Code can do for the router (lane constants; F0 (a): "Always" persists via --settings). */
 export const CLAUDE_CAPABILITIES: BrainCapabilities = {
   toolFreeRuns: true, approvals: 'cards', yuriTools: true, chooseSessionId: true, reportsCost: true, persistsAlways: true,
+  enforcedReadonly: true, auditedEdits: true,
 };
 /** R27: never auto-approved, grant or not. */
 export const CLAUDE_SHELL_TOOLS = ['Bash', 'BashOutput', 'KillShell', 'KillBash'];
@@ -60,6 +62,7 @@ const BIN = 'claude';
 const CONSUMER = 'Yuri (claude)';
 const ASK_TOOL = 'mcp__yuri__yuri_ask_user';
 const THINK_IDLE_MS = 35_000;
+
 const JOB_TIMEOUT_MS = 15 * 60_000;
 const SUMMARY_TIMEOUT_MS = 90_000;
 const STATUS_TTL_MS = 10 * 60_000;
@@ -493,10 +496,10 @@ export class ClaudeBrain implements Brain {
         throw new BrainUnavailable(errText(err), /model/i.test(errText(err)));
       }
 
-      // Nothing of Yuri's own (daemon token, Gemini keys) reaches the agent; only what this run sets.
+      // Nothing of Yuri's own (daemon token, Gemini/Google keys) reaches the agent; only what this run sets (R37).
       const env: Record<string, string> = {};
       for (const [k, v] of Object.entries(process.env)) {
-        if (v !== undefined && !k.startsWith('YURI_') && !k.startsWith('GEMINI_')) env[k] = v;
+        if (v !== undefined && !k.startsWith('YURI_') && !k.startsWith('GEMINI_') && k !== 'GOOGLE_API_KEY') env[k] = v;
       }
       if (!summary) env[BRAIN_TOKEN_ENV] = token; // a roll-up has no MCP: it needs no bearer
       env.ECC_GATEGUARD = 'off'; // the user's GateGuard hook would block a headless edit before its card asks
@@ -624,7 +627,7 @@ export class ClaudeBrain implements Brain {
         kind: 'think', prompt: req.prompt, cwd: req.cwd || this.thinkDir(),
         title: req.task.split('\n')[0]!.slice(0, 60) || 'think',
         profile: req.profile, model: req.model, workers: req.workers,
-        hardMs: Math.min(req.timeoutMs, req.capMs ?? Infinity), idleMs: THINK_IDLE_MS,
+        hardMs: thinkHardCap(req), idleMs: THINK_IDLE_MS,
         onSession: (sid) => sessions.push(sid),
         ...(req.onStage ? { onStage: req.onStage } : {}),
         ...(req.signal ? { signal: req.signal } : {}),

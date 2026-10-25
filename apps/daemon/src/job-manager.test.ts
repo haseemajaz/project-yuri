@@ -1,4 +1,4 @@
-import { describe, it, expect, vi, beforeEach, afterAll } from 'vitest';
+import { describe, it, expect, vi, beforeEach, afterAll, onTestFinished } from 'vitest';
 import * as fs from 'fs';
 import * as path from 'path';
 
@@ -659,7 +659,7 @@ describe('JobManager: her own jobs follow the chosen brain', () => {
     const sessions = new Set<string>();
     const b = {
       id,
-      capabilities: { toolFreeRuns: id === 'claude', approvals: id === 'claude' ? 'cards' : 'shell-only', yuriTools: id === 'claude', chooseSessionId: id === 'claude', reportsCost: id === 'claude', persistsAlways: id === 'claude' },
+      capabilities: { toolFreeRuns: id === 'claude', approvals: id === 'claude' ? 'cards' : 'shell-only', yuriTools: id === 'claude', chooseSessionId: id === 'claude', reportsCost: id === 'claude', persistsAlways: id === 'claude', enforcedReadonly: id === 'claude', auditedEdits: id === 'claude' },
       status: { state: 'ready', binary: id, agent: id },
       setOnStatusChange: () => {}, warm: async () => {}, shutdown: async () => {},
       attemptThink: vi.fn(), summarise: vi.fn(),
@@ -742,7 +742,23 @@ describe('JobManager: her own jobs follow the chosen brain', () => {
     expect(claude.b.runJob).not.toHaveBeenCalled();
   });
 
-  it("a routine run in allow mode binds its grant to the brain's session when agy reports it", async () => {
+  it('a routine run in allow mode never runs on agy (R39: its edits would miss the audit record)', async () => {
+    use('agy');
+    runJob.mockImplementation(() => Promise.resolve('done'));
+    const grants = new RoutineGrants();
+    const grant = grants.issue({ runId: 'rr_0', routineName: 'Tidy', expiresAt: Date.now() + 60_000 });
+    const jm = new JobManager();
+    const req = { label: 'Routine · Tidy', prompt: 'P', allowChanges: true, timeoutMs: 600_000, routineRunId: 'rr_0', grant };
+    jm.dispatch('opencode', req.label, undefined, routineJobOptions(req, grants, () => {}));
+    expect(agy.b.runJob).not.toHaveBeenCalled();
+    await flush();
+  });
+
+  it("a routine run in allow mode binds its grant to the brain's session when the brain reports it after spawn", async () => {
+    // A stand-in for a brain whose session id comes from its stream (as agy's does) but whose edits are audited.
+    const caps = agy.b.capabilities as { auditedEdits: boolean };
+    caps.auditedEdits = true;
+    onTestFinished(() => { caps.auditedEdits = false; });
     use('agy');
     let report!: (sid: string) => void;
     agy.b.runJob.mockImplementation((_t: string, _c: string, o: any) => new Promise((res) => {
