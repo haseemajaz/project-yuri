@@ -145,6 +145,23 @@ describe('AgyBrain.attemptThink', () => {
     expect(fs.existsSync(seen!.cwd)).toBe(false);
   });
 
+  it('an aborted signal aborts the run, ends it interrupted and expires its cards (not "declined")', async () => {
+    const s = setup({ scripts: [{ conv: CONV, waitAbort: true }] });
+    const ac = new AbortController();
+    const out = s.brain.attemptThink(thinkReq({ signal: ac.signal })).catch((e) => e);
+    await until(() => s.fake.calls.length > 0);
+    const call = s.fake.calls[0]!;
+    expect(call.signal?.aborted).toBe(false);
+    const run = s.runs.bySession(CONV)!;
+    ac.abort();
+    const err = await out;
+    expect(call.signal?.aborted).toBe(true);
+    expect(err).toBeInstanceOf(Error);
+    expect(err.message).not.toBe(DECLINED_TEXT);
+    expect(s.runs.byId(run.id)).toMatchObject({ state: 'interrupted' });
+    expect(s.runs.byToken(run.token)).toBeUndefined();
+  });
+
   it('SUCCESS with soft-denied tools: the answer, the denied tools in the trace and an Activity note', async () => {
     const evs = events('stream-softdeny.jsonl');
     const s = setup({ scripts: [{ conv: CONV, events: evs, result: { softDenied: ['mcp'] } }] });

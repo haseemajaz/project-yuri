@@ -58,6 +58,13 @@ describe('inMotion', () => {
       const rows = inMotion({ now: 10 * 60_000 + 1, jobs: [], sessions: [], brain })
       expect(rows.map((r) => [r.id, r.tag])).toEqual([['run', 'running'], ['done', 'done']])
     })
+    it('caps the whole card at five rows, her tasks first', () => {
+      const brain = Array.from({ length: 4 }, (_, i) => task({ taskId: `b${i}`, startedAt: i }))
+      const sessions = Array.from({ length: 4 }, (_, i) => session({ id: `s${i}` }))
+      const rows = inMotion({ now: 10, jobs: [], sessions, brain })
+      expect(rows).toHaveLength(5)
+      expect(rows.slice(0, 4).every((r) => r.progress)).toBe(true)
+    })
     it('shows agy and antigravity as one name, and does not repeat her brain jobs', () => {
       const rows = inMotion({
         now: 0, sessions: [], jobs: [job({ viaBrain: true }), job({ id: 'j2', agent: 'antigravity' })],

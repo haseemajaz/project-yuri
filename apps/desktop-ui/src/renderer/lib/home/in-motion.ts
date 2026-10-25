@@ -55,5 +55,5 @@ export function inMotion(q: { jobs: JobInfo[]; sessions: NotchSession[]; now: nu
     })
   }
   // Array.sort is stable, so insertion order (jobs, then sessions) breaks ties.
-  return [...brain, ...rows.sort((a, b) => TAG_ORDER[a.tag] - TAG_ORDER[b.tag]).slice(0, MAX_ROWS)]
+  return [...brain, ...rows.sort((a, b) => TAG_ORDER[a.tag] - TAG_ORDER[b.tag])].slice(0, MAX_ROWS)
 }

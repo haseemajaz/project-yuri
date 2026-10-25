@@ -27,7 +27,7 @@ function BrainRow({ row, task, now, onSend }: {
     <li className={`mrow brain${finished ? ' fin' : ''}`} data-stage={task.stage}>
       <span className="av" data-tone={row.tag}>{row.initials}</span>
       <div>
-        <button type="button" className="mmain" aria-expanded={open} onClick={() => setOpen((o) => !o)}>
+        <button type="button" className="mmain" aria-expanded={open} aria-controls={`mlog-${task.taskId}`} onClick={() => setOpen((o) => !o)}>
           <span className="name">{row.name}</span>
           <span className="sub">
             <span className="stg">{stageLabel(task)}</span>
@@ -36,7 +36,7 @@ function BrainRow({ row, task, now, onSend }: {
           {last && !open && <span className="sub last">{last}</span>}
         </button>
         {open && (
-          <pre className="mlog" aria-label="Live log">
+          <pre className="mlog" id={`mlog-${task.taskId}`} role="log" aria-label="Live log">
             {task.log.length ? task.log.map((l) => l.text).join('\n') : 'No steps yet.'}
           </pre>
         )}
@@ -44,7 +44,7 @@ function BrainRow({ row, task, now, onSend }: {
       <span className="mside">
         <span className={TAG[row.tag].cls}>{TAG[row.tag].label}</span>
         {isCancellable(task) && (
-          <button type="button" className="mcancel" onClick={() => onSend({ type: 'cancel_brain_task', taskId: task.taskId })}>
+          <button type="button" className="mcancel" aria-label={`Cancel ${row.name}`} onClick={() => onSend({ type: 'cancel_brain_task', taskId: task.taskId })}>
             Cancel
           </button>
         )}

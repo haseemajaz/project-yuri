@@ -1514,6 +1514,7 @@ export class OpencodeBrain {
       const text = await this.think(client, req.task, req.prompt, req.cwd || this.thinkDir(), req.timeoutMs, session, req.trace, sessions, {
         plan,
         ...(req.onStage ? { onStage: req.onStage } : {}),
+        ...(req.signal ? { signal: req.signal } : {}),
       });
       return { text, sessions };
     } catch (err) {
@@ -1592,9 +1593,45 @@ export class OpencodeBrain {
     session: { profile: ProfileName; workers?: Worker[]; kind?: Extract<SessionKind, 'think' | 'summary'>; capMs?: number },
     trace: string[],
     sessions: string[],
-    run: { plan?: TierPlan; onStage?: (s: StageEvent) => void } = {},
+    run: { plan?: TierPlan; onStage?: (s: StageEvent) => void; signal?: AbortSignal } = {},
   ): Promise<string> {
     const plan = run.plan ?? NO_TIER;
+    // Cancel: stop the attempt's session(s) now and clear their cards; the loop then ends instead of falling back.
+    const cancelled = (): Error => Object.assign(new Error('cancelled'), { name: 'AbortError' });
+    const onCancel = () => { void this.cancelSessions(client, sessions); };
+    if (run.signal) {
+      if (run.signal.aborted) throw cancelled();
+      run.signal.addEventListener('abort', onCancel, { once: true });
+    }
+    try {
+      return await this.thinkAttempts(client, task, prompt, cwd, timeoutMs, session, trace, sessions, run, plan);
+    } finally {
+      run.signal?.removeEventListener('abort', onCancel);
+    }
+  }
+
+  /** Interrupts these sessions, ends their waits as interrupted, and expires their pending cards. */
+  private async cancelSessions(client: OpenCodeClient, sessionIds: string[]): Promise<void> {
+    for (const sid of sessionIds) {
+      for (const [id, p] of [...this.pending]) if (p.sessionId === sid) this.permissionGone(id);
+      for (const [id, f] of [...this.forms]) if (f.sessionId === sid) this.formGone(id);
+      this.endExecution(sid, { outcome: 'interrupted', reason: 'cancelled' });
+      await this.interrupt(client, sid);
+    }
+  }
+
+  private async thinkAttempts(
+    client: OpenCodeClient,
+    task: string,
+    prompt: string,
+    cwd: string,
+    timeoutMs: number,
+    session: { profile: ProfileName; workers?: Worker[]; kind?: Extract<SessionKind, 'think' | 'summary'>; capMs?: number },
+    trace: string[],
+    sessions: string[],
+    run: { onStage?: (s: StageEvent) => void; signal?: AbortSignal },
+    plan: TierPlan,
+  ): Promise<string> {
     let candidates: (BrainModel | null)[];
     if (plan.only) {
       // A fast/max tier model: that model alone (R1); the router steps down if it is out.
@@ -1633,6 +1670,7 @@ export class OpencodeBrain {
     };
 
     for (let attempt = 1; attempt <= maxAttempts; attempt++) {
+      if (run.signal?.aborted) throw Object.assign(new Error('cancelled'), { name: 'AbortError' });
       if (deadline - Date.now() < 5_000) throw new Error('timeout');
       const current = candidates[candidateIdx];
       const { kind = 'think', capMs: _cap, ...rest } = session;
@@ -1650,6 +1688,7 @@ export class OpencodeBrain {
         this.stageFeeds.delete(sessionId);
       }
       const secs = ((Date.now() - attemptStart) / 1000).toFixed(1);
+      if (run.signal?.aborted) throw Object.assign(new Error('cancelled'), { name: 'AbortError' });
 
       if (result.kind === 'out_of_time') {
         // Still working when the whole think ran out of time — not a dead route, so falling

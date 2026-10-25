@@ -649,6 +649,7 @@ export class AgyBrain implements Brain {
       o = await this.execute({
         kind: 'think', task: req.task, prompt: req.prompt, cwd: null, profile: req.profile, model: req.model,
         workers: req.workers, hardMs, ...(req.onStage ? { onStage: req.onStage } : {}),
+        ...(req.signal ? { signal: req.signal } : {}),
       });
     } catch (err) {
       throw Object.assign(err instanceof Error ? err : new Error(String(err)), { sessions: [] as string[] });
