@@ -119,3 +119,7 @@ Defaults so far: Claude Code fast `haiku`/low, deep `sonnet`/default, max `opus`
   The usage-limit shapes (incl. "hit your limit · resets 3pm", "limit reached") are inferred, not observed; live verification is still owed.
 - 2026-10-25 · C1 · **Synthetic fixtures** (`__fixtures__/stream-{deny,subagent,sigint}.jsonl`) are built from the
   spike prose, not captured; re-record them from a real run when the live test (`YURI_CLAUDE_IT=1`) lands.
+- 2026-10-25 · C2 · **Claude argv: `--append-system-prompt-file` is ignored on `--resume`.** Symptom: a resumed run
+  lost its brief. Rule: `claudeArgv` with `resume` prepends the brief to the prompt (`<brief>\n\n## Your task\n<prompt>`);
+  model and session id are validated before they enter argv, the prompt is the value right after `-p`, and the
+  readonly/routine-allow profiles deny `Task`+`Agent` and Read/Grep/Glob on `~/.yuri/brain-runs/**`.
