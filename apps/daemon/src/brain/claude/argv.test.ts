@@ -18,14 +18,23 @@ describe('claudeProfileArgs', () => {
     expect(after(a, '--permission-mode')).toBe('default');
     const d = denied(a);
     for (const t of ['Edit', 'Write', 'MultiEdit', 'NotebookEdit', 'Task', 'Agent', 'AskUserQuestion']) expect(d).toContain(t);
-    for (const t of ['Read', 'Grep', 'Glob']) expect(d).toContain(`${t}(${BRAIN_RUNS_DIR}/**)`);
+    for (const t of ['Read', 'Grep', 'Glob']) expect(d).toContain(`${t}(/${BRAIN_RUNS_DIR}/**)`);
     expect(after(a, '--allowedTools')).toBe('mcp__yuri');
     expect(after(a, '--permission-prompt-tool')).toBe('mcp__yuri__approval_prompt');
     expect(after(a, '--mcp-config')).toBe('/m.json');
   });
+  it('absolute path rules use the // form (literal)', () => {
+    const d = denied(claudeProfileArgs('readonly', '/m.json', '/tmp/x/runs'));
+    expect(d).toEqual(expect.arrayContaining(['Read(//tmp/x/runs/**)', 'Grep(//tmp/x/runs/**)', 'Glob(//tmp/x/runs/**)']));
+  });
+  it('non-summary profile without an mcp config throws', () => {
+    expect(() => claudeProfileArgs('readonly', null)).toThrow();
+    expect(() => claudeProfileArgs('default', null)).toThrow();
+  });
   it('summary has no tools, mcp, prompt tool', () => {
     const a = claudeProfileArgs('summary', null);
-    expect(a).toEqual(expect.arrayContaining(['--tools', '', '--strict-mcp-config', '--max-turns', '1']));
+    expect(a[a.indexOf('--tools') + 1]).toBe('');
+    expect(a).toEqual(expect.arrayContaining(['--strict-mcp-config', '--max-turns', '1']));
     expect(a).not.toContain('--mcp-config');
     expect(a).not.toContain('--permission-prompt-tool');
   });
@@ -34,7 +43,7 @@ describe('claudeProfileArgs', () => {
     expect(d).toEqual(expect.arrayContaining(['Task', 'Agent', 'AskUserQuestion']));
     expect(d).not.toContain('Edit');
     expect(d).not.toContain('Write');
-    expect(d).toContain(`Read(${BRAIN_RUNS_DIR}/**)`);
+    expect(d).toContain(`Read(/${BRAIN_RUNS_DIR}/**)`);
   });
   it('default denies only AskUserQuestion', () => {
     expect(denied(claudeProfileArgs('default', '/m.json'))).toEqual(['AskUserQuestion']);
@@ -44,7 +53,8 @@ describe('claudeProfileArgs', () => {
 describe('claudeArgv', () => {
   it('fresh run', () => {
     const a = claudeArgv({ ...base, briefFile: '/b.md' });
-    expect(a.slice(0, 2)).toEqual(['-p', 'hi']);
+    expect(a[0]).toBe('-p');
+    expect(a.slice(-2)).toEqual(['--', 'hi']);
     expect(a).toEqual(expect.arrayContaining(['--output-format', 'stream-json', '--verbose']));
     expect(after(a, '--model')).toBe('sonnet');
     expect(after(a, '--session-id')).toBe(ID);
@@ -59,10 +69,10 @@ describe('claudeArgv', () => {
     expect(after(a, '--resume')).toBe(ID);
     expect(a).not.toContain('--session-id');
     expect(a).not.toContain('--append-system-prompt-file');
-    expect(a[1]).toBe('BRIEF\n\n## Your task\nhi');
+    expect(a[a.length - 1]).toBe('BRIEF\n\n## Your task\nhi');
   });
   it('resume without a brief leaves the prompt alone', () => {
-    expect(claudeArgv({ ...base, resume: true })[1]).toBe('hi');
+    expect(claudeArgv({ ...base, resume: true }).at(-1)).toBe('hi');
   });
   it('effort', () => {
     expect(after(claudeArgv({ ...base, model: { model: 'opus', effort: 'high' } }), '--effort')).toBe('high');
@@ -76,8 +86,10 @@ describe('claudeArgv', () => {
     for (const m of ['--evil', 'a b', 'x;rm', '-x']) expect(() => claudeArgv({ ...base, model: { model: m } })).toThrow();
     for (const s of ['abc', '--resume', `${ID};x`]) expect(() => claudeArgv({ ...base, sessionId: s })).toThrow();
   });
-  it('a prompt starting with - is the element right after -p', () => {
+  it('a prompt starting with - sits after -- as the last element', () => {
     const a = claudeArgv({ ...base, prompt: '--dangerously-skip-permissions' });
-    expect(a[a.indexOf('-p') + 1]).toBe('--dangerously-skip-permissions');
+    expect(a.at(-1)).toBe('--dangerously-skip-permissions');
+    expect(a.at(-2)).toBe('--');
+    expect(a.indexOf('--')).toBe(a.length - 2);
   });
 });
