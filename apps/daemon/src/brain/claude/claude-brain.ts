@@ -79,6 +79,7 @@ const MODEL_ALIASES: Array<{ model: string; label: string }> = [
 ];
 const EFFORTS: ReasoningEffort[] = ['low', 'medium', 'high', 'xhigh', 'max'];
 const EDIT_TOOLS = new Set(['Edit', 'Write', 'MultiEdit', 'NotebookEdit']);
+const SEARCH_TOOLS = new Set(['Grep', 'Glob']);
 const NOT_INSTALLED = "Claude Code isn't installed";
 const NOT_SIGNED_IN = "Claude Code isn't signed in — run `claude` in a terminal and /login";
 
@@ -191,7 +192,7 @@ function toolStage(name: string, input: unknown): StageEvent {
   const { command, file } = toolWhat(input);
   let detail: string;
   if (command) detail = `Running: ${command}`;
-  else if (file) detail = `${EDIT_TOOLS.has(name) ? 'Editing' : 'Reading'} ${file}`;
+  else if (file) detail = `${EDIT_TOOLS.has(name) ? 'Editing' : SEARCH_TOOLS.has(name) ? 'Searching' : 'Reading'} ${file}`;
   else detail = `Using ${tool}`;
   const what = command ?? file;
   return {
@@ -299,6 +300,8 @@ export class ClaudeBrain implements Brain {
   private checkedAt = 0;
   private checking: Promise<void> | null = null;
   private persistFailNoted = false;
+  /** Set when shutdown begins: no new process is spawned after it (a run still in setup is refused). */
+  private stopping = false;
 
   constructor(private readonly deps: ClaudeBrainDeps) {
     this.run = deps.run ?? runClaude;
@@ -356,6 +359,7 @@ export class ClaudeBrain implements Brain {
 
   /** SIGTERM every process group (lingering ones too), SIGKILL any still alive after 6 s; resolves after. */
   async shutdown(): Promise<void> {
+    this.stopping = true;
     for (const token of [...this.live.keys()]) {
       this.approvals.expireRun(token);
       this.deps.questions.expireRun(token);
@@ -501,6 +505,8 @@ export class ClaudeBrain implements Brain {
         try { spec.onEvent?.(e); } catch (err) { console.error('[YURI:brain] Claude event handler failed:', err); }
       };
 
+      // Checked right before the spawn: a run whose setup outlived the start of shutdown never starts.
+      if (this.stopping) throw new BrainUnavailable('Yuri is shutting down');
       spec.onSession?.(sessionId);
       const entry: LiveRun = { sessionId, interrupt: () => {}, declined: false, feed };
       this.live.set(token, entry);

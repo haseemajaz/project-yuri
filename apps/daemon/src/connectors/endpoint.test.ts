@@ -249,6 +249,27 @@ describe('agent tokens and the stable port', () => {
     expect((await post(ep.token)).status).toBe(200);
   });
 
+  it('/agy/approve hands the handler a signal that aborts when the bridge hangs up', async () => {
+    let seen: AbortSignal | undefined;
+    let release!: () => void;
+    const held = new Promise<void>((r) => { release = r; });
+    ep = await startConnectorEndpoint(makeHub(), async (_job, _body, signal) => {
+      seen = signal;
+      await held;
+      return {};
+    });
+    const ac = new AbortController();
+    const req = fetch(`${ep.baseUrl}/agy/approve?job=brain_x`, { method: 'POST', headers: { authorization: `Bearer ${ep.token}` }, body: '{}', signal: ac.signal }).catch(() => null);
+    for (let i = 0; i < 50 && !seen; i++) await new Promise((r) => setTimeout(r, 10));
+    expect(seen).toBeInstanceOf(AbortSignal);
+    expect(seen!.aborted).toBe(false);
+    ac.abort();
+    for (let i = 0; i < 50 && !seen!.aborted; i++) await new Promise((r) => setTimeout(r, 10));
+    expect(seen!.aborted).toBe(true);
+    release();
+    await req;
+  });
+
   it('binds the requested port and reports no fallback', async () => {
     const probe = await startConnectorEndpoint(makeHub());
     const port = Number(new URL(probe.baseUrl).port);
@@ -510,6 +531,11 @@ describe('CLI-brain runs (consumer "Yuri (<agent>)", identified only by the run 
     expect(JSON.parse(no.json.result.content[0].text)).toEqual({ behavior: 'deny', message: 'The user declined.' });
     expect(seen.map((x) => [x.run, x.toolName])).toEqual([[r.id, 'Write'], [r.id, 'Bash']]);
     expect(seen[0].signal).toBeInstanceOf(AbortSignal);
+    // agy has no permission-prompt tool: its runs are never offered one, and a call is refused unseen.
+    const a = s.runs.start({ agent: 'agy', sessionId: 'ses_a', kind: 'job', cwd: '/w', title: 't', workers: [] });
+    expect(names((await rpc({ jsonrpc: '2.0', id: 1, method: 'tools/list' }, {}, a.token)).json)).not.toContain('approval_prompt');
+    expect((await rpc(call('approval_prompt', { tool_name: 'Write', input: { file_path: '/w/a' } }), {}, a.token)).json.result.isError).toBe(true);
+    expect(seen).toHaveLength(2);
     // Not wired → the tool does not exist for the run.
     const bare = setup();
     await ep.close();

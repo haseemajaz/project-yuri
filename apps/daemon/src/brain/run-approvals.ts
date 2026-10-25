@@ -144,7 +144,8 @@ export class RunApprovals {
         this.d.persistAlways(p.toolName, p.input);
         as = 'always';
       } catch (e) {
-        console.error('[YURI:brain] could not remember "Always":', (e as Error).message);
+        // Usually a rule that is not exact (answered once, by design); a failed write is noted in Activity by the lane.
+        console.debug('[YURI:brain] "Always" not remembered:', (e as Error).message);
       }
     }
     // The input exactly as the user saw it: updatedInput is not sent back.

@@ -408,7 +408,10 @@ export function startConnectorEndpoint(hub: HubLike, agyApprove?: AgyApproveHand
         let parsed: unknown = null;
         try { parsed = JSON.parse(raw); } catch { /* not JSON: no decision */ }
         const job = new URLSearchParams(query).get('job') ?? '';
-        return send(res, 200, await agyApprove(job, parsed));
+        // The bridge hanging up (agy's hook timed out, the run was killed) withdraws a pending card.
+        const ac = new AbortController();
+        res.on('close', () => { if (!res.writableFinished) ac.abort(); });
+        return send(res, 200, await agyApprove(job, parsed, ac.signal));
       }
       if (pathname.startsWith('/plugin/') && opts.plugin && opts.pluginToken) {
         if (!bearerOk(req.headers.authorization, opts.pluginToken)) {
@@ -442,7 +445,9 @@ export function startConnectorEndpoint(hub: HubLike, agyApprove?: AgyApproveHand
         const run = t && opts.brainRun ? opts.brainRun(t) : undefined;
         if (run && run.state === 'running' && (run.agent === 'claude' || run.agent === 'agy')) {
           who = brainConsumerFor(run);
-          brain = { run, ...(opts.brainTools ? { tools: opts.brainTools } : {}), ...(opts.approveBrainTool ? { approve: opts.approveBrainTool } : {}) };
+          // Only Claude Code has a permission-prompt tool; agy's shell reaches cards through /agy/approve.
+          const approve = run.agent === 'claude' ? opts.approveBrainTool : undefined;
+          brain = { run, ...(opts.brainTools ? { tools: opts.brainTools } : {}), ...(approve ? { approve } : {}) };
         } else {
           const agent = t && opts.agentTokens ? opts.agentTokens.agentForToken(t) : null;
           if (agent) who = YOURS[agent];

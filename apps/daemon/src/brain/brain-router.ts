@@ -684,6 +684,11 @@ export class BrainRouter {
     return [...this.brains.values()].flatMap((b) => b.listForms());
   }
 
+  /** The brain that asked this form (raw or `yuri-form-` id); opencode for any id no other brain claims. */
+  formOwner(id: string): BrainId {
+    return this.owner((x) => x.ownsForm(id))?.id ?? 'opencode';
+  }
+
   replyForm(id: string, answers: Record<string, unknown>): Promise<boolean> {
     const b = this.owner((x) => x.ownsForm(id));
     return b ? b.replyForm(id, answers) : Promise.resolve(false);

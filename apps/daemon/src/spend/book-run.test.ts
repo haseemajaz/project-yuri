@@ -26,4 +26,17 @@ describe('runBooked', () => {
       .rejects.toThrow('no server')
     expect(record).not.toHaveBeenCalled()
   })
+
+  it('a study books its spend on the brain that ran it, with the route label when routing is not plain', async () => {
+    const record = vi.fn()
+    await runBooked(async (onSession, onRoute) => {
+      onRoute({ agent: 'claude', label: 'claude/sonnet (deep)' })
+      onSession('c-1')
+      return 'notes'
+    }, { label: 'Study yuri', takeUsage: () => usage, record })
+    expect(record).toHaveBeenCalledWith({ source: 'job', agent: 'claude', refId: 'c-1', label: 'Study yuri · claude/sonnet (deep)', usage })
+    record.mockClear()
+    await runBooked(async (onSession, onRoute) => { onRoute({ agent: 'opencode', label: null }); onSession('s'); return '' }, { label: 'Study x', takeUsage: () => null, record })
+    expect(record).toHaveBeenCalledWith(expect.objectContaining({ agent: 'opencode', label: 'Study x' }))
+  })
 })

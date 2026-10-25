@@ -330,10 +330,12 @@ export class AgyBrain implements Brain {
   private checking: Promise<BrainStatus> | null = null;
   private statusListener: ((s: BrainStatus) => void) | null = null;
   private models: { at: number; list: BrainModelOption[] } | null = null;
+  /** Set when shutdown begins: no new process is spawned after it (a run still in setup is refused). */
+  private stopping = false;
 
   constructor(d: AgyBrainDeps) {
     this.d = d;
-    this.questions = d.questions ?? new RunQuestions();
+    this.questions = d.questions ?? new RunQuestions(undefined, { prefix: 'cq_a_' });
     this.runFn = d.run ?? runAgy;
     this.execFn = d.exec ?? defaultExec;
     this.bin = d.binary ?? 'agy';
@@ -386,6 +388,7 @@ export class AgyBrain implements Brain {
    * SHUTDOWN_GRACE_MS for all of them, then SIGKILL whatever is still running.
    */
   async shutdown(): Promise<void> {
+    this.stopping = true;
     const live = [...this.active.values()].flatMap((a) => (a.handle ? [{ a, handle: a.handle, exited: false }] : []));
     for (const a of this.active.values()) a.controller.abort();
     if (!live.length) return;
@@ -553,6 +556,8 @@ export class AgyBrain implements Brain {
       this.emitStage(a, { stage: 'starting' });
       let res: AgyRunResult;
       try {
+        // Checked right before the spawn: a run whose setup outlived the start of shutdown never starts.
+        if (this.stopping) throw new BrainUnavailable('Yuri is shutting down');
         const handle = this.runFn({
           argv: [this.bin, ...argv], cwd, env, hardMs: o.hardMs, signal: controller.signal,
           onConversation: (id) => {
