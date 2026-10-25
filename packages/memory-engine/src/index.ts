@@ -55,3 +55,13 @@ export { toFtsQuery } from './conversation-store';
 export { localDayKey, addDays, localDayBounds, msUntilNextLocalMidnight } from './day-key';
 export { PeriodStore } from './period-store';
 export type { PeriodSummary } from './period-store';
+
+export { HarnessStore } from './harness-store';
+export type {
+  HarnessOutcome,
+  HarnessRunStatus,
+  HarnessRunInput,
+  HarnessRun,
+  HarnessAttempt,
+  HarnessFeedback,
+} from './harness-store';

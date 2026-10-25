@@ -419,6 +419,7 @@ export class ToolAgentImpl implements ToolAgent {
         workers: workersParam(),
         depth: depthParam(),
         effort: effortParam(),
+        check: param('string', 'Optional verification check to run after the job (e.g. "pnpm test", "file_exists: dist/index.js", "diff_non_empty")', false),
       },
       permissionTier: PermissionTier.Safe,
       handler: async (args) => {
@@ -440,8 +441,21 @@ export class ToolAgentImpl implements ToolAgent {
           const workers = taskWorkers(args.workers, String(task ?? ''));
           // A think only reads; anything it would change is a job (dispatch_subagent).
           // After the over-budget gate above: no brain is tried (a max think included) before it.
-          const answer = await brain.consult(task, full, { profile: 'readonly', ...(workers.length ? { workers } : {}), ...tierArgs(args) });
-          return { id: crypto.randomUUID(), name: 'think', success: true, result: answer };
+          const res = typeof brain.consultResult === 'function'
+            ? await brain.consultResult(task, full, { profile: 'readonly', ...(workers.length ? { workers } : {}), ...tierArgs(args) })
+            : { status: 'ok' as const, text: await brain.consult(task, full, { profile: 'readonly', ...(workers.length ? { workers } : {}), ...tierArgs(args) }), spoken: '', runId: '', briefBytes: 0 };
+          const spoken = res.spoken || res.text;
+          return {
+            id: crypto.randomUUID(),
+            name: 'think',
+            success: res.status === 'ok',
+            result: spoken,
+            error: res.status !== 'ok' ? spoken : undefined,
+            status: res.status,
+            fullText: res.text,
+            runId: res.runId,
+            briefBytes: res.briefBytes,
+          };
         } catch (e: any) {
           return { id: crypto.randomUUID(), name: 'think', success: false, error: e.message };
         }
@@ -459,6 +473,7 @@ export class ToolAgentImpl implements ToolAgent {
         workers: workersParam(),
         depth: depthParam(),
         effort: effortParam(),
+        check: param('string', 'Optional verification check to run after the job (e.g. "pnpm test", "file_exists: dist/index.js", "diff_non_empty")', false),
       },
       permissionTier: PermissionTier.Safe,
       handler: async (args) => {
@@ -509,7 +524,8 @@ export class ToolAgentImpl implements ToolAgent {
           // project, and another repo's rules would mislead it (briefFor(undefined) means "active").
           const brief = resume || !cwd ? undefined : await this.projectHooks?.briefFor?.(cwd, String(args.task)).catch(() => undefined);
           const workers = taskWorkers(args.workers, String(args.task ?? ''));
-          const job = jobManager.dispatch(agent as any, args.task as string, cwd, { model, resume, brief, ...(workers.length ? { workers } : {}), ...tierArgs(args) });
+          const checkCmd = args.check ? String(args.check) : undefined;
+          const job = jobManager.dispatch(agent as any, args.task as string, cwd, { model, resume, brief, ...(workers.length ? { workers } : {}), ...tierArgs(args), ...(checkCmd ? { check: checkCmd } : {}) });
           recordDispatchedJob(job, String(args.task), { 'cwd from': cwdReason });
           return {
             id: crypto.randomUUID(), name: 'dispatch_subagent', success: true,

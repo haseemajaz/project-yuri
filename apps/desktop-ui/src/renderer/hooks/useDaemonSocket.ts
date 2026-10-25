@@ -30,6 +30,7 @@ import { lostPrimary } from '../lib/session-role'
 import { useSetupStore } from '../stores/setup'
 import { useSettingsStore } from '../stores/settings'
 import { useVaultStore } from '../stores/vault'
+import { useHarnessStore } from '../stores/harness'
 
 type ProjectDirsCallback = (dirs: string[]) => void;
 
@@ -325,6 +326,7 @@ export function useDaemonSocket(port = 9600, onProjectDirs?: ProjectDirsCallback
       ws.send(JSON.stringify({ type: 'mcp_get_servers' }))
       // The join snapshot has it too; asking also refreshes a glance that went stale while the link was down.
       ws.send(JSON.stringify({ type: 'get_calendar_glance' }))
+      ws.send(JSON.stringify({ type: 'get_harness_state' }))
       // Claim audio ownership for this window (one shared session; focused window owns mic+voice).
       ws.send(JSON.stringify({ type: 'claim_session' }))
       window.addEventListener('focus', claimSession)
@@ -624,6 +626,9 @@ export function useDaemonSocket(port = 9600, onProjectDirs?: ProjectDirsCallback
             break;
           case 'spend_state':
             if (payload.state) useSpendStore.getState().setState(payload.state);
+            break;
+          case 'harness_state':
+            if (payload.state) useHarnessStore.getState().setState(payload.state);
             break;
           case 'setup_status':
             if (payload.status) useSetupStore.getState().setDaemonStatus(payload.status);

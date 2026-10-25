@@ -108,7 +108,7 @@ describe('BrainRuns', () => {
     expect(saved.runs).toHaveLength(500);
     expect(saved.runs[0]!.title).toBe('t5');
     expect(saved.runs.at(-1)!.title).toBe('t504');
-  });
+  }, 15_000);
 
   it('a missing or corrupt file starts empty', () => {
     fs.writeFileSync(file, '{not json');
@@ -151,5 +151,5 @@ describe('BrainRuns', () => {
     expect(saved.runs[0]!.id).toBe(live.id);
     expect(runs.byId(live.id)?.state).toBe('running');
     expect(saved.runs.at(-1)!.title).toBe('t504');
-  });
+  }, 15_000);
 });

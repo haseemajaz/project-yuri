@@ -51,6 +51,10 @@ const ROUTES: Route[] = [
     icon: <><path d="M4.5 18.5a8.5 8.5 0 1 1 15 0" /><path d="M12 14.5l3.6-3.8" /><circle cx="12" cy="15.5" r="1.3" /></>,
   },
   {
+    id: 'harness', label: 'Harness',
+    icon: <><path d="M12 2l7 4v6c0 5-3.5 9.5-7 11-3.5-1.5-7-6-7-11V6l7-4z" /><path d="M9 12l2 2 4-4" /></>,
+  },
+  {
     id: 'models', label: 'Models & keys',
     icon: <><rect x="8" y="8" width="8" height="8" rx="2" /><path d="M10 4.5v3.5M14 4.5v3.5M10 16v3.5M14 16v3.5M4.5 10H8M4.5 14H8M16 10h3.5M16 14h3.5" /></>,
   },

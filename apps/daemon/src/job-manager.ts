@@ -93,6 +93,8 @@ export interface DispatchOpts {
   /** Model tier (the router picks one when omitted) and a per-run reasoning effort. Her own jobs only. */
   depth?: Depth;
   effort?: ReasoningEffort;
+  /** Deterministic post-job verification check (e.g. "pnpm test", "file_exists: ..."). */
+  check?: string;
 }
 
 /** A job that stopped because the user rejected one of its approvals (status cancelled). */
@@ -495,6 +497,7 @@ export class JobManager {
         ...(opts.timeoutMs ? { timeoutMs: opts.timeoutMs } : {}),
         ...(opts.depth ? { depth: opts.depth } : {}),
         ...(opts.effort ? { effort: opts.effort } : {}),
+        ...(opts.check ? { check: opts.check } : {}),
         // Called as the brain is chosen (before it starts), and again on a step-down to another model.
         onRoute: (r) => {
           if (r.label) this.routeLabels.set(id, r.label);

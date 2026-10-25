@@ -10,7 +10,7 @@ import { GeminiKeyPool } from './providers/gemini-key-pool';
 import type { ProjectHooks, ToolAgent } from './agents/tool-agent';
 import { randomBytes } from 'node:crypto';
 import type { MCPServerManager } from './mcp/server-manager';
-import { persistentMemory, addDays, ConversationStore, MAIN_CONVERSATION_ID, migrateToMainThread, getDb, localDayKey, localDayBounds, PersonStore, ProjectStore, RoutineStore, SpendStore, ThreadStore, VaultIndex, UsageStore, WorkLogStore, ActivityStore, PeriodStore, createGeminiEmbedder, type Embedder, type ProjectRecord, type StoredMessage } from '@yuri/memory-engine';
+import { persistentMemory, addDays, ConversationStore, MAIN_CONVERSATION_ID, migrateToMainThread, getDb, localDayKey, localDayBounds, PersonStore, ProjectStore, RoutineStore, SpendStore, ThreadStore, VaultIndex, UsageStore, WorkLogStore, ActivityStore, PeriodStore, HarnessStore, createGeminiEmbedder, type Embedder, type ProjectRecord, type StoredMessage } from '@yuri/memory-engine';
 import { findProjectRoot } from './projects/project-context';
 import { VaultService, VaultWriteError } from './vault/vault-service';
 import { obsidianUri, resolveVaultRoots, toWriteRel } from './vault/vault-roots';
@@ -103,6 +103,10 @@ import { RoutineGrants } from './routines/grants';
 import { RoutineService, type PendingGreeting } from './routines/service';
 import { ContinuousGreetingHandoff } from './routines/greeting-handoff';
 import { handleRoutineMessage } from './routines/ws-contract';
+import { isHarnessEnabled } from './harness/harness-flag';
+import { HarnessLearner } from './harness/learner';
+import { buildHarnessStateUI } from './harness/harness-state';
+import { rollbackActiveVersion, getHarnessDir } from './harness/harness-files';
 import { approveConnectorWrite } from './routines/auto-approve';
 import { routineJobOptions, type RoutineJobRequest } from './routines/runner';
 import { getTaskScheduler } from './tasks/task-scheduler';
@@ -334,6 +338,8 @@ export class DaemonServer {
   private readonly thinking = new ThinkingState((state) => this.broadcast({ type: 'status', state }));
   /** What background agents did, across restarts (RECENT AGENT WORK in her prompt). */
   private readonly workLog = new WorkLogStore();
+  /** Durable run ledger for harness runs, attempts, and feedback (H2). */
+  private readonly harnessStore = new HarnessStore();
   /** Code projects (per-project context in ~/.yuri/projects/<slug>.md). */
   private readonly projectStore = new ProjectStore();
   /** On-screen approvals for her own risky tool calls (approvals.ts). */
@@ -363,6 +369,21 @@ export class DaemonServer {
   });
   /** The connector hub (Integrations). Null until startConnectors() succeeds, or when it failed. */
   private connectorHub: ConnectorHub | null = null;
+  /** Offline learner that drafts proposals for approval cards at idle (H6). */
+  private readonly harnessLearner = new HarnessLearner({
+    now: () => Date.now(),
+    today: () => localDayKey(Date.now()),
+    isHarnessEnabled: () => isHarnessEnabled(this.config.ai),
+    thinkerReady: () => brain.statusFor('summary').state === 'ready' || brain.statusFor('think').state === 'ready',
+    brainBusy: () => this.brainBusy(),
+    harnessStore: this.harnessStore,
+    consultFast: async (prompt) => brain.summarise(prompt, 2000, { timeoutMs: 90_000 }),
+    requestApproval: (need, onOpen) => this.approvals.request(need, onOpen, 'Yuri'),
+    recordActivity: (a) => (a.status === 'running'
+      ? activityLog.record({ kind: 'think', status: 'running', title: a.title, detail: a.detail, refId: a.refId })
+      : activityLog.update(a.refId, { status: a.status, detail: a.detail })),
+  });
+  private harnessLearnerTimer: NodeJS.Timeout | null = null;
   /** The notch on the user's OWN opencode v2 background service (discovered, never started):
    *  their sessions, approvals and forms, sends, Recent and transcripts. Yuri's server never sees
    *  those (events are per process), and her own sessions are filtered out of it. */
@@ -518,6 +539,8 @@ export class DaemonServer {
     brain.onSpend = jobManager.onSpend = (r) => this.spendLedger.record(r);
     // Live progress ("Yuri is cooking"): already throttled to 4/s by BrainTasks.
     brain.onTasksChange = (tasks) => this.broadcast({ type: 'brain_tasks', tasks });
+    brain.setHarnessStore(this.harnessStore);
+    this.harnessStore.onChange(() => this.broadcast(this.harnessStateMessage()));
     this.spendLedger.onChange(() => this.spendChanged());
 
     // Her CLI brains, registered with the router, which only uses one that `ai.brain` names (no
@@ -806,6 +829,10 @@ export class DaemonServer {
     if (this.stopped || this.periodRollerTimer) return;
     void this.periodRoller.tick();
     this.periodRollerTimer = setInterval(() => { void this.periodRoller.tick(); }, 60 * 60 * 1000);
+    if ((this as any).harnessLearner) {
+      void (this as any).harnessLearner.tick();
+      (this as any).harnessLearnerTimer = setInterval(() => { void (this as any).harnessLearner.tick(); }, 60 * 60 * 1000);
+    }
   }
 
   /** Start the routine runner (catch-up included). index.ts calls this after connectors settle,
@@ -1430,6 +1457,17 @@ export class DaemonServer {
       activityLog.attachStore(activityStoreAdapter(this.activityStore));
     } catch (err) { console.error('[YURI:daemon] Activity history unavailable:', err); }
 
+    // Harness run ledger (H2): sweep interrupted runs from a prior crash or restart, and prune older than 90 days.
+    try {
+      const interrupted = this.harnessStore.sweepInterrupted();
+      if (interrupted.length > 0) {
+        console.log(`[YURI:harness] Swept ${interrupted.length} interrupted run(s) from previous daemon session`);
+      }
+      this.harnessStore.prune(90);
+    } catch (err) {
+      console.error('[YURI:harness] Failed to sweep/prune harness runs:', err);
+    }
+
     // Vault: move pre-vault project files in, then index what is on disk — BEFORE any
     // client can connect. A noteProject arriving first would create a fresh hub, and
     // migrateLegacy skips any project that already has one, stranding its legacy file.
@@ -1530,6 +1568,7 @@ export class DaemonServer {
         this.agentsConfigMessage(),
         agyHookStatusMessage(os.homedir()),
         this.thinkerStatusMsg(),
+        this.harnessStateMessage(),
         { type: 'setup_status', status: this.setupStatus() },
         // Deliberately no `session` state here: a window that pressed Connect
         // while its link was opening sends start_session from onopen, and a
@@ -2217,6 +2256,17 @@ export class DaemonServer {
 
   private connectorsStateMessage(): Record<string, unknown> {
     return { type: 'connectors_state', connectors: this.connectorHub?.views() ?? [] };
+  }
+
+  private harnessStateMessage(): Record<string, unknown> {
+    return {
+      type: 'harness_state',
+      state: buildHarnessStateUI({
+        enabled: isHarnessEnabled(this.config.ai),
+        harnessStore: this.harnessStore,
+        learner: this.harnessLearner,
+      }),
+    };
   }
 
   /**
@@ -2924,7 +2974,10 @@ ${agentsPromptBlock(agents)}` }] }],
 
     // Live capability map from the ACTUAL registry (incl. MCP tools registered as
     // 'mcp:<server>'), so Yuri knows exactly what she can do this session.
-    const capabilityMap = buildCapabilityBlock(this.toolAgent.getRegistry().list());
+    // In harness mode (H1b), omit descriptions to reduce prompt size (they ride declarations).
+    const capabilityMap = buildCapabilityBlock(this.toolAgent.getRegistry().list(), {
+      compact: isHarnessEnabled(this.config.ai),
+    });
 
     const projectDirs = buildProjectDirsBlock(this.config.projectDirs || []);
     // The project worked in most recently (if lately) rides along in her prompt.
@@ -3415,21 +3468,24 @@ ${agentsPromptBlock(agents)}` }] }],
           this.inflightThinks.delete(taskKey);
           this.broadcastThoughts();
           const text = result.success && result.result ? String(result.result) : (result.error || 'No answer');
-          // A timeout/failure must NOT be framed as a finished answer, or Yuri relays
-          // it and immediately re-dispatches the task.
-          const failed = !result.success ||
-            /taking me longer than expected|took too long|temporarily unavailable|couldn't reach my reasoning|exited with an error|didn't get a clear answer/i.test(text);
+          const r = result as unknown as Record<string, unknown>;
+          // Typed status from consultResult (H1); fallback to regex if absent (legacy)
+          const failed = typeof r.status === 'string'
+            ? r.status !== 'ok'
+            : (!result.success ||
+              /taking me longer than expected|took too long|temporarily unavailable|couldn't reach my reasoning|exited with an error|didn't get a clear answer/i.test(text));
           // The entry said "thinking in background" since dispatch; settle it now,
           // or a think that timed out stays green forever. The model-by-model
           // trace of WHY is recorded by the brain itself ("think · …" entry).
           // A think the over-budget gate declined is the user's choice, not a failure (no error toast).
-          const declined = !result.success && result.error === OVER_BUDGET_REFUSAL;
+          const declined = r.status === 'declined' || (!result.success && result.error === OVER_BUDGET_REFUSAL);
+          const briefBytes = typeof r.briefBytes === 'number' ? r.briefBytes : undefined;
           activityLog.update(id, {
             status: failed && !declined ? 'failed' : 'ok',
             detail: declined ? 'Not started (over budget)' : failed ? `Did not finish: ${text.slice(0, 120)}` : `Finished thinking about "${topic}"`,
             debug: {
               ...(declined ? {} : failed ? { error: text } : { output: text }),
-              facts: { duration: `${((Date.now() - toolStart) / 1000).toFixed(1)}s` },
+              facts: { duration: `${((Date.now() - toolStart) / 1000).toFixed(1)}s`, ...(briefBytes ? { 'brief bytes': briefBytes } : {}) },
             },
           });
           if (!result.success && result.error === OVER_BUDGET_REFUSAL) {
@@ -3757,6 +3813,19 @@ ${agentsPromptBlock(agents)}` }] }],
 
       case 'get_spend':
         this.send(ws, { type: 'spend_state', state: this.spendLedger.state() });
+        break;
+
+      case 'get_harness_state':
+        this.send(ws, this.harnessStateMessage());
+        break;
+
+      case 'harness_rollback':
+        if (typeof payload.version === 'string') {
+          const ok = rollbackActiveVersion(getHarnessDir(), payload.version);
+          if (ok) {
+            this.broadcast(this.harnessStateMessage());
+          }
+        }
         break;
 
       case 'update_spend':
@@ -4862,6 +4931,7 @@ ${agentsPromptBlock(agents)}` }] }],
     if (this.backfillTimer) { clearInterval(this.backfillTimer); this.backfillTimer = null; }
     if (this.activityPruneTimer) { clearInterval(this.activityPruneTimer); this.activityPruneTimer = null; }
     if (this.periodRollerTimer) { clearInterval(this.periodRollerTimer); this.periodRollerTimer = null; }
+    if (this.harnessLearnerTimer) { clearInterval(this.harnessLearnerTimer); this.harnessLearnerTimer = null; }
     this.compactor.stop();
     this.spendLedger.dispose();
     this.calendarGlance?.stop();

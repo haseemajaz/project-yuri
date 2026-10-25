@@ -4,7 +4,7 @@ import { create } from 'zustand'
  *  is Yuri's, and nothing has taken it. */
 export type ViewId =
   | 'home' | 'chat' | 'memory' | 'tools' | 'integrations' | 'routines' | 'activity'
-  | 'usage' | 'models' | 'settings'
+  | 'usage' | 'models' | 'settings' | 'harness'
 
 export interface ModalState {
   isOpen: boolean;

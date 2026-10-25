@@ -7,7 +7,7 @@ import Dock from './Dock'
 import Doing from './Doing'
 import SpendPanel from '../home/SpendPanel'
 import {
-  ActivityView, ChatView, IntegrationsView, MemoryView, ModelsView, RoutinesView, SettingsView, ToolsView, UsageView,
+  ActivityView, ChatView, HarnessView, IntegrationsView, MemoryView, ModelsView, RoutinesView, SettingsView, ToolsView, UsageView,
 } from '../views'
 
 /**
@@ -118,6 +118,7 @@ export default function Stage(props: StageProps) {
               onSend={props.onSend}
             />
           )}
+          {view === 'harness' && <HarnessView onSend={props.onSend} />}
         </div>
       </section>
 

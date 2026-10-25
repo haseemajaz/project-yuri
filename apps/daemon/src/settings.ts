@@ -75,6 +75,7 @@ export function settingsDto(c: YuriConfig): SettingsDto {
     },
     thinker: { providerID: c.ai.thinker?.providerID, modelID: c.ai.thinker?.modelID },
     ...(c.ai.brain ? { brain: c.ai.brain } : {}),
+    ...(c.ai.harness !== undefined ? { harness: c.ai.harness } : {}),
     opencode: { port: c.opencode?.port },
   };
 }
@@ -85,6 +86,8 @@ export interface SettingsUpdate {
   thinker?: { providerID?: string; modelID?: string };
   /** `null` clears `ai.brain` (back to opencode alone). */
   brain?: unknown;
+  /** `ai.harness` setting: boolean or config object; `null` or `false` disables. */
+  harness?: unknown;
   /** `port: null` (or '') clears it back to "pick a free port". */
   opencode?: { port?: number | string | null };
 }
@@ -163,6 +166,18 @@ export function applySettings(c: YuriConfig, u: SettingsUpdate): SettingsApplied
     else if (JSON.stringify(parsed.brain ?? null) !== JSON.stringify(c.ai.brain ?? null)) {
       if (parsed.brain) c.ai.brain = parsed.brain; else delete c.ai.brain;
       res.brain = true;
+    }
+  }
+
+  if (u.harness !== undefined) {
+    if (u.harness === null || u.harness === false) {
+      delete c.ai.harness;
+    } else if (u.harness === true) {
+      c.ai.harness = true;
+    } else if (typeof u.harness === 'object') {
+      c.ai.harness = u.harness as any;
+    } else {
+      res.errors.push('harness must be a boolean or configuration object.');
     }
   }
 

@@ -299,6 +299,61 @@ function migrate(db: DB): void {
       day  TEXT PRIMARY KEY,
       used INTEGER NOT NULL DEFAULT 0
     );
+
+    -- Harness run ledger (H2): durable trace from intake to honest outcome.
+    CREATE TABLE IF NOT EXISTS harness_runs (
+      run_id          TEXT PRIMARY KEY,
+      kind            TEXT NOT NULL,
+      origin          TEXT NOT NULL,
+      task_summary    TEXT NOT NULL,
+      task_class      TEXT,
+      workspace       TEXT,
+      profile         TEXT,
+      tier            TEXT,
+      policy_reason   TEXT,
+      skills          TEXT,
+      brief_hash      TEXT,
+      brief_bytes     INTEGER,
+      harness_version INTEGER NOT NULL DEFAULT 1,
+      status          TEXT NOT NULL,
+      outcome         TEXT,
+      outcome_source  TEXT,
+      created_at      INTEGER NOT NULL,
+      finished_at     INTEGER
+    );
+    CREATE INDEX IF NOT EXISTS idx_harness_runs_status ON harness_runs(status);
+    CREATE INDEX IF NOT EXISTS idx_harness_runs_created ON harness_runs(created_at);
+    CREATE INDEX IF NOT EXISTS idx_harness_runs_kind ON harness_runs(kind);
+
+    CREATE TABLE IF NOT EXISTS harness_attempts (
+      attempt_id       TEXT PRIMARY KEY,
+      run_id           TEXT NOT NULL,
+      agent            TEXT NOT NULL,
+      model            TEXT,
+      effort           TEXT,
+      external_session TEXT,
+      started_at       INTEGER NOT NULL,
+      ended_at         INTEGER,
+      status           TEXT NOT NULL,
+      error_type       TEXT,
+      fallback_reason  TEXT,
+      cost_usd         REAL,
+      cost_state       TEXT,
+      tokens_in        INTEGER,
+      tokens_out       INTEGER
+    );
+    CREATE INDEX IF NOT EXISTS idx_harness_attempts_run ON harness_attempts(run_id);
+    CREATE INDEX IF NOT EXISTS idx_harness_attempts_agent ON harness_attempts(agent);
+
+    CREATE TABLE IF NOT EXISTS harness_feedback (
+      id         INTEGER PRIMARY KEY AUTOINCREMENT,
+      run_id     TEXT NOT NULL,
+      label      TEXT NOT NULL,
+      source     TEXT NOT NULL,
+      confidence REAL,
+      at         INTEGER NOT NULL
+    );
+    CREATE INDEX IF NOT EXISTS idx_harness_feedback_run ON harness_feedback(run_id);
   `);
 
   // Idempotently add columns introduced after the original schema shipped.
@@ -314,6 +369,10 @@ function migrate(db: DB): void {
   addColumnIfMissing(db, 'conversation_projects', 'day', 'TEXT');
   addColumnIfMissing(db, 'persons', 'is_owner', 'INTEGER NOT NULL DEFAULT 0');
   addColumnIfMissing(db, 'day_summaries', 'recompact', 'INTEGER NOT NULL DEFAULT 0');
+  addColumnIfMissing(db, 'harness_runs', 'task_class', 'TEXT');
+  addColumnIfMissing(db, 'harness_runs', 'skills', 'TEXT');
+  addColumnIfMissing(db, 'harness_feedback', 'notes', 'TEXT');
+  addColumnIfMissing(db, 'harness_feedback', 'target', 'TEXT');
   // Indexes on the new columns can only be created once the columns exist.
   db.exec(`
     CREATE INDEX IF NOT EXISTS idx_messages_day ON messages(day);

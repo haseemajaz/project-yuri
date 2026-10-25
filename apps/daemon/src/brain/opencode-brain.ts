@@ -27,6 +27,7 @@ import { fromOpencodeStep, type Usage } from '../spend/usage';
 import type { SpendRecord } from '../spend/ledger';
 import { redactGrants } from '../job-progress';
 import { REASONING_EFFORTS, type ReasoningEffort, type TierModel } from './brain-choice';
+import { buildBrief, parseSpokenReply } from '../harness/brief';
 import {
   BrainTimeout,
   BrainUnavailable,
@@ -63,6 +64,8 @@ export interface ConsultOptions {
   profile?: ProfileName;
   /** Background CLIs the think may hand work to (tagged in its metadata). */
   workers?: Worker[];
+  /** Optional harness brief format. */
+  harness?: boolean;
 }
 
 export interface BrainModel {
@@ -1417,9 +1420,11 @@ export class OpencodeBrain {
   async consult(task: string, context = '', options: ConsultOptions = {}): Promise<string> {
     const cwd = options.cwd || this.thinkDir();
     const timeoutMs = options.timeoutMs ?? 90_000;
-    const prompt = context.trim()
-      ? `${context.trim()}\n\n---\n\nUser request: ${task}\n\nAnswer directly and concisely. If this needs multi-step work, do the reasoning and give the final answer/result.`
-      : task;
+    const prompt = options.harness
+      ? buildBrief({ kind: 'think', task, workspace: cwd, profile: options.profile ?? 'readonly', budget: { timeoutMs } })
+      : (context.trim()
+          ? `${context.trim()}\n\n---\n\nUser request: ${task}\n\nAnswer directly and concisely. If this needs multi-step work, do the reasoning and give the final answer/result.`
+          : task);
 
     // "(opencode default)" means NO pin reached opencode — it decides the model itself.
     // ~tokens is chars/4; if it keeps climbing across thinks, gatherContext is growing.
@@ -1459,7 +1464,7 @@ export class OpencodeBrain {
           debug: { trace, facts: facts() },
         });
       }
-      return answer;
+      return options.harness ? parseSpokenReply(answer).spoken : answer;
     } catch (err: any) {
       const msg = errText(err);
       trace.push(`gave up: ${msg}`);

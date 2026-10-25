@@ -54,6 +54,9 @@ export function pendingApprovals(s: Pick<PermissionsState, 'requests'>): Approva
  * otherwise the engine would quietly turn the click into "once".
  */
 export function toastOptions(r: ApprovalRequest): { always: boolean; openSession: boolean } {
+  if (r.kind === 'harness_proposal') {
+    return { always: false, openSession: false }
+  }
   const watched = r.id.startsWith('aw-')
   // A connector call by the user's own agent is once-only: the daemon sends an empty `always`.
   const onceOnly = r.id.startsWith('yuri-conn-') && r.always.length === 0

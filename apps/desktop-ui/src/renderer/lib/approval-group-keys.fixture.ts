@@ -25,4 +25,5 @@ export const APPROVAL_KEY_CASES: ApprovalKeyCase[] = [
   { name: 'turning on allow-changes needs a deliberate yes: alone', req: {id: 'yuri-2', sessionId: '', kind: 'routine_allow_changes', who: 'Yuri'}, key: 'Yuri|id:yuri-2'},
   { name: 'destructive shell needs a deliberate yes: alone', req: {id: 'yuri-3', sessionId: '', kind: 'destructive_shell', who: 'Yuri'}, key: 'Yuri|id:yuri-3'},
   { name: 'starting work over the daily budget needs a deliberate yes: alone, even with a job', req: {id: 'yuri-4', sessionId: '', kind: 'over_budget', who: 'Yuri', job: {id: 'job_9'}}, key: 'Yuri|id:yuri-4'},
+  { name: 'harness proposal needs a deliberate yes: alone', req: {id: 'yuri-5', sessionId: '', kind: 'harness_proposal', who: 'Yuri'}, key: 'Yuri|id:yuri-5'},
 ]

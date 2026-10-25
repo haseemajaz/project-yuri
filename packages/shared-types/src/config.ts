@@ -143,6 +143,20 @@ export interface AiConfig {
   thinker?: { providerID?: string; modelID?: string };
   /** Pluggable brain: primary plus up to 3 fallbacks (undefined → opencode, exactly as before). */
   brain?: { primary: RawBrainChoice; fallbacks?: RawBrainChoice[]; smartTiers?: boolean };
+  /** Harness layer: structured briefs, durable run ledger, typed consult results (undefined / false → today's behaviour). */
+  harness?: boolean | HarnessConfig;
+}
+
+export interface HarnessBudgetConfig {
+  maxCostUsd?: number;
+  timeoutMs?: number;
+  thinkMaxCostUsd?: number;
+  jobMaxCostUsd?: number;
+}
+
+export interface HarnessConfig {
+  enabled?: boolean;
+  budget?: HarnessBudgetConfig;
 }
 
 export interface MCPServerEntry {
@@ -412,6 +426,8 @@ export interface SettingsDto {
   thinker: { providerID?: string; modelID?: string };
   /** `ai.brain` as saved; absent when unset. */
   brain?: AiConfig['brain'];
+  /** `ai.harness` as saved; absent when unset. */
+  harness?: AiConfig['harness'];
   opencode: OpencodeConfig;
 }
 

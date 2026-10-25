@@ -177,7 +177,7 @@ function firstSentence(text: string, max = 140): string {
  * tools from currently-connected MCP servers) and never claims a tool she
  * doesn't have. Sensitive/approval tools are marked so she confirms first.
  */
-export function buildCapabilityBlock(tools: CapabilityTool[]): string {
+export function buildCapabilityBlock(tools: CapabilityTool[], options: { compact?: boolean } = {}): string {
   if (!tools || tools.length === 0) return '';
 
   const byCategory = new Map<string, CapabilityTool[]>();
@@ -191,6 +191,9 @@ export function buildCapabilityBlock(tools: CapabilityTool[]): string {
   const line = (t: CapabilityTool): string => {
     const tier = (t.permissionTier || '').toLowerCase();
     const marker = tier === 'sensitive' || tier === 'approval' ? ' (asks first)' : '';
+    if (options.compact) {
+      return `- ${t.name}${marker}`;
+    }
     return `- ${t.name}${marker} — ${firstSentence(t.description)}`;
   };
 
