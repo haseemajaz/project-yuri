@@ -1,8 +1,8 @@
 import { describe, it, expect } from 'vitest';
-import { mkdtempSync, mkdirSync, readFileSync, writeFileSync, statSync, existsSync, readdirSync } from 'node:fs';
+import { chmodSync, mkdtempSync, mkdirSync, readFileSync, writeFileSync, statSync, existsSync, readdirSync } from 'node:fs';
 import { tmpdir } from 'node:os';
 import { join } from 'node:path';
-import { claudeAllowRule, persistClaudeAlways } from './always';
+import { claudeAllowRule, ensureClaudeSettings, persistClaudeAlways } from './always';
 
 describe('claudeAllowRule', () => {
   it('Bash: the exact command', () => {
@@ -23,6 +23,10 @@ describe('claudeAllowRule', () => {
     expect(claudeAllowRule('Write', { file_path: '/a/b.ts' })).toBe('Write(//a/b.ts)');
     for (const file_path of ['/a/*.ts', '/a/**/x', '/app/[id]/page.tsx', '/a/b?.ts', 'src/b.ts', 'b.ts', '~/x', '/a/!b', '/a/{b}'])
       expect(claudeAllowRule('Edit', { file_path })).toBeNull();
+  });
+  it('Edit/Write: refuses backslashes, trailing whitespace and a trailing slash', () => {
+    for (const file_path of ['/a/b\\*.ts', '/a/b\\.ts', '/a/b.ts ', '/a/b.ts\t', '/a/dir/', '/'])
+      expect(claudeAllowRule('Write', { file_path })).toBeNull();
   });
   it('Edit: refuses a missing path or one with parens/newlines', () => {
     expect(claudeAllowRule('Edit', {})).toBeNull();
@@ -48,9 +52,9 @@ describe('persistClaudeAlways', () => {
     const dir = join(tmp(), 'claude-brain');
     const file = join(dir, 'settings.json');
     const persist = persistClaudeAlways(file);
-    persist('Bash', { command: 'git status' });
-    persist('Bash', { command: 'git status' });
-    persist('Edit', { file_path: '/a/b.ts' });
+    expect(persist('Bash', { command: 'git status' })).toBe('saved');
+    expect(persist('Bash', { command: 'git status' })).toBe('exists');
+    expect(persist('Edit', { file_path: '/a/b.ts' })).toBe('saved');
     const j = JSON.parse(readFileSync(file, 'utf8'));
     expect(j.permissions.allow).toEqual(['Bash(git status)', 'Edit(//a/b.ts)']);
     expect(statSync(file).mode & 0o777).toBe(0o600);
@@ -69,9 +73,17 @@ describe('persistClaudeAlways', () => {
     expect(j.permissions.allow).toEqual(['Read(src/**)', 'mcp__yuri__x']);
   });
 
+  it('tightens an existing dir to 0700', () => {
+    const dir = join(tmp(), 'claude-brain');
+    mkdirSync(dir, { mode: 0o755 });
+    chmodSync(dir, 0o755);
+    expect(persistClaudeAlways(join(dir, 'settings.json'))('Bash', { command: 'ls' })).toBe('saved');
+    expect(statSync(dir).mode & 0o777).toBe(0o700);
+  });
+
   it('writes nothing for an unrecognised shape', () => {
     const file = join(tmp(), 'settings.json');
-    persistClaudeAlways(file)('Task', { prompt: 'x' });
+    expect(persistClaudeAlways(file)('Task', { prompt: 'x' })).toBe('not_exact');
     expect(existsSync(file)).toBe(false);
   });
 
@@ -79,14 +91,34 @@ describe('persistClaudeAlways', () => {
     const d = tmp();
     const blocker = join(d, 'blocker');
     writeFileSync(blocker, 'x');
-    expect(() => persistClaudeAlways(join(blocker, 'sub', 'settings.json'))('Bash', { command: 'ls' })).not.toThrow();
+    expect(persistClaudeAlways(join(blocker, 'sub', 'settings.json'))('Bash', { command: 'ls' })).toBe('failed');
     expect(readdirSync(d)).toEqual(['blocker']);
   });
 
   it('does not clobber a corrupt file', () => {
     const file = join(tmp(), 'settings.json');
     writeFileSync(file, '{not json');
-    persistClaudeAlways(file)('Bash', { command: 'ls' });
+    expect(persistClaudeAlways(file)('Bash', { command: 'ls' })).toBe('failed');
     expect(readFileSync(file, 'utf8')).toBe('{not json');
+  });
+});
+
+describe('ensureClaudeSettings', () => {
+  it('creates an empty settings file (0600, dir 0700) and leaves an existing one alone', () => {
+    const dir = join(mkdtempSync(join(tmpdir(), 'yuri-always-')), 'claude-brain');
+    const file = join(dir, 'settings.json');
+    ensureClaudeSettings(file);
+    expect(JSON.parse(readFileSync(file, 'utf8'))).toEqual({});
+    expect(statSync(file).mode & 0o777).toBe(0o600);
+    expect(statSync(dir).mode & 0o777).toBe(0o700);
+    writeFileSync(file, '{"permissions":{"allow":["Bash(ls)"]}}');
+    ensureClaudeSettings(file);
+    expect(JSON.parse(readFileSync(file, 'utf8')).permissions.allow).toEqual(['Bash(ls)']);
+  });
+
+  it('throws when it cannot be created', () => {
+    const d = mkdtempSync(join(tmpdir(), 'yuri-always-'));
+    writeFileSync(join(d, 'blocker'), 'x');
+    expect(() => ensureClaudeSettings(join(d, 'blocker', 'settings.json'))).toThrow();
   });
 });
