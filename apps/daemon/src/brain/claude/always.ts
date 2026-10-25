@@ -4,7 +4,7 @@
 // on every run; Claude merges its permissions.allow with the user's own). The path is injected: this
 // module never touches ~/.claude/settings.json. A rule is only ever as wide as the call that was approved.
 
-import { chmodSync, mkdirSync, readFileSync, renameSync, writeFileSync } from 'node:fs';
+import { chmodSync, mkdirSync, readFileSync, renameSync, rmSync, writeFileSync } from 'node:fs';
 import { dirname } from 'node:path';
 
 const MAX_COMMAND = 300;
@@ -16,14 +16,16 @@ export function claudeAllowRule(toolName: string, input: unknown): string | null
   const obj = input && typeof input === 'object' ? (input as Record<string, unknown>) : {};
   if (toolName === 'Bash') {
     const cmd = obj.command;
-    if (typeof cmd !== 'string' || !cmd.trim() || cmd.length > MAX_COMMAND || /[\r\n]/.test(cmd)) return null;
+    // Rules treat * ? [ ] { } and `:*` as patterns: only a command with none of them is an exact rule.
+    if (typeof cmd !== 'string' || !cmd || cmd !== cmd.trim() || cmd.length > MAX_COMMAND || /[*?[\]{}()`$\r\n]/.test(cmd)) return null;
     return `Bash(${cmd})`;
   }
   if (toolName === 'Edit' || toolName === 'Write') {
     const p = obj.file_path;
-    if (typeof p !== 'string' || !p || /[()\r\n]/.test(p)) return null;
+    // Absolute, glob-free paths only (gitignore-style patterns would widen the rule).
+    if (typeof p !== 'string' || !p.startsWith('/') || /[*?[\]{}()!~\r\n]/.test(p)) return null;
     // `//abs/path` is an absolute filesystem path; a single slash would mean project-relative.
-    return `${toolName}(${p.startsWith('/') ? `/${p}` : p})`;
+    return `${toolName}(/${p})`;
   }
   return null;
 }
@@ -49,10 +51,16 @@ export function persistClaudeAlways(file: string): (toolName: string, input: unk
     if (allow.includes(rule)) return;
     doc.permissions = { ...perms, allow: [...allow, rule] };
     const dir = dirname(file);
-    mkdirSync(dir, { recursive: true, mode: 0o700 });
     const tmp = `${file}.${process.pid}.tmp`;
-    writeFileSync(tmp, JSON.stringify(doc, null, 2) + '\n', { mode: 0o600 });
-    chmodSync(tmp, 0o600);
-    renameSync(tmp, file);
+    try {
+      mkdirSync(dir, { recursive: true, mode: 0o700 });
+      chmodSync(dir, 0o700);
+      writeFileSync(tmp, JSON.stringify(doc, null, 2) + '\n', { mode: 0o600 });
+      chmodSync(tmp, 0o600);
+      renameSync(tmp, file);
+    } catch {
+      // Never throw into the approval path: the answer simply stays "once".
+      try { rmSync(tmp, { force: true }); } catch { /* nothing to clean */ }
+    }
   };
 }

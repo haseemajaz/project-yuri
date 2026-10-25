@@ -1,5 +1,5 @@
 import { describe, it, expect } from 'vitest';
-import { mkdtempSync, readFileSync, writeFileSync, statSync, existsSync, readdirSync } from 'node:fs';
+import { mkdtempSync, mkdirSync, readFileSync, writeFileSync, statSync, existsSync, readdirSync } from 'node:fs';
 import { tmpdir } from 'node:os';
 import { join } from 'node:path';
 import { claudeAllowRule, persistClaudeAlways } from './always';
@@ -14,10 +14,15 @@ describe('claudeAllowRule', () => {
     expect(claudeAllowRule('Bash', { command: '  ' })).toBeNull();
     expect(claudeAllowRule('Bash', { command: 5 })).toBeNull();
   });
-  it('Edit/Write: absolute paths use //, relative stay as given', () => {
+  it('Bash: refuses anything that could widen into a pattern', () => {
+    for (const command of ['rm *.log', 'ls *', 'npm run:*', '(cd x && rm -rf y)', 'echo $(id)', '  git status', 'git status ', 'a?b', 'a[1]', 'a{b}', 'echo `id`'])
+      expect(claudeAllowRule('Bash', { command })).toBeNull();
+  });
+  it('Edit/Write: absolute exact paths only, with //', () => {
     expect(claudeAllowRule('Edit', { file_path: '/a/b.ts' })).toBe('Edit(//a/b.ts)');
     expect(claudeAllowRule('Write', { file_path: '/a/b.ts' })).toBe('Write(//a/b.ts)');
-    expect(claudeAllowRule('Edit', { file_path: 'src/b.ts' })).toBe('Edit(src/b.ts)');
+    for (const file_path of ['/a/*.ts', '/a/**/x', '/app/[id]/page.tsx', '/a/b?.ts', 'src/b.ts', 'b.ts', '~/x', '/a/!b', '/a/{b}'])
+      expect(claudeAllowRule('Edit', { file_path })).toBeNull();
   });
   it('Edit: refuses a missing path or one with parens/newlines', () => {
     expect(claudeAllowRule('Edit', {})).toBeNull();
@@ -68,6 +73,14 @@ describe('persistClaudeAlways', () => {
     const file = join(tmp(), 'settings.json');
     persistClaudeAlways(file)('Task', { prompt: 'x' });
     expect(existsSync(file)).toBe(false);
+  });
+
+  it('never throws on an unwritable target and leaves no temp file', () => {
+    const d = tmp();
+    const blocker = join(d, 'blocker');
+    writeFileSync(blocker, 'x');
+    expect(() => persistClaudeAlways(join(blocker, 'sub', 'settings.json'))('Bash', { command: 'ls' })).not.toThrow();
+    expect(readdirSync(d)).toEqual(['blocker']);
   });
 
   it('does not clobber a corrupt file', () => {
