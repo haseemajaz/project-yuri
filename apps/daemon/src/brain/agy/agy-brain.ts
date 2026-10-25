@@ -36,13 +36,15 @@ import { UsageTally } from '../usage-tally';
 import type { Worker } from '../workers';
 import { AGY_SHELL_TOOLS, AGY_SUBAGENT_TOOLS, agyApprovalsInstalled } from './approve';
 import { agyArgv, agyEnv } from './argv';
-import { runAgy, type AgyRunResult } from './run';
+import { runAgy, type AgyRunHandle, type AgyRunResult } from './run';
 import { classifyAgyFailure, isInterrupted, type AgyEvent } from './stream';
 
 export const AGY_MIN_VERSION = '1.4.7';
 const STATUS_TTL_MS = 10 * 60_000;
 const MODELS_TTL_MS = 60 * 60_000;
 const JOB_TIMEOUT_MS = 15 * 60_000;
+/** How long shutdown waits for SIGTERMed runs before SIGKILL. */
+const SHUTDOWN_GRACE_MS = 6_000;
 const DIGESTS_KEPT = 200;
 /**
  * The server name of Yuri's MCP in a think's workspace; the workspace hook approves only it. Not
@@ -290,6 +292,8 @@ interface Active {
   declined: boolean;
   onStage?: (s: StageEvent) => void;
   lastStage: StageEvent['stage'] | null;
+  /** The process, once spawned. */
+  handle?: AgyRunHandle;
 }
 
 interface Outcome {
@@ -376,8 +380,28 @@ export class AgyBrain implements Brain {
     try { await this.refreshStatus(true); } catch (e) { console.error('[YURI:agy] warm failed:', e); }
   }
 
+  /**
+   * Ends every run before the daemon goes: runAgy's own SIGTERM/SIGKILL timers die with the daemon,
+   * so a detached group that ignores SIGINT would be orphaned. SIGTERM each group, wait up to
+   * SHUTDOWN_GRACE_MS for all of them, then SIGKILL whatever is still running.
+   */
   async shutdown(): Promise<void> {
+    const live = [...this.active.values()].flatMap((a) => (a.handle ? [{ a, handle: a.handle, exited: false }] : []));
     for (const a of this.active.values()) a.controller.abort();
+    if (!live.length) return;
+    for (const l of live) {
+      void l.handle.done.then(() => { l.exited = true; }, () => { l.exited = true; });
+      try { l.handle.signal('SIGTERM'); } catch { /* already gone */ }
+    }
+    let timer: ReturnType<typeof setTimeout> | undefined;
+    await Promise.race([
+      Promise.allSettled(live.map((l) => l.handle.done)),
+      new Promise<void>((r) => { timer = setTimeout(r, SHUTDOWN_GRACE_MS); }),
+    ]);
+    if (timer) clearTimeout(timer);
+    for (const l of live) {
+      if (!l.exited) try { l.handle.signal('SIGKILL'); } catch { /* already gone */ }
+    }
   }
 
   /** Ends a run (a rejected approval): agy is interrupted and the run reads as declined. */
@@ -529,7 +553,7 @@ export class AgyBrain implements Brain {
       this.emitStage(a, { stage: 'starting' });
       let res: AgyRunResult;
       try {
-        res = await this.runFn({
+        const handle = this.runFn({
           argv: [this.bin, ...argv], cwd, env, hardMs: o.hardMs, signal: controller.signal,
           onConversation: (id) => {
             conversation = id;
@@ -550,7 +574,9 @@ export class AgyBrain implements Brain {
             }
             try { o.onEvent?.(e); } catch (err) { console.error('[YURI:agy] onEvent failed:', err); }
           },
-        }).done;
+        });
+        a.handle = handle;
+        res = await handle.done;
       } finally {
         o.signal?.removeEventListener('abort', onUserAbort);
       }

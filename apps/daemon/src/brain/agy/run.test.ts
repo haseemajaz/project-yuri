@@ -194,3 +194,14 @@ describe('runAgy', () => {
     expect((await runAgy({ ...base, spawn }).done).kind).toBe('spawn_error')
   })
 })
+
+describe('runAgy handle.signal', () => {
+  it('sends the given signal to the process group', async () => {
+    const { spawn } = fakeSpawn(() => {})
+    const h = runAgy({ ...base, spawn })
+    await new Promise((r) => setImmediate(r))
+    h.signal('SIGTERM')
+    h.signal('SIGKILL')
+    expect(groupKills).toEqual([[-424242, 'SIGTERM'], [-424242, 'SIGKILL']])
+  })
+})

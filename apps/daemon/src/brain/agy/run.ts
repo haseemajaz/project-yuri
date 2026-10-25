@@ -42,7 +42,15 @@ export const SIGTERM_AFTER_MS = 5000
 const SIGKILL_AFTER_MS = 5000
 const STDERR_CAP = 64 * 1024
 
-export function runAgy(o: AgyRunOptions): { done: Promise<AgyRunResult>; interrupt(): void } {
+export interface AgyRunHandle {
+  done: Promise<AgyRunResult>
+  /** SIGINT to the group: agy ends the turn and still emits a result. */
+  interrupt(): void
+  /** Any signal to the group (daemon shutdown escalates with it: its own timers die with the daemon). */
+  signal(sig: NodeJS.Signals): void
+}
+
+export function runAgy(o: AgyRunOptions): AgyRunHandle {
   const spawnFn = o.spawn ?? nodeSpawn
   let child: ChildProcess | null = null
   let reason: 'timeout' | 'stalled' | 'aborted' | null = null
@@ -143,5 +151,5 @@ export function runAgy(o: AgyRunOptions): { done: Promise<AgyRunResult>; interru
     bumpIdle()
   })
 
-  return { done, interrupt: () => signalGroup('SIGINT') }
+  return { done, interrupt: () => signalGroup('SIGINT'), signal: (sig) => signalGroup(sig) }
 }

@@ -637,3 +637,70 @@ describe('think workspace hook: reads outside its own run', () => {
     expect(broken.reason).toBeTruthy();
   });
 });
+
+describe('AgyBrain.shutdown', () => {
+  /** A run whose group answers signals as `onSignal` says; `done` settles when it exits. */
+  function signalRun(onSignal: (sig: string, exit: () => void) => void) {
+    const signals: string[] = [];
+    let started = 0;
+    const fn = ((o: AgyRunOptions) => {
+      started++;
+      let exit!: () => void;
+      const done = new Promise<AgyRunResult>((resolve) => {
+        exit = () => resolve({ kind: 'aborted', result: null, exitCode: null, stderr: '', softDenied: [] });
+      });
+      o.onConversation?.(`conv-${started}`);
+      return { done, interrupt: () => {}, signal: (sig: NodeJS.Signals) => { signals.push(sig); onSignal(sig, exit); } };
+    }) as unknown as typeof runAgy;
+    return { fn, signals, started: () => started };
+  }
+
+  function brainWith(fn: typeof runAgy) {
+    const runs = new BrainRuns(path.join(tmp, 'runs.json'));
+    // eslint-disable-next-line prefer-const
+    let brain: AgyBrain;
+    const approvals = agyRunApprovals({ runs, grants: new RoutineGrants(), activity: { record: vi.fn() } as any, interrupt: (t) => brain.interrupt(t) });
+    brain = new AgyBrain({
+      runs, approvals, hooksFile, briefFor: async () => '', run: fn, endpoint: () => null,
+      exec: async () => ({ code: 0, stdout: '1.4.7' }), runsDir: path.join(tmp, 'brain-runs'),
+    });
+    return { brain, runs };
+  }
+
+  it('a run that ignores SIGINT gets SIGTERM, then SIGKILL after 6 s, before shutdown() resolves', async () => {
+    const r = signalRun((sig, exit) => { if (sig === 'SIGKILL') exit(); });
+    const { brain } = brainWith(r.fn);
+    const job = brain.runJob('x', tmp, { model: FLASH }).catch((e) => e);
+    await until(() => r.started() === 1);
+    vi.useFakeTimers();
+    let resolved = false;
+    const p = brain.shutdown().then(() => { resolved = true; });
+    await vi.advanceTimersByTimeAsync(0);
+    expect(r.signals).toEqual(['SIGTERM']);
+    await vi.advanceTimersByTimeAsync(5_999);
+    expect(resolved).toBe(false);
+    expect(r.signals).toEqual(['SIGTERM']);
+    await vi.advanceTimersByTimeAsync(1);
+    await p;
+    expect(r.signals).toEqual(['SIGTERM', 'SIGKILL']);
+    expect(resolved).toBe(true);
+    vi.useRealTimers();
+    expect((await job).name).toBe('AbortError');
+  });
+
+  it('a run that exits on SIGTERM resolves shutdown without SIGKILL', async () => {
+    const r = signalRun((sig, exit) => { if (sig === 'SIGTERM') exit(); });
+    const { brain } = brainWith(r.fn);
+    const job = brain.runJob('x', tmp, { model: FLASH }).catch((e) => e);
+    await until(() => r.started() === 1);
+    vi.useFakeTimers();
+    const p = brain.shutdown();
+    await vi.advanceTimersByTimeAsync(0);
+    await p;
+    expect(r.signals).toEqual(['SIGTERM']);
+    vi.useRealTimers();
+    await job;
+    await new Promise((res) => setTimeout(res, 10));
+    expect(r.signals).toEqual(['SIGTERM']);
+  });
+});
