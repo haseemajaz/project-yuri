@@ -130,3 +130,23 @@ Defaults so far: Claude Code fast `haiku`/low, deep `sonnet`/default, max `opus`
   RunApprovals. `agyApprovalsInstalled` only reads `~/.gemini/config/hooks.json`.
 - 2026-10-25 · A3 · **agy argv guards (RA3).** A `-p` value starting with '-' gets a `Task:\n` prefix; model and
   conversation ids must match `/^[A-Za-z0-9][\w.\-]*$/` or `agyArgv` throws.
+- 2026-10-25 · A4 · **AgyBrain (`brain/agy/agy-brain.ts`).** Thinks run in a Yuri-owned 0700 workspace under
+  `BRAIN_RUNS_DIR` (`agy-XXXX`, removed at the run's end) holding `.agents/mcp_config.json` (`{mcpServers:{yuri:
+  {serverUrl, headers:{Authorization:"Bearer <run token>"}}}}`, 0600) and `.agents/hooks.json` (`yuri-think`): a Node
+  hook (`ELECTRON_RUN_AS_NODE=1 <execPath> <script>`, so the packaged app needs no system Node) that PARSES the body
+  and auto-approves `call_mcp_tool` only when `toolCall.args.ServerName === "yuri"` (a grep would match a
+  `ServerName` key nested in `Arguments`), and denies the edit, sub-agent and non-`run_command` shell tools.
+  `run_command` is left to the user's `yuri-approvals` hook (card). Jobs/routines/studies run in the user's folder
+  with no Yuri tools and nothing written there. Success only from `result.status === "SUCCESS"` (it beats a racing
+  timeout); a rejected card SIGINTs the run (`interrupt(token)`) → think returns the declined text, job throws
+  `JobDeclined`. `agyArgv` refusals: model id → `BrainUnavailable(…, true)`, conversation id → plain Error. Status:
+  `agy --version` ≥ 1.4.7 (cached 10 min); ENOENT → "Antigravity CLI isn't installed". Usage keyed by conversation id.
+- 2026-10-25 · A4 · **Live (agy 1.4.7, gemini-3.8-flash-low, 3 runs).** (1) The http MCP shape `serverUrl` +
+  `headers` works headless from a workspace file; agy sends `server/discover`, `initialize`,
+  `notifications/initialized`, `tools/list`, then `tools/call`, every request with the run's bearer (24,835 in / 101
+  out tokens for that think). `call_mcp_tool`'s output carries agy's own "Created At / Completed At" lines before
+  the tool text. (2) `run_command` asked for "run pwd in folder sub": the model sent `cd sub && pwd`; the hook args
+  were only `CommandLine`, `WaitMsBeforeAsync`, `toolSummary` — **no `Cwd` arg was seen**, so its name is still
+  unconfirmed; the card shows the whole command line (the `cd` included), and an unknown folder-ish arg is denied
+  (A3). (3) A raw `-p "-say only the word ok"` was read as TEXT (SUCCESS "ok"); the `Task:` guard (RA3) stays as
+  belt and braces.
