@@ -40,6 +40,10 @@ Defaults so far: Claude Code fast `haiku`/low, deep `sonnet`/default, max `opus`
   what Yuri already uses for Claude Code jobs). *Rule: pin behaviour with a recorded fixture + live test.*
 - **Sub-agents and the prompt tool:** not documented whether `Task` sub-agents route through it. *Rule:
   deny sub-agents in readonly profiles until verified.*
+- **Claude "Always" rules** live in Yuri's own `--settings` file (`permissions.allow`), never the user's. An
+  absolute path needs `//` (`Edit(//a/b.ts)`; one slash is project-relative). Bash rules are the exact
+  command only (multi-line or > 300 chars stays "once"); sub-agent, question and unknown tools never
+  persist. *Rule: an "always" can never be wider than the call that was approved.*
 - **Cost is an estimate** (`total_cost_usd`, client side). Book it as reported; never invent cost when
   missing (agy reports none).
 - **No stream fixture existed** for Claude before this work. *Rule: record a real fixture per CLI version.*
@@ -158,3 +162,61 @@ Defaults so far: Claude Code fast `haiku`/low, deep `sonnet`/default, max `opus`
   (A3). (3) A raw `-p "-say only the word ok"` was read as TEXT (SUCCESS "ok"); the `Task:` guard (RA3) stays as
   belt and braces.
   Re-run after the `yuri-brain` rename (1 think): a hyphenated server name works (37,900 in / 555 out tokens).
+- 2026-10-25 · C1 · **A Claude run ends at `result`, not at process exit.** Symptom: waiting on `close` hangs behind
+  async sub-agents / slow Stop hooks, and a plain "say hi" can sit 16-63 s after its text. Rule: `runClaude` resolves
+  at `result` and SIGTERMs the group 5 s later if alive; the idle cap starts after the first top-level `assistant`
+  event and is suspended after a final text (no `tool_use`) while `result` is awaited (60 s, then `done` with
+  `result: null`: take the text, no usage). Sub-agent lines (`parent_tool_use_id`) never count as the final text.
+- 2026-10-25 · C1 · **`result.subtype` lies on failures.** Not-logged-in is `subtype:"success"` + `is_error:true`.
+  Rule: `ok = !is_error && subtype === "success"`; classify failures by text (`classifyFailure`: "Not logged in",
+  `/login`, usage/rate limit, 429, overloaded → unavailable; "model … not found/available" → model_unavailable).
+  The usage-limit shapes (incl. "hit your limit · resets 3pm", "limit reached") are inferred, not observed; live verification is still owed.
+- 2026-10-25 · C1 · **Synthetic fixtures** (`__fixtures__/stream-{deny,subagent,sigint}.jsonl`) are built from the
+  spike prose, not captured; re-record them from a real run when the live test (`YURI_CLAUDE_IT=1`) lands.
+- 2026-10-25 · C2 · **Claude argv: `--append-system-prompt-file` is ignored on `--resume`.** Symptom: a resumed run
+  lost its brief. Rule: `claudeArgv` with `resume` prepends the brief to the prompt (`<brief>\n\n## Your task\n<prompt>`);
+  model and session id are validated before they enter argv, the prompt is the value right after `-p`, and the
+  readonly/routine-allow profiles deny `Task`+`Agent` and Read/Grep/Glob on `~/.yuri/brain-runs/**`.
+- 2026-10-25 · C4 · **`--settings <file>` must exist.** Symptom: every live run exited 1 in ~70 ms with no stream
+  output. Cause: Claude Code 2.1.310 prints "Error: Settings file not found: <path>" and exits before `init` when the
+  file is missing (a fresh install has no "Always" rules yet). Rule: `ensureClaudeSettings` creates `{}` (dir 0700,
+  file 0600) before every run; an exit with no `result` now names stderr's first line (redacted, ≤ 160 chars).
+- 2026-10-25 · C4 · **Live-verified (YURI_CLAUDE_IT=1, haiku, 2.1.310).** Either `--disallowedTools Task` or
+  `--disallowedTools Agent` removes the sub-agent tool (`init.tools` lists `Task` without a deny, neither with one of
+  them); the argv denies both. A prompt `--version` after `--` started a session (`init` arrived), so it is text.
+  `Read(//~/.yuri/brain-runs/**)` (absolute `//` form) blocked a readonly think's Read of a file there: the Read ran
+  into an error result with no card, the answer was "BLOCKED", the nonce never leaked. A summary's `init.tools` is
+  `[]`. A Bash `touch` in a job reached the REAL endpoint's `approval_prompt` (bearer expanded from
+  `YURI_BRAIN_TOKEN` in the env) as a `cperm_` card with target `touch yuri-it-ok`; answered once, the file existed.
+- 2026-10-25 · C4 · **The `result` lag loses usage.** Symptom: of 4 model runs, the 34 s think and the roll-up booked
+  usage; the job (69 s) and a think (67 s) ended by the 60 s post-text wait (R8) with `result: null` → no usage
+  booked. Cause: the user's Stop hooks/plugins delay `result` past 60 s on this machine. Rule: the answer stands;
+  spend for those runs is missing, not zero. If that matters, raise `RESULT_WAIT_MS` (cost: a stuck run holds its
+  slot longer) — an open question, not fixed here.
+- 2026-10-25 · C4 · **ClaudeBrain shape.** One `claude -p` per run; Yuri picks the UUID (`onSession` before spawn), so a
+  Claude job never "steps down before it started" in the router. The run's bearer lives only in the child env
+  (`YURI_BRAIN_TOKEN`; roll-ups get none, they have no MCP); `ECC_GATEGUARD=off`, `YURI_JOB_ID` for jobs,
+  `AGENT_WATCH_SKIP` inherited. Every run end revokes the bearer, removes the run dir and expires its cards and
+  questions. Think caps: hard = min(timeoutMs, capMs), idle 35 s after the first assistant event; jobs have no idle
+  cap. A reject interrupts the run (think → DECLINED, job → `JobDeclined`). An "Always" counts only when the exact rule
+  was saved (`PersistOutcome` `saved`/`exists`); anything else is answered once, and a failed save says so once in
+  Activity. Status: `claude --version` (cached 10 min); ENOENT → "Claude Code isn't installed"; a not-logged-in result
+  latches `failed` until the next check, and runs are refused at once while `failed`.
+- 2026-10-25 · C4 · **Live cost.** One full live run: 6 spawns (2 stop at `init`, no tokens), $0.0112 total
+  (think $0.0098 — 48.8k cache tokens: the user's plugins/skills load into every run; roll-up $0.0015).
+- 2026-10-25 · C4 fix · **A run waiting on the user emits nothing.** Symptom (review): a think's 35 s idle cap would
+  fire while its card or `yuri_ask_user` question waited, killing the run and expiring the card. Rule (R33):
+  `runClaude` `hold()`/`release()` (counted) suspend and re-arm the idle cap; ClaudeBrain holds on every card /
+  question it shows for that run and releases on resolve (answered, expired or withdrawn).
+- 2026-10-25 · C4 fix · **Late `result` (R32).** `RESULT_WAIT_MS` is now 180 s; 5 s after a final top-level text with
+  no `result`, `onAnswerReady` lets a think or roll-up return that text while `done` keeps waiting. The bearer, run
+  files, cards and questions end at the answer; a `result` arriving later books its usage through the brain's
+  `onSpend` (think only; label `<task> · claude/<model> (effort …)` — the brain does not know the tier), never the
+  tally, chosen by one per-run `answeredEarly` flag. The hard cap no longer cuts that wait. Live: the Bash job
+  (126 s) now booked usage ($0.0081) where it booked none at 60 s.
+- 2026-10-25 · C4 fix · **Shutdown and env.** Shutdown SIGTERMs every tracked process group (including runs lingering
+  after their answer), waits for exit up to 6 s, then SIGKILLs. The child env drops every `YURI_*` and `GEMINI_*`
+  key except the `YURI_BRAIN_TOKEN` / `YURI_JOB_ID` the run sets. A `claude --version` that fails for a reason other
+  than ENOENT is retried after 30 s, not latched for 10 min. A resume of a session whose run is still running is
+  refused.
+
