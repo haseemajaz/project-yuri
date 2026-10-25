@@ -406,6 +406,7 @@ export function useDaemonSocket(port = 9600, onProjectDirs?: ProjectDirsCallback
             useSettingsStore.getState().setThinkerModels({
               available: payload.available === true,
               providers: Array.isArray(payload.providers) ? payload.providers : [],
+              agents: Array.isArray(payload.agents) ? payload.agents : [],
             })
             break
           case 'settings_config':
@@ -641,7 +642,7 @@ export function useDaemonSocket(port = 9600, onProjectDirs?: ProjectDirsCallback
             break;
           }
           case 'thinker_status':
-            if (payload.status) useThinkerStore.getState().setStatus(payload.status);
+            if (payload.status) useThinkerStore.getState().setStatus(payload.status, Array.isArray(payload.statuses) ? payload.statuses : undefined);
             break;
           // Answer to an "Open in terminal" click (sent only to this window).
           case 'brain_open_terminal_result':

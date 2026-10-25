@@ -25,13 +25,17 @@ export function thinkerStatusCopy(status: ThinkerStatus): string | null {
   return null
 }
 
+/** One brain's status as the daemon lists it (`thinker_status.statuses`, configured brains only). */
+export interface BrainStatusLite { agent: string; state: string; detail?: string }
+
 interface ThinkerState {
   status: ThinkerStatus
+  statuses: BrainStatusLite[]
   /** Answer to the last "Open in terminal" click; null while none is pending or shown. */
   terminal: { ok: boolean; error?: string } | null
   /** The session the last "Open in terminal" click was for, so another job's panel doesn't show its error. */
   terminalFor: string | null
-  setStatus: (status: ThinkerStatus) => void
+  setStatus: (status: ThinkerStatus, statuses?: BrainStatusLite[]) => void
   setTerminal: (result: { ok: boolean; error?: string } | null) => void
   askTerminal: (sessionId: string) => void
 }
@@ -40,9 +44,10 @@ export const useThinkerStore = create<ThinkerState>((set) => ({
   // Assume idle until the daemon says otherwise: claiming a fault before the snapshot
   // arrives would flash a scary, wrong prompt on every connect.
   status: { state: 'idle', binary: null },
+  statuses: [],
   terminal: null,
   terminalFor: null,
-  setStatus: (status) => set({ status }),
+  setStatus: (status, statuses) => set(statuses ? { status, statuses } : { status }),
   setTerminal: (terminal) => set({ terminal }),
   askTerminal: (sessionId) => set({ terminal: null, terminalFor: sessionId }),
 }))

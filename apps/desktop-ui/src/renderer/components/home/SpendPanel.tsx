@@ -66,13 +66,13 @@ function Sources({ p }: { p: SpendPeriod }) {
       <div className="dsec">By source</div>
       <div className="mix" aria-hidden="true">
         {mix.map((t, i) => t > 0 && total > 0 && (
-          <i key={i} style={{ flex: t / total, background: i < rows.length ? SWATCH[i] : 'var(--good)' }} />
+          <i key={i} style={{ flex: t / total, background: i < rows.length ? SWATCH[i % SWATCH.length] : 'var(--good)' }} />
         ))}
       </div>
       <div className="pop-body">
         {rows.map((r, i) => (
           <div className="srow" key={r.key}>
-            <span className="sw" style={{ background: SWATCH[i] }} />
+            <span className="sw" style={{ background: SWATCH[i % SWATCH.length] }} />
             <div>
               <div className="who">{r.label}</div>
               <div className="via">{r.agents ? `${r.agents} · ` : ''}{r.runs} {r.runs === 1 ? 'run' : 'runs'}</div>

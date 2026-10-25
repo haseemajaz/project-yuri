@@ -36,7 +36,7 @@ import { findExecutable } from './system-path';
 import { removeTokenFile, verifyUpgrade, writeTokenFile, type SocketAuth } from './socket-auth';
 import { opencodeBrain, type Worker } from './brain/opencode-brain';
 import { applyBrainConfig, brain } from './brain/brain-router';
-import { resolveBrainChoices } from './brain/brain-choice';
+import { BRAIN_DEFAULTS, resolveBrainChoices } from './brain/brain-choice';
 import { agyHookChanged, createCliBrains, type CliBrains } from './brain/cli-brains';
 import { isBrainJob } from './brain/agy/approve';
 import type { BrainRun } from './brain/runs';
@@ -3755,9 +3755,7 @@ ${agentsPromptBlock(agents)}` }] }],
 
       // Settings → Her thinker: the providers/models the user's opencode can run.
       case 'get_thinker_models':
-        void opencodeBrain.listModels().then((providers) => {
-          this.send(ws, { type: 'thinker_models', providers: providers ?? [], available: providers !== null });
-        });
+        void this.handleGetThinkerModels(ws);
         break;
 
       case 'get_available_models':
@@ -3932,6 +3930,29 @@ ${agentsPromptBlock(agents)}` }] }],
         error: err instanceof Error ? err.message : String(err),
       });
     }
+  }
+
+  /**
+   * Settings → Her brain: what every registered brain can run. `providers`/`available` are
+   * opencode's list exactly as before; `agents` adds each brain's status, capabilities, models
+   * (with the efforts each offers) and tier defaults. A brain that is not installed is not asked
+   * for models; a never-checked one only runs its cached `--version` check (`warm`).
+   */
+  private async handleGetThinkerModels(ws: WebSocket): Promise<void> {
+    const providers = await opencodeBrain.listModels();
+    const agents = await Promise.all(brain.registered().map(async (b) => {
+      if (b.status.state === 'idle' && b.id !== 'opencode') await b.warm();
+      const status = b.status;
+      const models = status.state === 'failed' ? [] : ((await b.listModels().catch(() => null)) ?? []);
+      return {
+        agent: b.id,
+        status: { state: status.state, ...('detail' in status && status.detail ? { detail: status.detail } : {}) },
+        capabilities: b.capabilities,
+        models,
+        defaults: b.id === 'opencode' ? {} : BRAIN_DEFAULTS[b.id],
+      };
+    }));
+    this.send(ws, { type: 'thinker_models', providers: providers ?? [], available: providers !== null, agents });
   }
 
   /** `status` is the primary brain's, exactly as before; `statuses` lists every configured brain. */

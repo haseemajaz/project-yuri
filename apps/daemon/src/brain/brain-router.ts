@@ -265,6 +265,11 @@ export class BrainRouter {
     this.smart = r.smartTiers;
   }
 
+  /** Every registered brain, configured or not (Settings lists them all). */
+  registered(): Brain[] {
+    return [...this.brains.values()];
+  }
+
   brainFor(id: string): Brain | null {
     return this.brains.get(id as BrainId) ?? null;
   }

@@ -1,7 +1,13 @@
-import { useEffect, useState } from 'react'
+import { useEffect, useMemo, useState } from 'react'
 import { useSettingsStore, type SettingsConfig, type SettingsUpdate } from '../../stores/settings'
 import { useVaultStore } from '../../stores/vault'
 import { useConnectionStore } from '../../stores/connection'
+import { useThinkerStore } from '../../stores/thinker'
+import {
+  addFallback, agentOptions, capabilityNotes, draftForAgent, effortOptions, fallbackCandidates, fromSetting, MAX_FALLBACKS,
+  opencodeOnly, setTierModel, toUpdate, withLiveStatus,
+  type AgentDraft, type AgentId, type AgentInfo, type Effort, type ModelOption, type Tier, type TierDraft,
+} from '../../lib/brain-choice'
 import { Section, Switch } from '../ui'
 import SearchSelect from '../ui/SearchSelect'
 
@@ -99,83 +105,183 @@ export function VoiceSettings({ onSave, settings }: Props) {
   )
 }
 
-/** Value of a provider/model pair in the dropdown. Provider ids have no '::'; model ids may contain '/'. */
-const pinValue = (providerID?: string, modelID?: string) => (providerID && modelID ? `${providerID}::${modelID}` : '')
+const TIERS: Array<{ tier: Tier; label: string; hint: string }> = [
+  { tier: 'fast', label: 'Fast model', hint: 'Quick lookups and short fact checks.' },
+  { tier: 'deep', label: 'Deep model', hint: 'Analysis, comparison, planning — anything multi-step.' },
+  { tier: 'max', label: 'Max model', hint: 'Big builds and architecture, only when she is asked to go all out.' },
+]
 
-export function ThinkerSettings({ onSave, settings, onSend }: Props & { onSend: (msg: Record<string, unknown>) => void }) {
+/** A model picker: searchable when the agent listed models, free text when it listed none (opencode unreachable). */
+function ModelPicker({ id, models, value, none, onChange }: { id: string; models: ModelOption[]; value: string; none?: string; onChange: (v: string) => void }) {
+  if (models.length === 0) {
+    return <input id={id} type="text" value={value} onChange={(e) => onChange(e.target.value.trim())} placeholder={none ?? 'provider/model'} />
+  }
+  const byProvider = new Map<string, ModelOption[]>()
+  for (const m of models) {
+    const at = m.model.indexOf('/')
+    const key = at === -1 ? '' : m.model.slice(0, at)
+    byProvider.set(key, [...(byProvider.get(key) ?? []), m])
+  }
+  const listed = models.some((m) => m.model === value)
+  return (
+    <SearchSelect
+      id={id}
+      value={value}
+      onChange={onChange}
+      searchPlaceholder="Search models…"
+      groups={[
+        {
+          label: '',
+          options: [
+            ...(none !== undefined ? [{ value: '', label: none }] : []),
+            ...(value && !listed ? [{ value, label: value, hint: 'current — not offered' }] : []),
+          ],
+        },
+        ...[...byProvider].map(([label, list]) => ({
+          label,
+          options: list.map((m) => ({ value: m.model, label: m.label, hint: m.label === m.model ? undefined : m.model })),
+        })),
+      ]}
+    />
+  )
+}
+
+function TierField({ id, label, hint, info, agents, tier, noneLabel, onChange }: {
+  id: string; label: string; hint: string; info: AgentInfo; agents: AgentInfo[]
+  tier: TierDraft; noneLabel?: string; onChange: (t: TierDraft) => void
+}) {
+  const efforts = effortOptions(agents, info.agent, tier.model)
+  return (
+    <div className="field">
+      <label htmlFor={id}>{label}</label>
+      <ModelPicker id={id} models={info.models} value={tier.model} none={noneLabel} onChange={(m) => onChange(setTierModel(agents, info.agent, tier, m))} />
+      {efforts.length > 0 && (
+        <select aria-label={`${label} reasoning effort`} value={tier.effort} onChange={(e) => onChange({ ...tier, effort: e.target.value as Effort })}>
+          {efforts.map((e) => <option key={e} value={e}>{e === 'default' ? 'Effort: default' : `Effort: ${e}`}</option>)}
+        </select>
+      )}
+      <span className="fhint">{hint}</span>
+    </div>
+  )
+}
+
+function AgentSelect({ id, label, value, agents, allowed, onChange }: {
+  id: string; label: string; value: AgentId; agents: AgentInfo[]; allowed?: AgentId[]; onChange: (a: AgentId) => void
+}) {
+  const options = agentOptions(agents).filter((o) => !allowed || o.agent === value || allowed.includes(o.agent))
+  const current = options.find((o) => o.agent === value)
+  return (
+    <div className="field">
+      <label htmlFor={id}>{label}</label>
+      <select id={id} value={value} onChange={(e) => onChange(e.target.value as AgentId)}>
+        {options.map((o) => (
+          <option key={o.agent} value={o.agent} disabled={o.disabled && o.agent !== value}>
+            {o.label}{o.disabled ? ` — ${o.reason}` : ''}
+          </option>
+        ))}
+      </select>
+      {current?.disabled && <span className="fhint">{current.reason}. Pick another agent, or she falls back to the next one.</span>}
+    </div>
+  )
+}
+
+function Notes({ info }: { info: AgentInfo | undefined }) {
+  if (!info) return null
+  return <>{capabilityNotes(info).map((n) => <p key={n} className="fhint">{n}</p>)}</>
+}
+
+export function BrainSettings({ onSave, settings, onSend }: Props & { onSend: (msg: Record<string, unknown>) => void }) {
   const list = useSettingsStore((s) => s.thinkerModels)
-  const current = pinValue(settings.thinker.providerID, settings.thinker.modelID)
-  const [pin, setPin, dirty] = useDraft({ providerID: settings.thinker.providerID ?? '', modelID: settings.thinker.modelID ?? '' })
-
-  // Ask the daemon what the user's opencode can run (starts its server if needed).
-  // Only once the daemon link is up (voice need not be) — a message sent while
-  // it is down is dropped — and again whenever it reopens.
+  const live = useThinkerStore((s) => s.statuses)
   const connected = useConnectionStore((s) => s.link === 'up')
+  // Ask the daemon what each agent can run. Only once the daemon link is up (voice need not be) —
+  // a message sent while it is down is dropped — and again whenever it reopens.
   useEffect(() => { if (connected) onSend({ type: 'get_thinker_models' }) }, [onSend, connected])
 
-  const providers = list?.available ? list.providers : []
-  const listed = providers.some((p) => p.models.some((m) => pinValue(p.id, m.id) === current))
-  const pick = (value: string) => {
-    if (value === current) return
-    const at = value.indexOf('::')
-    onSave({ thinker: at === -1 ? { providerID: '', modelID: '' } : { providerID: value.slice(0, at), modelID: value.slice(at + 2) } })
+  const agents = useMemo(() => {
+    if (!list) return []
+    return withLiveStatus(list.agents.length > 0 ? list.agents : opencodeOnly(list.providers), live)
+  }, [list, live])
+  const saved = useMemo(() => fromSetting(settings.brain, settings.thinker, agents), [settings.brain, settings.thinker, agents])
+  const [form, setForm, dirty] = useDraft(saved)
+  const info = (a: AgentId) => agents.find((x) => x.agent === a)
+
+  if (list === null) {
+    return (
+      <Section title="Her brain" note="Which agent thinks for her, with which models.">
+        <p className="fhint">{connected ? 'Asking each agent what it can run…' : "Waiting for Yuri's daemon…"}</p>
+      </Section>
+    )
   }
 
+  const setPrimary = (patch: Partial<AgentDraft>) => setForm({ ...form, primary: { ...form.primary, ...patch } })
+  const setFallback = (i: number, next: AgentDraft) => setForm({ ...form, fallbacks: form.fallbacks.map((f, j) => (j === i ? next : f)) })
+  const candidates = fallbackCandidates(form, agents)
+  const primaryInfo = info(form.primary.agent)
+
   return (
-    <Section title="Her thinker" note="The opencode model she uses for deep thinking. Saved to config.json and applied at once.">
-      {list === null ? (
-        <div className="field">
-          <label htmlFor="th-model">Model</label>
-          <select id="th-model" disabled><option>{connected ? 'Asking opencode for its models…' : "Waiting for Yuri's daemon…"}</option></select>
+    <Section title="Her brain" note="The agent she thinks with, its models, and who takes over if it can't answer. Saved to config.json and applied at once.">
+      <AgentSelect
+        id="brain-agent" label="Brain" value={form.primary.agent} agents={agents}
+        onChange={(a) => { const i = info(a); if (i) setForm({ ...form, primary: draftForAgent(i), fallbacks: form.fallbacks.filter((f) => f.agent !== a) }) }}
+      />
+      <Notes info={primaryInfo} />
+      {primaryInfo && TIERS.map((t) => (
+        <TierField
+          key={t.tier} id={`brain-${t.tier}`} label={t.label} hint={t.hint} info={primaryInfo} agents={agents}
+          tier={form.primary[t.tier]}
+          noneLabel={primaryInfo.agent === 'opencode' ? (t.tier === 'deep' ? 'opencode default' : t.tier === 'fast' ? 'Same as deep' : 'None (use deep)') : undefined}
+          onChange={(v) => setPrimary({ [t.tier]: v })}
+        />
+      ))}
+
+      <h4 className="flabel" style={{ marginTop: 18 }}>Fallbacks</h4>
+      <p className="fhint">Tried in order when the brain above is unavailable or out of quota. Each runs its deep model.</p>
+      {form.fallbacks.map((f, i) => {
+        const fi = info(f.agent)
+        return (
+          <div key={f.agent}>
+            <AgentSelect
+              id={`brain-fb-${i}`} label={`Fallback ${i + 1}`} value={f.agent} agents={agents}
+              allowed={[f.agent, ...candidates.map((c) => c.agent)]}
+              onChange={(a) => { const n = info(a); if (n) setFallback(i, draftForAgent(n)) }}
+            />
+            <Notes info={fi} />
+            {fi && (
+              <TierField
+                id={`brain-fb-${i}-deep`} label="Deep model" hint="" info={fi} agents={agents} tier={f.deep}
+                noneLabel={fi.agent === 'opencode' ? 'opencode default' : undefined}
+                onChange={(v) => setFallback(i, { ...f, deep: v })}
+              />
+            )}
+            <div className="frow" style={{ marginTop: 0 }}>
+              <button type="button" className="linkbtn" onClick={() => setForm({ ...form, fallbacks: form.fallbacks.filter((_, j) => j !== i) })}>
+                Remove fallback {i + 1}
+              </button>
+            </div>
+          </div>
+        )
+      })}
+      {form.fallbacks.length < MAX_FALLBACKS && candidates.length > 0 && (
+        <div className="frow" style={{ marginTop: 0 }}>
+          <button type="button" className="btn" onClick={() => setForm(addFallback(form, agents))}>Add a fallback</button>
         </div>
-      ) : providers.length > 0 ? (
-        <div className="field">
-          <label htmlFor="th-model">Model</label>
-          <SearchSelect
-            id="th-model"
-            value={current}
-            onChange={pick}
-            searchPlaceholder="Search models or providers…"
-            groups={[
-              {
-                label: '',
-                options: [
-                  { value: '', label: 'opencode default', hint: 'no pin' },
-                  ...(current && !listed
-                    ? [{ value: current, label: `${settings.thinker.providerID}/${settings.thinker.modelID}`, hint: 'current — not offered by opencode' }]
-                    : []),
-                ],
-              },
-              ...providers.map((p) => ({
-                label: p.name,
-                options: p.models.map((m) => ({ value: pinValue(p.id, m.id), label: m.name, hint: m.name === m.id ? undefined : m.id })),
-              })),
-            ]}
-          />
-          <span className="fhint">
-            From the providers Yuri&apos;s opencode offers.{' '}
-            <button type="button" className="linkbtn" onClick={() => onSend({ type: 'get_thinker_models' })}>Refresh list</button>
-          </span>
-        </div>
-      ) : (
-        <>
-          <p className="fhint">Couldn&apos;t read models from opencode{list.available ? ' (it listed none)' : ' — is it installed and running?'} Enter them by hand:</p>
-          <div className="field">
-            <label htmlFor="th-provider">Provider</label>
-            <input id="th-provider" type="text" value={pin.providerID} onChange={(e) => setPin({ ...pin, providerID: e.target.value })} placeholder="e.g. anthropic" />
-          </div>
-          <div className="field">
-            <label htmlFor="th-model">Model</label>
-            <input id="th-model" type="text" value={pin.modelID} onChange={(e) => setPin({ ...pin, modelID: e.target.value })} placeholder="e.g. claude-sonnet-5-5" />
-            <span className="fhint">As opencode names them — see `opencode models`.</span>
-          </div>
-          <div className="frow" style={{ marginTop: 0 }}>
-            <button type="button" className="btn" disabled={!dirty} onClick={() => onSave({ thinker: pin })}>Save thinker</button>
-            <button type="button" className="btn" onClick={() => onSend({ type: 'get_thinker_models' })}>Try again</button>
-          </div>
-        </>
       )}
-      <SaveResult match={/provider|model id/i} />
+
+      <div style={{ marginTop: 14 }}>
+        <Switch
+          id="brain-smart" title="Smart model choice" checked={form.smartTiers}
+          sub="Quick questions use the fast model, hard ones the deep model. Off: she always uses the deep model."
+          onChange={(v) => setForm({ ...form, smartTiers: v })}
+        />
+      </div>
+
+      <div className="frow">
+        <button type="button" className="btn" disabled={!dirty} onClick={() => onSave(toUpdate(form))}>Save brain</button>
+        <button type="button" className="btn" disabled={!settings.brain} onClick={() => onSave(toUpdate(null))}>Use opencode only (today&apos;s setup)</button>
+        <button type="button" className="linkbtn" onClick={() => onSend({ type: 'get_thinker_models' })}>Refresh list</button>
+      </div>
+      <SaveResult match={/brain|fallback|tier|effort|model|provider/i} />
     </Section>
   )
 }
