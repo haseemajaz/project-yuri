@@ -100,4 +100,17 @@ describe('RoutineGrants', () => {
     grants.revoke('r1');
     expect(grants.actionsFor('r1')).toEqual([]);
   });
+
+  it('forRun finds the live grant of a routine run, not an expired or revoked one', () => {
+    const { grants, advance } = make();
+    grants.issue({ runId: 'r1', routineName: 'Inbox', expiresAt: 1_000_100 });
+    expect(grants.forRun('r1')?.runId).toBe('r1');
+    expect(grants.forRun('r2')).toBeNull();
+    expect(grants.forRun('')).toBeNull();
+    advance(100);
+    expect(grants.forRun('r1')).toBeNull();
+    grants.issue({ runId: 'r3', routineName: 'X', expiresAt: 2_000_000 });
+    grants.revoke('r3');
+    expect(grants.forRun('r3')).toBeNull();
+  });
 });

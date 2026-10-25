@@ -71,6 +71,16 @@ export class RoutineGrants {
     return null;
   }
 
+  /** The live grant issued for a routine run (a CLI-brain run names its routine run), or null. */
+  forRun(runId: string): RoutineGrant | null {
+    if (!runId) return null;
+    const t = this.now();
+    for (const { grant } of this.byHash.values()) {
+      if (grant.runId === runId && t < grant.expiresAt) return grant;
+    }
+    return null;
+  }
+
   /** The actions auto-approved for a run, until it is revoked (expiry does not drop them). */
   actionsFor(runId: string): string[] {
     for (const { grant } of this.byHash.values()) {
