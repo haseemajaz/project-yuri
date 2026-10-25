@@ -108,3 +108,14 @@ Defaults so far: Claude Code fast `haiku`/low, deep `sonnet`/default, max `opus`
 - 2026-10-25 · F0 · **opencode variants live on the session/model, not the prompt.** `session.prompt` has no
   `model`; use `session.create/switchModel({model:{id,providerID,variant}})`; variants come from
   `model.list()[].variants[].id` (CLI: `provider/model#variant`). Not live-verified (service unavailable).
+- 2026-10-25 · C1 · **A Claude run ends at `result`, not at process exit.** Symptom: waiting on `close` hangs behind
+  async sub-agents / slow Stop hooks, and a plain "say hi" can sit 16-63 s after its text. Rule: `runClaude` resolves
+  at `result` and SIGTERMs the group 5 s later if alive; the idle cap starts after the first top-level `assistant`
+  event and is suspended after a final text (no `tool_use`) while `result` is awaited (60 s, then `done` with
+  `result: null`: take the text, no usage). Sub-agent lines (`parent_tool_use_id`) never count as the final text.
+- 2026-10-25 · C1 · **`result.subtype` lies on failures.** Not-logged-in is `subtype:"success"` + `is_error:true`.
+  Rule: `ok = !is_error && subtype === "success"`; classify failures by text (`classifyFailure`: "Not logged in",
+  `/login`, usage/rate limit, 429, overloaded → unavailable; "model … not found/available" → model_unavailable).
+  The usage-limit shapes are inferred, not observed; verify in the live test when one can be forced.
+- 2026-10-25 · C1 · **Synthetic fixtures** (`__fixtures__/stream-{deny,subagent,sigint}.jsonl`) are built from the
+  spike prose, not captured; re-record them from a real run when the live test (`YURI_CLAUDE_IT=1`) lands.

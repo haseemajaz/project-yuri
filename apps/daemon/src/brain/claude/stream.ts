@@ -1,0 +1,102 @@
+// Claude Code `--output-format stream-json` lines → the few events the brain needs.
+// Shapes recorded in docs/superpowers/specs/2026-10-25-brain-spikes.md (Claude Code 2.1.310).
+import { fromClaudeResult, type Usage } from '../../spend/usage'
+
+export type ClaudeResultEvent = {
+  type: 'result'
+  ok: boolean
+  subtype: string
+  text: string | null
+  errors: string[]
+  usage: Usage | null
+  sessionId: string
+}
+
+export type ClaudeEvent =
+  | { type: 'init'; sessionId: string; model: string; tools: string[] }
+  | {
+      type: 'assistant'
+      text: string
+      toolUses: Array<{ id: string; name: string; input: unknown }>
+      /** Set on a sub-agent's own messages; the top-level turn has none. */
+      parentToolUseId?: string
+    }
+  | { type: 'tool_result'; id: string; isError: boolean; parentToolUseId?: string }
+  | ClaudeResultEvent
+
+const isObj = (v: unknown): v is Record<string, any> => typeof v === 'object' && v !== null && !Array.isArray(v)
+const str = (v: unknown): string => (typeof v === 'string' ? v : '')
+const parent = (e: Record<string, any>): { parentToolUseId?: string } =>
+  typeof e.parent_tool_use_id === 'string' && e.parent_tool_use_id ? { parentToolUseId: e.parent_tool_use_id } : {}
+
+/** One stdout line → an event, or null for anything else (hooks, thinking ticks, rate limits, non-JSON).
+ *  A `user` line carrying several tool results yields the first one only (Claude emits one per line). */
+export function parseClaudeLine(line: string): ClaudeEvent | null {
+  const t = line.trim()
+  if (!t.startsWith('{')) return null
+  let e: unknown
+  try {
+    e = JSON.parse(t)
+  } catch {
+    return null
+  }
+  if (!isObj(e)) return null
+
+  if (e.type === 'system' && e.subtype === 'init') {
+    return {
+      type: 'init',
+      sessionId: str(e.session_id),
+      model: str(e.model),
+      tools: Array.isArray(e.tools) ? e.tools.filter((x: unknown): x is string => typeof x === 'string') : [],
+    }
+  }
+
+  if (e.type === 'assistant' && isObj(e.message) && Array.isArray(e.message.content)) {
+    const texts: string[] = []
+    const toolUses: Array<{ id: string; name: string; input: unknown }> = []
+    for (const b of e.message.content) {
+      if (!isObj(b)) continue
+      if (b.type === 'text' && typeof b.text === 'string') texts.push(b.text)
+      else if (b.type === 'tool_use') toolUses.push({ id: str(b.id), name: str(b.name), input: b.input })
+    }
+    return { type: 'assistant', text: texts.join('\n').trim(), toolUses, ...parent(e) }
+  }
+
+  if (e.type === 'user' && isObj(e.message) && Array.isArray(e.message.content)) {
+    const b = e.message.content.find((x: unknown) => isObj(x) && x.type === 'tool_result')
+    if (!b) return null
+    return { type: 'tool_result', id: str(b.tool_use_id), isError: b.is_error === true, ...parent(e) }
+  }
+
+  if (e.type === 'result') {
+    const subtype = str(e.subtype)
+    const text = typeof e.result === 'string' ? e.result : null
+    const errors = Array.isArray(e.errors) ? e.errors.filter((x: unknown): x is string => typeof x === 'string') : []
+    const isError = e.is_error === true
+    // `subtype` can read "success" on a failure (not-logged-in does), so is_error decides.
+    if (isError && !errors.length && text) errors.push(text)
+    return {
+      type: 'result',
+      ok: !isError && subtype === 'success',
+      subtype,
+      text,
+      errors,
+      usage: fromClaudeResult(e),
+      sessionId: str(e.session_id),
+    }
+  }
+  return null
+}
+
+const NOT_LOGGED_IN = /not logged in|please run \/login|invalid api key|oauth token has expired/i
+const LIMIT = /usage limit|rate limit|\b429\b|overloaded/i
+const MODEL_GONE = /\bmodel\b[^\n]{0,80}\bnot (found|available)\b|\b(unknown|invalid) model\b/i
+
+/** Why a failed run failed. `unavailable` = this agent cannot answer now (next brain may); `model_unavailable` =
+ *  the tier's model is gone (step down); anything else is a plain error. Conservative: unknown text → 'error'. */
+export function classifyFailure(r: ClaudeResultEvent, stderr: string): 'unavailable' | 'model_unavailable' | 'error' {
+  const hay = [r.text ?? '', ...r.errors, stderr].join('\n')
+  if (MODEL_GONE.test(hay)) return 'model_unavailable'
+  if (NOT_LOGGED_IN.test(hay) || LIMIT.test(hay)) return 'unavailable'
+  return 'error'
+}
