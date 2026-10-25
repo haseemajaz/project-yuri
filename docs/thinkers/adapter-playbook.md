@@ -56,10 +56,7 @@ Defaults so far: Claude Code fast `haiku`/low, deep `sonnet`/default, max `opus`
 - **agy (1.4.7):** stream-json events `init` / `step_update` / `result` with `conversation_id`, `status`
   (SUCCESS…INTERRUPTED), usage tokens incl. `thinking_tokens`, **no cost**. Session id is server-assigned (capture from
   `init`, resume with `--conversation`). Headless approvals are **soft-denied with exit 0** + a stderr notice — *Rule:
-  exit 0 ≠ done; read `status` and stderr.* MCP now appears to work headless (changelog 1.1.9/1.4.4) but MCP tools
-  default to Ask → need `permissions.allow` rules (e.g. `mcp(yuri/*)`) in agy's settings; CLAUDE.md's "agy headless
-  denies MCP" may be stale. PreToolUse hooks exist (decisions allow/auto_approve/deny/ask…, 30 s default timeout) —
-  whether they fire headless is unconfirmed. Exit 3 + `AGY_ERROR` on API failures; default `--print-timeout` 5 min.
+  exit 0 ≠ done; read `status` and stderr.* MCP works headless but each call needs permission and PreToolUse hooks do fire headless and can hold; both are confirmed in the F0 entries under "Learned while building" (CLAUDE.md's "agy headless denies MCP" is stale). Exit 3 + `AGY_ERROR` on API failures; default `--print-timeout` 5 min.
 - **agy free quota** is a weekly compute cap with no published numbers; a quota hit is reported at once (1.3.3).
 - **Ban risk:** accounts were suspended for reusing Antigravity's OAuth token in third-party tools. *Rule: only ever
   spawn the official binary; never read or reuse an agent's stored tokens.*
