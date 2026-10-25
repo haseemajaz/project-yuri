@@ -108,3 +108,53 @@ Defaults so far: Claude Code fast `haiku`/low, deep `sonnet`/default, max `opus`
 - 2026-10-25 · F0 · **opencode variants live on the session/model, not the prompt.** `session.prompt` has no
   `model`; use `session.create/switchModel({model:{id,providerID,variant}})`; variants come from
   `model.list()[].variants[].id` (CLI: `provider/model#variant`). Not live-verified (service unavailable).
+- 2026-10-25 · A1 · **agy stream parser (`brain/agy/stream.ts`, `run.ts`).** Symptom: exit 0 and even `status:SUCCESS`
+  hide failures. Cause: soft-denies (stderr `a tool required the "<x>" permission`, `result.denied_actions`) and
+  hook denies (tool step `ERROR`) don't change status or exit. Rule: classify with `isInterrupted` (ERROR +
+  `error:"interrupted"`, or INTERRUPTED), `classifyAgyFailure` (text of `error` + stderr; never log raw stderr),
+  and record `softDenials`/`deniedActions` in the run trace. `runAgy` takes `argv[0]` as the executable, spawns
+  detached, SIGINT to `-pid` on hardMs/idle/abort (agy then still emits a result), SIGTERM +5 s, SIGKILL +10 s.
+- 2026-10-25 · A3 · **agy brain shell approvals ride the user's existing `yuri-approvals` hook** (`brain/agy/approve.ts`).
+  The run is spawned with `YURI_AGY_JOB=brain_<BrainRun.id>`; `/agy/approve` hands `brain_` ids to
+  `agyBrainApprove`. It fails closed: an unknown/ended/non-agy run is denied ("This Yuri run has ended."), any tool but
+  `run_command` is denied with no card or grant path (the installed matcher covers nothing else), and so is an
+  unreadable body or an unknown arg whose key looks like a folder (/cwd|dir|path|folder/i). The card shows
+  `{command}` + ` (in <Cwd>)` when `Cwd` resolves away from the run's cwd + any other unknown arg as `key=value`
+  (agy's decision carries no input, so the text only has to show all of it; `Cwd` as the arg name is assumed, F0
+  bodies only showed `CommandLine`). The body's `conversationId` is never trusted: the endpoint's bearer is shared,
+  so the session comes only from agy's stream. Timing rule: card 120 s (`APPROVAL_TIMEOUT_MS`, from the ask,
+  session wait included) < bridge curl 145 s < hook 150 s, so the user's answer (or the timeout deny) always lands
+  before agy gives up; a test asserts the order — raise the hook timeout with the card's. `AGY_SHELL_TOOLS`
+  (`run_command`, `send_command_input`, `notebook_execution`) and `AGY_SUBAGENT_TOOLS` (`invoke_subagent`,
+  `define_subagent`, `manage_subagents`, `browser_subagent`; all from 1.4.7 `init.tools`) are for the lane's
+  RunApprovals. `agyApprovalsInstalled` only reads `~/.gemini/config/hooks.json`.
+- 2026-10-25 · A3 · **agy argv guards (RA3).** A `-p` value starting with '-' gets a `Task:\n` prefix; model and
+  conversation ids must match `/^[A-Za-z0-9][\w.\-]*$/` or `agyArgv` throws.
+- 2026-10-25 · A4 · **AgyBrain (`brain/agy/agy-brain.ts`).** Thinks run in a Yuri-owned 0700 workspace under
+  `BRAIN_RUNS_DIR` (`agy-XXXX`, removed at the run's end) holding `.agents/mcp_config.json` (`{mcpServers:{"yuri-brain":
+  {serverUrl, headers:{Authorization:"Bearer <run token>"}}}}`, 0600; not `yuri`, so a user's own global `yuri` server is
+  never approved as hers) and `.agents/hooks.json` (`yuri-think`): a Node
+  hook (`ELECTRON_RUN_AS_NODE=1 <execPath> <script>`, so the packaged app needs no system Node) that PARSES the body
+  and auto-approves `call_mcp_tool` only when `toolCall.args.ServerName === "yuri-brain"` (a grep would match a
+  `ServerName` key nested in `Arguments`), and denies the edit, sub-agent and non-`run_command` shell tools.
+  `run_command` is left to the user's `yuri-approvals` hook (card). It also denies `view_file`/`list_dir`/
+  `grep_search`/`find_by_name` when any string arg (a `file://` URL decoded, `~` expanded) resolves (plain or
+  `realpath.native`, compared lower-cased: macOS volumes are case-insensitive) to the runs dir, inside it but outside the
+  run's own workspace, or ANY ancestor of it (a recursive search from `~` or `/` reaches every run's bearer); a value
+  the guard can't read (e.g. a broken percent-escape) is denied (fails closed). Other runs' bearers live there. A think's session has NO folder (`sessionInfo` gives no
+  `directory`, `openInTerminalCommand` → null; RA5): its workspace is gone after the run and holds her tools while
+  it runs; cards still show `run.cwd`. Jobs/routines/studies run in the user's folder
+  with no Yuri tools and nothing written there. Success only from `result.status === "SUCCESS"` (it beats a racing
+  timeout); a rejected card SIGINTs the run (`interrupt(token)`) → think returns the declined text, job throws
+  `JobDeclined`. `agyArgv` refusals: model id → `BrainUnavailable(…, true)`, conversation id → plain Error. Status:
+  `agy --version` ≥ 1.4.7 (cached 10 min); ENOENT → "Antigravity CLI isn't installed". Usage keyed by conversation id.
+- 2026-10-25 · A4 · **Live (agy 1.4.7, gemini-3.8-flash-low, 3 runs).** (1) The http MCP shape `serverUrl` +
+  `headers` works headless from a workspace file; agy sends `server/discover`, `initialize`,
+  `notifications/initialized`, `tools/list`, then `tools/call`, every request with the run's bearer (24,835 in / 101
+  out tokens for that think). `call_mcp_tool`'s output carries agy's own "Created At / Completed At" lines before
+  the tool text. (2) `run_command` asked for "run pwd in folder sub": the model sent `cd sub && pwd`; the hook args
+  were only `CommandLine`, `WaitMsBeforeAsync`, `toolSummary` — **no `Cwd` arg was seen**, so its name is still
+  unconfirmed; the card shows the whole command line (the `cd` included), and an unknown folder-ish arg is denied
+  (A3). (3) A raw `-p "-say only the word ok"` was read as TEXT (SUCCESS "ok"); the `Task:` guard (RA3) stays as
+  belt and braces.
+  Re-run after the `yuri-brain` rename (1 think): a hyphenated server name works (37,900 in / 555 out tokens).
