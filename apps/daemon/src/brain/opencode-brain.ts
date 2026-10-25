@@ -33,15 +33,13 @@ import {
   spokenFailure,
   UNREACHABLE_MSG,
   UNREACHABLE_TEXT,
-  type Brain,
-  type BrainCapabilities,
   type BrainModelOption,
-  type BrainStatus,
   type RunJobOptions,
   type StageEvent,
   type ThinkRequest,
   type ThinkerStatus,
 } from './brain';
+import { OPENCODE_CAPABILITIES } from './opencode-adapter';
 
 export type { ThinkerStatus };
 
@@ -71,11 +69,6 @@ export interface BrainModel {
   providerID: string;
   modelID: string;
 }
-
-/** What opencode can do for the router (spec "Capabilities"). */
-export const OPENCODE_CAPABILITIES: BrainCapabilities = {
-  toolFreeRuns: true, approvals: 'cards', yuriTools: true, chooseSessionId: true, reportsCost: true, persistsAlways: true,
-};
 
 /**
  * What a run's TierModel means here (rulings R1/R2): `only` null = today's chain (`''` or the deep
@@ -1919,50 +1912,6 @@ export class OpencodeBrain {
 
 export const opencodeBrain = new OpencodeBrain();
 
-/**
- * OpencodeBrain as a `Brain`. Its own API stays as callers and tests use it today; the members
- * whose shapes differ in the contract are adapted here: `status` names the agent,
- * `openInTerminalCommand` is async and null instead of throwing, `listModels` is the flat list
- * with efforts (listModelOptions), and `ownsSession` is isOwnSession.
- */
-export function opencodeAsBrain(b: OpencodeBrain): Brain {
-  const named = (s: ThinkerStatus): BrainStatus => ({ ...s, agent: 'opencode' }) as BrainStatus;
-  return {
-    id: b.id,
-    capabilities: b.capabilities,
-    get status() { return named(b.status); },
-    setOnStatusChange: (fn) => b.setOnStatusChange((s) => fn(named(s))),
-    warm: () => b.warm(),
-    shutdown: () => b.shutdown(),
-    attemptThink: (req) => b.attemptThink(req),
-    summarise: (text, maxChars, opts) => b.summarise(text, maxChars, opts),
-    runJob: (task, cwd, opts) => b.runJob(task, cwd, opts),
-    takeUsage: (ids) => b.takeUsage(ids),
-    reopenUsage: (id) => b.reopenUsage(id),
-    get onSpend() { return b.onSpend; },
-    set onSpend(fn) { b.onSpend = fn; },
-    get onPermission() { return b.onPermission; },
-    set onPermission(fn) { b.onPermission = fn; },
-    get onPermissionResolved() { return b.onPermissionResolved; },
-    set onPermissionResolved(fn) { b.onPermissionResolved = fn; },
-    get onForm() { return b.onForm; },
-    set onForm(fn) { b.onForm = fn; },
-    get onFormResolved() { return b.onFormResolved; },
-    set onFormResolved(fn) { b.onFormResolved = fn; },
-    listPermissions: () => b.listPermissions(),
-    replyPermission: (id, reply) => b.replyPermission(id, reply),
-    ownsPermission: (id) => b.ownsPermission(id),
-    ownsForm: (id) => b.ownsForm(id),
-    ownsSession: (id) => b.isOwnSession(id),
-    listForms: () => b.listForms(),
-    replyForm: (id, answers) => b.replyForm(id, answers as Record<string, string | string[]>),
-    sessionInfo: (sid) => b.sessionInfo(sid),
-    sessionKind: (sid) => b.sessionKind(sid),
-    sessionWorkers: (sid) => b.sessionWorkers(sid),
-    digestSession: (sid, dir) => b.digestSession(sid, dir),
-    openInTerminalCommand: async (sid, dir) => {
-      try { return b.openInTerminalCommand(sid, dir); } catch { return null; }
-    },
-    listModels: () => b.listModelOptions(),
-  };
-}
+// The Brain view of this class lives in its own module (no runtime import of this one), so the
+// router can be loaded where tests mock this module. Re-exported for existing importers.
+export { OPENCODE_CAPABILITIES, opencodeAsBrain } from './opencode-adapter';

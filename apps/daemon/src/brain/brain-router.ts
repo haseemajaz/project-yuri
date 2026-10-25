@@ -1,0 +1,722 @@
+// apps/daemon/src/brain/brain-router.ts
+//
+// The one brain every caller talks to (tool-agent, period roller, job manager, server). It walks
+// the resolved `ai.brain` choices: picks the tier (tiers.ts), skips a brain for work it cannot do
+// safely (capabilities), falls back across agents for thinks and roll-ups, runs a job on the first
+// capable brain, and routes permission / form / session ids to the brain that owns them. It also
+// keeps each run's live progress (BrainTasks). See docs/superpowers/specs/2026-10-25-pluggable-brain-design.md
+// ("Routing", "Capabilities", "Model tiers", "Live progress").
+//
+// With no `ai.brain` there is one choice (opencode, smart tiers off): every think, summary and job
+// is today's opencode run, with today's strings, Activity entries and spend rows.
+
+import { randomUUID } from 'node:crypto';
+import type { YuriConfig } from '@yuri/shared-types';
+import { activityLog, describeError, type ActivityLog } from '../activity-log';
+import { addUsage, type Usage } from '../spend/usage';
+import type { SpendRecord } from '../spend/ledger';
+import type { PermissionReply, PermissionRequest } from './permissions';
+import type { YuriForm } from './forms';
+import type { Worker } from './workers';
+import {
+  BrainTimeout,
+  BrainUnavailable,
+  errorSessions,
+  spokenFailure,
+  UNREACHABLE_MSG,
+  type Brain,
+  type BrainStage,
+  type BrainStatus,
+  type RunJobOptions,
+  type SessionDigest,
+  type StageEvent,
+  type Tier,
+} from './brain';
+import { resolveBrainChoices, type BrainChoice, type BrainId, type ReasoningEffort, type TierModel } from './brain-choice';
+import { describeTier, pickTier, tierModel, type Depth } from './tiers';
+import { resolveThinkerModels } from './thinker-model';
+import { opencodeBrain, type BrainModel, type ConsultOptions } from './opencode-brain';
+import { opencodeAsBrain } from './opencode-adapter';
+
+// ─── Live progress ──────────────────────────────────────────────────────────────────────────────
+
+export type BrainTaskKind = 'think' | 'job' | 'routine' | 'bootstrap' | 'summary';
+
+export interface BrainProgress {
+  taskId: string;
+  kind: BrainTaskKind;
+  title: string;
+  stage: BrainStage;
+  detail?: string;
+  agent: BrainId;
+  model: string;
+  tier: Tier;
+  startedAt: number;
+  updatedAt: number;
+  log: Array<{ at: number; text: string }>;
+}
+
+const LOG_LINES = 50;
+const LOG_CHARS = 120;
+const THROTTLE_MS = 250;
+export const FINISHED_KEEP_MS = 10 * 60_000;
+const TERMINAL: ReadonlySet<BrainStage> = new Set(['done', 'failed', 'cancelled']);
+
+/** One line, at most `n` chars (the ellipsis included). */
+function clip(s: string, n = LOG_CHARS): string {
+  const one = s.replace(/\s+/g, ' ').trim();
+  return one.length > n ? `${one.slice(0, n - 1)}…` : one;
+}
+
+/**
+ * Every think / job / routine run / study / roll-up while it runs and for 10 minutes after: its
+ * stage, model, and a short user-safe log. `onChange` is throttled to 4 calls a second.
+ */
+export class BrainTasks {
+  private readonly tasks = new Map<string, BrainProgress & { endedAt?: number }>();
+  private lastEmit = -Infinity;
+  private timer: ReturnType<typeof setTimeout> | null = null;
+
+  constructor(private readonly o: { onChange(tasks: BrainProgress[]): void; now?: () => number }) {}
+
+  private now(): number {
+    return this.o.now ? this.o.now() : Date.now();
+  }
+
+  begin(i: Omit<BrainProgress, 'taskId' | 'stage' | 'startedAt' | 'updatedAt' | 'log'> & { taskId?: string }): string {
+    const taskId = i.taskId || `bt_${randomUUID().slice(0, 8)}`;
+    const at = this.now();
+    this.tasks.set(taskId, { ...i, title: clip(i.title, 80), taskId, stage: 'queued', startedAt: at, updatedAt: at, log: [] });
+    this.changed();
+    return taskId;
+  }
+
+  stage(taskId: string, e: StageEvent & { agent?: BrainId; model?: string; tier?: Tier }): void {
+    const t = this.tasks.get(taskId);
+    if (!t || t.endedAt !== undefined) return;
+    const at = this.now();
+    t.stage = e.stage;
+    if (e.detail !== undefined) t.detail = clip(e.detail);
+    else delete t.detail;
+    if (e.agent) t.agent = e.agent;
+    if (e.model !== undefined) t.model = e.model;
+    if (e.tier) t.tier = e.tier;
+    // A fallback's own line is its detail ("Claude was busy — trying opencode").
+    const line = e.logLine ?? (e.stage === 'retrying' ? e.detail : undefined);
+    if (line) {
+      t.log.push({ at, text: clip(line) });
+      if (t.log.length > LOG_LINES) t.log.splice(0, t.log.length - LOG_LINES);
+    }
+    t.updatedAt = at;
+    this.changed();
+  }
+
+  end(taskId: string, stage: 'done' | 'failed' | 'cancelled'): void {
+    const t = this.tasks.get(taskId);
+    if (!t || t.endedAt !== undefined) return;
+    const at = this.now();
+    t.stage = stage;
+    delete t.detail;
+    t.updatedAt = at;
+    t.endedAt = at;
+    this.changed();
+    const drop = setTimeout(() => { if (this.prune()) this.changed(); }, FINISHED_KEEP_MS + 1);
+    drop.unref?.();
+  }
+
+  list(): BrainProgress[] {
+    this.prune();
+    return [...this.tasks.values()].map(({ endedAt: _e, ...t }) => ({ ...t, log: [...t.log] }));
+  }
+
+  private prune(): boolean {
+    const cutoff = this.now() - FINISHED_KEEP_MS;
+    let dropped = false;
+    for (const [id, t] of this.tasks) {
+      if (t.endedAt !== undefined && t.endedAt <= cutoff) { this.tasks.delete(id); dropped = true; }
+    }
+    return dropped;
+  }
+
+  private changed(): void {
+    if (this.timer) return;
+    const wait = this.lastEmit + THROTTLE_MS - this.now();
+    if (wait <= 0) { this.emit(); return; }
+    this.timer = setTimeout(() => this.emit(), wait);
+    this.timer.unref?.();
+  }
+
+  private emit(): void {
+    this.timer = null;
+    this.lastEmit = this.now();
+    try { this.o.onChange(this.list()); } catch (e) { console.error('[YURI:brain] tasks onChange failed:', e); }
+  }
+}
+
+// ─── Capabilities ───────────────────────────────────────────────────────────────────────────────
+
+export type WorkKind = 'think' | 'summary' | 'job' | 'routine-allow' | 'routine' | 'bootstrap';
+
+/** Whether a brain may safely be given this kind of work (spec "Capabilities"). */
+export function canRun(b: Brain, kind: WorkKind): boolean {
+  switch (kind) {
+    case 'summary': return b.capabilities.toolFreeRuns;
+    case 'job':
+    case 'routine-allow': return b.capabilities.approvals !== 'none';
+    default: return true;
+  }
+}
+
+function skipReason(kind: WorkKind): string {
+  return kind === 'summary' ? 'no tool-free mode for roll-ups' : "can't send its approvals to your cards";
+}
+
+// ─── Router ─────────────────────────────────────────────────────────────────────────────────────
+
+export interface RouterDeps {
+  activity: ActivityLog;
+  projectDirs(): string[];
+}
+
+export type RouterConsultOptions = ConsultOptions & { depth?: Depth; effort?: ReasoningEffort };
+
+export type RouterJobOptions = Omit<RunJobOptions, 'kind'> & {
+  depth?: Depth;
+  effort?: ReasoningEffort;
+  kind?: 'job' | 'routine' | 'bootstrap';
+  /**
+   * The brain, tier and model a job runs on (again on a step-down). `label` is the describeTier
+   * text for the spend row, or null when routing is today's single opencode (labels unchanged).
+   */
+  onRoute?: (r: { agent: BrainId; label: string | null }) => void;
+};
+
+const AGENT_NAME: Record<BrainId, string> = { opencode: 'opencode', claude: 'Claude', agy: 'Antigravity' };
+const DEFAULT_CHOICE: BrainChoice = { agent: 'opencode', tiers: {} };
+const errText = (err: unknown): string => (err as Error)?.message ?? String(err);
+
+interface Candidate { brain: Brain; choice: BrainChoice }
+
+export class BrainRouter {
+  private readonly brains = new Map<BrainId, Brain>();
+  private choices: BrainChoice[] = [DEFAULT_CHOICE];
+  private smart = false;
+  private statusListener: ((s: BrainStatus) => void) | null = null;
+  /** Skip notes already in the Activity log (one per agent and kind of work, per process). */
+  private readonly skipNoted = new Set<string>();
+  readonly tasks: BrainTasks;
+  /** Live progress changed (throttled). The `brain_tasks` broadcast subscribes here (I2). */
+  onTasksChange: ((tasks: BrainProgress[]) => void) | null = null;
+
+  /** Every brain's handlers fan in to these (set once by the server). */
+  onSpend: ((r: SpendRecord) => void) | null = null;
+  onPermission: ((p: PermissionRequest) => void) | null = null;
+  onPermissionResolved: ((id: string, reply: string) => void) | null = null;
+  onForm: ((f: YuriForm) => void) | null = null;
+  onFormResolved: ((id: string) => void) | null = null;
+
+  constructor(private deps: RouterDeps) {
+    this.tasks = new BrainTasks({ onChange: (t) => this.onTasksChange?.(t) });
+  }
+
+  /** Where Yuri's project folders come from (a job there may reach the max tier). */
+  setProjectDirs(fn: () => string[]): void {
+    this.deps = { ...this.deps, projectDirs: fn };
+  }
+
+  register(b: Brain): void {
+    this.brains.set(b.id, b);
+    b.onSpend = (r) => this.onSpend?.(r);
+    b.onPermission = (p) => this.onPermission?.(p);
+    b.onPermissionResolved = (id, reply) => this.onPermissionResolved?.(id, reply);
+    b.onForm = (f) => this.onForm?.(f);
+    b.onFormResolved = (id) => this.onFormResolved?.(id);
+    if (this.statusListener) b.setOnStatusChange(() => this.emitStatus());
+  }
+
+  /** An empty list means "today's opencode" (R11), never "no brain". */
+  configure(r: { choices: BrainChoice[]; smartTiers: boolean }): void {
+    this.choices = r.choices.length ? r.choices : [DEFAULT_CHOICE];
+    this.smart = r.smartTiers;
+  }
+
+  brainFor(id: string): Brain | null {
+    return this.brains.get(id as BrainId) ?? null;
+  }
+
+  /** Today's routing: one opencode choice, tiers off. Labels then stay exactly as they were. */
+  private get plain(): boolean {
+    return !this.smart && this.choices.length === 1 && this.choices[0].agent === 'opencode';
+  }
+
+  private get opencode(): Brain | null {
+    return this.brains.get('opencode') ?? null;
+  }
+
+  // ── Status ──
+
+  /** The primary brain's status (the first configured one that is registered). */
+  get status(): BrainStatus {
+    return this.statuses[0] ?? { state: 'idle', binary: null, agent: 'opencode' };
+  }
+
+  get statuses(): BrainStatus[] {
+    const seen = new Set<BrainId>();
+    const out: BrainStatus[] = [];
+    for (const c of this.choices) {
+      const b = this.brains.get(c.agent);
+      if (!b || seen.has(b.id)) continue;
+      seen.add(b.id);
+      out.push(b.status);
+    }
+    if (!out.length && this.opencode) out.push(this.opencode.status);
+    return out;
+  }
+
+  /** The status of the brain that would run this kind of work now. */
+  statusFor(kind: WorkKind): BrainStatus {
+    return (this.candidates(kind, null)[0]?.brain ?? this.opencode)?.status ?? this.status;
+  }
+
+  /** One listener for every brain's status changes; called with the primary's. */
+  setOnStatusChange(fn: (s: BrainStatus) => void): void {
+    const first = !this.statusListener;
+    this.statusListener = fn;
+    if (first) for (const b of this.brains.values()) b.setOnStatusChange(() => this.emitStatus());
+  }
+
+  private emitStatus(): void {
+    try { this.statusListener?.(this.status); } catch (e) { console.error('[YURI:brain] status listener failed:', e); }
+  }
+
+  /** Never throws. */
+  async warm(): Promise<void> {
+    const ids = new Set(this.choices.map((c) => c.agent));
+    await Promise.all([...this.brains.values()].filter((b) => ids.has(b.id)).map((b) => b.warm().catch(() => {})));
+  }
+
+  async shutdown(): Promise<void> {
+    await Promise.all([...this.brains.values()].map((b) => b.shutdown().catch((e) => console.warn('[YURI:brain] shutdown failed:', errText(e)))));
+  }
+
+  // ── Choosing ──
+
+  /** The configured brains that may do this work, in order; skipped ones go in the trace (and Activity, once). */
+  private candidates(kind: WorkKind, trace: string[] | null): Candidate[] {
+    const out: Candidate[] = [];
+    const seen = new Set<BrainId>();
+    for (const choice of this.choices) {
+      if (seen.has(choice.agent)) continue;
+      seen.add(choice.agent);
+      const b = this.brains.get(choice.agent);
+      if (!b) {
+        trace?.push(`${choice.agent} skipped: not set up`);
+        continue;
+      }
+      if (!canRun(b, kind)) {
+        if (trace) {
+          const line = `${choice.agent} skipped: ${skipReason(kind)}`;
+          trace.push(line);
+          const key = `${choice.agent}:${kind}`;
+          if (!this.skipNoted.has(key)) {
+            this.skipNoted.add(key);
+            this.deps.activity.record({ kind: kind === 'summary' || kind === 'think' ? 'think' : 'job', status: 'info', title: line });
+          }
+        }
+        continue;
+      }
+      out.push({ brain: b, choice });
+    }
+    return out;
+  }
+
+  /** The candidates, with opencode as the implicit last resort when none of them can do it. */
+  private plan(kind: WorkKind, trace: string[]): Candidate[] {
+    const list = this.candidates(kind, trace);
+    if (!list.length && this.opencode) {
+      list.push({ brain: this.opencode, choice: this.choices.find((c) => c.agent === 'opencode') ?? DEFAULT_CHOICE });
+    }
+    return list;
+  }
+
+  /** The tier's model, noting once per run an effort this agent cannot take (R5). */
+  private modelFor(choice: BrainChoice, tier: Tier, effort?: ReasoningEffort): { tier: Tier; model: TierModel } | null {
+    const tm = tierModel(choice, tier, effort);
+    if (tm && choice.agent === 'agy') {
+      const asked = effort ?? choice.tiers[tm.tier]?.effort;
+      if (asked && asked !== 'default') {
+        this.deps.activity.record({ kind: 'think', status: 'info', title: `effort ${asked} isn't available for agy/${tm.model.model}` });
+      }
+    }
+    return tm;
+  }
+
+  private stage(taskId: string, s: StageEvent): void {
+    this.tasks.stage(taskId, s);
+  }
+
+  // ── Thinks ──
+
+  /**
+   * A think, spoken back. Never throws: a failure is today's sentence (spokenFailure). Tries each
+   * brain in order; a quick think that fails once more on the same brain's deep model first, a max
+   * think whose model is out steps down to deep. Spend is booked once, success or not.
+   */
+  async consult(task: string, context = '', opts: RouterConsultOptions = {}): Promise<string> {
+    const timeoutMs = opts.timeoutMs ?? 90_000;
+    const prompt = context.trim()
+      ? `${context.trim()}\n\n---\n\nUser request: ${task}\n\nAnswer directly and concisely. If this needs multi-step work, do the reasoning and give the final answer/result.`
+      : task;
+    const tier = pickTier({ kind: 'think', task, cwd: opts.cwd, projectDirs: this.deps.projectDirs(), smart: this.smart, ...(opts.depth ? { depth: opts.depth } : {}) });
+    const trace: string[] = [];
+    const plan = this.plan('think', trace);
+    const t0 = Date.now();
+    const taskId = this.tasks.begin({ kind: 'think', title: task.split('\n')[0], agent: plan[0]?.brain.id ?? 'opencode', model: '', tier });
+    const tried: string[] = [];
+    let usage: Usage | null = null;
+    let refId: string | undefined;
+    let spendAgent: BrainId = plan[0]?.brain.id ?? 'opencode';
+    let lastLabel = '';
+    let lastErr: unknown = new BrainUnavailable(UNREACHABLE_MSG);
+    let attempts = 0;
+
+    const book = (b: Brain, sessions: string[]) => {
+      if (!refId && sessions.length) refId = sessions[0];
+      const u = b.takeUsage(sessions);
+      if (u) usage = usage ? addUsage(usage, u) : u;
+    };
+    const facts = () => ({
+      models: tried.join(' → ') || '(none)',
+      prompt: `${prompt.length} chars (~${Math.round(prompt.length / 4)} tokens)`,
+      timeout: `${timeoutMs / 1000}s`,
+      duration: `${((Date.now() - t0) / 1000).toFixed(1)}s`,
+      cwd: opts.cwd ?? '(think folder)',
+      task: task.slice(0, 200),
+    });
+    const suffix = () => (this.plain ? '' : ` · ${lastLabel}`);
+
+    try {
+      walk: for (let i = 0; i < plan.length; i++) {
+        const { brain: b, choice } = plan[i];
+        let runTier: Tier = tier;
+        for (;;) {
+          const tm = this.modelFor(choice, runTier, opts.effort);
+          if (!tm) {
+            trace.push(`${b.id} skipped: no ${runTier} model`);
+            continue walk;
+          }
+          lastLabel = describeTier(b.id, tm.tier, tm.model);
+          tried.push(lastLabel);
+          spendAgent = b.id;
+          attempts++;
+          this.tasks.stage(taskId, { stage: 'starting', agent: b.id, model: tm.model.model || 'default', tier: tm.tier });
+          let failure: unknown;
+          try {
+            const out = await b.attemptThink({
+              task, prompt, timeoutMs, ...(opts.cwd ? { cwd: opts.cwd } : {}),
+              profile: opts.profile ?? 'readonly', workers: opts.workers ?? [], model: tm.model, trace,
+              onStage: (s) => this.stage(taskId, s),
+            });
+            book(b, out.sessions);
+            if (out.text.trim() || tm.tier !== 'fast') {
+              console.log(`[YURI:brain] think done in ${((Date.now() - t0) / 1000).toFixed(1)}s — ${lastLabel}, answer=${out.text.length} chars`);
+              if (trace.some((l) => /failed|hung/.test(l))) {
+                this.deps.activity.record({
+                  kind: 'think', status: 'info', title: 'think · answered after fallback',
+                  detail: trace.filter((l) => /failed|hung/.test(l)).length + ' model attempt(s) failed before one answered' + suffix(),
+                  debug: { trace, facts: facts() },
+                });
+              }
+              this.tasks.end(taskId, 'done');
+              return out.text;
+            }
+            failure = new Error('empty answer');
+          } catch (err) {
+            book(b, errorSessions(err));
+            failure = err;
+          }
+          lastErr = failure;
+          const msg = errText(failure);
+          // A quick think that failed, timed out or came back empty: once more on this brain's deep model.
+          if (tm.tier === 'fast') {
+            const deep = tierModel(choice, 'deep', opts.effort);
+            if (deep && deep.tier === 'deep') {
+              const to = describeTier(b.id, 'deep', deep.model);
+              trace.push(`${lastLabel} failed → ${to} (${msg.slice(0, 160)})`);
+              this.stage(taskId, { stage: 'retrying', detail: `${lastLabel} failed — trying ${to}` });
+              runTier = 'deep';
+              continue;
+            }
+          }
+          // A max model that is out (usage limit, not offered): the same brain's deep model.
+          if (tm.tier === 'max' && failure instanceof BrainUnavailable && failure.modelUnavailable) {
+            const deep = tierModel(choice, 'deep', opts.effort);
+            if (deep && deep.tier === 'deep') {
+              const to = describeTier(b.id, 'deep', deep.model);
+              trace.push(`${lastLabel} unavailable → ${to} (${msg.slice(0, 160)})`);
+              this.stage(taskId, { stage: 'retrying', detail: `${lastLabel} unavailable — trying ${to}` });
+              runTier = 'deep';
+              continue;
+            }
+          }
+          if (!(failure instanceof BrainUnavailable || failure instanceof BrainTimeout)) break walk;
+          const next = plan[i + 1];
+          if (next) {
+            const nt = tierModel(next.choice, tier, opts.effort);
+            const to = nt ? describeTier(next.brain.id, nt.tier, nt.model) : next.brain.id;
+            trace.push(`${lastLabel} failed → ${to} (${msg.slice(0, 160)})`);
+            this.stage(taskId, { stage: 'retrying', detail: `${AGENT_NAME[b.id]} was busy — trying ${AGENT_NAME[next.brain.id]}` });
+          }
+          continue walk;
+        }
+      }
+
+      const msg = errText(lastErr);
+      // Today's unreachable think records nothing (the brain's own outage entry already did).
+      const unreachableOnly = attempts <= 1 && lastErr instanceof BrainUnavailable && msg === UNREACHABLE_MSG;
+      if (!unreachableOnly) {
+        trace.push(`gave up: ${msg}`);
+        this.deps.activity.record({
+          kind: 'think', status: 'failed', title: 'think · failed',
+          detail: `${msg === 'timeout' ? 'Timed out' : msg === 'provider-unavailable' ? 'Every model returned a provider error' : msg.slice(0, 120)} — ${task.slice(0, 80)}${suffix()}`,
+          debug: { error: describeError(lastErr), trace, facts: facts() },
+        });
+        console.error('[YURI:brain] think failed:', msg);
+      }
+      this.tasks.end(taskId, 'failed');
+      return spokenFailure(lastErr);
+    } finally {
+      const spent: Usage | null = usage;
+      if (spent && this.onSpend) {
+        try {
+          this.onSpend({ source: 'think', agent: spendAgent, refId: refId ?? taskId, label: task.split('\n')[0] + suffix(), usage: spent });
+        } catch (e) { console.error('[YURI:brain] onSpend failed:', e); }
+      }
+    }
+  }
+
+  // ── Roll-ups ──
+
+  /**
+   * A roll-up on the first brain that can run with no tools. Throws the last error (the roller
+   * counts failures); a brain that is unavailable hands it to the next.
+   */
+  async summarise(text: string, maxChars: number, opts: { timeoutMs?: number } = {}): Promise<string> {
+    const trace: string[] = [];
+    const plan = this.plan('summary', trace);
+    const tier = pickTier({ kind: 'summary', task: '', projectDirs: [], smart: this.smart });
+    const taskId = this.tasks.begin({ kind: 'summary', title: 'Summary', agent: plan[0]?.brain.id ?? 'opencode', model: '', tier });
+    let lastErr: unknown = new Error('No brain can write summaries right now');
+    for (let i = 0; i < plan.length; i++) {
+      const { brain: b, choice } = plan[i];
+      const tm = this.modelFor(choice, tier);
+      if (!tm) continue;
+      this.tasks.stage(taskId, { stage: 'starting', agent: b.id, model: tm.model.model || 'default', tier: tm.tier });
+      try {
+        const out = await b.summarise(text, maxChars, {
+          ...(opts.timeoutMs !== undefined ? { timeoutMs: opts.timeoutMs } : {}),
+          model: tm.model,
+          onStage: (s) => this.stage(taskId, s),
+        });
+        this.tasks.end(taskId, 'done');
+        return out;
+      } catch (err) {
+        lastErr = err;
+        const next = plan[i + 1];
+        if (!(err instanceof BrainUnavailable) || !next) break;
+        trace.push(`${describeTier(b.id, tm.tier, tm.model)} failed → ${next.brain.id} (${errText(err).slice(0, 160)})`);
+        this.stage(taskId, { stage: 'retrying', detail: `${AGENT_NAME[b.id]} was busy — trying ${AGENT_NAME[next.brain.id]}` });
+      }
+    }
+    this.tasks.end(taskId, 'failed');
+    throw lastErr;
+  }
+
+  // ── Jobs ──
+
+  /**
+   * A job on the first capable brain whose status is not failed (opencode when none is). No
+   * fallback once it started: its side effects make a silent re-run unsafe. A max model that is
+   * out before the run started steps down to deep on the same brain. Calls the brain's runJob
+   * synchronously, so `onSession` and the call itself happen as they did on opencode.
+   */
+  runJob(task: string, cwd: string, opts: RouterJobOptions = {}): Promise<string> {
+    const { depth, effort, kind: wanted, onRoute, onSession, onStage, ...rest } = opts;
+    const kind: 'job' | 'routine' | 'bootstrap' = wanted ?? (opts.routineRunId ? 'routine' : 'job');
+    const work: WorkKind = opts.profile === 'routine-allow' ? 'routine-allow' : kind;
+    const trace: string[] = [];
+    let pick: Candidate | null = null;
+    if (opts.resumeSessionId) {
+      const owner = this.ownerOf(opts.resumeSessionId);
+      if (owner) pick = { brain: owner, choice: this.choices.find((c) => c.agent === owner.id) ?? DEFAULT_CHOICE };
+    } else {
+      pick = this.candidates(work, trace).find((c) => c.brain.status.state !== 'failed') ?? null;
+      if (!pick && this.opencode) pick = { brain: this.opencode, choice: this.choices.find((c) => c.agent === 'opencode') ?? DEFAULT_CHOICE };
+    }
+    if (!pick) return Promise.reject(new Error('No brain can run this job right now.'));
+    const { brain: b, choice } = pick;
+    const tier = pickTier({ kind, task, cwd, projectDirs: this.deps.projectDirs(), smart: this.smart, ...(depth ? { depth } : {}) });
+    const first = this.modelFor(choice, tier, effort) ?? { tier: 'deep' as Tier, model: { model: '' } };
+    const taskId = this.tasks.begin({ kind, title: task.split('\n')[0], agent: b.id, model: first.model.model || 'default', tier: first.tier });
+    let started = false;
+
+    const run = (tm: { tier: Tier; model: TierModel }): Promise<string> => {
+      try { onRoute?.({ agent: b.id, label: this.plain ? null : describeTier(b.id, tm.tier, tm.model) }); } catch (e) { console.error('[YURI:brain] onRoute failed:', e); }
+      this.tasks.stage(taskId, { stage: 'starting', agent: b.id, model: tm.model.model || 'default', tier: tm.tier });
+      const jobOpts: RunJobOptions & { model: TierModel } = {
+        ...rest,
+        ...(kind === 'bootstrap' ? { kind: 'bootstrap' as const } : wanted === 'job' ? { kind: 'job' as const } : {}),
+        model: tm.model,
+        onSession: (sid) => { started = true; onSession?.(sid); },
+        onStage: (s) => {
+          this.stage(taskId, s);
+          try { onStage?.(s); } catch (e) { console.error('[YURI:brain] onStage failed:', e); }
+        },
+      };
+      return b.runJob(task, cwd, jobOpts);
+    };
+
+    return run(first)
+      .catch((err) => {
+        if (!started && first.tier === 'max' && err instanceof BrainUnavailable && err.modelUnavailable) {
+          const deep = tierModel(choice, 'deep', effort);
+          if (deep && deep.tier === 'deep') {
+            const from = describeTier(b.id, first.tier, first.model);
+            this.stage(taskId, { stage: 'retrying', detail: `${from} unavailable — trying ${describeTier(b.id, 'deep', deep.model)}` });
+            return run(deep);
+          }
+        }
+        throw err;
+      })
+      .then(
+        (text) => { this.tasks.end(taskId, 'done'); return text; },
+        (err) => {
+          const name = (err as Error)?.name;
+          this.tasks.end(taskId, name === 'AbortError' || name === 'JobDeclined' ? 'cancelled' : 'failed');
+          throw err;
+        },
+      );
+  }
+
+  // ── Ids: the brain that owns them (opencode for any id no other brain claims) ──
+
+  private owner(test: (b: Brain) => boolean): Brain | null {
+    for (const b of this.brains.values()) {
+      if (b.id === 'opencode') continue;
+      try { if (test(b)) return b; } catch { /* not this one */ }
+    }
+    return this.opencode;
+  }
+
+  /** The brain a session belongs to. */
+  ownerOf(sessionId: string): Brain | null {
+    return this.owner((b) => b.ownsSession(sessionId));
+  }
+
+  ownsSession(id: string): boolean {
+    return [...this.brains.values()].some((b) => { try { return b.ownsSession(id); } catch { return false; } });
+  }
+
+  ownsPermission(id: string): boolean {
+    return [...this.brains.values()].some((b) => { try { return b.ownsPermission(id); } catch { return false; } });
+  }
+
+  ownsForm(id: string): boolean {
+    return [...this.brains.values()].some((b) => { try { return b.ownsForm(id); } catch { return false; } });
+  }
+
+  /** What these sessions cost, summed over the brains that own them; null when nothing was seen. */
+  takeUsage(ids: string[]): Usage | null {
+    const byBrain = new Map<Brain, string[]>();
+    for (const id of ids) {
+      const b = this.ownerOf(id);
+      if (!b) continue;
+      byBrain.set(b, [...(byBrain.get(b) ?? []), id]);
+    }
+    let total: Usage | null = null;
+    for (const [b, sids] of byBrain) {
+      const u = b.takeUsage(sids);
+      if (u) total = total ? addUsage(total, u) : u;
+    }
+    return total;
+  }
+
+  reopenUsage(id: string): void {
+    this.ownerOf(id)?.reopenUsage(id);
+  }
+
+  listPermissions(): PermissionRequest[] {
+    return [...this.brains.values()].flatMap((b) => b.listPermissions());
+  }
+
+  replyPermission(id: string, reply: PermissionReply): Promise<{ ok: boolean; error?: string }> {
+    const b = this.owner((x) => x.ownsPermission(id));
+    return b ? b.replyPermission(id, reply) : Promise.resolve({ ok: false, error: 'No brain owns this request' });
+  }
+
+  listForms(): YuriForm[] {
+    return [...this.brains.values()].flatMap((b) => b.listForms());
+  }
+
+  replyForm(id: string, answers: Record<string, unknown>): Promise<boolean> {
+    const b = this.owner((x) => x.ownsForm(id));
+    return b ? b.replyForm(id, answers) : Promise.resolve(false);
+  }
+
+  sessionInfo(sid: string): Promise<{ directory?: string; title?: string } | null> {
+    return this.ownerOf(sid)?.sessionInfo(sid) ?? Promise.resolve(null);
+  }
+
+  sessionKind(sid: string): Promise<string | undefined> {
+    return this.ownerOf(sid)?.sessionKind(sid) ?? Promise.resolve(undefined);
+  }
+
+  sessionWorkers(sid: string): Promise<Worker[]> {
+    return this.ownerOf(sid)?.sessionWorkers(sid) ?? Promise.resolve([]);
+  }
+
+  digestSession(sid: string, dir: string): Promise<SessionDigest | null> {
+    return this.ownerOf(sid)?.digestSession(sid, dir) ?? Promise.resolve(null);
+  }
+
+  openInTerminalCommand(sid: string, dir: string): Promise<{ command: string; env: Record<string, string> } | null> {
+    return this.ownerOf(sid)?.openInTerminalCommand(sid, dir) ?? Promise.resolve(null);
+  }
+}
+
+// ─── Config ─────────────────────────────────────────────────────────────────────────────────────
+
+/** `provider/model[#variant]` → the pair opencode's chain uses. */
+function pairOf(model: string): BrainModel | null {
+  const ref = model.split('#', 1)[0];
+  const slash = ref.indexOf('/');
+  if (slash <= 0 || slash === ref.length - 1) return null;
+  return { providerID: ref.slice(0, slash), modelID: ref.slice(slash + 1) };
+}
+
+/**
+ * opencode's own model chain (R1): the opencode choice's deep model, else `ai.thinker`, with the
+ * thinker's same-provider fallbacks. Without `ai.brain` this is exactly resolveThinkerModels.
+ */
+export function opencodeChain(choice: BrainChoice | undefined, thinker: BrainModel[]): [BrainModel | undefined, BrainModel[]] {
+  const deep = choice?.tiers.deep?.model ? pairOf(choice.tiers.deep.model) : null;
+  const pin = thinker[0];
+  if (!deep || (pin && pin.providerID === deep.providerID && pin.modelID === deep.modelID)) return [pin, thinker.slice(1)];
+  return [deep, thinker.slice(1).filter((m) => m.providerID === deep.providerID)];
+}
+
+export const brain = new BrainRouter({ activity: activityLog, projectDirs: () => [] });
+brain.register(opencodeAsBrain(opencodeBrain));
+
+/** Apply `ai.brain` / `ai.thinker` to the router and to opencode's own chain. */
+export function applyBrainConfig(config: YuriConfig, router: BrainRouter = brain, oc: { configure(m?: BrainModel, f?: BrainModel[]): void } = opencodeBrain): void {
+  let resolved = resolveBrainChoices(config);
+  if (!resolved.choices.length) {
+    // Nothing usable in ai.brain (R11): today's opencode, pinned by ai.thinker.
+    const fallback = resolveBrainChoices({ ...config, ai: { ...config.ai, brain: undefined } });
+    resolved = { choices: fallback.choices, smartTiers: resolved.smartTiers };
+  }
+  const [model, fallbacks] = opencodeChain(resolved.choices.find((c) => c.agent === 'opencode'), resolveThinkerModels(config));
+  oc.configure(model, fallbacks);
+  router.configure(resolved);
+}

@@ -34,12 +34,13 @@ import { OVER_BUDGET_REFUSAL, SpendGuard, overBudgetAction, parseDailyBudget } f
 import type { TextProvider, StructuredRequest, StructuredResult } from './providers/text-provider';
 import { findExecutable } from './system-path';
 import { removeTokenFile, verifyUpgrade, writeTokenFile, type SocketAuth } from './socket-auth';
-import { opencodeBrain, type ThinkerStatus, type Worker } from './brain/opencode-brain';
+import { opencodeBrain, type Worker } from './brain/opencode-brain';
+import { applyBrainConfig, brain } from './brain/brain-router';
+import type { ThinkerStatus } from './brain/brain';
 import { answersFromQuestionReply, failedFormReply, formQuestion, formSpeech, formToQuestionRequest, isYuriFormId, type YuriForm } from './brain/forms';
 import { brainCanRun, thinkerStatusMessage } from './brain/thinker-status';
 import { openInTerminalTab } from './brain/open-terminal';
 import { DENIED_MSG } from './notch/actions';
-import { resolveThinkerModels } from './brain/thinker-model';
 import { duplicateThink } from './brain/think-guard';
 import { jobManager, routineJobOutcome, type Job } from './job-manager';
 import { agentsPromptBlock, applyAgentsUpdate, checkDispatch } from './agents/agent-policy';
@@ -232,8 +233,8 @@ export class DaemonServer {
     days: () => this.periodDays(),
     existing: () => this.periodStore.list(),
     put: (p) => this.periodStore.put(p),
-    summarise: (text, max) => opencodeBrain.summarise(text, max, { timeoutMs: ROLLUP_TIMEOUT_MS }),
-    thinkerReady: () => opencodeBrain.status.state === 'ready',
+    summarise: (text, max) => brain.summarise(text, max, { timeoutMs: ROLLUP_TIMEOUT_MS }),
+    thinkerReady: () => brain.statusFor('summary').state === 'ready',
     brainBusy: () => this.brainBusy(),
     record: (a) => (a.status === 'running'
       ? activityLog.record({ kind: 'think', status: 'running', title: a.title, detail: a.detail, refId: a.refId })
@@ -505,7 +506,7 @@ export class DaemonServer {
     });
 
     // Every think and job (opencode, Claude Code, agy, delegated, routine runs) books its spend here.
-    opencodeBrain.onSpend = jobManager.onSpend = (r) => this.spendLedger.record(r);
+    brain.onSpend = jobManager.onSpend = (r) => this.spendLedger.record(r);
     this.spendLedger.onChange(() => this.spendChanged());
 
     // Let Yuri bind a name to the current speaker's voiceprint (quota-free DB write),
@@ -580,6 +581,8 @@ export class DaemonServer {
     this.toolAgent.setSpendGate((label) => this.overBudgetGate(label));
     this.toolAgent.setConversationMode((mode, bargeIn) => this.switchConversationMode(mode, bargeIn));
     this.toolAgent.setProjectDirsFn(() => this.config.projectDirs ?? []);
+    // A job in one of these folders may reach the max tier (brain/tiers.ts jobTier).
+    brain.setProjectDirs(() => this.config.projectDirs ?? []);
     this.projectHooks = {
       touch: (dir) => this.noteProject(dir),
       editNotes: (dir, note, text, action) => this.editProjectNotes(dir, note, text, action),
@@ -654,10 +657,10 @@ export class DaemonServer {
       kind: 'error', status: 'failed', title: 'Antigravity approvals unavailable',
       detail: `Antigravity job ${jobId.replace(/^job_/, '').slice(0, 4)} runs without asking before commands: integrations failed to start, so approvals are unavailable.`,
     });
-    // opencode approvals: a session stops and waits until someone answers, so
+    // Her brains' approvals: a session stops and waits until someone answers, so
     // each one becomes a toast in every window (and a word from Yuri).
-    opencodeBrain.onPermission = (req) => this.handlePermissionAsked(req);
-    opencodeBrain.onPermissionResolved = (id, reply) => {
+    brain.onPermission = (req) => this.handlePermissionAsked(req);
+    brain.onPermissionResolved = (id, reply) => {
       this.broadcast({ type: 'permission_resolved', id, reply });
       activityLog.update(`perm-${id}`, {
         status: reply === 'reject' ? 'failed' : reply === 'expired' ? 'info' : 'ok',
@@ -666,8 +669,8 @@ export class DaemonServer {
     };
 
     // Questions from Yuri's own opencode sessions (v2 forms): the same card the user's agents' questions use.
-    opencodeBrain.onForm = (f) => this.handleFormAsked(f);
-    opencodeBrain.onFormResolved = (id) => {
+    brain.onForm = (f) => this.handleFormAsked(f);
+    brain.onFormResolved = (id) => {
       this.formReplyFailed.delete(id);
       this.broadcast({ type: 'agent_question_resolved', id: `yuri-form-${id}` });
       activityLog.update(`form-${id}`, { status: 'ok', detail: 'Answered or no longer waiting' });
@@ -870,7 +873,7 @@ export class DaemonServer {
     // The git view first (any agent); opencode's own digest refines it below.
     let files: string[] | undefined = changed?.length ? changed : undefined;
     if (job.agent === 'opencode' && job.sessionId && job.cwd) {
-      const d = await opencodeBrain.digestSession(job.sessionId, job.cwd).catch(() => null);
+      const d = await brain.digestSession(job.sessionId, job.cwd).catch(() => null);
       if (d) {
         if (d.outcome) outcome = d.outcome;
         if (d.files.length) files = d.files;
@@ -1125,14 +1128,14 @@ export class DaemonServer {
     // Studies run on her own pinned opencode, so they wait for her brain (not the user's PATH):
     // a download, version mismatch or failed start is not a daily failure toast, and an
     // unattempted study runs on a later touch once the brain is up.
-    if (brainCanRun(opencodeBrain.status)) {
+    if (brainCanRun(brain.statusFor('bootstrap'))) {
       // 'plan' is opencode's read-only agent: studying a repo nobody asked her to touch must not edit it.
       void this.projectMemory.maybeBootstrap(record, (prompt, cwd) => {
         this.bootstrapsRunning++;
         // Not a job-manager job, so its spend is booked here (runBooked) or the study never counts.
         return runBooked(
-          (onSession) => opencodeBrain.runJob(prompt, cwd, { timeoutMs: 10 * 60_000, agent: 'plan', profile: 'readonly', kind: 'bootstrap', onSession }),
-          { label: `Study ${record.name}`, takeUsage: (ids) => opencodeBrain.takeUsage(ids), record: (r) => this.spendLedger.record(r) },
+          (onSession) => brain.runJob(prompt, cwd, { timeoutMs: 10 * 60_000, agent: 'plan', profile: 'readonly', kind: 'bootstrap', onSession }),
+          { label: `Study ${record.name}`, takeUsage: (ids) => brain.takeUsage(ids), record: (r) => this.spendLedger.record(r) },
         ).finally(() => { this.bootstrapsRunning--; });
       })
         .then((r) => {
@@ -1265,7 +1268,7 @@ export class DaemonServer {
     if (res.errors.length) {
       activityLog.record({ kind: 'error', status: 'failed', title: 'settings · not saved', detail: res.errors.join(' ') });
     }
-    if (res.thinker) this.applyModelSwitch();
+    if (res.thinker || res.brain) this.applyModelSwitch();
     if (res.restart.length) {
       activityLog.record({ kind: 'system', status: 'info', title: 'settings · restart needed', detail: `Restart Yuri to apply the new ${res.restart.join(' and ')}.` });
     }
@@ -1464,7 +1467,7 @@ export class DaemonServer {
         this.memoryStatsMessage(),
         { type: 'activity_snapshot', events: activityLog.list() },
         { type: 'jobs_snapshot', jobs: jobManager.list() },
-        { type: 'permission_snapshot', requests: [...opencodeBrain.listPermissions().map((r) => this.withJob(r)), ...this.approvals.list(), ...this.agentWatch.current().requests, ...this.connectorApprovals.list().map((r) => this.connectorCard(r))] },
+        { type: 'permission_snapshot', requests: [...brain.listPermissions().map((r) => this.withJob(r)), ...this.approvals.list(), ...this.agentWatch.current().requests, ...this.connectorApprovals.list().map((r) => this.connectorCard(r))] },
         this.connectorsStateMessage(),
         this.routinesStateMessage(),
         this.calendarGlanceMessage(),
@@ -1479,7 +1482,7 @@ export class DaemonServer {
         { type: 'models_config', config: this.currentModelsConfig() },
         this.agentsConfigMessage(),
         agyHookStatusMessage(os.homedir()),
-        this.thinkerStatusMsg(opencodeBrain.status),
+        this.thinkerStatusMsg(),
         { type: 'setup_status', status: this.setupStatus() },
         // Deliberately no `session` state here: a window that pressed Connect
         // while its link was opening sends start_session from onopen, and a
@@ -1605,11 +1608,11 @@ export class DaemonServer {
     }
   }
 
-  /** Apply a provider/model switch everywhere: reconfigure the thinker. */
+  /** Apply a provider/model or brain switch everywhere: reconfigure the router and opencode's chain. */
   private applyModelSwitch(): void {
-    const thinkerModels = resolveThinkerModels(this.config);
-    opencodeBrain.configure(thinkerModels[0], thinkerModels.slice(1));
-    opencodeBrain.setOnStatusChange((status) => this.announceThinkerStatus(status));
+    applyBrainConfig(this.config);
+    // The router's one status listener (every brain's changes come through it).
+    brain.setOnStatusChange(() => this.announceThinkerStatus());
   }
 
   /**
@@ -1677,7 +1680,7 @@ export class DaemonServer {
   /** Every approval id still waiting on a card in Yuri's own brokers or her opencode server. */
   private pendingApprovalIds(): Set<string> {
     return new Set([
-      ...opencodeBrain.listPermissions().map((r) => r.id),
+      ...brain.listPermissions().map((r) => r.id),
       ...this.approvals.list().map((r) => r.id),
       ...this.connectorApprovals.list().map((r) => r.id),
     ]);
@@ -1791,7 +1794,7 @@ export class DaemonServer {
       if (!this.approvals.reply(id, reply)) this.connectorApprovals.reply(id, reply);
       return;
     }
-    const res = await opencodeBrain.replyPermission(id, reply);
+    const res = await brain.replyPermission(id, reply);
     if (!res.ok) {
       // Already answered elsewhere (the opencode window) or gone — clear it here too.
       this.broadcast({ type: 'permission_resolved', id, reply: 'expired' });
@@ -1866,7 +1869,7 @@ export class DaemonServer {
         pluginToken,
         plugin: this.pluginRouteDeps(),
         // A roll-up (summary) session's connector calls are refused (connectors/endpoint.ts).
-        sessionKind: (sid) => opencodeBrain.sessionKind(sid),
+        sessionKind: (sid) => brain.sessionKind(sid),
         onPluginUnauthorized: () => {
           activityLog.record({ kind: 'error', status: 'failed', title: 'opencode plugin · unauthorized', detail: "Yuri's opencode plugin called with a wrong token, so its memory tools and approvals fail. Restart Yuri so her opencode server gets the current one." });
         },
@@ -1902,7 +1905,7 @@ export class DaemonServer {
   private pluginRouteDeps() {
     return createPluginDeps({
       context: (q) => gatherContext(q),
-      sessionInfo: (sid) => opencodeBrain.sessionInfo(sid),
+      sessionInfo: (sid) => brain.sessionInfo(sid),
       projectBrief: async (dir, task) => this.projectHooks.briefFor?.(dir, task),
       userName: () => this.personStore.getOwner()?.displayName ?? undefined,
       saveMemory: (content, key, type) => saveMemoryFor(content, key, type),
@@ -1923,8 +1926,8 @@ export class DaemonServer {
         record: (agent, message) => { activityLog.record({ kind: 'system', status: 'info', title: `${agent} · notification`, detail: message.slice(0, 200) }); },
         limits: this.reachLimits,
       },
-      sessionWorkers: (sid) => opencodeBrain.sessionWorkers(sid),
-      sessionKind: (sid) => opencodeBrain.sessionKind(sid),
+      sessionWorkers: (sid) => brain.sessionWorkers(sid),
+      sessionKind: (sid) => brain.sessionKind(sid),
       runDelegate: (sid, worker, task, directory, signal) => this.delegateToWorker(sid, worker, task, directory, signal),
       grants: this.routineGrants,
       record: (e) => activityLog.record(e),
@@ -1936,7 +1939,7 @@ export class DaemonServer {
     // Same guard as dispatch_subagent: an agent turned off in Settings stays off for the plugin too.
     const check = checkDispatch(worker, this.config.agents);
     if (!check.ok) throw new PluginError(check.error);
-    const info = await opencodeBrain.sessionInfo(sessionID).catch(() => null);
+    const info = await brain.sessionInfo(sessionID).catch(() => null);
     const cwd = delegateCwd({
       directory, sessionDir: info?.directory, task, projectDirs: this.config.projectDirs ?? [],
       home: os.homedir(), exists: isDirectory,
@@ -2045,7 +2048,7 @@ export class DaemonServer {
     const cur = this.agentWatch.current();
     send({ type: 'agent_sessions_state', sessions: cur.sessions });
     for (const q of cur.questions) send({ type: 'agent_question', request: q });
-    for (const f of opencodeBrain.listForms()) send({ type: 'agent_question', request: formToQuestionRequest(f) });
+    for (const f of brain.listForms()) send({ type: 'agent_question', request: formToQuestionRequest(f) });
     for (const m of this.agentPlugins.join()) send(m);
     void this.agentPlugins.statusMessage().then(send).catch(() => {});
   }
@@ -2090,12 +2093,12 @@ export class DaemonServer {
         }
         // Her own sessions' questions go back to opencode; every other id is a user agent's.
         if (isYuriFormId(payload.id)) {
-          const form = opencodeBrain.listForms().find((x) => `yuri-form-${x.id}` === payload.id);
+          const form = brain.listForms().find((x) => `yuri-form-${x.id}` === payload.id);
           if (form) {
-            void opencodeBrain.replyForm(payload.id, answersFromQuestionReply(form, answers)).then((ok) => {
+            void brain.replyForm(payload.id, answersFromQuestionReply(form, answers)).then((ok) => {
               if (ok) return;
               // Not delivered: say so once per form, and re-send the card (fresh askedAt) so it unlocks.
-              const r = failedFormReply(form, { reported: this.formReplyFailed.has(form.id), pending: opencodeBrain.listForms().some((x) => x.id === form.id), now: Date.now() });
+              const r = failedFormReply(form, { reported: this.formReplyFailed.has(form.id), pending: brain.listForms().some((x) => x.id === form.id), now: Date.now() });
               if (r.report) {
                 this.formReplyFailed.add(form.id);
                 activityLog.record({ kind: 'error', status: 'failed', title: 'question · answer not delivered', detail: `opencode did not take the answer to "${form.title || 'a question'}". Try again.` });
@@ -2366,6 +2369,17 @@ export class DaemonServer {
       ? payload.directory
       : path.join(os.homedir(), '.yuri', 'workspace');
     try {
+      // Another brain's session opens with that brain's own command; opencode's below keeps its
+      // own errors (the adapter's null would lose them).
+      const owner = brain.ownerOf(sessionId);
+      if (owner && owner.id !== 'opencode') {
+        const cmd = await owner.openInTerminalCommand(sessionId, directory);
+        if (!cmd) return result(false, "I can't open that session in a terminal.");
+        // A CLI brain's resume line holds no secret (no server password to hide).
+        const r = await this.iterm.openTab(directory, cmd.command);
+        if (r === 'ok') return result(true);
+        return result(false, r === 'denied' ? DENIED_MSG : "I couldn't open a new tab.");
+      }
       // Starts the server if it is not up (it is, whenever a session exists).
       if (!(await opencodeBrain.ensureServer())) return result(false, "Yuri's opencode isn't running.");
       const { command, env } = opencodeBrain.openInTerminalCommand(sessionId, directory);
@@ -3827,8 +3841,10 @@ ${agentsPromptBlock(agents)}` }] }],
     }
   }
 
-  private thinkerStatusMsg(status: ThinkerStatus) {
-    return thinkerStatusMessage(status);
+  /** `status` is the primary brain's, exactly as before; `statuses` lists every configured brain. */
+  private thinkerStatusMsg() {
+    const { agent: _agent, version: _version, ...primary } = brain.status;
+    return thinkerStatusMessage(primary as ThinkerStatus, brain.statuses);
   }
 
   /**
@@ -3841,8 +3857,8 @@ ${agentsPromptBlock(agents)}` }] }],
    * The activity-log error for `version_mismatch` / `failed` is recorded once per outage by
    * the brain itself (CLAUDE.md §7), so this only broadcasts: recording here too would toast twice.
    */
-  private announceThinkerStatus(status: ThinkerStatus): void {
-    this.broadcast(this.thinkerStatusMsg(status));
+  private announceThinkerStatus(): void {
+    this.broadcast(this.thinkerStatusMsg());
   }
 
   /**

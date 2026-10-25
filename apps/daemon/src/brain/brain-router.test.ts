@@ -1,0 +1,577 @@
+// apps/daemon/src/brain/brain-router.test.ts
+//
+// The router with fake brains (configurable capabilities and failures), plus one comparison of
+// router.consult against OpencodeBrain.consult on the same fake opencode failures (R14).
+import { describe, it, expect, afterEach, beforeEach, vi } from 'vitest';
+import { readFileSync } from 'node:fs';
+import { BrainRouter, BrainTasks, canRun, opencodeChain, type BrainProgress } from './brain-router';
+import {
+  BrainTimeout, BrainUnavailable, UNREACHABLE_MSG, UNREACHABLE_TEXT,
+  type Brain, type BrainCapabilities, type BrainStage, type ThinkRequest,
+} from './brain';
+import type { BrainChoice, BrainId } from './brain-choice';
+import { OpencodeBrain } from './opencode-brain';
+import { opencodeAsBrain } from './opencode-adapter';
+import { activityLog, type ActivityLog } from '../activity-log';
+import type { Usage } from '../spend/usage';
+
+const FULL: BrainCapabilities = { toolFreeRuns: true, approvals: 'cards', yuriTools: true, chooseSessionId: true, reportsCost: true, persistsAlways: true };
+const u = (cost: number): Usage => ({ costUsd: cost, tokensIn: 1, tokensOut: 1, tokensCache: 0 });
+
+type ThinkFn = (req: ThinkRequest) => Promise<{ text: string; sessions: string[] }>;
+
+function fakeBrain(id: BrainId, over: Partial<Brain> & { think?: ThinkFn; caps?: Partial<BrainCapabilities>; state?: 'ready' | 'failed' } = {}) {
+  let n = 0;
+  const think: ThinkFn = over.think ?? (async () => ({ text: `${id} answer`, sessions: [`${id}_${++n}`] }));
+  const b: Brain & { calls: ThinkRequest[] } = {
+    id,
+    capabilities: { ...FULL, ...over.caps },
+    status: { state: over.state ?? 'ready', binary: null, agent: id } as never,
+    setOnStatusChange: vi.fn(),
+    warm: vi.fn(async () => {}),
+    shutdown: vi.fn(async () => {}),
+    calls: [],
+    attemptThink: vi.fn(async (req: ThinkRequest) => { b.calls.push(req); return think(req); }),
+    summarise: vi.fn(async () => `${id} summary`),
+    runJob: vi.fn(async () => `${id} job`),
+    takeUsage: vi.fn((ids: string[]) => (ids.length ? u(ids.length) : null)),
+    reopenUsage: vi.fn(),
+    onSpend: null, onPermission: null, onPermissionResolved: null, onForm: null, onFormResolved: null,
+    listPermissions: vi.fn(() => []),
+    replyPermission: vi.fn(async () => ({ ok: true })),
+    ownsPermission: vi.fn((pid: string) => pid.startsWith(id === 'claude' ? 'cperm_' : id === 'agy' ? 'aperm_' : 'per_')),
+    ownsForm: vi.fn((fid: string) => (id === 'claude' ? fid.startsWith('yuri-form-cq_') : false)),
+    ownsSession: vi.fn((sid: string) => sid.startsWith(`${id}_`)),
+    listForms: vi.fn(() => []),
+    replyForm: vi.fn(async () => true),
+    sessionInfo: vi.fn(async () => ({ title: id })),
+    sessionKind: vi.fn(async () => id),
+    sessionWorkers: vi.fn(async () => []),
+    digestSession: vi.fn(async () => null),
+    openInTerminalCommand: vi.fn(async () => null),
+    listModels: vi.fn(async () => null),
+    ...over,
+  } as never;
+  return b;
+}
+
+const claudeChoice: BrainChoice = { agent: 'claude', tiers: { fast: { model: 'haiku', effort: 'low' }, deep: { model: 'sonnet' }, max: { model: 'opus', effort: 'high' } } };
+const agyChoice: BrainChoice = { agent: 'agy', tiers: { fast: { model: 'gemini-3.8-flash-low' }, deep: { model: 'gemini-3.8-flash-high' }, max: { model: 'claude-opus-4-6-thinking' } } };
+const ocChoice: BrainChoice = { agent: 'opencode', tiers: {} };
+
+function setup(brains: Brain[], choices: BrainChoice[], smartTiers = true, projectDirs: string[] = []) {
+  const record = vi.fn();
+  const activity = { record } as unknown as ActivityLog;
+  const router = new BrainRouter({ activity, projectDirs: () => projectDirs });
+  for (const b of brains) router.register(b);
+  router.configure({ choices, smartTiers });
+  const spend = vi.fn();
+  router.onSpend = spend;
+  return { router, record, spend };
+}
+const titles = (record: ReturnType<typeof vi.fn>) => record.mock.calls.map((c) => c[0].title);
+const entry = (record: ReturnType<typeof vi.fn>, title: string) => record.mock.calls.map((c) => c[0]).find((e) => e.title === title);
+
+beforeEach(() => {
+  for (const level of ['log', 'warn', 'error'] as const) vi.spyOn(console, level).mockImplementation(() => {});
+});
+afterEach(() => {
+  vi.useRealTimers();
+  vi.restoreAllMocks();
+});
+
+describe('consult', () => {
+  it('default config → only opencode called, consult result identical', async () => {
+    const oc = fakeBrain('opencode');
+    const claude = fakeBrain('claude');
+    const { router, record, spend } = setup([oc, claude], [ocChoice], false);
+    expect(await router.consult('what is up', 'ctx')).toBe('opencode answer');
+    expect(claude.attemptThink).not.toHaveBeenCalled();
+    expect(oc.calls[0]).toMatchObject({
+      task: 'what is up', timeoutMs: 90_000, profile: 'readonly', workers: [], model: { model: '' },
+      prompt: 'ctx\n\n---\n\nUser request: what is up\n\nAnswer directly and concisely. If this needs multi-step work, do the reasoning and give the final answer/result.',
+    });
+    expect(record).not.toHaveBeenCalled();
+    // Today's spend row: label = first line, no tier text.
+    expect(spend).toHaveBeenCalledWith({ source: 'think', agent: 'opencode', refId: 'opencode_1', label: 'what is up', usage: u(1) });
+  });
+
+  it('an empty choice list is today\'s opencode (R11)', async () => {
+    const oc = fakeBrain('opencode');
+    const { router } = setup([oc], [], false);
+    expect(await router.consult('q')).toBe('opencode answer');
+  });
+
+  it('claude BrainUnavailable → opencode answers; trace names both agents', async () => {
+    const claude = fakeBrain('claude', { think: async () => { throw Object.assign(new BrainUnavailable('usage limit'), { sessions: ['claude_9'] }); } });
+    const oc = fakeBrain('opencode');
+    const { router, record, spend } = setup([oc, claude], [claudeChoice, ocChoice]);
+    expect(await router.consult('Compare the two plans in detail')).toBe('opencode answer');
+    const e = entry(record, 'think · answered after fallback');
+    expect(e.debug.trace.join('\n')).toContain('claude/sonnet (deep) failed → opencode/default (deep) (usage limit)');
+    expect(e.detail).toBe('1 model attempt(s) failed before one answered · opencode/default (deep)');
+    // Booked once, both brains' sessions summed, labelled with the tier that answered.
+    expect(spend).toHaveBeenCalledTimes(1);
+    expect(spend.mock.calls[0][0]).toMatchObject({ source: 'think', agent: 'opencode', refId: 'claude_9', label: 'Compare the two plans in detail · opencode/default (deep)', usage: { costUsd: 2 } });
+  });
+
+  it('every brain unavailable → today\'s sentence', async () => {
+    const claude = fakeBrain('claude', { think: async () => { throw new BrainUnavailable('usage limit'); } });
+    const oc = fakeBrain('opencode', { think: async () => { throw new BrainUnavailable(UNREACHABLE_MSG); } });
+    const { router, record } = setup([oc, claude], [claudeChoice, ocChoice]);
+    expect(await router.consult('Compare the plans')).toBe(UNREACHABLE_TEXT);
+    expect(entry(record, 'think · failed').debug.trace.at(-1)).toBe(`gave up: ${UNREACHABLE_MSG}`);
+  });
+
+  it('a timeout moves to the next brain too', async () => {
+    const claude = fakeBrain('claude', { think: async () => { throw new BrainTimeout(); } });
+    const oc = fakeBrain('opencode');
+    const { router } = setup([oc, claude], [claudeChoice, ocChoice]);
+    expect(await router.consult('Compare the plans')).toBe('opencode answer');
+  });
+
+  it('quick think fails → retried once on the same brain\'s deep model, then the next brain', async () => {
+    const claude = fakeBrain('claude', { think: async () => { throw new BrainUnavailable('overloaded'); } });
+    const oc = fakeBrain('opencode');
+    const { router, record } = setup([oc, claude], [claudeChoice, ocChoice]);
+    expect(await router.consult('what time is it in Tokyo')).toBe('opencode answer');
+    expect(claude.calls.map((c) => c.model)).toEqual([{ model: 'haiku', effort: 'low' }, { model: 'sonnet' }]);
+    const trace: string[] = entry(record, 'think · answered after fallback').debug.trace;
+    expect(trace[0]).toBe('claude/haiku (fast, effort low) failed → claude/sonnet (deep) (overloaded)');
+    expect(trace[1]).toBe('claude/sonnet (deep) failed → opencode/default (deep) (overloaded)');
+  });
+
+  it('an empty quick answer escalates to deep on the same brain', async () => {
+    let n = 0;
+    const claude = fakeBrain('claude', { think: async () => ({ text: ++n === 1 ? '  ' : 'deep answer', sessions: [`claude_${n}`] }) });
+    const { router } = setup([claude], [claudeChoice]);
+    expect(await router.consult('capital of France')).toBe('deep answer');
+  });
+
+  it('a think reaches max only by depth max; max modelUnavailable → same brain deep, then next brain', async () => {
+    const claude = fakeBrain('claude', {
+      think: async (r) => {
+        if (r.model.model === 'opus') throw new BrainUnavailable('opus not offered', true);
+        throw new BrainUnavailable('usage limit');
+      },
+    });
+    const oc = fakeBrain('opencode');
+    const { router, record } = setup([oc, claude], [claudeChoice, ocChoice]);
+    expect(await router.consult('Design the whole architecture of a compiler, step by step and in depth', '', { depth: 'max' })).toBe('opencode answer');
+    expect(claude.calls.map((c) => c.model.model)).toEqual(['opus', 'sonnet']);
+    const trace: string[] = entry(record, 'think · answered after fallback').debug.trace;
+    expect(trace[0]).toBe('claude/opus (max, effort high) unavailable → claude/sonnet (deep) (opus not offered)');
+    expect(trace[1]).toMatch(/^claude\/sonnet \(deep\) failed → opencode\//);
+    // Without depth max, even a hard question stays on deep.
+    claude.calls.length = 0;
+    await router.consult('Design the whole architecture of a compiler, step by step and in depth');
+    expect(claude.calls[0].model.model).toBe('sonnet');
+  });
+
+  it('a plain error (not unavailable / timeout) stops the walk', async () => {
+    const claude = fakeBrain('claude', { think: async () => { throw new Error('boom'); } });
+    const oc = fakeBrain('opencode');
+    const { router } = setup([oc, claude], [claudeChoice, ocChoice]);
+    expect(await router.consult('Compare the plans')).toBe('My reasoning brain hit an error on that one (boom). Ask me again in a moment.');
+    expect(oc.attemptThink).not.toHaveBeenCalled();
+  });
+
+  it('spend label and Activity detail carry describeTier', async () => {
+    const claude = fakeBrain('claude', { think: async () => { throw new BrainTimeout(); } });
+    const { router, record, spend } = setup([claude], [claudeChoice]);
+    claude.takeUsage = vi.fn(() => u(1));
+    await router.consult('Compare the plans', '', { effort: 'high' });
+    expect(entry(record, 'think · failed').detail).toBe('Timed out — Compare the plans · claude/sonnet (deep, effort high)');
+    expect(spend.mock.calls[0][0].label).toBe('Compare the plans · claude/sonnet (deep, effort high)');
+  });
+
+  it('an effort on agy is dropped with one Activity note (R5)', async () => {
+    const agy = fakeBrain('agy');
+    const { router, record } = setup([agy], [agyChoice]);
+    await router.consult('Compare the plans', '', { effort: 'max' });
+    expect(agy.calls[0].model).toEqual({ model: 'gemini-3.8-flash-high' });
+    expect(titles(record)).toEqual(["effort max isn't available for agy/gemini-3.8-flash-high"]);
+  });
+});
+
+describe('capabilities', () => {
+  it('canRun: approvals none → skipped for job and routine-allow, allowed for think', () => {
+    const b = fakeBrain('agy', { caps: { approvals: 'none', toolFreeRuns: false } });
+    expect(canRun(b, 'think')).toBe(true);
+    expect(canRun(b, 'routine')).toBe(true);
+    expect(canRun(b, 'bootstrap')).toBe(true);
+    expect(canRun(b, 'job')).toBe(false);
+    expect(canRun(b, 'routine-allow')).toBe(false);
+    expect(canRun(b, 'summary')).toBe(false);
+    expect(canRun(fakeBrain('claude', { caps: { approvals: 'shell-only' } }), 'job')).toBe(true);
+  });
+
+  it('toolFreeRuns false → skipped for summary with "agy skipped: no tool-free mode"', async () => {
+    const agy = fakeBrain('agy', { caps: { toolFreeRuns: false } });
+    const oc = fakeBrain('opencode');
+    const { router, record } = setup([oc, agy], [agyChoice, ocChoice]);
+    expect(await router.summarise('days', 450, { timeoutMs: 1000 })).toBe('opencode summary');
+    expect(agy.summarise).not.toHaveBeenCalled();
+    expect(titles(record)).toEqual(['agy skipped: no tool-free mode for roll-ups']);
+    await router.summarise('days', 450);
+    expect(titles(record)).toHaveLength(1); // noted once
+  });
+
+  it('summarise: unavailable → next brain; other errors are thrown', async () => {
+    const claude = fakeBrain('claude', { summarise: vi.fn(async () => { throw new BrainUnavailable('limit'); }) });
+    const oc = fakeBrain('opencode');
+    const { router } = setup([oc, claude], [claudeChoice, ocChoice]);
+    expect(await router.summarise('x', 10)).toBe('opencode summary');
+    expect((claude.summarise as any).mock.calls[0][2].model).toEqual({ model: 'haiku', effort: 'low' });
+    (oc.summarise as any).mockRejectedValueOnce(new Error('empty answer from opencode'));
+    await expect(router.summarise('x', 10)).rejects.toThrow('empty answer from opencode');
+  });
+
+  it('default config summarises on opencode at its own model, with the timeout', async () => {
+    const oc = fakeBrain('opencode');
+    const { router } = setup([oc], [ocChoice], false);
+    await router.summarise('x', 10, { timeoutMs: 90_000 });
+    expect((oc.summarise as any).mock.calls[0]).toEqual(['x', 10, expect.objectContaining({ timeoutMs: 90_000, model: { model: '' } })]);
+  });
+});
+
+describe('runJob', () => {
+  it('calls the brain synchronously, with no fallback after start', async () => {
+    const claude = fakeBrain('claude', { runJob: vi.fn((_t: string, _c: string, o: any) => { o.onSession('claude_1'); return Promise.reject(new BrainUnavailable('limit')); }) });
+    const oc = fakeBrain('opencode');
+    const { router } = setup([oc, claude], [claudeChoice, ocChoice]);
+    const p = router.runJob('fix it', '/w', { jobId: 'j1' });
+    expect(claude.runJob).toHaveBeenCalledTimes(1);
+    await expect(p).rejects.toThrow('limit');
+    expect(oc.runJob).not.toHaveBeenCalled();
+  });
+
+  it('skips a brain whose status failed, and one without approvals', () => {
+    const claude = fakeBrain('claude', { state: 'failed' });
+    const agy = fakeBrain('agy', { caps: { approvals: 'none' } });
+    const oc = fakeBrain('opencode');
+    const { router } = setup([oc, claude, agy], [claudeChoice, agyChoice, ocChoice]);
+    void router.runJob('fix it', '/w');
+    expect(oc.runJob).toHaveBeenCalledTimes(1);
+    expect(claude.runJob).not.toHaveBeenCalled();
+    expect(agy.runJob).not.toHaveBeenCalled();
+  });
+
+  it('a routine in allow mode skips a brain without approvals; a readonly one may use it', () => {
+    const agy = fakeBrain('agy', { caps: { approvals: 'none' } });
+    const oc = fakeBrain('opencode');
+    const { router } = setup([oc, agy], [agyChoice, ocChoice]);
+    void router.runJob('check mail', '/w', { routineRunId: 'r1', profile: 'routine-allow' });
+    expect(agy.runJob).not.toHaveBeenCalled();
+    void router.runJob('check mail', '/w', { routineRunId: 'r2', profile: 'readonly' });
+    expect(agy.runJob).toHaveBeenCalledTimes(1);
+  });
+
+  it('no capable brain → opencode (today\'s path, and today\'s failure when it is down)', async () => {
+    const agy = fakeBrain('agy', { caps: { approvals: 'none' } });
+    const oc = fakeBrain('opencode', { state: 'failed', runJob: vi.fn(async () => { throw new Error('the opencode server is not available'); }) });
+    const { router } = setup([oc, agy], [agyChoice]);
+    await expect(router.runJob('fix it', '/w')).rejects.toThrow('the opencode server is not available');
+  });
+
+  it('a heavy coding job in a project folder runs on max; max out before start → deep on the same brain', async () => {
+    const claude = fakeBrain('claude', {
+      runJob: vi.fn(async (_t: string, _c: string, o: any) => {
+        if (o.model.model === 'opus') throw new BrainUnavailable('no opus', true);
+        o.onSession('claude_2');
+        return 'built';
+      }),
+    });
+    const { router } = setup([claude], [claudeChoice], true, ['/proj']);
+    const routes: unknown[] = [];
+    expect(await router.runJob('refactor the parser module', '/proj/app', { onRoute: (r) => routes.push(r) })).toBe('built');
+    expect((claude.runJob as any).mock.calls.map((c: any[]) => c[2].model.model)).toEqual(['opus', 'sonnet']);
+    expect(routes).toEqual([{ agent: 'claude', label: 'claude/opus (max, effort high)' }, { agent: 'claude', label: 'claude/sonnet (deep)' }]);
+  });
+
+  it('default config: opencode gets today\'s options plus its own model, and no tier label', () => {
+    const oc = fakeBrain('opencode');
+    const { router } = setup([oc], [ocChoice], false);
+    const route = vi.fn();
+    void router.runJob('P', '/w', { agent: 'plan', profile: 'readonly', kind: 'bootstrap', timeoutMs: 5, onRoute: route });
+    const opts = (oc.runJob as any).mock.calls[0][2];
+    expect(opts).toMatchObject({ agent: 'plan', profile: 'readonly', kind: 'bootstrap', timeoutMs: 5, model: { model: '' } });
+    expect(opts).not.toHaveProperty('depth');
+    expect(route).toHaveBeenCalledWith({ agent: 'opencode', label: null });
+  });
+
+  it('a resumed job runs on the brain that owns its session', () => {
+    const claude = fakeBrain('claude');
+    const oc = fakeBrain('opencode');
+    const { router } = setup([oc, claude], [ocChoice, claudeChoice]);
+    void router.runJob('continue', '/w', { resumeSessionId: 'claude_5' });
+    expect(claude.runJob).toHaveBeenCalledTimes(1);
+    void router.runJob('continue', '/w', { resumeSessionId: 'ses_old' });
+    expect(oc.runJob).toHaveBeenCalledTimes(1);
+  });
+});
+
+describe('ids and handlers', () => {
+  it('replyPermission routes by ownsPermission; replyForm by ownsForm; sessionInfo by ownsSession', async () => {
+    const claude = fakeBrain('claude');
+    const oc = fakeBrain('opencode');
+    const { router } = setup([oc, claude], [ocChoice, claudeChoice]);
+    await router.replyPermission('cperm_1', 'once');
+    await router.replyPermission('per_1', 'once');
+    expect(claude.replyPermission).toHaveBeenCalledWith('cperm_1', 'once');
+    expect(oc.replyPermission).toHaveBeenCalledWith('per_1', 'once');
+    await router.replyForm('yuri-form-cq_1', {});
+    await router.replyForm('yuri-form-que_1', {});
+    expect(claude.replyForm).toHaveBeenCalledWith('yuri-form-cq_1', {});
+    expect(oc.replyForm).toHaveBeenCalledWith('yuri-form-que_1', {});
+    expect(await router.sessionInfo('claude_1')).toEqual({ title: 'claude' });
+    expect(await router.sessionInfo('ses_x')).toEqual({ title: 'opencode' });
+    expect(await router.sessionKind('claude_1')).toBe('claude');
+  });
+
+  it('onPermission/onForm/onSpend from any brain reach one handler', () => {
+    const claude = fakeBrain('claude');
+    const oc = fakeBrain('opencode');
+    const { router, spend } = setup([oc, claude], [ocChoice, claudeChoice]);
+    const perm = vi.fn();
+    const form = vi.fn();
+    const resolved = vi.fn();
+    router.onPermission = perm;
+    router.onForm = form;
+    router.onPermissionResolved = resolved;
+    claude.onPermission!({ id: 'cperm_1' } as never);
+    oc.onPermission!({ id: 'per_1' } as never);
+    claude.onForm!({ id: 'cq_1' } as never);
+    oc.onPermissionResolved!('per_1', 'once');
+    claude.onSpend!({ source: 'job' } as never);
+    expect(perm.mock.calls.map((c) => c[0].id)).toEqual(['cperm_1', 'per_1']);
+    expect(form).toHaveBeenCalledTimes(1);
+    expect(resolved).toHaveBeenCalledWith('per_1', 'once');
+    expect(spend).toHaveBeenCalledTimes(1);
+  });
+
+  it('takeUsage sums per owning brain', () => {
+    const claude = fakeBrain('claude');
+    const oc = fakeBrain('opencode');
+    const { router } = setup([oc, claude], [ocChoice, claudeChoice]);
+    expect(router.takeUsage(['claude_1', 'ses_1', 'claude_2'])).toEqual({ costUsd: 3, tokensIn: 2, tokensOut: 2, tokensCache: 0 });
+    expect(claude.takeUsage).toHaveBeenCalledWith(['claude_1', 'claude_2']);
+    expect(oc.takeUsage).toHaveBeenCalledWith(['ses_1']);
+  });
+
+  it('with only opencode registered, ids never touch ownership checks', () => {
+    const oc = fakeBrain('opencode');
+    const { router } = setup([oc], [ocChoice], false);
+    router.takeUsage(['ses_9']);
+    router.reopenUsage('ses_9');
+    expect(oc.ownsSession).not.toHaveBeenCalled();
+    expect(oc.takeUsage).toHaveBeenCalledWith(['ses_9']);
+    expect(oc.reopenUsage).toHaveBeenCalledWith('ses_9');
+  });
+
+  it('statuses: primary first; one status listener wired to every brain', () => {
+    const claude = fakeBrain('claude', { state: 'failed' });
+    const oc = fakeBrain('opencode');
+    const { router } = setup([oc, claude], [claudeChoice, ocChoice]);
+    expect(router.status.agent).toBe('claude');
+    expect(router.statuses.map((s) => s.agent)).toEqual(['claude', 'opencode']);
+    const fn = vi.fn();
+    router.setOnStatusChange(fn);
+    router.setOnStatusChange(fn);
+    expect(oc.setOnStatusChange).toHaveBeenCalledTimes(1);
+    (claude.setOnStatusChange as any).mock.calls[0][0]({ state: 'ready' });
+    expect(fn).toHaveBeenCalledWith(expect.objectContaining({ agent: 'claude' }));
+    expect(router.statusFor('summary').agent).toBe('claude');
+  });
+});
+
+describe('BrainTasks', () => {
+  it('a think → queued → starting → (brain stages) → done, one taskId across a fallback', async () => {
+    vi.useFakeTimers();
+    const claude = fakeBrain('claude', {
+      think: async (r) => { r.onStage?.({ stage: 'thinking' }); throw new BrainUnavailable('limit'); },
+    });
+    const oc = fakeBrain('opencode', {
+      think: async (r) => { r.onStage?.({ stage: 'using_tool', detail: 'Reading a.ts', logLine: 'Reading a.ts' }); return { text: 'ok', sessions: [] }; },
+    });
+    const { router } = setup([oc, claude], [claudeChoice, ocChoice]);
+    const seen: BrainStage[] = [];
+    const orig = router.tasks.stage.bind(router.tasks);
+    router.tasks.stage = (id, e) => { seen.push(e.stage); orig(id, e); };
+    await router.consult('Compare the plans');
+    const [t] = router.tasks.list();
+    expect(t).toMatchObject({ kind: 'think', title: 'Compare the plans', stage: 'done', agent: 'opencode', tier: 'deep' });
+    expect(seen).toEqual(['starting', 'thinking', 'retrying', 'starting', 'using_tool']);
+    expect(t.log.map((l) => l.text)).toEqual(['Claude was busy — trying opencode', 'Reading a.ts']);
+    expect(router.tasks.list()).toHaveLength(1);
+  });
+
+  it('caps the log at 50 lines of at most 120 chars', () => {
+    const tasks = new BrainTasks({ onChange: () => {} });
+    const id = tasks.begin({ kind: 'job', title: 'j', agent: 'opencode', model: 'm', tier: 'deep' });
+    for (let i = 0; i < 60; i++) tasks.stage(id, { stage: 'using_tool', logLine: `line ${i} ${'x'.repeat(200)}` });
+    const [t] = tasks.list();
+    expect(t.log).toHaveLength(50);
+    expect(t.log[0].text.startsWith('line 10 ')).toBe(true);
+    expect(t.log.every((l) => l.text.length <= 120)).toBe(true);
+  });
+
+  it('onChange is throttled to ≤ 4/s and finished tasks drop after 10 min', async () => {
+    vi.useFakeTimers();
+    const changes: BrainProgress[][] = [];
+    const tasks = new BrainTasks({ onChange: (t) => changes.push(t) });
+    const id = tasks.begin({ kind: 'think', title: 't', agent: 'opencode', model: '', tier: 'deep' });
+    for (let i = 0; i < 100; i++) {
+      tasks.stage(id, { stage: 'thinking', logLine: `${i}` });
+      await vi.advanceTimersByTimeAsync(10);
+    }
+    expect(changes.length).toBeLessThanOrEqual(5); // 1 s of updates
+    await vi.advanceTimersByTimeAsync(300);
+    expect(changes.at(-1)![0].log.at(-1)!.text).toBe('99'); // the last one is never lost
+    tasks.end(id, 'done');
+    await vi.advanceTimersByTimeAsync(300);
+    expect(changes.at(-1)![0].stage).toBe('done');
+    await vi.advanceTimersByTimeAsync(10 * 60_000);
+    expect(tasks.list()).toEqual([]);
+    expect(changes.at(-1)).toEqual([]);
+  });
+
+  it('router.consult/summarise/runJob create a BrainTasks entry per call and forward every StageEvent', async () => {
+    const oc = fakeBrain('opencode', {
+      summarise: vi.fn(async (_t: string, _m: number, o: any) => { o.onStage({ stage: 'writing' }); return 's'; }),
+      runJob: vi.fn(async (_t: string, _c: string, o: any) => { o.onStage({ stage: 'waiting_approval', detail: 'Waiting for your OK' }); return 'j'; }),
+    });
+    const { router } = setup([oc], [ocChoice], false);
+    const onStage = vi.fn();
+    await router.consult('q');
+    await router.summarise('x', 10);
+    await router.runJob('do it', '/w', { routineRunId: 'r1', onStage });
+    const list = router.tasks.list();
+    expect(list.map((t) => [t.kind, t.stage])).toEqual([['think', 'done'], ['summary', 'done'], ['routine', 'done']]);
+    expect(new Set(list.map((t) => t.taskId)).size).toBe(3);
+    expect(onStage).toHaveBeenCalledWith({ stage: 'waiting_approval', detail: 'Waiting for your OK' });
+  });
+
+  it('a declined or aborted job ends cancelled; a failed one failed', async () => {
+    const oc = fakeBrain('opencode');
+    const { router } = setup([oc], [ocChoice], false);
+    (oc.runJob as any).mockRejectedValueOnce(Object.assign(new Error('You declined, so I stopped.'), { name: 'JobDeclined' }));
+    await router.runJob('a', '/w').catch(() => {});
+    (oc.runJob as any).mockRejectedValueOnce(new Error('boom'));
+    await router.runJob('b', '/w').catch(() => {});
+    expect(router.tasks.list().map((t) => t.stage)).toEqual(['cancelled', 'failed']);
+  });
+});
+
+describe('opencodeChain (R1)', () => {
+  const thinker = [{ providerID: 'p', modelID: 'm' }, { providerID: 'p', modelID: 'm2' }];
+  it('is ai.thinker without an opencode deep pin, or with the same one', () => {
+    expect(opencodeChain(undefined, thinker)).toEqual([thinker[0], [thinker[1]]]);
+    expect(opencodeChain({ agent: 'opencode', tiers: { deep: { model: 'p/m' } } }, thinker)).toEqual([thinker[0], [thinker[1]]]);
+    expect(opencodeChain({ agent: 'opencode', tiers: {} }, [])).toEqual([undefined, []]);
+  });
+  it('a different deep model leads, keeping same-provider fallbacks', () => {
+    expect(opencodeChain({ agent: 'opencode', tiers: { deep: { model: 'q/big#high' } } }, thinker)).toEqual([{ providerID: 'q', modelID: 'big' }, []]);
+    expect(opencodeChain({ agent: 'opencode', tiers: { deep: { model: 'p/x' } } }, thinker)).toEqual([{ providerID: 'p', modelID: 'x' }, [thinker[1]]]);
+  });
+});
+
+// ─── R14: router.consult == OpencodeBrain.consult with only opencode configured ────────────────
+
+const fx = (n: string) => JSON.parse(readFileSync(new URL(`./__fixtures__/v2/${n}.json`, import.meta.url), 'utf8')).value;
+const ev = (type: string, sessionID: string, data: Record<string, unknown> = {}) => ({ type, created: Date.now(), data: { sessionID, ...data } });
+function succeeded(sessionID: string) {
+  const e = structuredClone(fx('session-execution-succeeded'));
+  e.data.sessionID = sessionID;
+  return e;
+}
+
+function fakeClient() {
+  let n = 0;
+  let roots = 0;
+  const never = { async *[Symbol.asyncIterator]() { await new Promise(() => {}); } };
+  return {
+    event: { subscribe: vi.fn(() => never) },
+    session: {
+      create: vi.fn(async (i: any) => ({ id: i?.metadata?.yuri?.kind === 'root' ? `ses_root${++roots}` : `ses_${++n}`, metadata: i?.metadata })),
+      get: vi.fn(async (i: any): Promise<any> => ({ id: i.sessionID })),
+      list: vi.fn(async (): Promise<any> => ({ data: [] })),
+      update: vi.fn(async () => undefined),
+      prompt: vi.fn(async (_i: any): Promise<any> => ({})),
+      interrupt: vi.fn(async () => ({})),
+      active: vi.fn(async (): Promise<Record<string, unknown>> => ({})),
+      diff: vi.fn(async (): Promise<any[]> => []),
+      form: { reply: vi.fn(async () => undefined) },
+    },
+    message: { list: vi.fn(async (_i: any): Promise<any> => fx('message-list')) },
+    permission: { reply: vi.fn(async () => undefined), request: { list: vi.fn(async (): Promise<any> => ({ data: [] })) } },
+    form: { list: vi.fn(async (): Promise<any> => ({ data: [] })) },
+    model: { list: vi.fn(async (): Promise<any> => ({ data: [{ providerID: 'p', id: 'm' }, { providerID: 'p', id: 'm2' }] })) },
+    plugin: { list: vi.fn(async (): Promise<any> => ({ data: [] })) },
+    mcp: { list: vi.fn(async (): Promise<any> => ({ data: [] })) },
+  };
+}
+type FakeClient = ReturnType<typeof fakeClient>;
+
+type Scenario = { name: string; up?: boolean; run?: (b: OpencodeBrain, sid: string, call: number) => void };
+const SCENARIOS: Scenario[] = [
+  { name: 'answers', run: (b, sid) => b.dispatchEvent(succeeded(sid)) },
+  {
+    name: 'answers after a model fallback',
+    run: (b, sid, call) => b.dispatchEvent(call === 1 ? ev('session.execution.failed', sid, { error: { message: 'rate limited' } }) : succeeded(sid)),
+  },
+  { name: 'every model returns a provider error', run: (b, sid) => b.dispatchEvent(ev('session.execution.failed', sid, { error: { message: 'rate limited' } })) },
+  { name: 'cannot reach the server', up: false },
+];
+
+async function runScenario(s: Scenario, via: 'brain' | 'router') {
+  const client: FakeClient = fakeClient();
+  const b = new OpencodeBrain({
+    ensureServer: s.up === false ? async () => { throw new Error('did not become healthy'); } : async () => ({ url: 'http://127.0.0.1:4196', password: 'pw' }),
+    makeClient: (() => client) as never,
+    home: null,
+  });
+  b.configure({ providerID: 'p', modelID: 'm' }, [{ providerID: 'p', modelID: 'm2' }]);
+  let call = 0;
+  client.session.prompt.mockImplementation(async (i: any) => {
+    const n = ++call;
+    setTimeout(() => s.run?.(b, i.sessionID, n), 0);
+    return {};
+  });
+  const spend = vi.fn();
+  const record = vi.spyOn(activityLog, 'record').mockImplementation(() => ({}) as never);
+  let text: string;
+  try {
+    if (via === 'brain') {
+      b.onSpend = spend;
+      text = await b.consult('what is up\nmore', 'ctx');
+    } else {
+      const router = new BrainRouter({ activity: activityLog, projectDirs: () => [] });
+      router.register(opencodeAsBrain(b));
+      router.configure({ choices: [{ agent: 'opencode', tiers: { deep: { model: 'p/m' } } }], smartTiers: false });
+      router.onSpend = spend;
+      text = await router.consult('what is up\nmore', 'ctx');
+    }
+  } finally {
+    record.mockRestore();
+    await b.shutdown();
+  }
+  const entries = record.mock.calls.map((c) => {
+    const e = c[0] as any;
+    return { kind: e.kind, status: e.status, title: e.title, detail: e.detail, trace: e.debug?.trace };
+  });
+  const prompts = client.session.prompt.mock.calls.map((c) => (c[0] as any).text);
+  const models = client.session.create.mock.calls.map((c) => c[0] as any).filter((i) => i.metadata.yuri.kind === 'think').map((i) => i.model);
+  const archived = client.session.update.mock.calls.map((c) => c[0]);
+  return { text, entries, spend: spend.mock.calls.map((c) => c[0]), prompts, models, archived };
+}
+
+describe('router.consult matches OpencodeBrain.consult (R14)', () => {
+  for (const s of SCENARIOS) {
+    it(`same answer, Activity entries, spend and sessions when opencode ${s.name}`, async () => {
+      const today = await runScenario(s, 'brain');
+      const routed = await runScenario(s, 'router');
+      expect(routed).toEqual(today);
+    });
+  }
+});

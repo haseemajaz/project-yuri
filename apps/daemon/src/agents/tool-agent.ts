@@ -8,7 +8,9 @@ import { checkDispatch, dispatchToolText, resolveContinuation, type PastJob } fr
 import { jobManager } from '../job-manager';
 import { persistentMemory, type TaskAction } from '@yuri/memory-engine';
 import { activityLog } from '../activity-log';
-import { opencodeBrain } from '../brain/opencode-brain';
+import { brain } from '../brain/brain-router';
+import type { Depth } from '../brain/tiers';
+import type { ReasoningEffort } from '../brain/brain-choice';
 import { WORKERS, namedWorkers, type Worker } from '../brain/workers';
 import { gatherContext } from '../brain/recall';
 import { trivialThinkReason } from '../brain/think-guard';
@@ -106,6 +108,31 @@ function param(type: ToolParameter['type'], description: string, required = fals
   const p: ToolParameter = { type, description, required }
   if (items) p.items = items
   return p
+}
+
+/** think / dispatch_subagent: which model tier the run uses (the router decides when omitted). */
+function depthParam(): ToolParameter {
+  return {
+    type: 'string', required: false, enum: ['quick', 'deep', 'max'],
+    description: 'quick: a lookup, a short fact check, a one-step answer; deep: analysis, comparison, planning, research, anything multi-step; max: a large build, multi-file refactor, migration, architecture, hard debugging, or when the user asks for your best model.',
+  }
+}
+
+/** think / dispatch_subagent: a per-run reasoning effort, only when the user asked for one. */
+function effortParam(): ToolParameter {
+  return {
+    type: 'string', required: false, enum: ['low', 'medium', 'high', 'max'],
+    description: 'Only when the user asks to think hard about it (high, max) or for just a quick look (low); omit otherwise.',
+  }
+}
+
+const DEPTHS: readonly Depth[] = ['quick', 'deep', 'max']
+const EFFORTS: readonly ReasoningEffort[] = ['low', 'medium', 'high', 'max']
+/** The valid depth / effort the model passed, as options to spread (none when absent or unknown). */
+function tierArgs(args: Record<string, unknown>): { depth?: Depth; effort?: ReasoningEffort } {
+  const depth = DEPTHS.find((d) => d === args.depth)
+  const effort = EFFORTS.find((e) => e === args.effort)
+  return { ...(depth ? { depth } : {}), ...(effort ? { effort } : {}) }
 }
 
 /** dispatch_subagent / think: which of the user's CLI agents the opencode session may hand work to.
@@ -390,6 +417,8 @@ export class ToolAgentImpl implements ToolAgent {
         task: param('string', 'The full request/question to reason about, in plain language. Include any specifics the brain needs.'),
         topic: param('string', 'A SHORT label for this line of thought (3-6 words, e.g. "the pricing comparison"). You will use it to tell the user which question an answer belongs to, so make it recognisable.', false),
         workers: workersParam(),
+        depth: depthParam(),
+        effort: effortParam(),
       },
       permissionTier: PermissionTier.Safe,
       handler: async (args) => {
@@ -410,7 +439,8 @@ export class ToolAgentImpl implements ToolAgent {
           const full = [brief, context, connectors].filter(Boolean).join('\n\n');
           const workers = taskWorkers(args.workers, String(task ?? ''));
           // A think only reads; anything it would change is a job (dispatch_subagent).
-          const answer = await opencodeBrain.consult(task, full, { profile: 'readonly', ...(workers.length ? { workers } : {}) });
+          // After the over-budget gate above: no brain is tried (a max think included) before it.
+          const answer = await brain.consult(task, full, { profile: 'readonly', ...(workers.length ? { workers } : {}), ...tierArgs(args) });
           return { id: crypto.randomUUID(), name: 'think', success: true, result: answer };
         } catch (e: any) {
           return { id: crypto.randomUUID(), name: 'think', success: false, error: e.message };
@@ -427,6 +457,8 @@ export class ToolAgentImpl implements ToolAgent {
         workingDir: param('string', 'Optional absolute path to the directory where the agent should run', false),
         continueJob: param('string', 'Optional: the id of a PAST job (from RECENT AGENT WORK) to continue in that job\'s own session, so the agent keeps everything it already knew and did. Use when the user says "continue/pick up/finish that job", and it is also the way to answer a question a finished job asked: put the user\'s answer in task as an instruction (a finished job is never "closed"). Its agent and folder are reused; workingDir is ignored.', false),
         workers: workersParam(),
+        depth: depthParam(),
+        effort: effortParam(),
       },
       permissionTier: PermissionTier.Safe,
       handler: async (args) => {
@@ -477,7 +509,7 @@ export class ToolAgentImpl implements ToolAgent {
           // project, and another repo's rules would mislead it (briefFor(undefined) means "active").
           const brief = resume || !cwd ? undefined : await this.projectHooks?.briefFor?.(cwd, String(args.task)).catch(() => undefined);
           const workers = taskWorkers(args.workers, String(args.task ?? ''));
-          const job = jobManager.dispatch(agent as any, args.task as string, cwd, { model, resume, brief, ...(workers.length ? { workers } : {}) });
+          const job = jobManager.dispatch(agent as any, args.task as string, cwd, { model, resume, brief, ...(workers.length ? { workers } : {}), ...tierArgs(args) });
           recordDispatchedJob(job, String(args.task), { 'cwd from': cwdReason });
           return {
             id: crypto.randomUUID(), name: 'dispatch_subagent', success: true,

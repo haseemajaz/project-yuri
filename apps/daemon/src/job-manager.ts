@@ -3,7 +3,10 @@ import type { Readable } from 'stream';
 import * as fs from 'fs';
 import * as path from 'path';
 import * as os from 'os';
-import { opencodeBrain, type Worker } from './brain/opencode-brain';
+import type { Worker } from './brain/opencode-brain';
+import { brain } from './brain/brain-router';
+import type { Depth } from './brain/tiers';
+import type { ReasoningEffort } from './brain/brain-choice';
 import type { ProfileName } from './brain/permission-profiles';
 import { expandedPath, findExecutable } from './system-path';
 import { AgyEventFormatter, DECLINED_TEXT, agyArgs, agyBlockedMessage, agyEndedBlocked, agyEnv, agyCloseMessage, agyDeniedTools, agyFailureMessage, agyRunFailed, formatClaudeEvent, LineSplitter, quotaError } from './job-progress';
@@ -80,6 +83,9 @@ export interface DispatchOpts {
   onSettled?: (job: Job, text: string) => void;
   /** The opencode session the run lands in, as soon as it exists. opencode jobs only. */
   onSession?: (sessionId: string) => void;
+  /** Model tier (the router picks one when omitted) and a per-run reasoning effort. Her own jobs only. */
+  depth?: Depth;
+  effort?: ReasoningEffort;
 }
 
 /** A job that stopped because the user rejected one of its approvals (status cancelled). */
@@ -132,6 +138,8 @@ export class JobManager {
   /** `git status` of each job's folder when it started — so its end can say which
    *  files the job changed. Kept off Job itself, which is broadcast to the UI. */
   private gitBaselines = new Map<string, Promise<string[] | null>>();
+  /** The tier/model text a brain job's spend row carries (none on today's single opencode). */
+  private routeLabels = new Map<string, string>();
 
   /** Snapshot the folder's git status as the job starts. Async and cheap; an
    *  agent takes seconds to make its first edit, so the race is not a real one. */
@@ -456,10 +464,10 @@ export class JobManager {
     const controller = new AbortController();
     this.sdkAborts.set(id, controller);
 
-    if (resume?.sessionId) opencodeBrain.reopenUsage(resume.sessionId);
+    if (resume?.sessionId) brain.reopenUsage(resume.sessionId);
     // True once runJob has a session (new or resumed): before that nothing ran, so nothing is booked.
     let started = false;
-    opencodeBrain
+    brain
       .runJob(prompt, cwd, {
         signal: controller.signal,
         onProgress: (t) => this.emit(id, t, 'replace'),
@@ -474,6 +482,12 @@ export class JobManager {
         ...(opts.workers?.length ? { workers: opts.workers } : {}),
         ...(opts.routineRunId ? { routineRunId: opts.routineRunId } : {}),
         ...(opts.timeoutMs ? { timeoutMs: opts.timeoutMs } : {}),
+        ...(opts.depth ? { depth: opts.depth } : {}),
+        ...(opts.effort ? { effort: opts.effort } : {}),
+        onRoute: (r) => {
+          if (r.label) this.routeLabels.set(id, r.label);
+          else this.routeLabels.delete(id);
+        },
         jobId: id,
       })
       .then((text) => {
@@ -514,6 +528,7 @@ export class JobManager {
       })
       .finally(() => {
         this.sdkAborts.delete(id);
+        this.routeLabels.delete(id);
       });
 
     return job;
@@ -526,15 +541,17 @@ export class JobManager {
   private reportSpend(j: Job | undefined): void {
     if (!j || !this.onSpend || this.spendReported.has(j.id)) return;
     this.spendReported.add(j.id);
+    const route = this.routeLabels.get(j.id);
+    this.routeLabels.delete(j.id);
     try {
       this.onSpend({
         source: j.origin === 'routine' ? 'routine' : j.delegated ? 'delegated' : 'job',
         agent: j.agent,
         refId: j.id,
-        label: j.task.split('\n')[0],
+        label: j.task.split('\n')[0] + (route ? ` · ${route}` : ''),
         model: j.model,
         usage: j.agent === 'opencode'
-          ? (j.sessionId ? opencodeBrain.takeUsage([j.sessionId]) : null)
+          ? (j.sessionId ? brain.takeUsage([j.sessionId]) : null)
           : j.usage ?? null,
       });
     } catch (e) { console.error('[YURI:jobs] onSpend failed:', e); }

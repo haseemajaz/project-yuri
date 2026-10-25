@@ -68,7 +68,7 @@ export interface EndpointOptions {
    * a header claim must not be able to borrow a live routine's grant.
    */
   brainToken?: string;
-  /** Her opencode session's `metadata.yuri.kind` (opencodeBrain.sessionKind); a `summary` session's calls are refused. */
+  /** Her brain session's kind (`brain.sessionKind`, by the brain that owns it); a `summary` session's calls are refused. */
   sessionKind?: SessionKindFn;
   /**
    * Answers Yuri's own Claude Code jobs' permission prompts (`approval_prompt`, their

@@ -5,7 +5,7 @@ import { describe, it, expect, vi } from 'vitest';
 const dispatch = vi.fn((agent: string, _task: string, cwd?: string, _opts?: unknown) => ({ id: 'job1', agent, cwd, logFile: '/x.log' }));
 const consult = vi.fn(async (_task: string, _context?: string, _opts?: unknown) => 'an answer');
 vi.mock('../job-manager', () => ({ jobManager: { dispatch: (...a: [string, string, string?, unknown?]) => dispatch(...a) } }));
-vi.mock('../brain/opencode-brain', () => ({ opencodeBrain: { consult: (...a: [string, string?, unknown?]) => consult(...a) } }));
+vi.mock('../brain/brain-router', () => ({ brain: { consult: (...a: [string, string?, unknown?]) => consult(...a) } }));
 vi.mock('../brain/recall', () => ({ embedText: async () => null, gatherContext: async () => '' }));
 vi.mock('@yuri/memory-engine', async (orig) => {
   const real: any = await orig();
