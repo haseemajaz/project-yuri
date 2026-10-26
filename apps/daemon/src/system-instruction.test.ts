@@ -206,6 +206,24 @@ describe('ORCHESTRATION_PLAYBOOK', () => {
     expect(ORCHESTRATION_PLAYBOOK).toContain('Never speak formatting');
     expect(ORCHESTRATION_PLAYBOOK).toContain('Never read code aloud');
   });
+
+  it('includes executive spoken synthesis rules', () => {
+    expect(ORCHESTRATION_PLAYBOOK).toContain('VERDICT');
+    expect(ORCHESTRATION_PLAYBOOK).toContain('KEY EVIDENCE');
+    expect(ORCHESTRATION_PLAYBOOK).toContain('NEXT STEP');
+    expect(ORCHESTRATION_PLAYBOOK).toContain('present_content');
+  });
+
+  it('includes multi-step tool chaining rules', () => {
+    expect(ORCHESTRATION_PLAYBOOK).toContain('Multi-step sequences');
+    expect(ORCHESTRATION_PLAYBOOK).toContain('announce the overall intent once');
+    expect(ORCHESTRATION_PLAYBOOK).toContain('Never chain destructive tools');
+  });
+
+  it('includes the 80/20 disambiguation rule', () => {
+    expect(ORCHESTRATION_PLAYBOOK).toContain('80/20 rule');
+    expect(ORCHESTRATION_PLAYBOOK).toContain('specific choices');
+  });
 });
 
 describe('buildPersonBlock', () => {

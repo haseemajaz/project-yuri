@@ -630,8 +630,8 @@ export class BrainRouter {
           const thinkCost = this.budget?.thinkMaxCostUsd ?? this.budget?.maxCostUsd;
           const attemptPrompt = isHarness
             ? (b.id === 'opencode'
-                ? buildBrief({ kind: 'think', task, workspace: opts.cwd, profile: opts.profile ?? 'readonly', budget: { timeoutMs, maxCostUsd: thinkCost }, skills: skillBriefs })
-                : buildBrief({ kind: 'think', task, workspace: opts.cwd, profile: opts.profile ?? 'readonly', context: context.trim(), budget: { timeoutMs, maxCostUsd: thinkCost }, skills: skillBriefs }))
+                ? buildBrief({ kind: 'think', task, workspace: opts.cwd, profile: opts.profile ?? 'readonly', budget: { timeoutMs, maxCostUsd: thinkCost }, skills: skillBriefs, tier: tm.tier })
+                : buildBrief({ kind: 'think', task, workspace: opts.cwd, profile: opts.profile ?? 'readonly', context: context.trim(), budget: { timeoutMs, maxCostUsd: thinkCost }, skills: skillBriefs, tier: tm.tier }))
             : legacyPrompt;
           lastBriefBytes = Buffer.byteLength(attemptPrompt, 'utf8');
 
@@ -901,6 +901,7 @@ export class BrainRouter {
           profile: opts.profile,
           check: opts.check,
           skills: skillBriefs,
+          tier: 'deep',
         })
       : task;
     const briefBytes = Buffer.byteLength(jobPrompt, 'utf8');

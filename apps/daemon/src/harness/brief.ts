@@ -7,6 +7,8 @@
 import type { ProfileName } from '../brain/permission-profiles';
 
 export const CONTEXT_BYTE_BUDGET = 4096;
+export const FAST_CONTEXT_BYTE_BUDGET = 2048;
+export const MAX_CONTEXT_BYTE_BUDGET = 8192;
 export const SPOKEN_MAX_CHARS = 400;
 
 export interface BriefInput {
@@ -25,6 +27,41 @@ export interface BriefInput {
   budget?: { maxCostUsd?: number; timeoutMs?: number };
   /** Deterministic check instruction (jobs only). */
   check?: string;
+  /** Reasoning tier: controls scratchpad depth and context budget. Defaults to 'deep'. */
+  tier?: 'fast' | 'deep' | 'max';
+}
+
+function contextBudgetForTier(tier: 'fast' | 'deep' | 'max'): number {
+  switch (tier) {
+    case 'fast': return FAST_CONTEXT_BYTE_BUDGET;
+    case 'max': return MAX_CONTEXT_BYTE_BUDGET;
+    default: return CONTEXT_BYTE_BUDGET;
+  }
+}
+
+function reasoningSection(tier: 'fast' | 'deep' | 'max'): string | null {
+  if (tier === 'fast') return null;
+  const steps = [
+    '1. GATHER: List the specific files, data points, or evidence you examined.',
+    '2. ANALYZE: State your key observations, patterns, and any contradictions found.',
+    '3. CONCLUDE: State your answer and the reasoning chain that supports it, citing file paths or line numbers.',
+  ];
+  if (tier === 'max') {
+    steps.push('4. ALTERNATIVES: List 2–3 alternative approaches you considered and why you rejected them.');
+  }
+  return 'Before writing your Reply, work through these steps in this section:\n' + steps.join('\n') +
+    '\nThis section is for your own structured thinking — it will not be spoken aloud.';
+}
+
+function replyContract(tier: 'fast' | 'deep' | 'max'): string {
+  if (tier === 'fast') {
+    return 'Reply in exactly this format:\nSPOKEN: <1–2 short sentences for Yuri to say aloud, plain words, no markdown. Must contain the direct answer.>\nOmit DETAILS if the answer is trivial.';
+  }
+  const base = 'Reply in exactly this format:\nSPOKEN: <1–2 short sentences for Yuri to say aloud, plain words, no markdown. Must contain the direct answer.>\nDETAILS:\n<markdown with your complete findings, reasoning, or answer>\n<Every factual claim about code, files, or data must cite a file path, line number, or command output. Unsupported claims must be flagged as [assumption].>';
+  if (tier === 'max') {
+    return base + '\n<Include a ## Alternatives considered section listing 2–3 approaches you evaluated and why you chose this one.>';
+  }
+  return base;
 }
 
 /** Clamps a context string to the given byte budget. */
@@ -75,6 +112,7 @@ function doneWhenCriteria(kind: BriefInput['kind']): string {
  */
 export function buildBrief(i: BriefInput): string {
   const sections: string[] = [];
+  const tier = i.tier ?? 'deep';
 
   // 1. Goal (verbatim)
   sections.push('# Goal', i.task.trim());
@@ -86,7 +124,7 @@ export function buildBrief(i: BriefInput): string {
   sections.push('# Workspace', wsText);
 
   // 3. Context (budgeted)
-  const clampedContext = clampContextBytes(i.context ?? '');
+  const clampedContext = clampContextBytes(i.context ?? '', contextBudgetForTier(tier));
   if (clampedContext) {
     sections.push('# Context', clampedContext);
   }
@@ -102,6 +140,15 @@ export function buildBrief(i: BriefInput): string {
   // 6. Done When
   sections.push('# Done when', doneWhenCriteria(i.kind));
 
+  // 6b. Depth & Reasoning (deep and max tiers)
+  if (tier === 'max') {
+    sections.push('# Depth', 'Explore the problem space thoroughly before concluding. Consider edge cases, failure modes, and long-term implications.');
+  }
+  const reasoning = reasoningSection(tier);
+  if (reasoning) {
+    sections.push('# Reasoning', reasoning);
+  }
+
   // 7. Check (jobs only)
   if (i.kind === 'job') {
     const checkText = i.check?.trim() || 'Verify that changed files compile, tests pass if available, and syntax is valid before finishing.';
@@ -109,10 +156,7 @@ export function buildBrief(i: BriefInput): string {
   }
 
   // 8. Reply contract
-  sections.push(
-    '# Reply',
-    'Reply in exactly this format:\nSPOKEN: <1–2 short sentences for Yuri to say aloud, plain words, no markdown>\nDETAILS:\n<markdown with your complete findings, reasoning, or answer>',
-  );
+  sections.push('# Reply', replyContract(tier));
 
   // 9. Unknown
   sections.push(

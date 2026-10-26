@@ -19,7 +19,11 @@ describe('buildBrief', () => {
     expect(brief).toContain('# Rules\n\nRead-only run: do not create, modify, or delete any files or directories.');
     expect(brief).toContain('# Done when\n\nYou have answered the user\'s question directly with clear reasoning and evidence.');
     expect(brief).not.toContain('# Check');
-    expect(brief).toContain('# Reply\n\nReply in exactly this format:\nSPOKEN: <1–2 short sentences for Yuri to say aloud, plain words, no markdown>\nDETAILS:\n<markdown with your complete findings, reasoning, or answer>');
+    expect(brief).toContain('# Reasoning');
+    expect(brief).toContain('GATHER');
+    expect(brief).toContain('# Reply');
+    expect(brief).toContain('SPOKEN:');
+    expect(brief).toContain('cite a file path, line number, or command output');
     expect(brief).toContain('# Unknown\n\nIf any required information, context, or file is missing or uncertain, state the gap clearly under a heading or in DETAILS. Never invent facts, file paths, functions, or answers.');
   });
 
@@ -57,6 +61,54 @@ describe('buildBrief', () => {
     });
 
     expect(brief).toContain('# Skills & Guidance\n\n- Use timeline graphs\n- Avoid premature optimization');
+  });
+
+  it('fast tier omits reasoning section and uses compact reply contract', () => {
+    const brief = buildBrief({
+      kind: 'think',
+      task: 'What is 15% of 240?',
+      tier: 'fast',
+    });
+    expect(brief).not.toContain('# Reasoning');
+    expect(brief).toContain('Omit DETAILS if the answer is trivial');
+    expect(brief).not.toContain('cite a file path');
+  });
+
+  it('deep tier includes reasoning scratchpad and citation requirements', () => {
+    const brief = buildBrief({
+      kind: 'think',
+      task: 'Compare auth strategies',
+      tier: 'deep',
+    });
+    expect(brief).toContain('# Reasoning');
+    expect(brief).toContain('GATHER');
+    expect(brief).toContain('ANALYZE');
+    expect(brief).toContain('CONCLUDE');
+    expect(brief).not.toContain('ALTERNATIVES');
+    expect(brief).toContain('cite a file path, line number, or command output');
+    expect(brief).toContain('[assumption]');
+  });
+
+  it('max tier includes alternatives and depth instruction', () => {
+    const brief = buildBrief({
+      kind: 'think',
+      task: 'Design the auth architecture',
+      tier: 'max',
+    });
+    expect(brief).toContain('# Reasoning');
+    expect(brief).toContain('ALTERNATIVES');
+    expect(brief).toContain('# Depth');
+    expect(brief).toContain('## Alternatives considered');
+  });
+
+  it('defaults to deep tier when tier is not specified', () => {
+    const brief = buildBrief({
+      kind: 'think',
+      task: 'Analyze something',
+    });
+    expect(brief).toContain('# Reasoning');
+    expect(brief).toContain('GATHER');
+    expect(brief).not.toContain('ALTERNATIVES');
   });
 });
 
