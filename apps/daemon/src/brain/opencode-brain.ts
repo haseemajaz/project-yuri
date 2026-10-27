@@ -423,6 +423,7 @@ export class OpencodeBrain {
   private expectMcp = true;
   private pluginReported = false;
   private mcpReported = false;
+  private checkingExtensions = false;
 
   /**
    * Set the model candidates. The first is the primary; the rest are fallbacks
@@ -465,6 +466,21 @@ export class OpencodeBrain {
     return { providers: [...byProvider].map(([id, models]) => ({ id, name: id, models })) };
   }
 
+  /** Fetches client.model.list for the think directory, retrying briefly if plugins are still activating. */
+  private async fetchModelList(client: OpenCodeClient): Promise<any> {
+    for (let attempt = 0; attempt < 3; attempt++) {
+      try {
+        return await client.model.list({ location: { directory: this.thinkDir() } });
+      } catch (err) {
+        if (/activating/i.test(errText(err)) && attempt < 2 && !this.stopped && this.client === client) {
+          await new Promise((r) => setTimeout(r, 1500));
+          continue;
+        }
+        throw err;
+      }
+    }
+  }
+
   /**
    * The configured candidates opencode can actually run. Checked against its model list
    * once per configure(), so a pin to a model it doesn't have is skipped instead of
@@ -476,7 +492,7 @@ export class OpencodeBrain {
     if (this.models.length === 0) return (this.usable = []);
     let res: any = null;
     try {
-      res = await client.model.list({ location: { directory: this.thinkDir() } });
+      res = await this.fetchModelList(client);
     } catch (err) {
       // Unknown is not "unusable": keep the pin and let the fallback chain cope.
       console.warn('[YURI:brain] could not read opencode models; using pin as-is:', errText(err));
@@ -500,7 +516,7 @@ export class OpencodeBrain {
     const client = await this.ensureServer();
     if (!client) return null;
     try {
-      return listProviderModels(OpencodeBrain.providersOf(await client.model.list({ location: { directory: this.thinkDir() } })));
+      return listProviderModels(OpencodeBrain.providersOf(await this.fetchModelList(client)));
     } catch (err) {
       console.warn('[YURI:brain] could not list opencode models:', errText(err));
       return null;
@@ -510,7 +526,7 @@ export class OpencodeBrain {
   /** v2 `model.list()` entries; null when unreadable. */
   private async modelEntries(client: OpenCodeClient): Promise<any[] | null> {
     try {
-      const res: any = await client.model.list({ location: { directory: this.thinkDir() } });
+      const res: any = await this.fetchModelList(client);
       return Array.isArray(res?.data) ? res.data : Array.isArray(res) ? res : null;
     } catch (err) {
       console.warn('[YURI:brain] could not read opencode models:', errText(err));
@@ -680,7 +696,12 @@ export class OpencodeBrain {
     if (this.stopped) return null;
     // A failed start is retried once the latch expires (see BROKEN_RETRY_MS), not on every call.
     if (this.sdkBroken && Date.now() - this.brokenAt < BROKEN_RETRY_MS) return null;
-    if (this.client) return this.client;
+    if (this.client) {
+      if ((this.mcpReported || this.pluginReported) && !this.checkingExtensions && !this.stopped) {
+        void this.checkExtensions(this.client);
+      }
+      return this.client;
+    }
 
     // Memoized so concurrent callers share one start (never a double spawn); a failure
     // clears it so the next call retries.
@@ -783,36 +804,67 @@ export class OpencodeBrain {
    * After a start: a failed `yuri` plugin means no memory tools and no approval policy; a
    * `yuri` MCP that is not connected means no connectors. Think and jobs keep working
    * either way, so these are reported (once per outage), never thrown. The MCP may still
-   * be connecting right after a start (S2), so a pending one is re-read a few times.
+   * be connecting right after a start (S2), and location plugins/MCP servers (like npx)
+   * can take several seconds to activate.
    */
   private async checkExtensions(client: OpenCodeClient): Promise<void> {
-    const location = { directory: this.thinkDir() };
-    if (this.expectPlugin) {
-      const res: any = await client.plugin.list({ location }).catch(() => null);
-      const yuri = Array.isArray(res?.data) ? res.data.find((p: any) => p?.id === 'yuri') : undefined;
-      if (yuri?.state?.status === 'failed') {
-        if (!this.pluginReported) {
-          this.pluginReported = true;
-          activityLog.record({ kind: 'error', status: 'failed', title: `Yuri's opencode plugin didn't load: ${yuri.state.error ?? 'unknown error'}` });
+    if (this.checkingExtensions) return;
+    this.checkingExtensions = true;
+    try {
+      const location = { directory: this.thinkDir() };
+      let state: string | undefined;
+      const maxTotalAttempts = 6;
+
+      for (let attempt = 0; attempt < maxTotalAttempts; attempt++) {
+        if (this.client !== client || this.stopped) return;
+
+        if (this.expectPlugin) {
+          const res: any = await client.plugin.list({ location }).catch(() => null);
+          const yuri = Array.isArray(res?.data) ? res.data.find((p: any) => p?.id === 'yuri') : undefined;
+          if (yuri?.state?.status === 'failed') {
+            if (!this.pluginReported) {
+              this.pluginReported = true;
+              activityLog.record({ kind: 'error', status: 'failed', title: `Yuri's opencode plugin didn't load: ${yuri.state.error ?? 'unknown error'}` });
+            }
+          } else if (res) {
+            if (this.pluginReported) {
+              this.pluginReported = false;
+              activityLog.record({ kind: 'system', status: 'ok', title: 'opencode · plugin loaded' });
+            }
+          }
         }
-      } else if (res) this.pluginReported = false;
-    }
-    if (!this.expectMcp) return;
-    let state: string | undefined;
-    for (let attempt = 0; attempt < 3; attempt++) {
-      const res: any = await client.mcp.list({ location }).catch(() => null);
-      state = Array.isArray(res?.data) ? res.data.find((m: any) => m?.name === 'yuri')?.status?.status : undefined;
-      if (state === 'connected' || (state !== undefined && state !== 'pending')) break;
-      if (attempt < 2) await new Promise((r) => setTimeout(r, 2000));
-      if (this.client !== client) return;
-    }
-    if (state === 'connected') { this.mcpReported = false; return; }
-    if (!this.mcpReported) {
-      this.mcpReported = true;
-      activityLog.record({
-        kind: 'error', status: 'failed', title: "opencode can't reach Yuri's connectors",
-        detail: `The yuri MCP on her opencode server is ${state ?? 'missing'}, so thinks and jobs run without connectors.`,
-      });
+
+        if (!this.expectMcp) return;
+
+        const res: any = await client.mcp.list({ location }).catch(() => null);
+        if (Array.isArray(res?.data)) {
+          const yuriMcp = res.data.find((m: any) => m?.name === 'yuri');
+          state = yuriMcp?.status?.status;
+          if (state === 'connected') break;
+        }
+
+        if (attempt < maxTotalAttempts - 1) {
+          await new Promise((r) => setTimeout(r, 1000));
+        }
+      }
+
+      if (state === 'connected') {
+        if (this.mcpReported) {
+          this.mcpReported = false;
+          activityLog.record({ kind: 'system', status: 'ok', title: "opencode · connectors connected" });
+        }
+        return;
+      }
+
+      if (!this.mcpReported) {
+        this.mcpReported = true;
+        activityLog.record({
+          kind: 'error', status: 'failed', title: "opencode can't reach Yuri's connectors",
+          detail: `The yuri MCP on her opencode server is ${state ?? 'missing'}, so thinks and jobs run without connectors.`,
+        });
+      }
+    } finally {
+      this.checkingExtensions = false;
     }
   }
 
@@ -1554,7 +1606,7 @@ export class OpencodeBrain {
     opts: { timeoutMs?: number; model?: TierModel; onStage?: (s: StageEvent) => void } = {},
   ): Promise<string> {
     const timeoutMs = opts.timeoutMs ?? 90_000;
-    const prompt = `Summarise these day summaries into one paragraph of at most ${maxChars} characters. Keep names, decisions, open threads and dates. Use only what is written here.\n\n${text}`;
+    const prompt = `CRITICAL: You are in strict text-only summary mode. Do NOT use, call, or attempt any tools, commands, functions, or skills. You have NO tools available. Do not try to perform or research the tasks mentioned in the day summaries — they are completed past logs. Output ONLY the final summary paragraph directly based solely on the text provided below, and nothing else.\n\nSummarise these day summaries into one paragraph of at most ${maxChars} characters. Keep names, decisions, open threads and dates. Use only what is written here.\n\n${text}`;
     // As the Brain contract's errors (same messages), so the router can hand an unreachable or
     // out-of-models roll-up to the next brain.
     let client: OpenCodeClient | null;

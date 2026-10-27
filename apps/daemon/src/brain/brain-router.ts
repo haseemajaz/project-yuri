@@ -798,25 +798,44 @@ export class BrainRouter {
     const tier = pickTier({ kind: 'summary', task: '', projectDirs: [], smart: this.smart });
     const taskId = this.tasks.begin({ kind: 'summary', title: 'Summary', agent: plan[0]?.brain.id ?? 'opencode', model: '', tier });
     let lastErr: unknown = new Error('No brain can write summaries right now');
-    for (let i = 0; i < plan.length; i++) {
+    walk: for (let i = 0; i < plan.length; i++) {
       const { brain: b, choice } = plan[i];
-      const tm = this.modelFor(choice, tier);
-      if (!tm) continue;
-      this.tasks.stage(taskId, { stage: 'starting', agent: b.id, model: tm.model.model || 'default', tier: tm.tier });
-      try {
-        const out = await b.summarise(text, maxChars, {
-          ...(opts.timeoutMs !== undefined ? { timeoutMs: opts.timeoutMs } : {}),
-          model: tm.model,
-          onStage: (s) => this.stage(taskId, s),
-        });
-        this.tasks.end(taskId, 'done');
-        return out;
-      } catch (err) {
-        lastErr = err;
-        const next = plan[i + 1];
-        if (!(err instanceof BrainUnavailable) || !next) break;
-        trace.push(`${describeTier(b.id, tm.tier, tm.model)} failed → ${next.brain.id} (${errText(err).slice(0, 160)})`);
-        this.stage(taskId, { stage: 'retrying', detail: `${AGENT_NAME[b.id]} was busy — trying ${AGENT_NAME[next.brain.id]}` });
+      let runTier: Tier | null = tier;
+      while (runTier) {
+        const currentTier = runTier;
+        runTier = null;
+        const tm = this.modelFor(choice, currentTier);
+        if (!tm) continue;
+        const lastLabel = describeTier(b.id, tm.tier, tm.model);
+        this.tasks.stage(taskId, { stage: 'starting', agent: b.id, model: tm.model.model || 'default', tier: tm.tier });
+        try {
+          const out = await b.summarise(text, maxChars, {
+            ...(opts.timeoutMs !== undefined ? { timeoutMs: opts.timeoutMs } : {}),
+            model: tm.model,
+            onStage: (s) => this.stage(taskId, s),
+          });
+          this.tasks.end(taskId, 'done');
+          return out;
+        } catch (err) {
+          lastErr = err;
+          const msg = errText(err);
+          // A quick summary that failed or is unavailable: once more on this brain's deep model.
+          if (tm.tier === 'fast') {
+            const deep = tierModel(choice, 'deep');
+            if (deep && deep.tier === 'deep') {
+              const to = describeTier(b.id, 'deep', deep.model);
+              trace.push(`${lastLabel} failed → ${to} (${msg.slice(0, 160)})`);
+              this.stage(taskId, { stage: 'retrying', detail: `${lastLabel} failed — trying ${to}` });
+              runTier = 'deep';
+              continue;
+            }
+          }
+          const next = plan[i + 1];
+          if (!(err instanceof BrainUnavailable || msg === 'provider-unavailable' || msg === 'timeout') || !next) break walk;
+          trace.push(`${lastLabel} failed → ${next.brain.id} (${msg.slice(0, 160)})`);
+          this.stage(taskId, { stage: 'retrying', detail: `${AGENT_NAME[b.id]} was busy — trying ${AGENT_NAME[next.brain.id]}` });
+          continue walk;
+        }
       }
     }
     this.tasks.end(taskId, 'failed');

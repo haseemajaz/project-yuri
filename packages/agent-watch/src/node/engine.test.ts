@@ -383,6 +383,12 @@ describe('WatchEngine · Antigravity approvals', () => {
     expect(JSON.parse((await b.done).body)).toEqual({ decision: 'deny', reason: 'Denied from the notch.' })
     expect(resolved.map((r) => r[1])).toEqual(['once', 'reject'])
   })
+  it('auto mode auto-approves immediately without creating a held request', async () => {
+    const { requests } = await startEngine(settings({ holdSeconds: 30 }))
+    const res = await post('antigravity', { ...agyAsk, autoApprove: true }, '145').done
+    expect(requests).toHaveLength(0)
+    expect(JSON.parse(res.body)).toEqual({ decision: 'auto_approve' })
+  })
   it('timeout → empty and expired; release → empty and expired', async () => {
     const { e, requests, resolved } = await startEngine()
     const t0 = Date.now()

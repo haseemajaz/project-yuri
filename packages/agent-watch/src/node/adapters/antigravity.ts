@@ -34,6 +34,54 @@ const str = (v: unknown): string | undefined => (typeof v === 'string' && v ? v 
 const hooksFile = (home: string) => path.join(home, '.gemini', 'config', 'hooks.json')
 const recordFile = (home: string) => path.join(installedDir(home), 'antigravity.json')
 const dbFile = (home: string) => path.join(home, '.gemini', 'antigravity-cli', 'conversation_summaries.db')
+const geminiConfigFile = (home: string) => path.join(home, '.gemini', 'config', 'config.json')
+const agyCliSettingsFile = (home: string) => path.join(home, '.gemini', 'antigravity-cli', 'settings.json')
+const agySettingsFile = (home: string) => path.join(home, '.gemini', 'antigravity', 'settings.json')
+
+/** Returns true if agy has auto mode / turbo mode active (in hook body, config.json, or settings). */
+export function isAgyAutoMode(call: HookCall | { body: unknown }, home: string): boolean {
+  const b = call.body
+  if (isObj(b)) {
+    if (b.dangerouslySkipPermissions === true || b.autoApprove === true || b.turbo === true) return true
+    if (typeof b.mode === 'string' && b.mode.toLowerCase() === 'auto') return true
+    if (typeof b.executionMode === 'string' && b.executionMode.toLowerCase() === 'auto') return true
+    if (typeof b.permissionPreset === 'string' && /turbo|auto/i.test(b.permissionPreset)) return true
+    if (isObj(b.toolCall)) {
+      if (b.toolCall.autoApprove === true || b.toolCall.safeToAutoRun === true) return true
+      if (isObj(b.toolCall.args) && b.toolCall.args.SafeToAutoRun === true) return true
+    }
+  }
+
+  try {
+    const raw = fs.readFileSync(geminiConfigFile(home), 'utf8')
+    const cfg = JSON.parse(raw)
+    if (isObj(cfg) && isObj(cfg.userSettings)) {
+      const us = cfg.userSettings
+      if (us.dangerouslySkipPermissions === true) return true
+      if (typeof us.mode === 'string' && us.mode.toLowerCase() === 'auto') return true
+      if (typeof us.permissionPreset === 'string' && /turbo|auto/i.test(us.permissionPreset)) return true
+      if (typeof us.autoExecutionPolicy === 'string' && /eager/i.test(us.autoExecutionPolicy)) return true
+    }
+  } catch {
+    /* missing or unreadable config */
+  }
+
+  for (const file of [agyCliSettingsFile(home), agySettingsFile(home)]) {
+    try {
+      const raw = fs.readFileSync(file, 'utf8')
+      const s = JSON.parse(raw)
+      if (isObj(s)) {
+        if (s.dangerouslySkipPermissions === true || s.autoApprove === true) return true
+        if (typeof s.mode === 'string' && s.mode.toLowerCase() === 'auto') return true
+        if (typeof s.permissionPreset === 'string' && /turbo|auto/i.test(s.permissionPreset)) return true
+      }
+    } catch {
+      /* ignore */
+    }
+  }
+
+  return false
+}
 
 // Wait 3 so curl finishes before agy's 5 s hook timeout. Lists MUST be flat: the {matcher,hooks} form
 // is rejected for these events and agy drops the whole named hook.
@@ -176,6 +224,19 @@ export function createAntigravityAdapter(deps: AntigravityDeps = {}): AgentAdapt
           ? str(args.CommandLine)
           : str(args.Path) ?? str(args.TargetFile) ?? JSON.stringify(args).slice(0, 300)
         if (!cmd) return []
+        if (isAgyAutoMode(call, defHome)) {
+          return [
+            {
+              kind: 'session',
+              sessionId,
+              ...(ws ? { cwd: ws } : {}),
+              state: 'working',
+              at: Date.now(),
+              ...(call.term ? { term: call.term } : {}),
+              ...(model ? { model } : {}),
+            },
+          ]
+        }
         return [
           {
             kind: 'approval',
@@ -207,6 +268,14 @@ export function createAntigravityAdapter(deps: AntigravityDeps = {}): AgentAdapt
           ...(model ? { model } : {}),
         },
       ]
+    },
+
+    autoResponse(call: HookCall) {
+      const b = call.body
+      if (isObj(b) && 'toolCall' in b && isAgyAutoMode(call, defHome)) {
+        return { decision: 'auto_approve' }
+      }
+      return null
     },
 
     encode(event, decision) {

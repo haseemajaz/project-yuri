@@ -196,6 +196,38 @@ describe('antigravity parse / encode', () => {
     const [s] = a.parse(call(STOP))
     expect(a.encode(s, { reply: 'once' })).toBeNull()
   })
+
+  it('auto mode in payload skips approval card and autoResponse returns auto_approve', () => {
+    const a = adapter()
+    const payload = { ...START, autoApprove: true, toolCall: { name: 'run_command', args: { CommandLine: 'npm test' } } }
+    const c = call(payload, 'T1')
+    const events = a.parse(c)
+    expect(events).toEqual([
+      { kind: 'session', sessionId: CID, cwd: '/Users/x/proj', state: 'working', at: expect.any(Number), term: 'T1', model: 'gemini-3.8-flash-low' },
+    ])
+    expect(a.autoResponse?.(c)).toEqual({ decision: 'auto_approve' })
+  })
+
+  it('permissionPreset TURBO in config.json skips approval card and autoResponse returns auto_approve', () => {
+    const cfgPath = path.join(home, '.gemini', 'config', 'config.json')
+    fs.mkdirSync(path.dirname(cfgPath), { recursive: true })
+    fs.writeFileSync(cfgPath, JSON.stringify({ userSettings: { permissionPreset: 'AGENT_PERMISSION_PRESET_TURBO' } }))
+
+    const a = adapter()
+    const payload = { ...START, toolCall: { name: 'run_command', args: { CommandLine: 'turbo build' } } }
+    const c = call(payload, 'T1')
+    const events = a.parse(c)
+    expect(events).toEqual([
+      { kind: 'session', sessionId: CID, cwd: '/Users/x/proj', state: 'working', at: expect.any(Number), term: 'T1', model: 'gemini-3.8-flash-low' },
+    ])
+    expect(a.autoResponse?.(c)).toEqual({ decision: 'auto_approve' })
+  })
+
+  it('non-toolCall hooks return null for autoResponse even in auto mode', () => {
+    const a = adapter()
+    const c = call({ ...START, autoApprove: true })
+    expect(a.autoResponse?.(c)).toBeNull()
+  })
 })
 
 describe('antigravity readSessionInfo', () => {

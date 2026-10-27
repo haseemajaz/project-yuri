@@ -227,6 +227,25 @@ describe('capabilities', () => {
     await expect(router.summarise('x', 10)).rejects.toThrow('empty answer from opencode');
   });
 
+  it('summarise: fast fails or provider-unavailable → steps down to deep on same brain', async () => {
+    const summariseMock = vi.fn()
+      .mockRejectedValueOnce(new Error('provider-unavailable'))
+      .mockResolvedValueOnce('deep summary');
+    const oc = fakeBrain('opencode', { summarise: summariseMock });
+    const ocWithTiers: BrainChoice = {
+      agent: 'opencode',
+      tiers: {
+        fast: { model: 'nemotron-fast' },
+        deep: { model: 'deepseek-deep' },
+      },
+    };
+    const { router } = setup([oc], [ocWithTiers], true);
+    expect(await router.summarise('x', 10)).toBe('deep summary');
+    expect(summariseMock).toHaveBeenCalledTimes(2);
+    expect(summariseMock.mock.calls[0][2].model).toEqual({ model: 'nemotron-fast' });
+    expect(summariseMock.mock.calls[1][2].model).toEqual({ model: 'deepseek-deep' });
+  });
+
   it('default config summarises on opencode at its own model, with the timeout', async () => {
     const oc = fakeBrain('opencode');
     const { router } = setup([oc], [ocChoice], false);

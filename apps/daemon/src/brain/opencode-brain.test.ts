@@ -723,7 +723,7 @@ describe('summarise', () => {
     expect(created[0].location.directory).toBe(root.location.directory);
     const prompt = (client.session.prompt.mock.calls[0][0] as any).text as string;
     expect(prompt).toBe(
-      'Summarise these day summaries into one paragraph of at most 600 characters. Keep names, decisions, open threads and dates. Use only what is written here.\n\nOct 12: talked about the trip.',
+      'CRITICAL: You are in strict text-only summary mode. Do NOT use, call, or attempt any tools, commands, functions, or skills. You have NO tools available. Do not try to perform or research the tasks mentioned in the day summaries — they are completed past logs. Output ONLY the final summary paragraph directly based solely on the text provided below, and nothing else.\n\nSummarise these day summaries into one paragraph of at most 600 characters. Keep names, decisions, open threads and dates. Use only what is written here.\n\nOct 12: talked about the trip.',
     );
     await waitFor(() => client.session.update.mock.calls.length > 0);
     expect(client.session.update).toHaveBeenCalledWith({ sessionID: 'ses_1', archived: true });
@@ -1172,6 +1172,29 @@ describe('connecting', () => {
     }
   });
 
+  it('waits for location plugins to activate before checking yuri MCP, without reporting a false error', async () => {
+    vi.useFakeTimers();
+    const client = fakeClient();
+    let mcpCalls = 0;
+    client.mcp.list.mockImplementation(async () => {
+      mcpCalls++;
+      if (mcpCalls < 3) {
+        throw new Error('Location plugins did not finish activating');
+      }
+      return { location: {}, data: [{ name: 'yuri', status: { status: 'connected' } }] };
+    });
+    const record = vi.spyOn(activityLog, 'record').mockImplementation(() => {});
+    try {
+      ({ brain } = makeBrain(client));
+      await brain.ensureServer();
+      await vi.advanceTimersByTimeAsync(8000);
+      expect(mcpCalls).toBeGreaterThanOrEqual(3);
+      expect(record.mock.calls.filter((c) => c[0].kind === 'error')).toHaveLength(0);
+    } finally {
+      record.mockRestore();
+    }
+  });
+
   it('keeps the password private and hands it to webAccess and openInTerminalCommand', async () => {
     const client = fakeClient();
     ({ brain } = makeBrain(client));
@@ -1201,6 +1224,28 @@ describe('connecting', () => {
       { id: 'opencode', name: 'opencode', models: [{ id: 'a-model', name: 'A model' }, { id: 'b-model', name: 'B model' }] },
     ]);
     expect(client.model.list).toHaveBeenCalledWith({ location: { directory: expect.any(String) } });
+  });
+
+  it('retries model.list when location plugins are still activating', async () => {
+    vi.useFakeTimers();
+    const client = fakeClient();
+    let calls = 0;
+    client.model.list.mockImplementation(async () => {
+      calls++;
+      if (calls < 2) {
+        throw new Error('Location plugins did not finish activating');
+      }
+      return {
+        location: {},
+        data: [{ id: 'g', modelID: 'g', providerID: 'google', name: 'Gemini', enabled: true, status: 'active' }],
+      };
+    });
+    ({ brain } = makeBrain(client));
+    const promise = brain.listModels();
+    await vi.advanceTimersByTimeAsync(3000);
+    const result = await promise;
+    expect(calls).toBe(2);
+    expect(result).toEqual([{ id: 'google', name: 'google', models: [{ id: 'g', name: 'Gemini' }] }]);
   });
 
   it('shutdown stops watching and stops the brain server', async () => {
