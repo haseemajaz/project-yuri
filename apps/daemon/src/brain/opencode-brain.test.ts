@@ -8,7 +8,7 @@ import { readFileSync } from 'node:fs';
 import * as fs from 'fs';
 import * as os from 'os';
 import * as path from 'path';
-import { OpencodeBrain, isOwnPermission, resolvePluginPath, type BrainDeps, type BrainServerOps } from './opencode-brain';
+import { MCP_SETTLE_MS, OpencodeBrain, isOwnPermission, resolvePluginPath, type BrainDeps, type BrainServerOps } from './opencode-brain';
 import { BrainVersionMismatch } from './opencode-runtime';
 import { profileRules } from './permission-profiles';
 import { userOpencodeDb } from './brain-config';
@@ -1138,7 +1138,8 @@ describe('connecting', () => {
       const { brain: b } = makeBrain(client);
       brain = b;
       await b.ensureServer();
-      await vi.advanceTimersByTimeAsync(10_000);
+      // A missing yuri MCP is only reported once opencode has had MCP_SETTLE_MS to load it.
+      await vi.advanceTimersByTimeAsync(MCP_SETTLE_MS + 5_000);
       const errors = () => record.mock.calls.map((c) => c[0]).filter((e) => e.kind === 'error');
       expect(errors().map((e) => e.title)).toEqual([
         "Yuri's opencode plugin didn't load: Plugin must export a default definition",
@@ -1153,6 +1154,44 @@ describe('connecting', () => {
       const answer = b.consult('q');
       await vi.advanceTimersByTimeAsync(2000);
       expect(await answer).toBe('Output:\n\n```\nhi\n```');
+    } finally {
+      record.mockRestore();
+    }
+  });
+
+  it('does not report a yuri MCP that is still loading (absent for a while after a start)', async () => {
+    vi.useFakeTimers();
+    const client = fakeClient();
+    const t0 = Date.now();
+    // opencode lists the location's MCPs only after the user's own (npx) ones load: ~20 s here.
+    client.mcp.list.mockImplementation(async () => (Date.now() - t0 < 20_000
+      ? fx('mcp-list')
+      : { location: {}, data: [{ name: 'yuri', status: { status: 'connected' } }] }));
+    const record = vi.spyOn(activityLog, 'record').mockImplementation(() => {});
+    try {
+      ({ brain } = makeBrain(client));
+      await brain.ensureServer();
+      await vi.advanceTimersByTimeAsync(MCP_SETTLE_MS + 5_000);
+      expect(record.mock.calls.filter((c) => c[0].kind === 'error')).toHaveLength(0);
+    } finally {
+      record.mockRestore();
+    }
+  });
+
+  it('reports a yuri MCP that opencode says failed at once, without waiting out the window', async () => {
+    vi.useFakeTimers();
+    const client = fakeClient();
+    client.mcp.list.mockResolvedValue({ location: {}, data: [{ name: 'yuri', status: { status: 'failed' } }] });
+    const record = vi.spyOn(activityLog, 'record').mockImplementation(() => {});
+    try {
+      ({ brain } = makeBrain(client));
+      await brain.ensureServer();
+      await vi.advanceTimersByTimeAsync(3_000);
+      const errors = record.mock.calls.map((c) => c[0]).filter((e) => e.kind === 'error');
+      expect(errors).toEqual([expect.objectContaining({
+        title: "opencode can't reach Yuri's connectors",
+        detail: expect.stringContaining('is failed'),
+      })]);
     } finally {
       record.mockRestore();
     }

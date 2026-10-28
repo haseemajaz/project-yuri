@@ -795,6 +795,28 @@ describe('ConnectorHub mcp-oauth', () => {
 });
 
 describe('connect failures', () => {
+  it('a start cut short by stop() (daemon shutdown) is not reported as a failure', async () => {
+    const s = setup({ connections: { github: { connectorId: 'github', account: 'github', connectedAt: 1 } } });
+    await s.secrets.set('github', { staticToken: 'ghp_x' });
+    let started!: () => void;
+    const connecting = new Promise<void>((r) => { started = r; });
+    // A slow start (npx fetching a package) that is still initializing when the hub stops.
+    s.deps.createClient = () => {
+      let rejectConnect!: (e: Error) => void;
+      return {
+        connect: () => new Promise<void>((_, rej) => { rejectConnect = rej; started(); }),
+        disconnect: async () => { rejectConnect(new Error('MCP client disconnected')); },
+        getTools: () => [],
+        setHeaders: () => {},
+      } as unknown as MCPClient;
+    };
+    const start = s.hub.start();
+    await connecting;
+    await s.hub.stop();
+    await start;
+    expect(s.reportError).not.toHaveBeenCalled();
+  });
+
   it('sets error with a scrubbed message and rejects safely', async () => {
     const s = setup({ oauth: { exchangeCode: vi.fn(async () => { throw new Error('bad client SLACK-SECRET'); }) } });
     await s.hub.start();

@@ -260,6 +260,9 @@ const ENDPOINT_WAIT_MS = 10_000;
  * retry it). A newer DB schema stays refused by the runtime's own 10-minute latch.
  */
 export const BROKEN_RETRY_MS = 60_000;
+/** How long after a start the `yuri` MCP may stay absent/connecting before it is reported (opencode loads MCPs lazily). */
+export const MCP_SETTLE_MS = 60_000;
+const MCP_POLL_MS = 2_000;
 /** startOwnServer after shutdown(): nothing may be spawned once she is stopping. */
 const SHUT_DOWN = "Yuri's opencode server is shutting down";
 
@@ -813,9 +816,12 @@ export class OpencodeBrain {
     try {
       const location = { directory: this.thinkDir() };
       let state: string | undefined;
-      const maxTotalAttempts = 6;
+      // opencode loads a location's MCP servers lazily, after the user's own (often `npx …@latest`)
+      // ones, so `yuri` can be absent for tens of seconds after a start. Absent or still connecting
+      // is "not yet": keep polling until MCP_SETTLE_MS. Any other state is final and reported at once.
+      const deadline = Date.now() + MCP_SETTLE_MS;
 
-      for (let attempt = 0; attempt < maxTotalAttempts; attempt++) {
+      for (;;) {
         if (this.client !== client || this.stopped) return;
 
         if (this.expectPlugin) {
@@ -841,11 +847,11 @@ export class OpencodeBrain {
           const yuriMcp = res.data.find((m: any) => m?.name === 'yuri');
           state = yuriMcp?.status?.status;
           if (state === 'connected') break;
+          if (state !== undefined && state !== 'connecting' && state !== 'pending') break;
         }
 
-        if (attempt < maxTotalAttempts - 1) {
-          await new Promise((r) => setTimeout(r, 1000));
-        }
+        if (Date.now() >= deadline) break;
+        await new Promise((r) => setTimeout(r, MCP_POLL_MS));
       }
 
       if (state === 'connected') {

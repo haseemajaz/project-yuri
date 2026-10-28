@@ -741,6 +741,9 @@ export class ConnectorHub {
       rt.up = true;
       this.setAccountStatus(account, 'connected');
     } catch (e) {
+      // stop()/disconnect landed mid-start (daemon shutdown, a reconnect): the connect was cut
+      // short on purpose ("MCP client disconnected"), so it is not a failure to report.
+      if (rt.stopping) return;
       if (this.runtimes.get(account) === rt) await this.stopAccount(account);
       throw e;
     } finally {
