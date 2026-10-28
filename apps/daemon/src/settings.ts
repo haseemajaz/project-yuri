@@ -9,7 +9,7 @@
 // any change made in the UI to a value .env also set.
 
 import { parseBrainSetting } from './brain/brain-choice';
-import { DEFAULT_SYSTEM_PROMPT, GEMINI_LIVE_VOICES, type SettingsDto, type YuriConfig } from '@yuri/shared-types';
+import { DEFAULT_SYSTEM_PROMPT, GEMINI_LIVE_VOICES, type HarnessConfig, type SettingsDto, type YuriConfig } from '@yuri/shared-types';
 
 type Env = Record<string, string | undefined>;
 
@@ -110,6 +110,38 @@ const ID_RE = /^[A-Za-z0-9~][A-Za-z0-9._:/@~\-\[\]]{0,99}$/;
 const LANG_RE = /^[a-z]{2,3}(-[A-Za-z0-9]{2,8})*$/;
 const HOST_RE = /^[A-Za-z0-9.\-:\[\]]{1,253}$/;
 
+export function parseHarnessSetting(v: unknown): { ok: true; harness: boolean | HarnessConfig | null } | { ok: false; error: string } {
+  if (v === null || v === false) return { ok: true, harness: null };
+  if (v === true) return { ok: true, harness: true };
+  if (!v || typeof v !== 'object' || Array.isArray(v)) return { ok: false, error: 'harness must be true, false, null, or a configuration object.' };
+  const value = v as Record<string, unknown>;
+  for (const key of Object.keys(value)) {
+    if (key !== 'enabled' && key !== 'budget') return { ok: false, error: `Unknown harness field "${key}".` };
+  }
+  const result: HarnessConfig = {};
+  if (value.enabled !== undefined) {
+    if (typeof value.enabled !== 'boolean') return { ok: false, error: 'harness.enabled must be a boolean.' };
+    result.enabled = value.enabled;
+  }
+  if (value.budget !== undefined) {
+    if (!value.budget || typeof value.budget !== 'object' || Array.isArray(value.budget)) return { ok: false, error: 'harness.budget must be an object.' };
+    const budget = value.budget as Record<string, unknown>;
+    const parsed: NonNullable<HarnessConfig['budget']> = {};
+    for (const key of Object.keys(budget)) {
+      if (!['maxCostUsd', 'thinkMaxCostUsd', 'jobMaxCostUsd', 'timeoutMs'].includes(key)) return { ok: false, error: `Unknown harness.budget field "${key}".` };
+      const n = budget[key];
+      if (key === 'timeoutMs') {
+        if (typeof n !== 'number' || !Number.isInteger(n) || n < 10_000 || n > 3_600_000) return { ok: false, error: 'harness.budget.timeoutMs must be an integer from 10000 to 3600000.' };
+      } else if (typeof n !== 'number' || !Number.isFinite(n) || n <= 0 || n > 1000) {
+        return { ok: false, error: `harness.budget.${key} must be a finite number greater than 0 and at most 1000.` };
+      }
+      (parsed as Record<string, unknown>)[key] = n;
+    }
+    result.budget = parsed;
+  }
+  return { ok: true, harness: result };
+}
+
 /**
  * Apply a Settings-page change to `c` in place. Invalid fields are left as they
  * were and reported; valid ones are applied, so one bad field does not lose the rest.
@@ -170,15 +202,10 @@ export function applySettings(c: YuriConfig, u: SettingsUpdate): SettingsApplied
   }
 
   if (u.harness !== undefined) {
-    if (u.harness === null || u.harness === false) {
-      delete c.ai.harness;
-    } else if (u.harness === true) {
-      c.ai.harness = true;
-    } else if (typeof u.harness === 'object') {
-      c.ai.harness = u.harness as any;
-    } else {
-      res.errors.push('harness must be a boolean or configuration object.');
-    }
+    const parsed = parseHarnessSetting(u.harness);
+    if (!parsed.ok) res.errors.push(parsed.error);
+    else if (parsed.harness === null) delete c.ai.harness;
+    else c.ai.harness = parsed.harness;
   }
 
   if (u.opencode && 'port' in u.opencode) {

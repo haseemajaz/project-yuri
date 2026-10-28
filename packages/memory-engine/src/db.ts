@@ -370,6 +370,7 @@ function migrate(db: DB): void {
   addColumnIfMissing(db, 'persons', 'is_owner', 'INTEGER NOT NULL DEFAULT 0');
   addColumnIfMissing(db, 'day_summaries', 'recompact', 'INTEGER NOT NULL DEFAULT 0');
   addColumnIfMissing(db, 'harness_runs', 'task_class', 'TEXT');
+  addColumnIfMissing(db, 'harness_attempts', 'tier', 'TEXT');
   addColumnIfMissing(db, 'harness_runs', 'skills', 'TEXT');
   addColumnIfMissing(db, 'harness_feedback', 'notes', 'TEXT');
   addColumnIfMissing(db, 'harness_feedback', 'target', 'TEXT');

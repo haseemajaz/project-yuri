@@ -1,6 +1,7 @@
 # Yuri harness — design and phased plan (against main after PR #15)
 
-**Date:** 2026-10-25 · **Status:** design, not started · **Baseline:** main `2a6d5b7` (pluggable brain merged)
+**Date:** 2026-10-25 · **Status:** H0–H6 built on `feat/brain-harness` (`5488278`), review fixes 2026-10-28 (§9); H7 not
+started · **Baseline:** main `2a6d5b7` (pluggable brain merged)
 **Prompt for the coding agent:** `docs/superpowers/plans/2026-10-25-harness-master-prompt.md`
 **Background research:** `docs/research/2026-10-25-harness-layer.md` (options, sources, Harness², ACE, Hermes)
 **Read first:** `CLAUDE.md` (it overrides this doc), `docs/thinkers/adapter-playbook.md`,
@@ -87,6 +88,12 @@ BrainRouter (exists) ── OpencodeBrain · ClaudeBrain · AgyBrain   (native a
   may not contain instructions to act, and can never change permissions, grants, tool modes or budgets.
 - Every adapter gotcha goes into `docs/thinkers/adapter-playbook.md`; every manual check into a `docs/TESTING-harness.md` walk.
 - Feature flag: `config.json ai.harness` (absent ⇒ today's behaviour byte-for-byte, the same compatibility rule as `ai.brain`).
+  The compatibility test must cover more than the prompt string: tool results and their `success`, the server's
+  failed/declined handling, the cancel and decline paths, the Live tool declarations and the system instruction.
+- **A cancelled or declined think is the user's choice, not a failure**: relayed quietly as before, no error toast, no
+  retry offer. Only `failed` / `unavailable` are failures.
+- **A job is never re-run** by the harness (CLAUDE.md: no mid-job fallback — its edits may already be on disk). Tier
+  escalation after a bad result applies to thinks only.
 
 ## 5. Phases
 
@@ -124,7 +131,10 @@ Each phase is one bounded change with its own tests and gate. Do not start a pha
   Link, don't copy: `spend_entries.ref`, `activity_events.ref_id`, `work_log` job id, `routine_runs.job_id`.
 - Outcome rules, no model: card rejected / job failed / cancelled / timed out; owner says "no / wrong / try again" or
   re-asks the same thing within N turns ⇒ `corrected`; explicit "yes / that works" ⇒ `user_accepted` (weak);
-  routine result never opened ⇒ `unknown`.
+  routine result never opened ⇒ `unknown`. A run that just finished, with no check and no word from the user, is
+  `unknown` (`completed_unverified`) — never `user_accepted`.
+- Policy stats are per ATTEMPT tier (the tier that actually answered), and success means a good outcome, not "the
+  attempt returned text". Cost is `reported | estimated | unavailable`; unavailable is never summed as $0.
 - Retries and fallbacks are new attempts under one run. A run still `running` at start is failed as interrupted.
 - Retention like `activity_events` but longer (proposal: 90 days), payloads redacted, no prompt bodies by default.
 - **Tests:** store tests; restart mid-run; fallback creates two attempts; outcome rules table-driven.
@@ -140,15 +150,21 @@ Each phase is one bounded change with its own tests and gate. Do not start a pha
   latency; conservative priors, decay, minimum sample size before stats can move a choice. Deterministic, reason string kept.
 - Per-run budget (`config.json ai.harness.budget`): max cost/time per kind; over it ⇒ step down a tier or ask via the
   existing `over_budget` card — never silently skip approvals.
-- Escalation: a failed verifier (H4) may retry once on the next tier as a new attempt.
+- Escalation (thinks only): a quick think that failed may retry once on deep as a new attempt (already on main). A job
+  whose check failed is NOT re-run: its result stands and the run is recorded as failed.
+- The budget step-down obeys the same minimum sample size, and never overrides an explicit voice `depth`.
 - **Tests:** same input + same stats ⇒ same decision; small samples never move a choice.
 - **Gate:** no extra model call; decision reason visible in Activity.
 
 ### H4 — Verifier for jobs (M)
-- Briefs for jobs carry **Done when** + **Check** (e.g. `pnpm --filter <pkg> test`, a file exists, a diff is non-empty).
-- `harness/verify.ts` runs deterministic checks after the job, through the same permission rules (shell asks unless the
-  user's own rule allows it; routine grants never auto-approve shell). Not runnable ⇒ `unverified` with the reason.
-- Thinks are **not** verified by running commands (read-only, voice latency).
+- Briefs for jobs carry **Done when** + **Check**. The check is chosen from a FIXED set — `test` / `typecheck` / `build` /
+  `lint` (the project's own `package.json` script), `file_exists: <path inside the job folder>`, `diff_non_empty` — never
+  free text: the voice model fills it and its input can include words read aloud from an email or a page.
+- `harness/verify.ts` runs a check as argv with **no shell**, **asynchronously** (the daemon thread carries her voice),
+  in its own process group with a timeout and an output cap. A project script runs only after a once-only on-screen
+  card (shell always asks); no window, a no, or `readonly` ⇒ `unverified` with the reason.
+- A failed check keeps the job's result (with a one-line note) and records the run as failed — no re-run.
+- Thinks are **not** verified by running commands (read-only, voice latency) and have no `check` parameter.
 - **Gate:** an agent's confident claim without a passing check is never `verified_success`.
 
 ### H5 — Harness files and skills (S–M)
@@ -167,8 +183,12 @@ Each phase is one bounded change with its own tests and gate. Do not start a pha
   (tip, skill edit, policy tweak) with supporting run ids and predicted effect. Runs on the `summary`-like no-tools profile.
 - Replay gate: candidate vs current on `~/.yuri/harness/evals/cases.jsonl` (redacted, built from real runs; deterministic
   checks where possible). Regressions are dropped.
-- Promotion: a deliberate-yes `yuri-` card kind `harness_proposal` (diff, evidence, effect), never grouped, once only, never
-  "Always". Approved ⇒ new version; rejected ⇒ recorded so it is not re-proposed.
+- Promotion: a deliberate-yes `yuri-` card kind `harness_proposal` (the FULL delta, evidence, effect), never grouped,
+  once only, never "Always", on the background broker (not reset when voice stops) and broadcast to every window.
+  Approved ⇒ new version after the NEWEST existing one (never current+1: after a rollback that folder still exists);
+  rejected ⇒ recorded so it is not re-proposed. A timeout or no window is not a rejection.
+- The proposal target is a plain skill name (`^[a-z0-9]+(-[a-z0-9]+)*$`), never a path; a tip is one line with no
+  markdown headings. Rollback accepts only an existing `v<N>`; the `current` pointer is written atomically.
 - **Gate:** nothing reaches an active file without a card yes; a rejected or regressing change is excluded or rolled back.
 
 ### H7 — ACP lane for new agents (M)
@@ -200,15 +220,45 @@ fallback and retry rate, brief/context bytes, Gemini requests/day (must not rise
 4. Learner budget per day and which brain/tier it may use.
 5. Ledger retention (proposal 90 days).
 
-## 8. Baseline numbers (measured in H0 & H1)
+## 8. Baseline numbers (measured in H0; the right-hand column is TARGETS, not results)
 
-| Metric | Baseline Value (H0) | Target / H1 Result | Source |
+No harness run has been recorded on the user's machine yet (`ai.harness` unset, `harness_runs` empty on 2026-10-28), so
+nothing below is an H1 measurement. Re-measure after a week with the flag on.
+
+| Metric | Baseline (H0) | Target | Source / caveat |
 |---|---|---|---|
-| Live system instruction size | 18,821 chars (~4,705 tokens) | < 12k chars in H1b | `server.ts` assembly log |
-| Tool declarations size | 38,000–45,000 chars (~9.5k–11.2k tokens) | Stable (H1b meta-tool option) | Gemini Live tool payload |
-| OpenCode think tokens | 16,789 tokens (prompt: 14,244, completion: 2,545) | ~3,500 prompt tokens in H1 (saves ~11k duplicated context tokens) | `spend_entries` + OpenCode usage |
-| Claude / agy think tokens | ~1,500–3,500 prompt tokens | Brief clamped to ≤ 4,096 bytes | `spend_entries` |
-| Share of standing context | ~75% of OpenCode think prompt | 0% in prompt (single carrier via plugin hook) | `plugin-routes.ts` + prompt inspection |
-| Gemini requests/day | Free tier quota (20 req/day per model) | 0 new Gemini requests (Harness uses configured brains at idle) | `model_usage` |
-| Think failure/fallback rate | 84.2% (free model quota exhaustion on 2026-10-24/25) | Improved routing & fallback in H3 | `activity_events` |
-| Job outcome mix | 33 completed (76.7%), 10 failed (23.3%) | Honest verified outcomes in H2/H4 | `work_log` |
+| Live system instruction size | 18,821 chars (one session) | < 12k chars after H1b | `server.ts` assembly log; varies with the conversation block |
+| Tool declarations size | 38–45k chars (estimate) | lower after H1b / `find_tools` | not logged; re-measure from the payload |
+| opencode think input tokens | 14–39k per think (spend rows) | lower after H1 | most of it is the user's own plugins (ruling 13), not duplicated context |
+| agy think input tokens | ~28k + ~52k cached (2026-10-26) | — | `spend_entries`; the earlier "1.5–3.5k" figure was wrong |
+| Gemini requests/day | unchanged | no new requests | `model_usage` |
+| Think failure rate | 84% on 2026-10-24/25 | — | measured during the free-model quota outage; not a normal baseline |
+| Job outcome mix | 33 completed / 10 failed | honest outcomes (H2/H4) | `work_log` |
+
+## 9. Review 2026-10-28 (code on `feat/brain-harness`)
+
+Fixed:
+- agy hook: a model-set `SafeToAutoRun` no longer skips the card; when the user set agy itself to auto/turbo (its own
+  config or session fields) no card is raised and the hook prints nothing, so agy's own policy decides — Yuri never
+  answers `auto_approve` for it.
+- Verifier: fixed checks only, argv without a shell, async, on-screen yes before a project script.
+- No job re-run after a failed check; the result is kept and the run recorded as failed.
+- A cancelled or declined think is relayed as before (no failure toast or retry offer); `think` lost its `check` param.
+- A finished run with no check is `unknown`, not `user_accepted`.
+- Rollback and proposal targets validated; next version after the newest; atomic pointer; learner cards broadcast
+  on the background broker.
+
+Fixed 2026-10-28 (medium, delegated to codex/agy via agent-relay, reviewed by Claude; plan
+`docs/superpowers/plans/2026-10-28-harness-mediums.md`):
+- Attempts carry their own tier (`harness_attempts.tier`); policy stats use it and count success from run outcomes
+  (`unknown` excluded); per-attempt usage instead of cumulative; `cost_state` written; unknown cost shown as `—`.
+- Budget step-down obeys the sample floor and never overrides an explicit `depth`.
+- Learner: tips single-line and heading-free (`validateTip`, also enforced in `promoteProposal`); the card shows the
+  full delta; a card never shown (no window) or unanswered (`proposal_expired`) is not a rejection; rejections also
+  match the delta hash.
+- `ai.harness` validated (`parseHarnessSetting`); harness-mode opencode briefs carry the connectors context;
+  `dispatch_subagent` has no `check` in the Live schema with the harness off.
+
+Still open (low):
+- `harness_state` broadcast is not debounced; rollback gives the asker no reply on refusal.
+- The replay gate checks skill matching only (no execution replay).

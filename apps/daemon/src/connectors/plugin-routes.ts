@@ -109,6 +109,9 @@ export interface PluginSources {
   /** ProjectHooks.briefFor: the project memory of the folder (the active project when undefined). */
   projectBrief(dir: string | undefined, task: string): Promise<string | undefined>;
   userName(): string | undefined;
+  /** Connected platform context; included in the plugin brief only with harness enabled. */
+  connectorsContext?(): string;
+  harnessEnabled?(): boolean;
   /** agents/save-memory.ts saveMemoryFor (schedule guard + embedding). */
   saveMemory(content: string, key: string, type: string): Promise<{ ok: true; memory: unknown } | { ok: false; error: string }>;
   person(name: string): string;
@@ -259,6 +262,7 @@ export function pluginHandlers(src: PluginSources & BrainRunSources, now: () => 
         const text = [
           `You work for Yuri on behalf of ${src.userName() || 'the user'}. Report results plainly so she can say them.`,
           workersLine(workers), context, project ?? '',
+          src.harnessEnabled?.() ? (src.connectorsContext?.() ?? '') : '',
         ].filter((s) => s.trim()).join('\n\n');
         if (briefs.size >= BRIEF_CACHE_MAX) briefs.delete(briefs.keys().next().value as string);
         briefs.set(key, { at: now(), text });

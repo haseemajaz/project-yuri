@@ -208,6 +208,8 @@ export interface RouterDeps {
   projectDirs(): string[];
   harnessStore?: HarnessStore;
   harnessDir?: string;
+  /** Asks on screen before a job's check runs a project script (shell always asks). Absent ⇒ never run. */
+  approveCheck?: (command: string, cwd: string) => Promise<boolean>;
 }
 
 export type RouterConsultOptions = ConsultOptions & {
@@ -314,6 +316,10 @@ export class BrainRouter {
 
   setHarnessStore(store: HarnessStore): void {
     this.deps.harnessStore = store;
+  }
+
+  setCheckApprover(fn: (command: string, cwd: string) => Promise<boolean>): void {
+    this.deps.approveCheck = fn;
   }
 
   /** Every registered brain, configured or not (Settings lists them all). */
@@ -565,6 +571,7 @@ export class BrainRouter {
     cancelled.catch(() => { /* observed through the race below */ });
     const tried: string[] = [];
     let usage: Usage | null = null;
+    let usageAtLastAttempt: Usage | null = null;
     let refId: string | undefined;
     let spendAgent: BrainId = plan[0]?.brain.id ?? 'opencode';
     let lastLabel = '';
@@ -613,6 +620,7 @@ export class BrainRouter {
 
           const attemptId = `att_${randomUUID().slice(0, 8)}`;
           const attemptStart = Date.now();
+          const usageAtAttemptStart = usageAtLastAttempt ? { ...usageAtLastAttempt } : null;
           if (isHarness && this.deps.harnessStore) {
             this.deps.harnessStore.recordAttempt({
               attemptId,
@@ -620,6 +628,7 @@ export class BrainRouter {
               agent: b.id,
               model: tm.model.model || 'default',
               effort: tm.model.effort ?? effort,
+              tier: tm.tier,
               startedAt: attemptStart,
               status: 'running',
             });
@@ -662,12 +671,17 @@ export class BrainRouter {
               this.tasks.end(taskId, 'done');
               if (isHarness && this.deps.harnessStore) {
                 const u = usage as Usage | null;
+                const costUsd = typeof u?.costUsd === 'number'
+                  ? u.costUsd - (typeof usageAtAttemptStart?.costUsd === 'number' ? usageAtAttemptStart.costUsd : 0)
+                  : undefined;
                 this.deps.harnessStore.finishAttempt(attemptId, 'ok', {
                   endedAt: Date.now(),
-                  tokensIn: u?.tokensIn,
-                  tokensOut: u?.tokensOut,
-                  costUsd: u?.costUsd ?? undefined,
+                  tokensIn: u ? u.tokensIn - (usageAtAttemptStart?.tokensIn ?? 0) : undefined,
+                  tokensOut: u ? u.tokensOut - (usageAtAttemptStart?.tokensOut ?? 0) : undefined,
+                  costUsd,
+                  costState: costUsd !== undefined ? 'reported' : 'unavailable',
                 });
+                if (u) usageAtLastAttempt = { ...u };
                 const outcomeRes = resolveOutcome({ status: 'ok' });
                 this.deps.harnessStore.finishRun(taskId, outcomeRes.outcome, outcomeRes.source, 'completed');
               }
@@ -681,11 +695,20 @@ export class BrainRouter {
             failure = err;
           }
           if (isHarness && this.deps.harnessStore) {
+            const u = usage as Usage | null;
+            const costUsd = typeof u?.costUsd === 'number'
+              ? u.costUsd - (typeof usageAtAttemptStart?.costUsd === 'number' ? usageAtAttemptStart.costUsd : 0)
+              : undefined;
             this.deps.harnessStore.finishAttempt(attemptId, abort.signal.aborted ? 'cancelled' : 'failed', {
               endedAt: Date.now(),
               errorType: failure instanceof BrainUnavailable ? 'brain_unavailable' : failure instanceof BrainTimeout ? 'timeout' : 'attempt_failed',
               fallbackReason: errText(failure).slice(0, 160),
+              tokensIn: u ? u.tokensIn - (usageAtAttemptStart?.tokensIn ?? 0) : undefined,
+              tokensOut: u ? u.tokensOut - (usageAtAttemptStart?.tokensOut ?? 0) : undefined,
+              costUsd,
+              costState: costUsd !== undefined ? 'reported' : 'unavailable',
             });
+            if (u) usageAtLastAttempt = { ...u };
           }
           if (abort.signal.aborted) {
             if (isHarness && this.deps.harnessStore) {
@@ -942,6 +965,7 @@ export class BrainRouter {
     }
 
     let verificationPassed = false;
+    let verificationFailed = false;
 
     const run = (tm: { tier: Tier; model: TierModel }): Promise<string> => {
       const attemptId = `att_${randomUUID().slice(0, 8)}`;
@@ -952,6 +976,7 @@ export class BrainRouter {
           agent: b.id,
           model: tm.model.model || 'default',
           effort: tm.model.effort ?? effort,
+          tier: tm.tier,
           startedAt: Date.now(),
           status: 'running',
         });
@@ -973,11 +998,10 @@ export class BrainRouter {
           async (res) => {
             if (isHarness) {
               if (opts.check) {
-                const vResult = await runVerification({
-                  check: opts.check,
-                  cwd,
-                  profile: opts.profile,
-                });
+                const vResult = await runVerification(
+                  { check: opts.check, cwd, profile: opts.profile },
+                  { approve: this.deps.approveCheck },
+                );
                 if (this.deps.harnessStore) {
                   this.deps.harnessStore.recordFeedback({
                     runId: taskId,
@@ -990,20 +1014,14 @@ export class BrainRouter {
                 if (vResult.status === 'passed') {
                   verificationPassed = true;
                 } else if (vResult.status === 'failed') {
-                  if (this.deps.harnessStore) {
-                    this.deps.harnessStore.finishAttempt(attemptId, 'failed', {
-                      endedAt: Date.now(),
-                      errorType: 'verifier_failed',
-                      fallbackReason: vResult.reason,
-                    });
-                  }
-                  const vError = new Error(`Verification failed: ${vResult.reason ?? 'check did not pass'}`);
-                  (vError as any).verificationResult = vResult;
-                  throw vError;
+                  // The job ran and may have changed files: never re-run it (no mid-job fallback,
+                  // CLAUDE.md). Its result stands, the run is recorded as failed, and the note says why.
+                  verificationFailed = true;
+                  res = `${res}\n\nCheck "${vResult.checkCommand ?? opts.check}" failed: ${vResult.reason ?? 'it did not pass'}.`;
                 }
               }
               if (this.deps.harnessStore) {
-                this.deps.harnessStore.finishAttempt(attemptId, 'ok', { endedAt: Date.now() });
+                this.deps.harnessStore.finishAttempt(attemptId, 'ok', { endedAt: Date.now(), costState: 'unavailable' });
               }
             }
             return res;
@@ -1014,6 +1032,7 @@ export class BrainRouter {
               this.deps.harnessStore.finishAttempt(attemptId, isAborted ? 'cancelled' : 'failed', {
                 endedAt: Date.now(),
                 errorType: errText(err).slice(0, 160),
+                costState: 'unavailable',
               });
             }
             throw err;
@@ -1021,7 +1040,6 @@ export class BrainRouter {
         );
     };
 
-    let escalated = false;
     return run(first)
       .catch((err) => {
         if (!started && first.tier === 'max' && err instanceof BrainUnavailable && err.modelUnavailable) {
@@ -1029,17 +1047,6 @@ export class BrainRouter {
           if (deep && deep.tier === 'deep') {
             const from = describeTier(b.id, first.tier, first.model);
             this.stage(taskId, { stage: 'retrying', detail: `${from} unavailable — trying ${describeTier(b.id, 'deep', deep.model)}` });
-            return run(deep);
-          }
-        }
-        if (isHarness && !escalated && first.tier === 'fast' && (err as any)?.verificationResult?.status === 'failed') {
-          escalated = true;
-          const deep = tierModel(choice, 'deep', effort);
-          if (deep && deep.tier === 'deep') {
-            this.stage(taskId, {
-              stage: 'retrying',
-              detail: `Verification failed on fast tier — escalating to ${describeTier(b.id, 'deep', deep.model)}`,
-            });
             return run(deep);
           }
         }
@@ -1051,6 +1058,7 @@ export class BrainRouter {
             const outcomeRes = resolveOutcome({
               status: 'ok',
               ...(verificationPassed ? { verified: true } : {}),
+              ...(verificationFailed ? { verifierFailed: true } : {}),
             });
             this.deps.harnessStore.finishRun(taskId, outcomeRes.outcome, outcomeRes.source, 'completed');
           }
@@ -1062,11 +1070,9 @@ export class BrainRouter {
           this.jobOfTask.delete(taskId);
           const name = (err as Error)?.name;
           const isCancelled = name === 'AbortError' || name === 'JobDeclined';
-          const isVerifierFailed = (err as any)?.verificationResult?.status === 'failed';
           if (isHarness && this.deps.harnessStore) {
             const outcomeRes = resolveOutcome({
               status: isCancelled ? 'cancelled' : 'failed',
-              verifierFailed: isVerifierFailed,
               errorText: errText(err),
             });
             this.deps.harnessStore.finishRun(taskId, outcomeRes.outcome, outcomeRes.source, isCancelled ? 'cancelled' : 'failed');

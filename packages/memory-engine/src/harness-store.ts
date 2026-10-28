@@ -50,6 +50,7 @@ export interface HarnessAttempt {
   agent: string;
   model?: string;
   effort?: string;
+  tier?: 'fast' | 'deep' | 'max';
   externalSession?: string;
   startedAt: number;
   endedAt?: number;
@@ -202,9 +203,9 @@ export class HarnessStore {
       .prepare(
         `INSERT OR REPLACE INTO harness_attempts (
           attempt_id, run_id, agent, model, effort, external_session,
-          started_at, ended_at, status, error_type, fallback_reason,
+          started_at, ended_at, status, error_type, fallback_reason, tier,
           cost_usd, cost_state, tokens_in, tokens_out
-        ) VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)`,
+        ) VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)`,
       )
       .run(
         a.attemptId,
@@ -218,6 +219,7 @@ export class HarnessStore {
         a.status,
         a.errorType ?? null,
         a.fallbackReason ?? null,
+        a.tier ?? null,
         a.costUsd ?? null,
         a.costState ?? null,
         a.tokensIn ?? null,
@@ -249,7 +251,7 @@ export class HarnessStore {
              error_type = coalesce(?, error_type),
              fallback_reason = coalesce(?, fallback_reason),
              cost_usd = coalesce(?, cost_usd),
-             cost_state = coalesce(?, cost_state),
+             cost_state = coalesce(?, cost_state, CASE WHEN coalesce(?, cost_usd) IS NOT NULL THEN 'reported' ELSE 'unavailable' END),
              tokens_in = coalesce(?, tokens_in),
              tokens_out = coalesce(?, tokens_out)
          WHERE attempt_id = ?`,
@@ -261,6 +263,7 @@ export class HarnessStore {
         opts.fallbackReason ?? null,
         opts.costUsd ?? null,
         opts.costState ?? null,
+        opts.costUsd ?? null,
         opts.tokensIn ?? null,
         opts.tokensOut ?? null,
         attemptId,
@@ -354,7 +357,7 @@ export class HarnessStore {
     this.db
       .prepare(
         `UPDATE harness_attempts
-         SET status = 'failed', ended_at = ?, error_type = 'interrupted'
+         SET status = 'failed', ended_at = ?, error_type = 'interrupted', cost_state = coalesce(cost_state, 'unavailable')
          WHERE run_id IN (${placeholders}) AND status = 'running'`,
       )
       .run(now, ...ids);
@@ -371,18 +374,20 @@ export class HarnessStore {
     taskSummary: string;
     taskClass?: string;
     tier?: string;
+    outcome?: HarnessOutcome;
     agent: string;
     model?: string;
     status: string;
     costUsd?: number;
+    costState?: 'reported' | 'estimated' | 'unavailable';
     durationMs?: number;
     endedAt: number;
   }> {
     const rows = this.db
       .prepare(
         `SELECT
-           a.run_id, r.kind, r.task_summary, r.task_class, r.tier,
-           a.agent, a.model, a.status, a.cost_usd,
+           a.run_id, r.kind, r.task_summary, r.task_class, COALESCE(a.tier, r.tier) AS tier,
+           r.outcome, a.agent, a.model, a.status, a.cost_usd, a.cost_state,
            (a.ended_at - a.started_at) as duration_ms,
            a.ended_at
          FROM harness_attempts a
@@ -399,10 +404,12 @@ export class HarnessStore {
       taskSummary: r.task_summary,
       taskClass: r.task_class ?? undefined,
       tier: r.tier ?? undefined,
+      outcome: r.outcome ?? undefined,
       agent: r.agent,
       model: r.model ?? undefined,
       status: r.status,
       costUsd: r.cost_usd ?? undefined,
+      costState: r.cost_state ?? undefined,
       durationMs: r.duration_ms ?? undefined,
       endedAt: r.ended_at,
     }));
@@ -461,6 +468,7 @@ function toAttempt(r: any): HarnessAttempt {
     agent: r.agent,
     model: r.model ?? undefined,
     effort: r.effort ?? undefined,
+    tier: r.tier ?? undefined,
     externalSession: r.external_session ?? undefined,
     startedAt: r.started_at,
     endedAt: r.ended_at ?? undefined,

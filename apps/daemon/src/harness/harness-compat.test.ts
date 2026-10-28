@@ -199,13 +199,14 @@ describe('BrainRouter with HarnessStore (H2 durable ledger)', () => {
     expect(run).toBeDefined();
     expect(run?.kind).toBe('think');
     expect(run?.status).toBe('completed');
-    expect(run?.outcome).toBe('user_accepted');
-    expect(run?.outcomeSource).toBe('completed_without_verifier');
+    expect(run?.outcome).toBe('unknown');
+    expect(run?.outcomeSource).toBe('completed_unverified');
 
     const attempts = store.listAttempts(res.runId);
     expect(attempts).toHaveLength(1);
     expect(attempts[0]?.agent).toBe('claude');
     expect(attempts[0]?.status).toBe('ok');
+    expect(attempts[0]?.costState).toBe('unavailable');
   });
 
   it('does NOT record in HarnessStore when harness is disabled', async () => {
@@ -281,6 +282,31 @@ describe('BrainRouter with HarnessStore (H2 durable ledger)', () => {
     expect(attempts[1]?.agent).toBe('claude');
     expect(attempts[1]?.status).toBe('ok');
   });
+
+  it('files a fast failure and deep answer under their actual attempt tiers', async () => {
+    const { openDb, HarnessStore } = await import('@yuri/memory-engine');
+    const store = new HarnessStore(openDb(':memory:'));
+    const brain = createMockBrain('claude').brain;
+    let calls = 0;
+    brain.attemptThink = async () => ({ text: ++calls === 1 ? '' : 'Deep answer', sessions: [] });
+    brain.takeUsage = () => calls === 1
+      ? { costUsd: 0.1, tokensIn: 1000, tokensOut: 100, tokensCache: 0 }
+      : { costUsd: 0.03, tokensIn: 500, tokensOut: 60, tokensCache: 0 };
+    const router = new BrainRouter({ activity: { record: () => {} } as any, projectDirs: () => [], harnessStore: store });
+    router.register(brain);
+    router.configure({
+      choices: [{ agent: 'claude', tiers: { fast: { model: 'haiku' }, deep: { model: 'sonnet' } } }],
+      smartTiers: true,
+      harness: true,
+    });
+    const result = await router.consultResult('What time is it in Paris?');
+    const attempts = store.listAttempts(result.runId);
+    expect(attempts.map((attempt) => [attempt.tier, attempt.status])).toEqual([['fast', 'failed'], ['deep', 'ok']]);
+    expect(attempts.map((attempt) => [attempt.tokensIn, attempt.tokensOut, attempt.costUsd, attempt.costState])).toEqual([
+      [1000, 100, 0.1, 'reported'],
+      [500, 60, 0.03, 'reported'],
+    ]);
+  });
 });
 
 describe('BrainRouter with Phase H3 policy and budget', () => {
@@ -339,6 +365,7 @@ describe('BrainRouter with Phase H3 policy and budget', () => {
       store.finishAttempt(attId, i < 3 ? 'ok' : 'failed', {
         endedAt: Date.now() - 8000,
         costUsd: 0.001,
+        costState: 'reported',
       });
       store.finishRun(runId, i < 3 ? 'user_accepted' : 'failed', 'test', i < 3 ? 'completed' : 'failed');
     }
@@ -395,6 +422,7 @@ describe('BrainRouter with Phase H3 policy and budget', () => {
       store.finishAttempt(attId, 'ok', {
         endedAt: Date.now() - 2000,
         costUsd: 0.05,
+        costState: 'reported',
       });
       store.finishRun(runId, 'user_accepted', 'test', 'completed');
     }
@@ -488,7 +516,7 @@ describe('BrainRouter job verification (Phase H4)', () => {
     expect(feedback[0]?.confidence).toBe(1.0);
   });
 
-  it('marks run failed with verifier_failed when job check fails', async () => {
+  it('keeps the job result but marks the run failed (verifier_failed) when its check fails', async () => {
     const { openDb, HarnessStore } = await import('@yuri/memory-engine');
     const db = openDb(':memory:');
     const store = new HarnessStore(db);
@@ -507,17 +535,16 @@ describe('BrainRouter job verification (Phase H4)', () => {
     });
 
     // Check for a file that does not exist
-    await expect(
-      router.runJob('Build the package', process.cwd(), {
-        check: 'file_exists: nonexistent_file_for_test.xyz',
-        jobId: 'job_verify_2',
-      }),
-    ).rejects.toThrow(/Verification failed/);
+    const out = await router.runJob('Build the package', process.cwd(), {
+      check: 'file_exists: nonexistent_file_for_test.xyz',
+      jobId: 'job_verify_2',
+    });
+    expect(out).toMatch(/Check "file_exists: nonexistent_file_for_test.xyz" failed/);
 
     const runs = store.listRuns();
     expect(runs).toHaveLength(1);
     const run = runs[0];
-    expect(run?.status).toBe('failed');
+    expect(run?.status).toBe('completed');
     expect(run?.outcome).toBe('failed');
     expect(run?.outcomeSource).toBe('verifier_failed');
 
@@ -528,7 +555,7 @@ describe('BrainRouter job verification (Phase H4)', () => {
     expect(feedback[0]?.confidence).toBe(0.0);
   });
 
-  it('retains user_accepted (completed_without_verifier) when no check is specified', async () => {
+  it('records unknown (completed_unverified) when no check is specified', async () => {
     const { openDb, HarnessStore } = await import('@yuri/memory-engine');
     const db = openDb(':memory:');
     const store = new HarnessStore(db);
@@ -556,8 +583,8 @@ describe('BrainRouter job verification (Phase H4)', () => {
     expect(runs).toHaveLength(1);
     const run = runs[0];
     expect(run?.status).toBe('completed');
-    expect(run?.outcome).toBe('user_accepted');
-    expect(run?.outcomeSource).toBe('completed_without_verifier');
+    expect(run?.outcome).toBe('unknown');
+    expect(run?.outcomeSource).toBe('completed_unverified');
 
     // Gate: An agent's confident claim without a passing check is never verified_success
     expect(run?.outcome).not.toBe('verified_success');
@@ -593,7 +620,7 @@ describe('BrainRouter job verification (Phase H4)', () => {
     expect(runs).toHaveLength(1);
     const run = runs[0];
     expect(run?.status).toBe('completed');
-    expect(run?.outcome).toBe('user_accepted');
+    expect(run?.outcome).toBe('unknown');
     expect(run?.outcome).not.toBe('verified_success');
 
     const feedback = store.listFeedback(run!.runId);
@@ -602,7 +629,7 @@ describe('BrainRouter job verification (Phase H4)', () => {
     expect(feedback[0]?.source).toBe('verifier');
   });
 
-  it('escalates from fast tier to deep tier when verifier fails on fast tier', async () => {
+  it('never re-runs a job whose check failed (its edits may already be on disk)', async () => {
     const fs = await import('node:fs');
     const path = await import('node:path');
     const os = await import('node:os');
@@ -643,24 +670,18 @@ describe('BrainRouter job verification (Phase H4)', () => {
       check: `file_exists: ${targetFile}`,
       jobId: 'job_escalate_1',
     });
-    expect(result).toBe('Attempt done');
-    expect(runCount).toBe(2);
+    expect(result).toMatch(/^Attempt done\n\nCheck ".*" failed/);
+    expect(runCount).toBe(1);
 
     const runs = store.listRuns();
     expect(runs).toHaveLength(1);
     const run = runs[0];
     expect(run?.status).toBe('completed');
-    expect(run?.outcome).toBe('verified_success');
-
-    // 2 attempts recorded under the run
+    expect(run?.outcome).toBe('failed');
+    expect(run?.outcomeSource).toBe('verifier_failed');
     const attempts = store.listAttempts(run!.runId);
-    expect(attempts).toHaveLength(2);
+    expect(attempts).toHaveLength(1);
     expect(attempts[0]?.model).toBe('haiku');
-    expect(attempts[0]?.status).toBe('failed');
-    expect(attempts[1]?.model).toBe('sonnet');
-    expect(attempts[1]?.status).toBe('ok');
-
-    fs.rmSync(tmpDir, { recursive: true, force: true });
   });
 });
 
@@ -792,9 +813,11 @@ describe('Harness files and skills delivery (Phase H5)', () => {
 
     let approvalCardKind = '';
     let approvalOnce = false;
-    const requestApproval = vi.fn(async (need) => {
+    const requestApproval = vi.fn(async (need, onOpen?: (req: any) => void) => {
       approvalCardKind = need.kind;
       approvalOnce = !!need.once;
+      // The card was shown (a window is open): the learner only counts a shown card's answer.
+      onOpen?.({ id: 'yuri-test' });
       return 'once' as const;
     });
 

@@ -26,7 +26,9 @@ export interface AttemptRecord {
   agent: string;
   tier?: string;
   status: string;
+  outcome?: string;
   costUsd?: number;
+  costState?: 'reported' | 'estimated' | 'unavailable';
   durationMs?: number;
 }
 
@@ -86,9 +88,18 @@ export function computeTierStats(attempts: AttemptRecord[]): Map<string, TierSta
       groups.set(key, g);
     }
 
-    g.total++;
-    if (a.status === 'ok') g.ok++;
-    if (typeof a.costUsd === 'number') g.costs.push(a.costUsd);
+    if (a.status === 'cancelled') continue;
+    if (a.status === 'failed') {
+      g.total++;
+    } else if (a.status === 'ok' && (a.outcome === 'verified_success' || a.outcome === 'user_accepted')) {
+      g.total++;
+      g.ok++;
+    } else if (a.status === 'ok' && ['failed', 'corrected', 'user_rejected', 'timed_out'].includes(a.outcome ?? '')) {
+      g.total++;
+    } else {
+      continue;
+    }
+    if (a.costState === 'reported' && typeof a.costUsd === 'number') g.costs.push(a.costUsd);
     if (typeof a.durationMs === 'number' && a.durationMs > 0) g.durations.push(a.durationMs);
   }
 
@@ -173,7 +184,7 @@ export function decideTier(input: PolicyInput): PolicyDecision {
     if (maxCost !== undefined && input.stats) {
       const tierKey = statsKey(taskClass, input.agent, chosenTier);
       const tierStats = input.stats.get(tierKey);
-      if (tierStats && typeof tierStats.medianCostUsd === 'number' && tierStats.medianCostUsd > maxCost) {
+      if (!input.depth && tierStats && tierStats.samples >= MIN_POLICY_SAMPLES && typeof tierStats.medianCostUsd === 'number' && tierStats.medianCostUsd > maxCost) {
         if (chosenTier === 'max') {
           chosenTier = 'deep';
           reason = `stepped_down_over_per_run_budget (median cost $${tierStats.medianCostUsd.toFixed(3)} > budget $${maxCost.toFixed(3)})`;

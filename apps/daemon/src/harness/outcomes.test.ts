@@ -68,7 +68,8 @@ describe('resolveOutcome rules', () => {
   it('never marks an unverified answer as verified_success (Hard Rule 9)', () => {
     const res = resolveOutcome({ status: 'ok' });
     expect(res.outcome).not.toBe('verified_success');
-    expect(res.outcome).toBe('user_accepted');
+    // Finished with no check and no word from the user: unknown, never an acceptance.
+    expect(res).toEqual({ outcome: 'unknown', source: 'completed_unverified' });
   });
 
   it('matches user correction utterances', () => {

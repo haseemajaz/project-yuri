@@ -91,9 +91,10 @@ export function resolveOutcome(input: OutcomeInput): { outcome: HarnessOutcome; 
     return { outcome: 'user_accepted', source: 'user_confirmed' };
   }
 
-  // 8. Normal success without verification is user_accepted (weak) or unknown
+  // 8. Finished with no check and no word from the user: nothing says it worked for them, so it is
+  //    `unknown` — never an acceptance the user did not give (policy and learner read this).
   if (input.status === 'ok') {
-    return { outcome: 'user_accepted', source: 'completed_without_verifier' };
+    return { outcome: 'unknown', source: 'completed_unverified' };
   }
 
   return { outcome: 'unknown', source: 'default_fallback' };

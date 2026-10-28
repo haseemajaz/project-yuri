@@ -25,7 +25,8 @@ export interface HarnessRunUI {
   createdAt: number
   endedAt?: number
   durationMs?: number
-  costUsd?: number
+  costUsd: number | null
+  costState: 'reported' | 'partial' | 'unavailable'
   attempts: HarnessRunAttemptUI[]
 }
 

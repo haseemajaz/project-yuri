@@ -378,7 +378,7 @@ export class DaemonServer {
     brainBusy: () => this.brainBusy(),
     harnessStore: this.harnessStore,
     consultFast: async (prompt) => brain.summarise(prompt, 2000, { timeoutMs: 90_000 }),
-    requestApproval: (need, onOpen) => this.approvals.request(need, onOpen, 'Yuri'),
+    requestApproval: (need, onOpen) => this.askBackgroundCard(need, onOpen),
     recordActivity: (a) => (a.status === 'running'
       ? activityLog.record({ kind: 'think', status: 'running', title: a.title, detail: a.detail, refId: a.refId })
       : activityLog.update(a.refId, { status: a.status, detail: a.detail })),
@@ -540,6 +540,10 @@ export class DaemonServer {
     // Live progress ("Yuri is cooking"): already throttled to 4/s by BrainTasks.
     brain.onTasksChange = (tasks) => this.broadcast({ type: 'brain_tasks', tasks });
     brain.setHarnessStore(this.harnessStore);
+    // A job's check runs a project script only after a yes on screen (shell always asks).
+    brain.setCheckApprover(async (command, cwd) => (await this.askBackgroundCard({
+      kind: 'agent_shell', action: 'wants to run a check after a job', target: `${command} (in ${cwd})`, once: true,
+    })) !== 'reject');
     this.harnessStore.onChange(() => this.broadcast(this.harnessStateMessage()));
     this.spendLedger.onChange(() => this.spendChanged());
 
@@ -631,6 +635,7 @@ export class DaemonServer {
     // Let Yuri switch her own provider/model by voice (persists + broadcasts to UI).
     // Settings → Background agents decides which agents dispatch_subagent may use.
     this.toolAgent.setAgentSettings(() => this.config.agents);
+    this.toolAgent.setHarnessEnabledFn(() => isHarnessEnabled(this.config.ai));
     // continueJob: this run's jobs first (so a still-running one is caught),
     // then the work log, which survives restarts.
     this.toolAgent.setApprovalGate((name, args) => this.approveToolCall(name, args));
@@ -2094,6 +2099,8 @@ export class DaemonServer {
     return {
       context: (q) => gatherContext(q),
       sessionInfo: (sid) => brain.sessionInfo(sid),
+      connectorsContext: () => this.connectorHub ? connectorsThinkerContext(connectorsPromptInput(this.connectorHub.views())) : '',
+      harnessEnabled: () => isHarnessEnabled(this.config.ai),
       projectBrief: async (dir, task) => this.projectHooks.briefFor?.(dir, task),
       userName: () => this.personStore.getOwner()?.displayName ?? undefined,
       saveMemory: (content, key, type) => saveMemoryFor(content, key, type),
@@ -2448,6 +2455,24 @@ export class DaemonServer {
    * `approvals`. The broker cannot say why it rejected, so a reject that arrives after the full wait is
    * reported as a timeout. "Always" is per job (AgyAlways), never the broker's global set (need.once).
    */
+  /**
+   * A Yuri card for background harness work (a job's check, a learner proposal). On the connector
+   * broker, which closeSession() does not reset: this work outlives the voice session. Published to
+   * every window and cleared when answered; no window open ⇒ reject.
+   */
+  private async askBackgroundCard(need: ApprovalNeed, onOpen?: (req: YuriApprovalRequest) => void): Promise<PermissionReply> {
+    if (noWindowReply(this.clients.size)) return 'reject';
+    let requestId = '';
+    const reply = await this.connectorApprovals.request(need, (req) => {
+      requestId = req.id;
+      this.broadcast({ type: 'permission_request', request: req });
+      this.announceApproval(req, { who: 'Yuri', action: need.action, target: need.target });
+      onOpen?.(req);
+    }, 'Yuri');
+    this.broadcast({ type: 'permission_resolved', id: requestId, reply });
+    return reply;
+  }
+
   private async askAgyApproval(job: string, commandLine: string): Promise<AgyReply> {
     if (noWindowReply(this.clients.size)) return 'no_window';
     const need: ApprovalNeed = { kind: 'agent_shell', action: 'wants to run a command', target: commandLine, always: 'this exact command, for this task', once: true };
@@ -3536,15 +3561,17 @@ ${agentsPromptBlock(agents)}` }] }],
           const text = result.success && result.result ? String(result.result) : (result.error || 'No answer');
           const r = result as unknown as Record<string, unknown>;
           // Typed status from consultResult (H1); fallback to regex if absent (legacy)
+          // Only a real failure is one: a think the user cancelled or declined is relayed quietly,
+          // as before the typed status (its text says so), never an error toast or a retry offer.
           const failed = typeof r.status === 'string'
-            ? r.status !== 'ok'
+            ? r.status === 'failed' || r.status === 'unavailable'
             : (!result.success ||
               /taking me longer than expected|took too long|temporarily unavailable|couldn't reach my reasoning|exited with an error|didn't get a clear answer/i.test(text));
           // The entry said "thinking in background" since dispatch; settle it now,
           // or a think that timed out stays green forever. The model-by-model
           // trace of WHY is recorded by the brain itself ("think · …" entry).
           // A think the over-budget gate declined is the user's choice, not a failure (no error toast).
-          const declined = r.status === 'declined' || (!result.success && result.error === OVER_BUDGET_REFUSAL);
+          const declined = !result.success && result.error === OVER_BUDGET_REFUSAL;
           const briefBytes = typeof r.briefBytes === 'number' ? r.briefBytes : undefined;
           activityLog.update(id, {
             status: failed && !declined ? 'failed' : 'ok',

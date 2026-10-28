@@ -44,6 +44,8 @@ function sources(o: Partial<PluginSources> = {}): PluginSources {
     sessionInfo: async () => null,
     projectBrief: async () => undefined,
     userName: () => 'Ankur',
+    connectorsContext: () => '--- CONNECTED PLATFORMS ---\nSlack: connected',
+    harnessEnabled: () => false,
     saveMemory: (c, k, t) => saveMemoryFor(c, k, t, { embed: () => null, add: () => ({ id: 1 }) }),
     person: () => 'nobody',
     searchNotes: async () => '',
@@ -63,6 +65,15 @@ let ep: ConnectorEndpoint | null = null;
 afterEach(async () => { await ep?.close(); ep = null; });
 
 describe('plugin routes', () => {
+  it('keeps the brief unchanged with harness off and adds connected services when on', async () => {
+    const base = sources({ sessionInfo: async () => ({ title: 'Yuri · plan' }), context: async () => 'memory context' });
+    const off = createPluginDeps({ ...base, harnessEnabled: () => false } as PluginSources & import('./plugin-routes').BrainRunSources);
+    const offBrief = await off.brief('off');
+    expect(offBrief).toBe('You work for Yuri on behalf of Ankur. Report results plainly so she can say them.\n\nmemory context');
+    const on = createPluginDeps({ ...base, harnessEnabled: () => true } as PluginSources & import('./plugin-routes').BrainRunSources);
+    expect(await on.brief('on')).toContain('--- CONNECTED PLATFORMS ---\nSlack: connected');
+  });
+
   it('rejects /plugin calls without the plugin token (401) and MCP calls with it', async () => {
     const onUnauthorized = vi.fn();
     ep = await startConnectorEndpoint(makeHub(), undefined, { pluginToken: 'plug-tok', plugin: fakeDeps(), onPluginUnauthorized: onUnauthorized });

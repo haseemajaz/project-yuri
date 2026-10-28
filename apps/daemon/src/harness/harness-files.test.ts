@@ -11,6 +11,7 @@ import {
   loadActiveHarness,
   promoteProposal,
   rollbackActiveVersion,
+  validateTip,
 } from './harness-files';
 
 describe('harness files & versioning', () => {
@@ -133,6 +134,59 @@ Always run eslint on changed files.
       expect(bundle.skills.map((s) => s.name)).toContain('lint-expert');
       const skill = bundle.skills.find((s) => s.name === 'lint-expert');
       expect(skill?.description).toBe('Guidelines for fixing linter issues');
+    } finally {
+      fs.rmSync(tmpDir, { recursive: true, force: true });
+    }
+  });
+
+  describe('validateTip', () => {
+    it('accepts valid single-line tips under 300 chars', () => {
+      expect(validateTip('Always run tests before pushing')).toBeNull();
+      expect(validateTip('- Always run tests before pushing')).toBeNull();
+      expect(validateTip('Check build logs carefully')).toBeNull();
+    });
+
+    it('rejects multi-line tips', () => {
+      expect(validateTip('Line 1\nLine 2')).toContain('single line');
+      expect(validateTip('Line 1\r\nLine 2')).toContain('single line');
+    });
+
+    it('rejects tips exceeding 300 chars', () => {
+      const longTip = 'a'.repeat(301);
+      expect(validateTip(longTip)).toContain('length limit');
+    });
+
+    it('rejects tips starting with markdown headings, blockquotes, tables, backticks, or frontmatter', () => {
+      expect(validateTip('# Heading rule')).toContain('markdown');
+      expect(validateTip('## Subheading')).toContain('markdown');
+      expect(validateTip('- # Leading bullet with heading')).toContain('markdown');
+      expect(validateTip('> A blockquote rule')).toContain('markdown');
+      expect(validateTip('- > Bulleted blockquote')).toContain('markdown');
+      expect(validateTip('| table | header |')).toContain('markdown');
+      expect(validateTip('`inline code`')).toContain('markdown');
+      expect(validateTip('--- frontmatter')).toContain('markdown');
+      expect(validateTip('- --- frontmatter bullet')).toContain('markdown');
+    });
+
+    it('rejects tips containing code block delimiters', () => {
+      expect(validateTip('Use ```js to write code')).toContain('code block');
+    });
+  });
+
+  it('promoteProposal throws on invalid tip', () => {
+    const tmpDir = fs.mkdtempSync(path.join(os.tmpdir(), 'harness-invalid-tip-'));
+    try {
+      initHarnessFiles(tmpDir);
+
+      expect(() =>
+        promoteProposal(tmpDir, {
+          type: 'tip',
+          targetName: 'tip-bad',
+          delta: '# Invalid heading tip\nMultiple lines',
+          rationale: 'Dangerous markdown injection',
+          evidence: ['run_1'],
+        }),
+      ).toThrow(/Refused invalid tip/);
     } finally {
       fs.rmSync(tmpDir, { recursive: true, force: true });
     }

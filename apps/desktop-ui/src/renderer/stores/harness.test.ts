@@ -37,6 +37,8 @@ describe('harness store', () => {
           status: 'completed',
           outcome: 'verified_success',
           createdAt: 1000,
+          costUsd: null,
+          costState: 'unavailable',
           attempts: [],
         },
       ],

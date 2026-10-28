@@ -253,7 +253,7 @@ export default function HarnessView({ onSend }: { onSend?: (msg: Record<string, 
                         <div style={{ marginTop: 10, paddingTop: 10, borderTop: '1px solid var(--border)', fontSize: 12, color: 'var(--text-dim)', display: 'flex', flexDirection: 'column', gap: 6 }}>
                           <div style={{ display: 'flex', justifyContent: 'space-between' }}>
                             <span>Run ID: <code className="mono" style={{ color: 'var(--text)' }}>{r.runId}</code> ({r.kind})</span>
-                            <span>Duration: {r.durationMs ? `${(r.durationMs / 1000).toFixed(1)}s` : '—'}</span>
+                            <span>Duration: {r.durationMs ? `${(r.durationMs / 1000).toFixed(1)}s` : '—'} · Cost: {r.costUsd === null ? '—' : `$${r.costUsd.toFixed(2)}`}</span>
                           </div>
                           {r.outcomeSource && (
                             <div>Outcome Source: <code className="mono" style={{ color: '#818cf8' }}>{r.outcomeSource}</code></div>

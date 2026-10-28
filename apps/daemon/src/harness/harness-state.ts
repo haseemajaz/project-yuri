@@ -24,7 +24,8 @@ export interface HarnessRunUI {
   createdAt: number;
   endedAt?: number;
   durationMs?: number;
-  costUsd?: number;
+  costUsd: number | null;
+  costState: 'reported' | 'partial' | 'unavailable';
   attempts: Array<{
     attemptId: string;
     agent: string;
@@ -108,7 +109,13 @@ export function buildHarnessStateUI(opts: {
         createdAt: r.createdAt,
         endedAt: r.finishedAt,
         durationMs: r.finishedAt ? r.finishedAt - r.createdAt : undefined,
-        costUsd: attempts.reduce((sum, a) => sum + (a.costUsd ?? 0), 0),
+        costUsd: attempts.some((a) => a.costState === 'reported' && typeof a.costUsd === 'number')
+          ? attempts.reduce((sum, a) => sum + (a.costState === 'reported' && typeof a.costUsd === 'number' ? a.costUsd : 0), 0)
+          : null,
+        costState: (() => {
+          const reported = attempts.filter((a) => a.costState === 'reported' && typeof a.costUsd === 'number').length;
+          return reported === 0 ? 'unavailable' : reported === attempts.length ? 'reported' : 'partial';
+        })(),
         attempts: attempts.map((a) => ({
           attemptId: a.attemptId,
           agent: a.agent,

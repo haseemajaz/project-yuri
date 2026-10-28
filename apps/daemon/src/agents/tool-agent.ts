@@ -65,6 +65,8 @@ export interface ToolAgent {
   setAgentSettings(fn: () => AgentsConfig | undefined): void;
   /** The connected-platforms section handed to the thinker ('' when none). */
   setConnectorsContextFn(fn: (() => string) | null): void;
+  /** Controls harness-only Live tool parameters. Defaults to off. */
+  setHarnessEnabledFn(fn: (() => boolean) | null): void;
   /** Re-derive dispatch_subagent's description from the current agent settings. */
   refreshAgentTool(): void;
   /** Wire how a past job is found by id (the work log), for continueJob. */
@@ -249,6 +251,7 @@ export class ToolAgentImpl implements ToolAgent {
   private switchModelFn: ((model: string | undefined) => string) | null = null;
   private agentSettingsFn: (() => AgentsConfig | undefined) | null = null;
   private connectorsContextFn: (() => string) | null = null;
+  private harnessEnabledFn: (() => boolean) | null = null;
   private pastJobFn: ((id: string) => (PastJob & { status?: string }) | undefined) | null = null;
   private projectHooks: ProjectHooks | null = null;
   private projectDirsFn: (() => string[]) | null = null;
@@ -310,6 +313,10 @@ export class ToolAgentImpl implements ToolAgent {
 
   setConnectorsContextFn(fn: (() => string) | null): void {
     this.connectorsContextFn = fn;
+  }
+
+  setHarnessEnabledFn(fn: (() => boolean) | null): void {
+    this.harnessEnabledFn = fn;
   }
 
   /**
@@ -435,7 +442,6 @@ export class ToolAgentImpl implements ToolAgent {
         workers: workersParam(),
         depth: depthParam(),
         effort: effortParam(),
-        check: param('string', 'Optional verification check to run after the job (e.g. "pnpm test", "file_exists: dist/index.js", "diff_non_empty")', false),
       },
       permissionTier: PermissionTier.Safe,
       handler: async (args) => {
@@ -464,9 +470,10 @@ export class ToolAgentImpl implements ToolAgent {
           return {
             id: crypto.randomUUID(),
             name: 'think',
-            success: res.status === 'ok',
+            // A cancel or a decline is the user's choice, not a failure (as before the typed status).
+            success: res.status === 'ok' || res.status === 'cancelled' || res.status === 'declined',
             result: spoken,
-            error: res.status !== 'ok' ? spoken : undefined,
+            error: res.status === 'failed' || res.status === 'unavailable' ? spoken : undefined,
             status: res.status,
             fullText: res.text,
             runId: res.runId,
@@ -489,7 +496,7 @@ export class ToolAgentImpl implements ToolAgent {
         workers: workersParam(),
         depth: depthParam(),
         effort: effortParam(),
-        check: param('string', 'Optional verification check to run after the job (e.g. "pnpm test", "file_exists: dist/index.js", "diff_non_empty")', false),
+        check: param('string', 'Optional check after the job, ONLY one of: "test", "typecheck", "build", "lint" (the project\'s own script; the user is asked first), "file_exists: <path inside the folder>", or "diff_non_empty". Anything else is ignored.', false),
       },
       permissionTier: PermissionTier.Safe,
       handler: async (args) => {
@@ -1551,19 +1558,24 @@ export class ToolAgentImpl implements ToolAgent {
   }
 
   getToolDeclarations(): Array<Record<string, unknown>> {
-    return this.registry.list().map((tool) => ({
-      name: tool.name,
-      description: tool.description,
-      parameters: {
-        type: 'object',
-        properties: Object.fromEntries(
-          Object.entries(tool.parameters).map(([key, p]) => [key, this.toGeminiParam(p)])
-        ),
-        required: Object.entries(tool.parameters)
-          .filter(([, p]) => p.required)
-          .map(([key]) => key),
-      },
-    }));
+    const harnessEnabled = this.harnessEnabledFn?.() ?? false;
+    return this.registry.list().map((tool) => {
+      const parameters = { ...tool.parameters };
+      if (tool.name === 'dispatch_subagent' && !harnessEnabled) delete parameters.check;
+      return {
+        name: tool.name,
+        description: tool.description,
+        parameters: {
+          type: 'object',
+          properties: Object.fromEntries(
+            Object.entries(parameters).map(([key, p]) => [key, this.toGeminiParam(p)])
+          ),
+          required: Object.entries(parameters)
+            .filter(([, p]) => p.required)
+            .map(([key]) => key),
+        },
+      };
+    });
   }
 
   getRegistry(): ToolRegistry {

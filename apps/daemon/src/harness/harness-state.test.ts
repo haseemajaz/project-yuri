@@ -49,8 +49,9 @@ describe('harness state builder', () => {
         agent: 'claude',
         model: 'sonnet',
         startedAt: 1700000000000,
-        status: 'completed',
+        status: 'running',
         costUsd: 0.012,
+        costState: 'reported',
       });
 
       store.finishRun('run_state_1', 'verified_success', 'verifier_passed', 'completed', 1700000005000);
@@ -76,6 +77,8 @@ describe('harness state builder', () => {
       expect(r.outcomeSource).toBe('verifier_passed');
       expect(r.taskClass).toBe('code');
       expect(r.durationMs).toBe(5000);
+      expect(r.costUsd).toBe(0.012);
+      expect(r.costState).toBe('reported');
       expect(r.attempts).toHaveLength(1);
       expect(r.attempts[0].agent).toBe('claude');
       expect(r.attempts[0].costUsd).toBe(0.012);
@@ -83,4 +86,27 @@ describe('harness state builder', () => {
       fs.rmSync(tmpDir, { recursive: true, force: true });
     }
   });
+
+  it('keeps run cost null when no attempt reported a cost', () => {
+    const tmpDir = fs.mkdtempSync(path.join(os.tmpdir(), 'harness-state-cost-'));
+    try {
+      initHarnessFiles(tmpDir);
+      const store = new HarnessStore(openDb(':memory:'));
+      store.startRun({ ...baseRunForCost, runId: 'run_no_cost' });
+      store.recordAttempt({ attemptId: 'att_no_cost', runId: 'run_no_cost', agent: 'agy', startedAt: 10, status: 'running' });
+      store.finishAttempt('att_no_cost', 'ok', { endedAt: 20, costState: 'unavailable' });
+      store.finishRun('run_no_cost', 'unknown', 'unverified');
+      const state = buildHarnessStateUI({ enabled: true, harnessDir: tmpDir, harnessStore: store });
+      expect(state.runs[0]?.costUsd).toBeNull();
+      expect(state.runs[0]?.costState).toBe('unavailable');
+    } finally {
+      fs.rmSync(tmpDir, { recursive: true, force: true });
+    }
+  });
 });
+
+const baseRunForCost = {
+  kind: 'think' as const,
+  origin: 'test',
+  taskSummary: 'unknown cost',
+};

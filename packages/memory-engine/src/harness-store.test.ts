@@ -1,6 +1,10 @@
 // packages/memory-engine/src/harness-store.test.ts
 
 import { describe, it, expect, beforeEach } from 'vitest';
+import fs from 'node:fs';
+import os from 'node:os';
+import path from 'node:path';
+import Database from 'better-sqlite3';
 import { openDb, type DB } from './db';
 import { HarnessStore, type HarnessRunInput, type HarnessAttempt } from './harness-store';
 
@@ -34,6 +38,34 @@ describe('HarnessStore', () => {
     expect(run?.status).toBe('running');
     expect(run?.outcome).toBeUndefined();
     expect(run?.briefBytes).toBe(256);
+  });
+
+  it('adds attempt tier to a pre-existing ledger table during migration', () => {
+    const dir = fs.mkdtempSync(path.join(os.tmpdir(), 'harness-migration-'));
+    const file = path.join(dir, 'old.db');
+    const oldDb = new Database(file);
+    oldDb.exec(`CREATE TABLE harness_attempts (
+      attempt_id TEXT PRIMARY KEY, run_id TEXT NOT NULL, agent TEXT NOT NULL, model TEXT, effort TEXT,
+      external_session TEXT, started_at INTEGER NOT NULL, ended_at INTEGER, status TEXT NOT NULL,
+      error_type TEXT, fallback_reason TEXT, cost_usd REAL, cost_state TEXT, tokens_in INTEGER, tokens_out INTEGER
+    )`);
+    oldDb.close();
+    const migrated = openDb(file);
+    try {
+      const columns = migrated.prepare('PRAGMA table_info(harness_attempts)').all() as Array<{ name: string }>;
+      expect(columns.some((column) => column.name === 'tier')).toBe(true);
+    } finally {
+      migrated.close();
+      fs.rmSync(dir, { recursive: true, force: true });
+    }
+  });
+
+  it('stores the tier on each attempt and returns it with run outcome', () => {
+    store.startRun(baseRun);
+    store.recordAttempt({ attemptId: 'att_tier', runId: 'task_001', agent: 'claude', tier: 'fast', startedAt: 1000, status: 'running' });
+    store.finishAttempt('att_tier', 'failed', { endedAt: 1500 });
+    store.finishRun('task_001', 'user_accepted', 'verified');
+    expect(store.getRecentAttempts()).toMatchObject([{ tier: 'fast', outcome: 'user_accepted' }]);
   });
 
   it('finishes a run with an honest outcome', () => {
@@ -90,6 +122,7 @@ describe('HarnessStore', () => {
     expect(attempts[0]?.agent).toBe('opencode');
     expect(attempts[0]?.status).toBe('failed');
     expect(attempts[0]?.fallbackReason).toBe('quota_exhausted');
+    expect(attempts[0]?.costState).toBe('unavailable');
     expect(attempts[1]?.agent).toBe('claude');
     expect(attempts[1]?.status).toBe('ok');
     expect(attempts[1]?.costUsd).toBe(0.0025);

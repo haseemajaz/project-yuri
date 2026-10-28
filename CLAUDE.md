@@ -450,6 +450,10 @@ Gemini key and microphone permission; everything else is offered and never gates
   session rows plus approval cards for `run_command` only, held up to min(`holdSeconds`, 140) s
   (once/always → `{"decision":"auto_approve"}`, reject → `{"decision":"deny",…}`; release/timeout →
   empty output so agy's own prompt shows). Installs from before it read `outdated` → reinstall.
+  When the user set agy ITSELF to auto/turbo (`isAgyAutoMode`: session fields agy puts in the hook body, or its own
+  config — e.g. `permissionPreset` `…_TURBO`/`…_AUTO`, `autoExecutionPolicy` `…EAGER`), no card is raised and the hook
+  prints nothing, so agy's own policy runs it; Yuri never answers `auto_approve` for it. Fields inside `toolCall`
+  (e.g. `SafeToAutoRun`) are set by the model per call and never count.
 - **The hook socket path must stay under ~104 bytes** (macOS `sun_path`). Tests use
   `mkdtemp('/tmp/aw-')`, not the OS tmpdir.
 - **Voice approval is owner-only**: a fresh (≤ 20 s, `SPEAKER_FRESH_MS`) per-utterance voiceprint match

@@ -1,16 +1,16 @@
 // apps/daemon/src/harness/policy.test.ts
 
 import { describe, it, expect } from 'vitest';
-import { computeTierStats, decideTier, statsKey, type AttemptRecord, type TierStats } from './policy';
+import { computeTierStats, decideTier, statsKey, MIN_POLICY_SAMPLES, type AttemptRecord, type TierStats } from './policy';
 
 describe('computeTierStats', () => {
   it('computes success rate, median cost, and p95 latency accurately', () => {
     const attempts: AttemptRecord[] = [
-      { taskSummary: 'Fix bug A', taskClass: 'code', agent: 'claude', tier: 'deep', status: 'ok', costUsd: 0.01, durationMs: 5000 },
-      { taskSummary: 'Fix bug B', taskClass: 'code', agent: 'claude', tier: 'deep', status: 'ok', costUsd: 0.02, durationMs: 6000 },
-      { taskSummary: 'Fix bug C', taskClass: 'code', agent: 'claude', tier: 'deep', status: 'failed', costUsd: 0.015, durationMs: 7000 },
-      { taskSummary: 'Fix bug D', taskClass: 'code', agent: 'claude', tier: 'deep', status: 'ok', costUsd: 0.03, durationMs: 8000 },
-      { taskSummary: 'Fix bug E', taskClass: 'code', agent: 'claude', tier: 'deep', status: 'ok', costUsd: 0.05, durationMs: 12000 },
+      { taskSummary: 'Fix bug A', taskClass: 'code', agent: 'claude', tier: 'deep', status: 'ok', outcome: 'verified_success', costUsd: 0.01, costState: 'reported', durationMs: 5000 },
+      { taskSummary: 'Fix bug B', taskClass: 'code', agent: 'claude', tier: 'deep', status: 'ok', outcome: 'user_accepted', costUsd: 0.02, costState: 'reported', durationMs: 6000 },
+      { taskSummary: 'Fix bug C', taskClass: 'code', agent: 'claude', tier: 'deep', status: 'failed', outcome: 'failed', costUsd: 0.015, costState: 'reported', durationMs: 7000 },
+      { taskSummary: 'Fix bug D', taskClass: 'code', agent: 'claude', tier: 'deep', status: 'ok', outcome: 'verified_success', costUsd: 0.03, costState: 'reported', durationMs: 8000 },
+      { taskSummary: 'Fix bug E', taskClass: 'code', agent: 'claude', tier: 'deep', status: 'ok', outcome: 'user_accepted', costUsd: 0.05, costState: 'reported', durationMs: 12000 },
     ];
 
     const stats = computeTierStats(attempts);
@@ -22,6 +22,15 @@ describe('computeTierStats', () => {
     expect(s?.successRate).toBe(4 / 5); // 0.8
     expect(s?.medianCostUsd).toBe(0.02);
     expect(s?.p95LatencyMs).toBe(12000);
+  });
+
+  it('excludes unknown outcomes and cancelled attempts from success samples', () => {
+    const stats = computeTierStats([
+      { taskSummary: 'Fix bug', taskClass: 'code', agent: 'claude', tier: 'deep', status: 'ok', outcome: 'unknown' },
+      { taskSummary: 'Fix bug', taskClass: 'code', agent: 'claude', tier: 'deep', status: 'ok', outcome: 'cancelled' },
+      { taskSummary: 'Fix bug', taskClass: 'code', agent: 'claude', tier: 'deep', status: 'failed', outcome: 'unknown' },
+    ]);
+    expect(stats.get(statsKey('code', 'claude', 'deep'))).toMatchObject({ samples: 1, successRate: 0 });
   });
 });
 
@@ -123,5 +132,16 @@ describe('decideTier rules (H3)', () => {
     });
 
     expect(decision.tier).toBe('fast');
+  });
+
+  it('requires the minimum sample floor for budget step-down and preserves explicit depth', () => {
+    const researchTask = 'Analyze the system performance';
+    const key = statsKey('research', 'claude', 'deep');
+    const lowSample = new Map([[key, { samples: MIN_POLICY_SAMPLES - 1, successRate: 1, medianCostUsd: 0.08 }]]);
+    const base = { kind: 'think' as const, task: researchTask, projectDirs: [], smart: true, agent: 'claude' as const, budget: { maxCostUsd: 0.05 } };
+    expect(decideTier({ ...base, stats: lowSample }).tier).toBe('deep');
+    const enoughSamples = new Map([[key, { samples: MIN_POLICY_SAMPLES, successRate: 1, medianCostUsd: 0.08 }]]);
+    expect(decideTier({ ...base, stats: enoughSamples }).tier).toBe('fast');
+    expect(decideTier({ ...base, depth: 'deep', stats: enoughSamples }).tier).toBe('deep');
   });
 });

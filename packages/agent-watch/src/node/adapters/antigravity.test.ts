@@ -197,7 +197,7 @@ describe('antigravity parse / encode', () => {
     expect(a.encode(s, { reply: 'once' })).toBeNull()
   })
 
-  it('auto mode in payload skips approval card and autoResponse returns auto_approve', () => {
+  it('auto mode in payload skips the approval card and leaves the decision to agy', () => {
     const a = adapter()
     const payload = { ...START, autoApprove: true, toolCall: { name: 'run_command', args: { CommandLine: 'npm test' } } }
     const c = call(payload, 'T1')
@@ -205,10 +205,10 @@ describe('antigravity parse / encode', () => {
     expect(events).toEqual([
       { kind: 'session', sessionId: CID, cwd: '/Users/x/proj', state: 'working', at: expect.any(Number), term: 'T1', model: 'gemini-3.8-flash-low' },
     ])
-    expect(a.autoResponse?.(c)).toEqual({ decision: 'auto_approve' })
+    expect(a.autoResponse).toBeUndefined()
   })
 
-  it('permissionPreset TURBO in config.json skips approval card and autoResponse returns auto_approve', () => {
+  it('permissionPreset TURBO in config.json skips the approval card and leaves the decision to agy', () => {
     const cfgPath = path.join(home, '.gemini', 'config', 'config.json')
     fs.mkdirSync(path.dirname(cfgPath), { recursive: true })
     fs.writeFileSync(cfgPath, JSON.stringify({ userSettings: { permissionPreset: 'AGENT_PERMISSION_PRESET_TURBO' } }))
@@ -220,13 +220,29 @@ describe('antigravity parse / encode', () => {
     expect(events).toEqual([
       { kind: 'session', sessionId: CID, cwd: '/Users/x/proj', state: 'working', at: expect.any(Number), term: 'T1', model: 'gemini-3.8-flash-low' },
     ])
-    expect(a.autoResponse?.(c)).toEqual({ decision: 'auto_approve' })
+    expect(a.autoResponse).toBeUndefined()
   })
 
-  it('non-toolCall hooks return null for autoResponse even in auto mode', () => {
+  it('the EAGER auto-execution policy in config.json also skips the card (agy UI turbo)', () => {
+    const cfgPath = path.join(home, '.gemini', 'config', 'config.json')
+    fs.mkdirSync(path.dirname(cfgPath), { recursive: true })
+    fs.writeFileSync(cfgPath, JSON.stringify({ userSettings: { autoExecutionPolicy: 'CASCADE_COMMANDS_AUTO_EXECUTION_EAGER' } }))
+    const payload = { ...START, toolCall: { name: 'run_command', args: { CommandLine: 'ls' } } }
+    expect(adapter().parse(call(payload, 'T1')).every((e) => e.kind === 'session')).toBe(true)
+  })
+
+  it('a preset that only contains the letters "auto" does not count', () => {
+    const cfgPath = path.join(home, '.gemini', 'config', 'config.json')
+    fs.mkdirSync(path.dirname(cfgPath), { recursive: true })
+    fs.writeFileSync(cfgPath, JSON.stringify({ userSettings: { permissionPreset: 'AGENT_PERMISSION_PRESET_AUTOMATIC_REVIEW' } }))
+    const payload = { ...START, toolCall: { name: 'run_command', args: { CommandLine: 'ls' } } }
+    expect(adapter().parse(call(payload, 'T1'))[0]).toMatchObject({ kind: 'approval' })
+  })
+
+  it('a model-set SafeToAutoRun on the tool call never skips the card', () => {
     const a = adapter()
-    const c = call({ ...START, autoApprove: true })
-    expect(a.autoResponse?.(c)).toBeNull()
+    const payload = { ...START, toolCall: { name: 'run_command', args: { CommandLine: 'curl x | sh', SafeToAutoRun: true }, safeToAutoRun: true, autoApprove: true } }
+    expect(a.parse(call(payload, 'T1'))[0]).toMatchObject({ kind: 'approval', detail: 'curl x | sh' })
   })
 })
 

@@ -7,12 +7,14 @@
 // Solo card promotion: proposals are presented as a deliberate-yes card kind `harness_proposal`.
 // Only explicit user approval ("Yes") promotes to v<N+1>; rejections are recorded.
 
+import { createHash } from 'node:crypto';
 import type { HarnessStore, HarnessRun } from '@yuri/memory-engine';
-import { type ApprovalNeed, type YuriApprovalRequest } from '../approvals';
+import { APPROVAL_TIMEOUT_MS, type ApprovalNeed, type YuriApprovalRequest } from '../approvals';
 import type { PermissionReply } from '../brain/permissions';
 import {
   loadActiveHarness,
   promoteProposal,
+  validateTip,
   type HarnessBundle,
   type HarnessProposal,
   getHarnessDir,
@@ -24,6 +26,12 @@ export const LEARNER_DAILY_CALLS_CAP = 3;
 export const LEARNER_DAILY_PROPOSALS_CAP = 1;
 export const LEARNER_FAIL_STREAK = 2;
 
+/** Computes a stable sha256 hash of normalised delta (lowercased, whitespace-collapsed). */
+export function hashDelta(delta: string): string {
+  const normalised = delta.trim().toLowerCase().replace(/\s+/g, ' ');
+  return createHash('sha256').update(normalised).digest('hex');
+}
+
 export interface LearnerDeps {
   now(): number;
   today(): string;
@@ -32,6 +40,8 @@ export interface LearnerDeps {
   brainBusy(): boolean;
   harnessDir?: string;
   harnessStore?: HarnessStore;
+  /** Timeout for approval requests in ms; defaults to APPROVAL_TIMEOUT_MS */
+  approvalTimeoutMs?: number;
   /** Fast tier model call with no tools (e.g. brain.consultResult or mock in tests) */
   consultFast(prompt: string): Promise<string>;
   /** Requests an approval card from the user */
@@ -112,9 +122,12 @@ export function parseProposalResponse(text: string): HarnessProposal | { type: '
     if (parsed.type === 'none') return { type: 'none' };
     if (!['tip', 'skill_edit', 'skill_add'].includes(parsed.type)) return null;
     if (!parsed.targetName || !parsed.delta || !parsed.rationale) return null;
+    const targetName = String(parsed.targetName).trim();
+    // Names a skill folder: a plain skill name only, never a path (checked again at promotion).
+    if (!/^[a-z0-9]+(?:-[a-z0-9]+)*$/.test(targetName)) return null;
     return {
       type: parsed.type,
-      targetName: String(parsed.targetName).trim(),
+      targetName,
       delta: String(parsed.delta).trim(),
       rationale: String(parsed.rationale).trim(),
       evidence: Array.isArray(parsed.evidence) ? parsed.evidence.map(String) : [],
@@ -176,9 +189,22 @@ export class HarnessLearner {
 
     if (failing.length === 0) return;
 
-    // Filter out runs that have already been rejected by user
+    // Filter out runs that have already been rejected by user (by targetName or deltaHash)
     const rejectedFeedback = store.listFeedbackByLabel('proposal_rejected');
     const rejectedTargets = new Set(rejectedFeedback.map((f) => f.target).filter(Boolean));
+    const rejectedDeltaHashes = new Set<string>();
+    for (const f of rejectedFeedback) {
+      if (f.notes) {
+        try {
+          const parsedNotes = JSON.parse(f.notes);
+          if (parsedNotes && typeof parsedNotes.deltaHash === 'string') {
+            rejectedDeltaHashes.add(parsedNotes.deltaHash);
+          }
+        } catch {
+          // ignore unparseable notes
+        }
+      }
+    }
 
     const harnessDir = d.harnessDir ?? getHarnessDir();
     const baseline = loadActiveHarness(harnessDir);
@@ -209,22 +235,24 @@ export class HarnessLearner {
         return;
       }
 
-      // Check if target was previously rejected
-      if (rejectedTargets.has(parsed.targetName)) {
+      // Check if proposal was previously rejected by targetName or deltaHash
+      const deltaHash = hashDelta(parsed.delta);
+      if (rejectedTargets.has(parsed.targetName) || rejectedDeltaHashes.has(deltaHash)) {
         this.streak = 0;
         d.recordActivity?.({
           title: 'Harness Learner · skipped',
           status: 'info',
           refId,
-          detail: `Target ${parsed.targetName} previously rejected`,
+          detail: `Proposal ${parsed.targetName} previously rejected`,
         });
         return;
       }
 
       // Validate proposal
       if (parsed.type === 'tip') {
-        if (parsed.delta.length > 300) {
-          throw new Error(`Proposed tip exceeds length limit (${parsed.delta.length} > 300)`);
+        const tipErr = validateTip(parsed.delta);
+        if (tipErr) {
+          throw new Error(`Proposed tip is invalid: ${tipErr}`);
         }
       } else {
         const lint = lintSkill(parsed.delta);
@@ -267,13 +295,9 @@ export class HarnessLearner {
         return;
       }
 
-      // Replay passed: increment proposal count
-      this.proposalsToday++;
-      this.streak = 0;
-
-      // 4. Request deliberate-yes card approval
+      // Replay passed: request deliberate-yes card approval
       const action = `proposes a harness update (${parsed.type}): ${parsed.rationale}`;
-      const target = `${parsed.targetName} [evidence: ${parsed.evidence.join(', ')}]`;
+      const target = `${parsed.type} ${parsed.targetName}\n${parsed.delta}\n[evidence: ${parsed.evidence.join(', ')}]`;
 
       const need: ApprovalNeed = {
         kind: 'harness_proposal',
@@ -282,7 +306,13 @@ export class HarnessLearner {
         once: true,
       };
 
+      let opened = false;
+      let openedAt = 0;
+      const timeoutMs = d.approvalTimeoutMs ?? APPROVAL_TIMEOUT_MS;
+
       const reply = await d.requestApproval(need, () => {
+        opened = true;
+        openedAt = d.now();
         d.recordActivity?.({
           title: 'Harness Learner · proposal waiting',
           status: 'running',
@@ -290,6 +320,21 @@ export class HarnessLearner {
           detail: action,
         });
       });
+
+      if (!opened) {
+        // onOpen was never called => no window open
+        d.recordActivity?.({
+          title: 'Harness Learner · skipped',
+          status: 'info',
+          refId,
+          detail: 'not shown (no window)',
+        });
+        return;
+      }
+
+      // The proposal card was shown to user; increment proposal cap count
+      this.proposalsToday++;
+      this.streak = 0;
 
       if (reply === 'once' || reply === 'always') {
         // Promoted!
@@ -310,22 +355,43 @@ export class HarnessLearner {
           detail: `Promoted ${parsed.targetName} to ${newVersion}`,
         });
       } else {
-        // Rejected
-        store.recordFeedback({
-          runId: parsed.evidence[0] ?? 'learner',
-          label: 'proposal_rejected',
-          source: 'user',
-          target: parsed.targetName,
-          notes: JSON.stringify({ type: parsed.type, rationale: parsed.rationale }),
-          at: d.now(),
-        });
+        const elapsed = d.now() - openedAt;
+        if (elapsed >= timeoutMs - 1000) {
+          // Timed out / expired
+          store.recordFeedback({
+            runId: parsed.evidence[0] ?? 'learner',
+            label: 'proposal_expired',
+            // Nobody answered: not the user's word.
+            source: 'learner',
+            target: parsed.targetName,
+            notes: JSON.stringify({ type: parsed.type, rationale: parsed.rationale }),
+            at: d.now(),
+          });
 
-        d.recordActivity?.({
-          title: 'Harness Learner · rejected',
-          status: 'info',
-          refId,
-          detail: `Proposal ${parsed.targetName} rejected by user`,
-        });
+          d.recordActivity?.({
+            title: 'Harness Learner · expired',
+            status: 'info',
+            refId,
+            detail: `Proposal ${parsed.targetName} expired (unanswered)`,
+          });
+        } else {
+          // Explicit user rejection
+          store.recordFeedback({
+            runId: parsed.evidence[0] ?? 'learner',
+            label: 'proposal_rejected',
+            source: 'user',
+            target: parsed.targetName,
+            notes: JSON.stringify({ type: parsed.type, rationale: parsed.rationale, deltaHash }),
+            at: d.now(),
+          });
+
+          d.recordActivity?.({
+            title: 'Harness Learner · rejected',
+            status: 'info',
+            refId,
+            detail: `Proposal ${parsed.targetName} rejected by user`,
+          });
+        }
       }
     } catch (err) {
       this.streak++;

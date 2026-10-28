@@ -10,6 +10,47 @@ import path from 'node:path';
 import os from 'node:os';
 import { parseSkill, type Skill } from './skills';
 
+/** A skill folder / tip target: lowercase words joined by hyphens (Agent Skills naming). */
+const SKILL_NAME_RE = /^[a-z0-9]+(?:-[a-z0-9]+)*$/;
+
+/**
+ * Validates a proposed tip delta. Returns an error message if invalid, or null if valid.
+ * Pure.
+ * Rules:
+ * - One line only (no \n or \r)
+ * - <= 300 chars after trimming
+ * - Must not start with '#', '>', '|', '`', or '---' (after an optional leading '- ')
+ * - Must not contain '```'
+ */
+export function validateTip(delta: string): string | null {
+  if (typeof delta !== 'string') return 'Tip must be a string';
+  if (/[\r\n]/.test(delta)) {
+    return 'Tip must be a single line (no newlines)';
+  }
+  const trimmed = delta.trim();
+  if (trimmed.length > 300) {
+    return `Tip exceeds length limit (${trimmed.length} > 300)`;
+  }
+  if (trimmed.includes('```')) {
+    return 'Tip must not contain code block delimiters (```)';
+  }
+  // Check prefix after optional leading '- '
+  let afterPrefix = trimmed;
+  if (afterPrefix.startsWith('- ')) {
+    afterPrefix = afterPrefix.slice(2).trimStart();
+  }
+  if (
+    afterPrefix.startsWith('#') ||
+    afterPrefix.startsWith('>') ||
+    afterPrefix.startsWith('|') ||
+    afterPrefix.startsWith('`') ||
+    afterPrefix.startsWith('---')
+  ) {
+    return `Tip must not start with markdown heading, blockquote, table, backtick, or frontmatter syntax`;
+  }
+  return null;
+}
+
 export interface HarnessBundle {
   version: string;
   agentsMd: string;
@@ -92,7 +133,10 @@ export function getActiveVersion(harnessDir: string): string {
 export function setActiveVersion(harnessDir: string, version: string): void {
   fs.mkdirSync(harnessDir, { recursive: true });
   const pointerPath = path.join(harnessDir, 'current');
-  fs.writeFileSync(pointerPath, version.trim() + '\n', 'utf8');
+  // Temp file + rename: a crash never leaves a half-written pointer.
+  const tmp = `${pointerPath}.${process.pid}.tmp`;
+  fs.writeFileSync(tmp, version.trim() + '\n', 'utf8');
+  fs.renameSync(tmp, pointerPath);
 }
 
 /**
@@ -212,12 +256,16 @@ export interface HarnessProposal {
  * applying the delta, updating CHANGELOG.md, and updating the `current` pointer.
  */
 export function promoteProposal(harnessDir: string, proposal: HarnessProposal): string {
+  // The target is model text: it names a skill folder, so it must be a plain skill name.
+  if (!SKILL_NAME_RE.test(proposal.targetName)) {
+    throw new Error(`Refused: "${proposal.targetName}" is not a valid skill or tip name.`);
+  }
   initHarnessFiles(harnessDir);
   const currentVersion = getActiveVersion(harnessDir);
-  const match = /^v(\d+)$/i.exec(currentVersion);
-  const currentNum = match ? parseInt(match[1], 10) : 1;
-  const nextNum = currentNum + 1;
-  const nextVersion = `v${nextNum}`;
+  // After the newest existing version, never current+1: after a rollback that version still exists
+  // and copying into it would merge stale files.
+  const newest = Math.max(1, ...listVersions(harnessDir).map((v) => parseInt(v.slice(1), 10)).filter(Number.isFinite));
+  const nextVersion = `v${newest + 1}`;
 
   const currentDir = path.join(harnessDir, currentVersion);
   const nextDir = path.join(harnessDir, nextVersion);
@@ -227,6 +275,10 @@ export function promoteProposal(harnessDir: string, proposal: HarnessProposal): 
 
   // Apply delta
   if (proposal.type === 'tip') {
+    const tipErr = validateTip(proposal.delta);
+    if (tipErr) {
+      throw new Error(`Refused invalid tip: ${tipErr}`);
+    }
     const tipsPath = path.join(nextDir, 'tips.md');
     let content = fs.existsSync(tipsPath) ? fs.readFileSync(tipsPath, 'utf8') : '# Harness Tips\n';
     const tipLine = proposal.delta.startsWith('- ') ? proposal.delta : `- [${proposal.targetName}] ${proposal.delta}`;
@@ -256,6 +308,8 @@ export function promoteProposal(harnessDir: string, proposal: HarnessProposal): 
  * Rolls back the active version to an earlier version if it exists.
  */
 export function rollbackActiveVersion(harnessDir: string, targetVersion: string): boolean {
+  // Only an existing `v<N>` folder of this harness: the id comes over the socket.
+  if (!/^v\d+$/.test(targetVersion) || !listVersions(harnessDir).includes(targetVersion)) return false;
   const targetDir = path.join(harnessDir, targetVersion);
   if (!fs.existsSync(targetDir)) return false;
   setActiveVersion(harnessDir, targetVersion);
