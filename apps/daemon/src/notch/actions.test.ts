@@ -35,6 +35,7 @@ function setup(o: { sessions?: NotchSession[]; on?: boolean; entries?: Transcrip
     promptServer: vi.fn(async () => true), transcript: vi.fn(() => o.entries ?? [{ role: 'assistant', text: 'Done: the fix.' } as TranscriptEntry]),
     exists: vi.fn(() => true), writeTaskFile: vi.fn(() => TASK), discardTaskFile: vi.fn(),
     detected: vi.fn(() => o.detected ?? true), onResolved: (id: string) => resolved.push(id),
+    onAutomationDenied: vi.fn(),
     now: () => t, broadcast: (m: Record<string, unknown>) => events.push(m),
   } satisfies ActionBrokerDeps
   const broker = new ActionBroker(deps as unknown as ActionBrokerDeps)
@@ -247,6 +248,15 @@ describe('send via iTerm', () => {
     const q = propose(s.broker, send())
     s.iterm.writeText.mockResolvedValue('denied')
     expect(await s.broker.confirm(q.id)).toMatchObject({ reason: 'denied', message: AUTOMATION })
+  })
+
+  it('reports a denied iTerm write to the Automation notice hook', async () => {
+    const s = setup()
+    const p = propose(s.broker, send('hello'))
+    s.iterm.writeText.mockResolvedValue('denied')
+    await s.broker.confirm(p.id)
+    expect(s.deps.onAutomationDenied).toHaveBeenCalledTimes(1)
+    expect(s.deps.onAutomationDenied).toHaveBeenCalledWith('iTerm')
   })
   it('writeText failed is never retried and says so honestly', async () => {
     const s = setup()

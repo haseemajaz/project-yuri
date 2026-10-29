@@ -4,8 +4,8 @@ import * as fs from 'fs';
 import * as path from 'path';
 import * as os from 'os';
 import { execFile } from 'child_process';
-import type { MemoryVault, YuriConfig, MCPServerEntry, EngagementConfig, UsageSnapshot, ModelsConfig, GeminiModelGroups, GeminiKeyHealth } from '@yuri/shared-types';
-import { DEFAULT_USAGE_CONFIG, DEFAULT_MODELS_CONFIG, DEFAULT_GEMINI_MODEL_GROUPS, isContinuousGate } from '@yuri/shared-types';
+import type { MemoryVault, YuriConfig, MCPServerEntry, EngagementConfig, UsageSnapshot, ModelsConfig, GeminiModelGroups, GeminiKeyHealth, MacPermissionStatus, MacPermissionStatuses } from '@yuri/shared-types';
+import { DEFAULT_USAGE_CONFIG, DEFAULT_MODELS_CONFIG, DEFAULT_GEMINI_MODEL_GROUPS, isContinuousGate, MAC_PERMISSION_KINDS } from '@yuri/shared-types';
 import { GeminiKeyPool } from './providers/gemini-key-pool';
 import type { ProjectHooks, ToolAgent } from './agents/tool-agent';
 import { randomBytes } from 'node:crypto';
@@ -86,6 +86,7 @@ import { connectorsPromptInput, connectorsSignature, connectorsThinkerContext, s
 import { buildActiveMemoryBlock, buildRecentWorkBlock, buildProjectDirsBlock, buildSystemInstruction, buildPersonBlock, buildModelsBlock, buildCapabilityBlock, connectorsPromptBlock, ORCHESTRATION_PLAYBOOK, type CurrentPerson } from './system-instruction';
 import { answerApproval, ownerChoice, ownerUtteranceAt, speakerIsFresh } from './notch/voice-approval';
 import { configureRecall, embedText, gatherContext } from './brain/recall';
+import { MacPermissionNotices, chromeFailureText } from './mac-permissions/notices';
 import { delegateOutcome, pluginHandlers, PluginError, type BrainRunSources, type NoteResult, type PluginHandlers, type PluginSources } from './connectors/plugin-routes';
 import { delegateCwd, isDirectory } from './agents/job-cwd';
 import { recordDispatchedJob } from './agents/job-record';
@@ -369,6 +370,7 @@ export class DaemonServer {
   });
   /** The connector hub (Integrations). Null until startConnectors() succeeds, or when it failed. */
   private connectorHub: ConnectorHub | null = null;
+  private readonly macPermissionNotices = new MacPermissionNotices((m) => this.broadcast(m));
   /** Offline learner that drafts proposals for approval cards at idle (H6). */
   private readonly harnessLearner = new HarnessLearner({
     now: () => Date.now(),
@@ -586,6 +588,8 @@ export class DaemonServer {
         return "Sorry, I couldn't save that just now.";
       }
     });
+    this.toolAgent.setMacPermissions(this.macPermissionNotices);
+    this.agentPlugins.broker.setAutomationDeniedHandler(() => this.macPermissionNotices.raise({ kind: 'automation', reason: "Yuri isn't allowed to control iTerm.", feature: 'iterm' }));
 
     // Owner-voice approval of the user's own coding agent (notch). No model call.
     // Voice side of acting on those sessions: propose / confirm / answer an agent's question.
@@ -2009,6 +2013,7 @@ export class DaemonServer {
         activityLog.record(connectorCallActivity(c, name));
       },
       reportError: (id, title, detail) => this.reportConnectorError(id, title, detail),
+      onToolFailure: (_id, text) => chromeFailureText(text, this.macPermissionNotices),
       openUrl: (url) => this.openExternalUrl(url),
       redirectPort: this.config.connectorRedirectPort ?? DEFAULT_CONNECTOR_REDIRECT_PORT,
       findExecutable,
@@ -3664,6 +3669,25 @@ ${agentsPromptBlock(agents)}` }] }],
     if (handleRoutineMessage(this.routines, payload, replyTo, (id) => getTaskScheduler().stop(id))) return;
 
     switch (payload.type) {
+      case 'mac_permissions_state': {
+        const raw = payload.statuses;
+        if (!raw || typeof raw !== 'object' || Array.isArray(raw)) break;
+        const values: MacPermissionStatus[] = ['granted', 'missing', 'unknown', 'not_needed'];
+        const statuses: Partial<MacPermissionStatuses> = {};
+        for (const kind of MAC_PERMISSION_KINDS) if (values.includes(raw[kind])) statuses[kind] = raw[kind];
+        this.macPermissionNotices.setStatuses(statuses);
+        break;
+      }
+      case 'mac_permission_dismiss': {
+        if (MAC_PERMISSION_KINDS.includes(payload.kind)) this.macPermissionNotices.dismiss(payload.kind);
+        break;
+      }
+      case 'mac_permission_raise': {
+        if (MAC_PERMISSION_KINDS.includes(payload.kind) && typeof payload.reason === 'string' && typeof payload.feature === 'string') {
+          this.macPermissionNotices.raise({ kind: payload.kind, reason: payload.reason.slice(0, 300), feature: payload.feature.slice(0, 300) });
+        }
+        break;
+      }
       // Setup: prove a pasted key works before it is committed to config.
       case 'verify_gemini_key':
         void this.verifyGeminiKey(ws, String(payload.key ?? ''));

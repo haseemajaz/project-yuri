@@ -3,6 +3,10 @@ import { isReady, useSetupStore, type Permission } from '../../stores/setup'
 import { useThinkerStore } from '../../stores/thinker'
 import { useConnectionStore } from '../../stores/connection'
 import { Icon } from '../ui'
+import { macBridge, type MacPermissionKind, type MacPermissionStatus } from '../../lib/mac-permissions'
+import { useMacPermissionsStore } from '../../stores/macPermissions'
+import { useMacPermissions } from '../../hooks/useMacPermissions'
+import { PermissionRow } from '../views/PermissionsSettings'
 
 /**
  * First-run setup.
@@ -36,15 +40,17 @@ function StepMark({ done, n }: { done: boolean; n: number }) {
 export default function SetupGate({ onVerifyKey, onSaveKey, onDownloadModel }: SetupGateProps) {
   const hasKey = useSetupStore((s) => s.hasKey)
   const micPermission = useSetupStore((s) => s.micPermission)
-  const screenPermission = useSetupStore((s) => s.screenPermission)
   const setMicPermission = useSetupStore((s) => s.setMicPermission)
-  const setScreenPermission = useSetupStore((s) => s.setScreenPermission)
   const keyCheck = useSetupStore((s) => s.keyCheck)
   const startKeyCheck = useSetupStore((s) => s.startKeyCheck)
   const resetKeyCheck = useSetupStore((s) => s.resetKeyCheck)
   const modelProgress = useSetupStore((s) => s.modelProgress)
   const modelReady = useSetupStore((s) => s.modelReady)
   const thinker = useThinkerStore((s) => s.status)
+
+  const macStatuses = useMacPermissionsStore((s) => s.statuses)
+  const automation = useMacPermissionsStore((s) => s.automation)
+  const { refresh: refreshMacPermissions, testAutomation } = useMacPermissions()
 
   const [key, setKey] = useState('')
   const [asking, setAsking] = useState(false)
@@ -53,12 +59,12 @@ export default function SetupGate({ onVerifyKey, onSaveKey, onDownloadModel }: S
     const api = bridge()
     if (!api?.getMediaPermission) return
     setMicPermission((await api.getMediaPermission('microphone')) as Permission)
-    setScreenPermission((await api.getMediaPermission('screen')) as Permission)
-  }, [setMicPermission, setScreenPermission])
+    await refreshMacPermissions()
+  }, [setMicPermission, refreshMacPermissions])
 
   useEffect(() => { void refreshPermissions() }, [refreshPermissions])
 
-  // macOS can grant screen recording while the app is open, and the only way to
+  // macOS can grant permissions while the app is open, and the only way to
   // notice is to look again — there is no event for it.
   useEffect(() => {
     const onFocus = () => void refreshPermissions()
@@ -75,6 +81,17 @@ export default function SetupGate({ onVerifyKey, onSaveKey, onDownloadModel }: S
       await refreshPermissions()
     } finally {
       setAsking(false)
+    }
+  }
+
+  const handleFix = async (kind: MacPermissionKind) => {
+    await macBridge().openPrivacySettings?.(kind)
+    await refreshPermissions()
+  }
+
+  const handleTest = async (kind: MacPermissionKind) => {
+    if (kind === 'automation') {
+      await testAutomation()
     }
   }
 
@@ -96,6 +113,10 @@ export default function SetupGate({ onVerifyKey, onSaveKey, onDownloadModel }: S
     setKey('')
     resetKeyCheck()
   }
+
+  const screenStatus: MacPermissionStatus = macStatuses?.screen ?? 'unknown'
+  const accessibilityStatus: MacPermissionStatus = macStatuses?.accessibility ?? 'unknown'
+  const automationStatus: MacPermissionStatus = macStatuses?.automation ?? 'unknown'
 
   return (
     <div className="setup" role="dialog" aria-modal="true" aria-label="Set up Yuri">
@@ -207,19 +228,29 @@ export default function SetupGate({ onVerifyKey, onSaveKey, onDownloadModel }: S
 
         <section className="step optional">
           <div className="step-main">
-            <h3>Let her see your screen</h3>
+            <h3>Let her see and control your Mac</h3>
             <p className="muted-line">
-              So you can ask "what am I looking at?". Frames are only sent when the picture
-              actually changes.
-              {screenPermission === 'granted' && ' Already allowed.'}
+              So she can see what&apos;s on screen, click, type, and automate tools for you.
             </p>
-            {screenPermission !== 'granted' && (
-              <div className="frow">
-                <button type="button" className="btn" onClick={() => bridge()?.openPrivacySettings?.('screen')}>
-                  <Icon name="external" /> Allow screen recording
-                </button>
-              </div>
-            )}
+            <div className="rows" style={{ marginTop: 10 }}>
+              <PermissionRow
+                kind="screen"
+                status={screenStatus}
+                onFix={handleFix}
+              />
+              <PermissionRow
+                kind="accessibility"
+                status={accessibilityStatus}
+                onFix={handleFix}
+              />
+              <PermissionRow
+                kind="automation"
+                status={automationStatus}
+                automation={automation}
+                onFix={handleFix}
+                onTest={handleTest}
+              />
+            </div>
           </div>
         </section>
 
