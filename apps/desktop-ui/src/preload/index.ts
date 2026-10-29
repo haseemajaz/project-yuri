@@ -1,4 +1,5 @@
 import { contextBridge, ipcRenderer } from 'electron'
+import type { AutomationTargets, MacPermissionKind, MacPermissionStatuses } from '../main/mac-permissions-logic'
 
 contextBridge.exposeInMainWorld('yuri', {
   /** From ~/.yuri/config.json via main (Settings → Advanced), not an env var. */
@@ -27,8 +28,14 @@ contextBridge.exposeInMainWorld('yuri', {
   requestMicrophone: (): Promise<boolean> => ipcRenderer.invoke('request-microphone'),
   /** Open System Settings at the relevant privacy pane — the only route left
    *  once macOS has already asked and been told no. */
-  openPrivacySettings: (kind: 'microphone' | 'screen'): Promise<boolean> =>
+  openPrivacySettings: (kind: MacPermissionKind): Promise<boolean> =>
     ipcRenderer.invoke('open-privacy-settings', kind),
+  /** Read status of all five macOS permissions */
+  getMacPermissions: (): Promise<{ statuses: MacPermissionStatuses; automation: AutomationTargets }> =>
+    ipcRenderer.invoke('mac-permissions'),
+  /** Run harmless AppleScripts to test System Events and iTerm automation */
+  testAutomation: (): Promise<AutomationTargets> =>
+    ipcRenderer.invoke('mac-permissions-test-automation'),
   /** Whether THIS window is on screen, pushed by main. `document.hidden` cannot
    *  answer it: a BrowserWindow created with `show: false` and never shown
    *  reports visibilityState 'visible', so every animation in it runs at full

@@ -37,6 +37,7 @@ export interface ActionBrokerDeps {
   detected(agent: WatchedAgent): boolean
   /** Fired once per action when it ends: confirmed, cancelled or expired (the voice layer closes its floor here). */
   onResolved?(id: string): void
+  onAutomationDenied?(app: 'iTerm'): void
   now?: () => number
   broadcast(m: Record<string, unknown>): void
 }
@@ -65,9 +66,18 @@ export class ActionBroker {
   private readonly open = new Map<string, PendingAction & { uuid?: string; resume?: { agent: WatchedAgent; sessionId: string; cwd: string } }>()
   private readonly tombs = new Map<string, { kind: 'used' | 'expired' | 'cancelled' | 'refused'; until: number }>()
   private readonly now: () => number
+  private onAutomationDenied?: (app: 'iTerm') => void
 
   constructor(private readonly d: ActionBrokerDeps) {
     this.now = d.now ?? Date.now
+    this.onAutomationDenied = d.onAutomationDenied
+  }
+
+  setAutomationDeniedHandler(fn: ((app: 'iTerm') => void) | undefined): void { this.onAutomationDenied = fn }
+
+  private denied(): Extract<ActionResult, { ok: false }> {
+    try { this.onAutomationDenied?.('iTerm') } catch { /* a notice must not change the action result */ }
+    return fail('denied', DENIED_MSG)
   }
 
   pending(): PendingAction[] {
@@ -146,7 +156,7 @@ export class ActionBroker {
   private mapTab(r: 'ok' | 'gone' | 'denied' | 'failed', okMsg: string): ActionResult {
     if (r === 'ok') return { ok: true, message: okMsg }
     if (r === 'gone') return fail('gone', 'That iTerm tab is gone.')
-    if (r === 'denied') return fail('denied', DENIED_MSG)
+    if (r === 'denied') return this.denied()
     return fail('failed', "That didn't work.")
   }
 
@@ -269,7 +279,7 @@ export class ActionBroker {
     // Never a different tab than the one that was proposed.
     if (!proposedUuid || proposedUuid !== nowUuid) return fail('gone', 'That iTerm tab is gone.')
     const c = await this.d.iterm.contents(proposedUuid)
-    if (!c.ok) return c.reason === 'denied' ? fail('denied', DENIED_MSG) : fail('gone', 'That iTerm tab is gone.')
+    if (!c.ok) return c.reason === 'denied' ? this.denied() : fail('gone', 'That iTerm tab is gone.')
     // Send anyway overrides ONLY "you seem to be typing" — never "this isn't the agent's prompt".
     const state = promptState(c.text, s.agent as WatchedAgent)
     if (state === 'not_agent') return fail('gone', `That tab isn't showing ${nameOf(s.agent)} anymore.`)
@@ -284,7 +294,7 @@ export class ActionBroker {
     if (!this.d.exists(cwd)) return fail('gone', 'That folder no longer exists.')
     const r = await this.d.iterm.openTab(cwd, launchCommand(agent, kind))
     if (r === 'ok') return { ok: true, message: okMsg }
-    return r === 'denied' ? fail('denied', DENIED_MSG) : fail('failed', "I couldn't open a new tab.")
+    return r === 'denied' ? this.denied() : fail('failed', "I couldn't open a new tab.")
   }
 
   private async execHandoff(a: Extract<AgentAction, { type: 'handoff' }>, text: string): Promise<ActionResult> {

@@ -1,21 +1,22 @@
 import { executeAppleScript } from './applescript';
 import { runShellCommand } from './shell';
 
-export function clickAt(x: number, y: number): void {
+export function clickAt(x: number, y: number): string {
   try {
-    executeAppleScript(`tell application "System Events" to click at {${x}, ${y}}`);
+    return executeAppleScript(`tell application "System Events" to click at {${x}, ${y}}`);
   } catch (error) {
-    console.error('[mouse] clickAt error:', error);
+    return `Error: ${error instanceof Error ? error.message : String(error)}`;
   }
 }
 
-export function moveTo(x: number, y: number): void {
+export function moveTo(x: number, y: number): string {
   try {
-    runShellCommand(
+    const out = runShellCommand(
       `python3 -c "import Quartz; Quartz.CGEventPost(Quartz.kCGHIDEventTap, Quartz.CGEventCreateMouseEvent(None, Quartz.kCGEventMouseMoved, (${x}, ${y}), 0))"`
     );
+    return out.startsWith('Error:') ? out : '';
   } catch (error) {
-    console.error('[mouse] moveTo error:', error);
+    return `Error: ${error instanceof Error ? error.message : String(error)}`;
   }
 }
 

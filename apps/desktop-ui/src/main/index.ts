@@ -13,6 +13,8 @@ import { createDockSync } from './dock-presence'
 import { existsSync, readFileSync } from 'fs'
 import { allowedMemoryRoots, canOpenMemoryPath, isSafeExternalUrl } from './memory-paths'
 import { resolveShowcasePath } from './showcase-paths'
+import { readMacPermissions, testAutomation } from './mac-permissions'
+import { PANES, type MacPermissionKind } from './mac-permissions-logic'
 import { loadNotchSettings, saveNotchSettings } from '@yuri/agent-watch/node'
 import { createNotchWindow, destroyNotchWindow, notchWindow, registerNotchIpc, sendNotchCommand, updateNotchWindow } from './notch-window'
 import { mergeNotchSettings, type NotchSettings } from '@yuri/agent-watch'
@@ -920,6 +922,14 @@ app.whenReady().then(async () => {
     // A forked daemon that exited is replaced by whichever one is listening now.
     ipcMain.on('daemon-token', (e) => { e.returnValue = readDaemonToken(daemonProcess ? forkedDaemonToken : null) })
 
+    ipcMain.handle('mac-permissions', async () => {
+        return readMacPermissions()
+    })
+
+    ipcMain.handle('mac-permissions-test-automation', async () => {
+        return testAutomation()
+    })
+
     ipcMain.handle('media-permission', (_e, kind: 'microphone' | 'screen') => {
         if (process.platform !== 'darwin') return 'granted'  // only macOS gates these
         return systemPreferences.getMediaAccessStatus(kind)
@@ -941,9 +951,26 @@ app.whenReady().then(async () => {
      * can no longer ask, so the only honest thing left is to take the user to
      * the switch — screen recording never prompts at all.
      */
-    ipcMain.handle('open-privacy-settings', (_e, kind: 'microphone' | 'screen') => {
+    ipcMain.handle('open-privacy-settings', async (_e, kind: MacPermissionKind) => {
         if (process.platform !== 'darwin') return false
-        const pane = kind === 'screen' ? 'Privacy_ScreenCapture' : 'Privacy_Microphone'
+        if (!Object.prototype.hasOwnProperty.call(PANES, kind)) return false
+        const pane = PANES[kind]
+        if (!pane) return false
+
+        if (kind === 'microphone') {
+            const status = systemPreferences.getMediaAccessStatus('microphone')
+            if (status === 'not-determined') {
+                try {
+                    const granted = await systemPreferences.askForMediaAccess('microphone')
+                    if (granted) return true
+                } catch {
+                    // fall through to open pane
+                }
+            }
+        } else if (kind === 'accessibility') {
+            systemPreferences.isTrustedAccessibilityClient(true)
+        }
+
         void shell.openExternal(`x-apple.systempreferences:com.apple.preference.security?${pane}`)
         return true
     })

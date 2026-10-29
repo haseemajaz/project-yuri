@@ -1,20 +1,20 @@
 import { executeAppleScript } from './applescript';
 
-export function typeText(text: string): void {
+export function typeText(text: string): string {
   try {
-    executeAppleScript(`tell application "System Events" to keystroke "${text.replace(/"/g, '\\"')}"`);
+    return executeAppleScript(`tell application "System Events" to keystroke "${text.replace(/"/g, '\\"')}"`);
   } catch (error) {
-    console.error('[keyboard] typeText error:', error);
+    return `Error: ${error instanceof Error ? error.message : String(error)}`;
   }
 }
 
-export function pressKey(keyCode: number, modifiers?: string[]): void {
+export function pressKey(keyCode: number, modifiers?: string[]): string {
   try {
     const modPart = modifiers && modifiers.length > 0
       ? ` using {${modifiers.join(', ')}}`
       : '';
-    executeAppleScript(`tell application "System Events" to key code ${keyCode}${modPart}`);
+    return executeAppleScript(`tell application "System Events" to key code ${keyCode}${modPart}`);
   } catch (error) {
-    console.error('[keyboard] pressKey error:', error);
+    return `Error: ${error instanceof Error ? error.message : String(error)}`;
   }
 }

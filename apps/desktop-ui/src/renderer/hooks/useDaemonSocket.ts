@@ -32,6 +32,8 @@ import { useSetupStore } from '../stores/setup'
 import { useSettingsStore } from '../stores/settings'
 import { useVaultStore } from '../stores/vault'
 import { useHarnessStore } from '../stores/harness'
+import { useMacPermissionsStore } from '../stores/macPermissions'
+import { MAC_PERMISSION_KINDS, type MacPermissionKind } from '../lib/mac-permissions'
 
 type ProjectDirsCallback = (dirs: string[]) => void;
 
@@ -550,6 +552,24 @@ export function useDaemonSocket(port = 9600, onProjectDirs?: ProjectDirsCallback
             break;
           case 'permission_resolved':
             if (typeof payload.id === 'string') usePermissionsStore.getState().resolve(payload.id);
+            break;
+          case 'mac_permission_needed':
+            if (
+              payload.kind &&
+              MAC_PERMISSION_KINDS.includes(payload.kind as MacPermissionKind) &&
+              typeof payload.reason === 'string'
+            ) {
+              useMacPermissionsStore.getState().open({
+                kind: payload.kind as MacPermissionKind,
+                reason: payload.reason,
+                feature: typeof payload.feature === 'string' ? payload.feature : '',
+              });
+            }
+            break;
+          case 'mac_permission_resolved':
+            if (payload.kind && MAC_PERMISSION_KINDS.includes(payload.kind as MacPermissionKind)) {
+              useMacPermissionsStore.getState().close(payload.kind as MacPermissionKind);
+            }
             break;
           // The notch's watching of the user's own agent sessions (daemon notch/agent-watch.ts).
           case 'agent_sessions_state':

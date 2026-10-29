@@ -1,5 +1,5 @@
 import { PermissionTier } from '@yuri/shared-types';
-import type { ToolResult, AgentsConfig } from '@yuri/shared-types';
+import type { ToolResult, AgentsConfig, MacPermissionNeed } from '@yuri/shared-types';
 import fs from 'fs';
 import os from 'os';
 import { isDirectory, resolveJobCwd } from './job-cwd';
@@ -37,6 +37,24 @@ import type { RoutineService } from '../routines/service';
 import { describeDelivery } from '../routines/schedule';
 import { saveMemoryFor } from './save-memory';
 import { recordDispatchedJob } from './job-record';
+import { MacPermissionNotices } from '../mac-permissions/notices';
+import { classifyPermissionError } from '../mac-permissions/permission-errors';
+
+function permissionNeed(classified: NonNullable<ReturnType<typeof classifyPermissionError>>, feature: string): MacPermissionNeed {
+  return {
+    kind: classified.kind,
+    reason: classified.kind === 'accessibility' ? 'Click, type and press keys for you.' : `Yuri isn't allowed to control ${classified.app ?? 'that app'}.`,
+    feature,
+  };
+}
+
+function macControlError(output: string, notices: MacPermissionNotices | null, feature: string, action: string): string {
+  const classified = classifyPermissionError(output);
+  if (!classified) return output;
+  notices?.raise(permissionNeed(classified, feature));
+  if (classified.kind === 'automation') return `Mac Automation permission is off for Yuri, so I couldn't ${action}. I've put a button on screen to fix it.`;
+  return `Mac Accessibility permission is off for Yuri, so I couldn't ${action}. I've put a button on screen to fix it.`;
+}
 
 export interface ToolAgent {
   readonly name: string;
@@ -85,6 +103,7 @@ export interface ToolAgent {
   setSpendGate(fn: (label: string) => Promise<string | null>): void;
   /** Wire the connector hub behind find_connected_tools / use_connected_tool. */
   setConnectorHub(hub: VoiceHub | null): void;
+  setMacPermissions(n: MacPermissionNotices | null): void;
   /** Wire the routine service behind create_routine & co. (null: they refuse honestly). */
   setRoutineService(svc: RoutineService | null): void;
   runTaskAction(action: TaskAction): Promise<{ text: string; exitZero?: boolean }>;
@@ -241,6 +260,7 @@ export class ToolAgentImpl implements ToolAgent {
   readonly name = 'tool-agent';
   private registry: ToolRegistry;
   private connectorHub: VoiceHub | null = null;
+  private macPermissions: MacPermissionNotices | null = null;
   private rememberSpeakerFn: ((name: string) => string) | null = null;
   private answerApprovalFn: ((decision: string) => string) | null = null;
   private agentActionFn: ((args: Record<string, unknown>) => string | Promise<string>) | null = null;
@@ -292,6 +312,10 @@ export class ToolAgentImpl implements ToolAgent {
 
   setConnectorHub(hub: VoiceHub | null): void {
     this.connectorHub = hub;
+  }
+
+  setMacPermissions(n: MacPermissionNotices | null): void {
+    this.macPermissions = n;
   }
 
   setAvailability(fn: (busy: boolean, minutes: number | undefined) => string): void {
@@ -832,12 +856,15 @@ export class ToolAgentImpl implements ToolAgent {
         script: param('string', 'Complete AppleScript source code. Example: tell application "System Events" to keystroke "hello"'),
       },
       permissionTier: PermissionTier.Sensitive,
-      handler: async (args) => ({
-        id: crypto.randomUUID(),
-        name: 'execute_applescript',
-        success: true,
-        result: executeAppleScript(args.script as string),
-      }),
+      handler: async (args) => {
+        const output = executeAppleScript(args.script as string);
+        if (output.startsWith('Error:')) {
+          const classified = classifyPermissionError(output);
+          if (classified) this.macPermissions?.raise(permissionNeed(classified, 'execute_applescript'));
+          return { id: crypto.randomUUID(), name: 'execute_applescript', success: false, error: output + (classified ? " I've put a button on screen to fix it." : '') };
+        }
+        return { id: crypto.randomUUID(), name: 'execute_applescript', success: true, result: output };
+      },
     });
 
     this.registry.register({
@@ -875,7 +902,8 @@ export class ToolAgentImpl implements ToolAgent {
       },
       permissionTier: PermissionTier.Approval,
       handler: async (args) => {
-        typeText(args.text as string);
+        const output = typeText(args.text as string);
+        if (output.startsWith('Error:')) return { id: crypto.randomUUID(), name: 'type_text', success: false, error: macControlError(output, this.macPermissions, 'type_text', 'type') };
         return { id: crypto.randomUUID(), name: 'type_text', success: true, result: 'Typed successfully' };
       },
     });
@@ -889,7 +917,8 @@ export class ToolAgentImpl implements ToolAgent {
       },
       permissionTier: PermissionTier.Approval,
       handler: async (args) => {
-        pressKey(args.keyCode as number, args.modifiers as string[] | undefined);
+        const output = pressKey(args.keyCode as number, args.modifiers as string[] | undefined);
+        if (output.startsWith('Error:')) return { id: crypto.randomUUID(), name: 'press_key', success: false, error: macControlError(output, this.macPermissions, 'press_key', 'press that key') };
         return { id: crypto.randomUUID(), name: 'press_key', success: true, result: 'Key pressed' };
       },
     });
@@ -903,7 +932,8 @@ export class ToolAgentImpl implements ToolAgent {
       },
       permissionTier: PermissionTier.Approval,
       handler: async (args) => {
-        clickAt(args.x as number, args.y as number);
+        const output = clickAt(args.x as number, args.y as number);
+        if (output.startsWith('Error:')) return { id: crypto.randomUUID(), name: 'click_at', success: false, error: macControlError(output, this.macPermissions, 'click_at', 'click') };
         return { id: crypto.randomUUID(), name: 'click_at', success: true, result: `Clicked at (${args.x}, ${args.y})` };
       },
     });
@@ -928,7 +958,13 @@ export class ToolAgentImpl implements ToolAgent {
       },
       permissionTier: PermissionTier.Approval,
       handler: async (args) => {
-        moveTo(args.x as number, args.y as number);
+        if (this.macPermissions?.status('accessibility') === 'missing' && process.versions.electron !== undefined) {
+          this.macPermissions.raise({ kind: 'accessibility', reason: 'Click, type and press keys for you.', feature: 'move_mouse_to' });
+          const error = "Mac Accessibility permission is off for Yuri, so I couldn't move the mouse. I've put a button on screen to fix it.";
+          return { id: crypto.randomUUID(), name: 'move_mouse_to', success: false, error };
+        }
+        const output = moveTo(args.x as number, args.y as number);
+        if (output.startsWith('Error:')) return { id: crypto.randomUUID(), name: 'move_mouse_to', success: false, error: macControlError(output, this.macPermissions, 'move_mouse_to', 'move the mouse') };
         return { id: crypto.randomUUID(), name: 'move_mouse_to', success: true, result: `Moved to (${args.x}, ${args.y})` };
       },
     });
@@ -941,6 +977,10 @@ export class ToolAgentImpl implements ToolAgent {
       handler: async () => {
         const image = captureScreen();
         if (image.startsWith('Error:')) {
+          if (this.macPermissions?.status('screen') === 'missing') {
+            this.macPermissions?.raise({ kind: 'screen', reason: 'So she can see what\'s on your screen.', feature: 'capture_screen' });
+            return { id: crypto.randomUUID(), name: 'capture_screen', success: false, error: "Mac Screen Recording permission is off for Yuri, so I couldn't capture your screen. I've put a button on screen to fix it." };
+          }
           return { id: crypto.randomUUID(), name: 'capture_screen', success: false, error: image };
         }
         return { id: crypto.randomUUID(), name: 'capture_screen', success: true, result: image };
