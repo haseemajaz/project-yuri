@@ -20,7 +20,6 @@ export function SettingsNav({ currentArea, onSelectArea }: SettingsNavProps) {
 
   return (
     <nav className="settings-nav" aria-label="Settings areas">
-      <div className="settings-nav-header">Settings</div>
       <div className="settings-nav-list">
         {SETTINGS_AREAS.map((area) => {
           const isOpen = area.id === currentArea

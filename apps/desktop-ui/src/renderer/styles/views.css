@@ -1145,15 +1145,6 @@ button.chip.danger { color: var(--danger); border-color: var(--danger); }
    top: 80px;
 }
 
-.settings-nav-header {
-   font-family: var(--disp);
-   font-size: 11px;
-   letter-spacing: .08em;
-   text-transform: uppercase;
-   color: var(--dim);
-   padding: 0 10px 10px;
-}
-
 .settings-nav-list {
    display: flex;
    flex-direction: column;
@@ -1244,6 +1235,12 @@ button.chip.danger { color: var(--danger); border-color: var(--danger); }
 .settings-content {
    flex: 1;
    min-width: 0;
+}
+
+/* Each section sits in its own scroll-target wrapper, which makes it the
+   :last-child there and drops .viewsec's gap — so the gap goes between wrappers. */
+.settings-content > [id] + [id] {
+   margin-top: 26px;
 }
 
 /* Permissions area rows & status pills */
