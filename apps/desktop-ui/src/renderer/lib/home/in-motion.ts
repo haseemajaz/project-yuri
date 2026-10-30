@@ -1,10 +1,11 @@
 import type { NotchSession } from '@yuri/agent-watch'
 import type { JobInfo } from '../../stores/jobs'
+import type { SpecialistUI } from '../../stores/specialists'
 import { agentLabel, FINISHED_VISIBLE_MS, isFinished, isWaiting, type BrainProgress } from '../brain-progress'
 
 export interface MotionRow {
   id: string
-  initials: 'Y' | 'CC' | 'OC' | 'AG' | 'HM'
+  initials: string
   name: string
   sub: string
   tag: 'running' | 'waiting' | 'idle' | 'done' | 'failed'
@@ -13,26 +14,31 @@ export interface MotionRow {
   progress?: BrainProgress
 }
 
-const INITIALS: Record<string, MotionRow['initials'] | undefined> = {
+const INITIALS: Record<string, string | undefined> = {
   claude: 'CC', opencode: 'OC', antigravity: 'AG', hermes: 'HM',
 }
 const TAG_ORDER = { waiting: 0, running: 1, idle: 2, done: 2, failed: 2 } as const
 const MAX_ROWS = 5
 
 /** Yuri's running jobs plus the user's own live agent sessions, waiting ones first. */
-export function inMotion(q: { jobs: JobInfo[]; sessions: NotchSession[]; now: number; brain?: BrainProgress[] }): MotionRow[] {
+export function inMotion(q: { jobs: JobInfo[]; sessions: NotchSession[]; now: number; brain?: BrainProgress[]; specialists?: SpecialistUI[] }): MotionRow[] {
   // Her own tasks come first, running newest first, then the ones that just finished (until the
   // daemon drops them). A job she ran through a brain is its task's row, not a second one.
   const brain = (q.brain ?? [])
     .filter((t) => !isFinished(t) || q.now - t.updatedAt < FINISHED_VISIBLE_MS)
     .sort((a, b) => Number(isFinished(a)) - Number(isFinished(b)) || b.startedAt - a.startedAt)
     .slice(0, MAX_ROWS)
-    .map((t): MotionRow => ({
-      id: t.taskId, initials: 'Y', name: t.title || t.kind,
-      sub: `${agentLabel(t.agent)} · ${t.kind}`,
-      tag: t.stage === 'failed' ? 'failed' : isFinished(t) ? 'done' : isWaiting(t) ? 'waiting' : 'running',
-      startedAt: t.startedAt, progress: t,
-    }))
+    .map((t): MotionRow => {
+      const spec = t.specialistId ? q.specialists?.find((s) => s.id === t.specialistId) : undefined
+      const initials = spec ? spec.initials : 'Y'
+      const name = spec ? spec.name : t.kind === 'think' ? "Yuri's brain" : t.title || t.kind
+      return {
+        id: t.taskId, initials, name,
+        sub: `${agentLabel(t.agent)} · ${t.kind}`,
+        tag: t.stage === 'failed' ? 'failed' : isFinished(t) ? 'done' : isWaiting(t) ? 'waiting' : 'running',
+        startedAt: t.startedAt, progress: t,
+      }
+    })
   const covered = brain.length > 0
   const rows: MotionRow[] = []
   for (const j of q.jobs) {

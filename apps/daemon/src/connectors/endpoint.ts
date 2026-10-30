@@ -58,6 +58,7 @@ export interface BrainCallDeps {
   tools?: PluginHandlers;
   /** Its `approval_prompt`; absent → not listed. */
   approve?: ApproveBrainToolFn;
+  specialistConnectors?: (callerSession: string | undefined, run: BrainRun | undefined) => Promise<string[] | null>;
 }
 
 /** What handleRpc needs for `approval_prompt`; absent → the tool does not exist. */
@@ -99,6 +100,8 @@ export interface EndpointOptions {
   claudeApprove?: ClaudeApproveFn;
   /** The live CLI-brain run behind a bearer (`BrainRuns.byToken`); a match fixes the consumer to `Yuri (<agent>)`. */
   brainRun?: (token: string) => BrainRun | undefined;
+  /** Resolves the connector ids a specialist session may use; null means the caller is unrestricted. */
+  specialistConnectors?: BrainCallDeps['specialistConnectors'];
   /** Serves a run's `yuri_*` tools: the same handlers as /plugin/*. */
   brainTools?: PluginHandlers;
   /** Answers a run's `approval_prompt` (Claude Code's --permission-prompt-tool) with a card. */
@@ -230,11 +233,19 @@ const SUMMARY_REFUSAL = 'This is a summary session: it only writes the summary o
 export async function handleRpc(
   msg: unknown, hub: HubLike, who: Consumer, reach?: ReachDeps, signal?: AbortSignal, grants?: Pick<RoutineGrants, 'forSession'>,
   prompts?: ClaudePromptDeps, sessionKind?: SessionKindFn, brain?: BrainCallDeps,
+  specialistConnectors?: BrainCallDeps['specialistConnectors'],
 ): Promise<object | null> {
   if (!isObject(msg) || typeof msg.method !== 'string') return rpcError(isObject(msg) ? msg.id : null, -32600, 'Invalid request');
   const { method, id } = msg;
   const params = isObject(msg.params) ? msg.params : {};
   const meta = isObject(params._meta) ? params._meta : undefined;
+  const lookupSpecialistConnectors = brain?.specialistConnectors ?? specialistConnectors;
+  const callerSession = brain?.run.sessionId ?? (who === 'opencode' ? takeSession({}, meta).sessionId : undefined);
+  const allowedConnectors = method === 'tools/list' && lookupSpecialistConnectors
+    ? await lookupSpecialistConnectors(callerSession, brain?.run)
+    : null;
+  const connectorTools = (tools: HubTool[]): HubTool[] =>
+    allowedConnectors === null ? tools : tools.filter((t) => allowedConnectors.includes(t.connectorId));
   // Her session behind a call: the opencode `_meta`/stamp for her own server; for a CLI-brain run,
   // the session its registry entry holds (a `_meta` or argument from it is ignored).
   const herSession = (sessionId?: string): string | undefined =>
@@ -270,7 +281,7 @@ export async function handleRpc(
     case 'tools/list':
       return rpcResult(id, {
         tools: [
-          ...hub.tools().map((t) => ({
+          ...connectorTools(hub.tools()).map((t) => ({
             name: t.name,
             description: t.description,
             inputSchema: t.inputSchema,
@@ -286,6 +297,18 @@ export async function handleRpc(
       const name = params.name;
       if (typeof name !== 'string') return rpcError(id, -32602, 'tools/call needs a tool name');
       const args = isObject(params.arguments) ? params.arguments : {};
+      const callConnectors = lookupSpecialistConnectors
+        ? await lookupSpecialistConnectors(takeSession(args, meta).sessionId ?? callerSession, brain?.run)
+        : null;
+      const callTools = (tools: HubTool[]): HubTool[] =>
+        callConnectors === null ? tools : tools.filter((t) => callConnectors.includes(t.connectorId));
+      const callRefusal = (toolName: string): string | undefined => {
+        if (callConnectors === null) return undefined;
+        const tool = hub.tools().find((t) => t.name === toolName);
+        return tool && !callConnectors.includes(tool.connectorId)
+          ? `This specialist isn't allowed to use ${tool.connectorId}`
+          : undefined;
+      };
       // A roll-up session must never reach a connector, even if v2's rule order let a call through
       // its deny-only permissions. Only her own server's sessions can be hers (brain token only).
       // A CLI-brain summary run is refused everything, by its registry kind.
@@ -313,10 +336,15 @@ export async function handleRpc(
       }
       if (name === FIND_TOOL) {
         const q = typeof args.query === 'string' ? args.query : '';
-        return rpcResult(id, textResult(formatToolHits(hub.searchTools(q)), false));
+        const hits = callConnectors === null
+          ? hub.searchTools(q)
+          : callTools(hub.searchTools(q));
+        return rpcResult(id, textResult(formatToolHits(hits), false));
       }
       if (name === USE_TOOL) {
         if (typeof args.tool !== 'string') return rpcResult(id, textResult('use_connected_tool needs a "tool" name.', true));
+        const refusal = callRefusal(args.tool);
+        if (refusal) return rpcResult(id, textResult(refusal, true));
         // The session is read from the outer call only: the plugin stamps that one, while the
         // inner arguments are the model's own and a session there is stripped, never trusted.
         const outer = takeSession(args, meta);
@@ -324,6 +352,8 @@ export async function handleRpc(
         const r = await hub.callTool(args.tool, inner.args, who, grantFor(outer.sessionId), originFor(outer.sessionId));
         return rpcResult(id, textResult(r.text, !r.ok));
       }
+      const refusal = callRefusal(name);
+      if (refusal) return rpcResult(id, textResult(refusal, true));
       const direct = takeSession(args, meta);
       const r = await hub.callTool(name, direct.args, who, grantFor(direct.sessionId), originFor(direct.sessionId));
       return rpcResult(id, textResult(r.text, !r.ok));
@@ -447,7 +477,12 @@ export function startConnectorEndpoint(hub: HubLike, agyApprove?: AgyApproveHand
           who = brainConsumerFor(run);
           // Only Claude Code has a permission-prompt tool; agy's shell reaches cards through /agy/approve.
           const approve = run.agent === 'claude' ? opts.approveBrainTool : undefined;
-          brain = { run, ...(opts.brainTools ? { tools: opts.brainTools } : {}), ...(approve ? { approve } : {}) };
+          brain = {
+            run,
+            ...(opts.brainTools ? { tools: opts.brainTools } : {}),
+            ...(approve ? { approve } : {}),
+            ...(opts.specialistConnectors ? { specialistConnectors: opts.specialistConnectors } : {}),
+          };
         } else {
           const agent = t && opts.agentTokens ? opts.agentTokens.agentForToken(t) : null;
           if (agent) who = YOURS[agent];
@@ -462,7 +497,10 @@ export function startConnectorEndpoint(hub: HubLike, agyApprove?: AgyApproveHand
       // A client that hangs up (agent cancelled) aborts its pending ask.
       const ac = new AbortController();
       res.on('close', () => { if (!res.writableFinished) ac.abort(); });
-      const out = await handleRpc(msg, hub, who, opts.reach, ac.signal, opts.grants, { claudeApprove: opts.claudeApprove, jobHint }, opts.sessionKind, brain);
+      const out = await handleRpc(
+        msg, hub, who, opts.reach, ac.signal, opts.grants,
+        { claudeApprove: opts.claudeApprove, jobHint }, opts.sessionKind, brain, opts.specialistConnectors,
+      );
       if (out === null) return send(res, 202);
       send(res, 200, out);
     })().catch(() => {

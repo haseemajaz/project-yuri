@@ -16,6 +16,9 @@
 @import './styles/views.css';
 @import './styles/integrations.css';
 @import './styles/routines.css';
+@import './styles/team.css';
+@import './styles/run-drawer.css';
+@import './styles/satellites.css';
 @import './styles/widgets.css';
 @import './styles/home.css';
 @import './styles/forms.css';

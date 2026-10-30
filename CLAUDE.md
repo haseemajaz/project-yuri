@@ -104,6 +104,13 @@ Quick local typecheck of one app without turbo overhead:
 | Spend and calendar glance renderer state (`spend_state`, `calendar_glance`) | `apps/desktop-ui/src/renderer/stores/{spend,calendar}.ts` |
 | Home styling (cards, dial, chips, spend) | `apps/desktop-ui/src/renderer/styles/home.css` |
 | Routines (schedule math, runner, grants/auto-approve, delivery, service, memory guard, WS contract) | `apps/daemon/src/routines/*.ts`; running-task descriptions `apps/daemon/src/tasks/task-view.ts`; wired in `server.ts startRoutines()` |
+| Specialists (service + agent checks, run pin helpers, roster block + name match, Yuri's roster tools, WS contract) | `apps/daemon/src/specialists/{service,validate,run,roster,yuri-tools,ws-contract}.ts`; type + validation `packages/shared-types/src/specialist.ts`; store `packages/memory-engine/src/specialist-store.ts` (tables `specialists`, `specialist_versions`) |
+| Specialist judgment, policy, imports and hand-back review | `apps/daemon/src/specialists/{hard-lines,rules,judge,judge-prompt,import,handback}.ts`; Claude sandbox `apps/daemon/src/brain/claude/sandbox.ts`; decisions/policy store `packages/memory-engine/src/specialist-decision-store.ts` |
+| Orchestrated job groups (parallel specialists, combined announcement) | `apps/daemon/src/job-groups.ts` |
+| Specialist mini orb + ticker (particle renderer in specialist colour, 30fps visibility-aware loop) | `apps/desktop-ui/src/renderer/components/shell/SpecialistOrb.tsx`, `lib/specialist-orb.ts`, `lib/orb-ticker.ts` |
+| Run drawer (right-side run panel over conversation on satellite / In motion click) | `apps/desktop-ui/src/renderer/components/shell/RunDrawer.tsx`, `stores/runDrawer.ts`, `styles/run-drawer.css` |
+| Team page (Live constellation + run panel, Specialists, Agents, History) and the satellites around the orb | `apps/desktop-ui/src/renderer/components/views/{TeamView,SpecialistForm}.tsx`, `components/views/team/*`, `components/shell/Satellites.tsx`; pure `lib/team/{constellation,specialist-ui}.ts`, `lib/satellites.ts`; store `stores/specialists.ts`; styles `styles/{team,satellites}.css` |
+| Team decisions | `apps/desktop-ui/src/renderer/components/views/team/DecisionsTab.tsx`; pure `lib/team/decisions.ts` |
 | Routine store (tables + queries) | `packages/memory-engine/src/routine-store.ts` |
 | Routines view, form, result card, store | `apps/desktop-ui/src/renderer/components/views/{RoutinesView,RoutineForm}.tsx`, `components/RoutineResultCard.tsx` (mounted by `Dashboard.tsx`), `stores/routines.ts` |
 | Electron main (windows, tray, screen capture, daemon spawn) | `apps/desktop-ui/src/main/index.ts` |
@@ -239,6 +246,15 @@ min after; BROADCAST on change, throttled to 4/s by `BrainTasks`, and in the joi
 (`{taskId}`; `BrainRouter.cancelTask`: a think aborts its controller and ends `cancelled` with no fallback, a job goes through
 `jobManager.cancel`; unknown, finished and roll-up ids are ignored). Drawn by the Home In-motion card (her tasks first) and the
 Doing pill (`liveThinkText`).
+
+**Specialists messages** (`specialists/ws-contract.ts`, dispatched from `handleMessage` by `SPECIALIST_TYPES`, kept synchronous).
+UI → daemon: `get_specialists`, `create_specialist {input}`, `update_specialist {id, patch}`, `delete_specialist {id}`,
+`set_specialist_enabled {id, enabled}`, `undo_specialist_change {versionId}`, `get_specialist_history {specialistId?, before?, limit?}`
+(limit 1–200, default 50). Daemon → UI: `specialists_state {specialists, changedByYuri}` (join snapshot + BROADCAST, debounced 250 ms),
+and to the ASKING window only `specialist_op_result {requestId, ok, id?, errors?}`, `specialist_history {requestId, rows, hasMore}`, `specialist_decisions {requestId, rows, hasMore, request}`, and `specialist_imports {requestId, offers}`. `get_specialist_decisions {requestId, specialistId?, before?, reasonType?, limit?}` (limit 1–200, default 50); `set_decision_verdict {id, verdict: 'wrong'|'always_fine'}`, `delete_specialist_rule {id}`, `mark_decisions_seen`. Daemon BROADCAST: `specialist_decision {row}` per new row and `specialist_policy {rules, decisionsSeenAt?}` (join snapshot too). Import requests: `get_specialist_imports`; dismiss with `dismiss_specialist_import {path}`.
+Yuri raising a specialist to "allowed edits" asks with a `specialist_rights` card (`yuri-` id, once, never grouped: a solo kind
+in `approval-groups.ts`, the fixture and `approval-burst.ts`). `BrainProgress` (`brain_tasks`) now carries `specialistId?`, `jobId?`,
+`sessionId?`, `needs?`, `toolUseCount?`, `tokens?`; the Team page, satellites and In motion draw from `brain_tasks` alone.
 
 **Routines messages** (`routines/ws-contract.ts`, handled by `handleRoutineMessage`). UI → daemon:
 `create_routine`, `update_routine`, `pause_routine`, `resume_routine`, `delete_routine`,
@@ -721,6 +737,46 @@ allowance; the user wants to pick which agent is her brain, with the same behavi
 - **Live tests are opt-in:** `YURI_CLAUDE_IT=1` / `YURI_AGY_IT=1` (real binaries, cheapest models; run with
   `AGENT_WATCH_SKIP=1 ECC_GATEGUARD=off`). Unit tests inject `spawn`; none runs a real agent. Several fixtures are synthetic
   (see the playbook); re-record from a live run when one drifts.
+
+### Specialists
+
+User- or Yuri-made roles on top of an agent (`opencode` | `claude` | `agy`): name, "good at" line, instructions, model + effort,
+permission level (`readonly` | `ask` | `edits`), folders, connectors, skills. Spec `docs/superpowers/specs/2026-10-29-specialists-team-design.md`,
+plans `docs/superpowers/plans/2026-10-29-specialists-foundation.md` and `…/2026-10-30-specialists-judgment.md`; manual walk `docs/TESTING-specialists.md`.
+
+- **A specialist run is a router job, pinned.** `dispatch(..., { specialist })` always takes `dispatchViaSdk` (whatever `agent` says),
+  and `runJob` uses exactly the specialist's brain, model and effort: no `ai.brain` walk, no tiers, no opencode last resort, no
+  max→deep step-down. A `failed` brain or a missing capability (`readonly` needs `enforcedReadonly`; anything else needs approvals)
+  is refused BEFORE `tasks.begin` with "The <name> runs on <Agent>, which …". The role block (`## Your role: <name>`) goes first in
+  the prompt. `ask` and `edits` run on the `routine-allow` profile, never `default` (on opencode `default` lets edits, shell and
+  sub-agents run unasked); with no grant bound, every ask is a card.
+- **Judgment order:** hard lines (list in `specialists/hard-lines.ts`) → shell not judgeable → sub-agents → `edits` folder grant → user verdict rules, defaults, project scripts → caps 20/run and 60/day → tool-free `Brain.judge` on primary `ai.brain` (agy skipped); uncertainty fails closed to the user. Decisions and policy tables retain 90 days; verdicts are unavailable on hard-line rows. `judge` spend is “Yuri's judgment.” A Yuri deny never ends a run; only its first deny is spoken. Opencode grant-check carries only allow/no, so a Yuri deny falls back to a user card.
+- **Shell:** Yuri may judge shell only on Claude specialist runs, which use `brain/claude/sandbox.ts`; `autoAllowBashIfSandboxed: false` keeps Claude from bypassing Yuri's judgment. Opencode and agy shell stays the user's. This relies on the live spike `docs/superpowers/specs/2026-10-30-specialists-sandbox-spike.md`; rerun it when Claude Code is bumped.
+- **Policy and imports:** import supports both agent formats, reports duplicates, copies source with SHA-256, and keeps dismissed paths in kv. `specialists/handback.ts` reviews final reports; flagged reports show `flagged`. A run ending with a hard-line card pending ends `blocked`. R27/R28 (“shell and sub-agents ask on screen”) changes apply to SPECIALIST runs only; routine runs are unchanged.
+- **Folders:** a requested folder must be inside the specialist's folders (else refused with a reason, never moved); none
+  requested → its first folder, or `~/.yuri/workspace` when it has none.
+- **How Yuri picks:** a `SPECIALISTS` block (≤ 10 names + one instruction line) next to `agentsContext`, re-sent mid-session on
+  every change with the `replaces what you were told` pattern. `dispatch_subagent.specialist` is a free STRING (Live tool enums are
+  fixed at setup); the daemon resolves it, and a name the user asked for in the task (`namedInTask`) wins over the model's choice.
+  Specialists are exempt from the `namedWorkers` gate; raw `claude`/`agy` workers are not.
+- **Her thinker:** `yuri_delegate {specialist}` dispatches and returns at once (not `dispatchAndWait`); the run outlives the think.
+  Refused from summary sessions and from any specialist run (a specialist never delegates).
+- **Yuri manages the roster** (`create_specialist`/`update_specialist`/`retire_specialist`, and `yuri_specialist_*` for her
+  thinker): default level read-only; raising to `edits` needs the `specialist_rights` yes (no / timeout / no window → stays as
+  it was); null/""/{} patch fields are ignored; retire disables, never deletes. Every change is a `specialist_versions` row,
+  an Activity entry and a "Changed by Yuri · Undo" line for 7 days.
+- **Connectors:** the endpoint hides and refuses hub tools outside a specialist run's `connectors` ("This specialist isn't allowed
+  to use <id>"); `yuri_*` tools stay. CLI runs are resolved from the run registry, opencode runs from session metadata; a deleted
+  specialist resolves to no connectors (fails closed).
+- **Bookkeeping:** `work_log` gained `brain`, `model`, `specialist_id` (written for every router job; `work_log.agent` stays
+  `opencode` for router jobs, so read `brain`); `spend_entries.specialist_id`. History joins them on `ref_id`.
+- **Satellites** (`components/shell/Satellites.tsx`) read `--orb-live-*` each frame (rAF, stopped when hidden — the hidden branch
+  must not reschedule, or each re-show stacks a loop); ≤ 6 dots + `+N`, unfinished work only, static while she speaks or under
+  reduced motion; satellites draw inside their own loop.
+- **Colour:** 8-entry palette in shared-types, mirrored in the renderer (change both); auto-assigned least-used at create/import; NULL column reads `colorForId`; changeable in the form.
+- **Orbs:** every run is a small orb of Yuri's renderer (`OrbFrame.hue` overrides colour, the shape still shows state: ribbons working, pulse needs-you, sphere otherwise); her non-specialist runs draw in her own colours; all mini orbs share one visibility-aware 30fps ticker; reduced motion draws one still.
+- **Drawer:** satellite / In motion clicks open `RunDrawer` over the right column (not the Team page); "Edit specialist" goes through `requestEdit` (no DOM clicking).
+- **Groups:** Yuri is the orchestrator (a specialist still cannot call another: `plugin-routes.ts` refuses it); `dispatch_subagent` `group` holds each member's end announcement in `jobGroups` until all are back, then one combined announcement (≤ 6 per group); in a group the explicit `specialist` beats a name found in the task text, outside a group the name in the task still wins.
 
 ### Routines
 

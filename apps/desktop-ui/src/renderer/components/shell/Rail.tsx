@@ -1,6 +1,8 @@
 import { useUIStore, type ViewId } from '../../stores/ui'
 import { useToolsStore } from '../../stores/tools'
 import { useActivityStore } from '../../stores/activity'
+import { useBrainTasksStore } from '../../stores/brainTasks'
+import { useSpecialistsStore } from '../../stores/specialists'
 import yuriMark from '../../assets/yuri-mark.png'
 
 /**
@@ -10,7 +12,7 @@ import yuriMark from '../../assets/yuri-mark.png'
  * Every icon keeps an aria-label — an icon-only nav with no accessible name is
  * nine identical buttons to a screen reader.
  */
-type Badge = 'busy' | 'errors'
+type Badge = 'busy' | 'errors' | 'team'
 type Route = { id: ViewId; label: string; badge?: Badge; icon: React.ReactNode }
 
 const ROUTES: Route[] = [
@@ -41,6 +43,11 @@ const ROUTES: Route[] = [
     // A clock with a circular arrow: things she does again and again, on a schedule.
     id: 'routines', label: 'Routines',
     icon: <><path d="M20.5 12a8.5 8.5 0 1 1-2.5-6" /><path d="M20.5 3.5V8H16" /><path d="M12 7.5V12l3 2" /></>,
+  },
+  {
+    // Team: specialists and workers tethered around Yuri.
+    id: 'team', label: 'Team', badge: 'team',
+    icon: <><path d="M16 21v-2a4 4 0 0 0-4-4H6a4 4 0 0 0-4 4v2" /><circle cx="9" cy="7" r="4" /><path d="M22 21v-2a4 4 0 0 0-3-3.87" /><path d="M16 3.13a4 4 0 0 1 0 7.75" /></>,
   },
   {
     id: 'activity', label: 'Activity', badge: 'errors',
@@ -94,11 +101,14 @@ export default function Rail() {
   const errors = useActivityStore(
     (s) => s.events.filter((e) => e.status === 'failed' || e.kind === 'error').length,
   )
+  const waitingTasks = useBrainTasksStore((s) => s.tasks.filter((t) => t.stage === 'waiting_approval' || t.stage === 'waiting_answer' || t.needs).length)
+  const unseenChanges = useSpecialistsStore((s) => s.changedByYuri.filter((c) => c.at > s.seenChangesAt).length)
+  const teamBadgeCount = waitingTasks + unseenChanges
 
   // Clicking the view you are already on closes it and gives Yuri the stage
   // back — the same gesture in and out, so the rail never becomes a trap.
   const pick = (id: ViewId) => (view === id ? goHome() : setView(id))
-  const countFor = (b?: Badge) => (b === 'busy' ? busy : b === 'errors' ? errors : 0)
+  const countFor = (b?: Badge) => (b === 'busy' ? busy : b === 'errors' ? errors : b === 'team' ? teamBadgeCount : 0)
 
   return (
     <nav className="rail" aria-label="Views">

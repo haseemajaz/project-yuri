@@ -1,0 +1,70 @@
+import { describe, expect, it, vi } from 'vitest';
+import type { Specialist } from '@yuri/shared-types';
+
+const dispatch = vi.fn((agent: string, task: string, cwd?: string, opts?: unknown) => ({ id: 'job_spec', agent, task, cwd, opts, logFile: '/tmp/job.log' }));
+vi.mock('../job-manager', () => ({ jobManager: { dispatch: (...args: any[]) => dispatch(...args) } }));
+vi.mock('../brain/recall', () => ({ embedText: async () => null, gatherContext: async () => '' }));
+vi.mock('../agents/job-record', () => ({ recordDispatchedJob: vi.fn() }));
+vi.mock('@yuri/memory-engine', async (orig) => {
+  const real: any = await orig();
+  return { ...real, persistentMemory: { addMemory: () => ({}) } };
+});
+
+const { ToolAgentImpl } = await import('./tool-agent');
+
+const codeReviewer: Specialist = {
+  id: 'sp_review', name: 'Code reviewer', initials: 'CR', goodAt: 'Reviews code', instructions: 'Review carefully.',
+  agent: 'claude', model: 'sonnet', effort: 'high', permission: 'readonly', folders: ['/work'],
+  connectors: [], skills: [], color: 'teal', enabled: true, source: null, createdAt: 1, updatedAt: 1, changedBy: 'user',
+};
+
+function toolAgent(list: Specialist[] = [codeReviewer]) {
+  const agent = new ToolAgentImpl();
+  agent.setSpecialistService({
+    enabled: () => list,
+    byName: (name: string) => list.find((s) => s.name.toLowerCase() === name.toLowerCase()) ?? null,
+    refusal: async () => null,
+  } as any);
+  agent.setProjectDirsFn(() => ['/work']);
+  return agent;
+}
+
+const dispatchTool = (agent: InstanceType<typeof ToolAgentImpl>) => agent.getRegistry().get('dispatch_subagent')!.handler;
+
+describe('dispatch_subagent specialist selection', () => {
+  it('unknown specialist name is refused', async () => {
+    dispatch.mockClear();
+    const result: any = await dispatchTool(toolAgent())({ agent: 'opencode', task: 'review this', specialist: 'ghost' } as any, {} as any);
+    expect(result).toMatchObject({ success: false, error: expect.stringMatching(/don't have a specialist called ghost/i) });
+    expect(dispatch).not.toHaveBeenCalled();
+  });
+
+  it('a named specialist in the task wins over args.specialist', async () => {
+    dispatch.mockClear();
+    const other = { ...codeReviewer, id: 'sp_research', name: 'Researcher', initials: 'R', goodAt: 'Researches topics' };
+    const result: any = await dispatchTool(toolAgent([codeReviewer, other]))({
+      agent: 'opencode', task: 'Ask the researcher to compare these options', specialist: 'Code reviewer',
+    } as any, {} as any);
+    expect(result.success).toBe(true);
+    expect(dispatch.mock.calls[0]?.[3]).toMatchObject({ specialist: { id: 'sp_research' } });
+  });
+
+  it('in a group the explicit specialist owns its part even when the task names another', async () => {
+    dispatch.mockClear();
+    const other = { ...codeReviewer, id: 'sp_research', name: 'Researcher', initials: 'R', goodAt: 'Researches topics' };
+    const result: any = await dispatchTool(toolAgent([codeReviewer, other]))({
+      agent: 'opencode', task: 'Review the UI while the researcher checks the sources', specialist: 'Code reviewer', group: 'review pr',
+    } as any, {} as any);
+    expect(dispatch.mock.calls[0]?.[3]).toMatchObject({ specialist: { id: 'sp_review' } });
+    expect(result.result).toContain('in group "review pr"');
+  });
+
+  it('specialist dispatch passes no model or workers and says Handing that to', async () => {
+    dispatch.mockClear();
+    const result: any = await dispatchTool(toolAgent())({ agent: 'opencode', task: 'review this', specialist: 'the code reviewer' } as any, {} as any);
+    expect(dispatch.mock.calls[0]?.[3]).toMatchObject({ specialist: { id: 'sp_review' } });
+    expect(dispatch.mock.calls[0]?.[3]).not.toHaveProperty('model');
+    expect(dispatch.mock.calls[0]?.[3]).not.toHaveProperty('workers');
+    expect(result.result).toContain('Handing that to the Code reviewer');
+  });
+});

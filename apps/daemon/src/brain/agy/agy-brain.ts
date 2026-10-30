@@ -99,7 +99,7 @@ export interface AgyBrainDeps {
 }
 
 /** The lane's RunApprovals: `aperm_` cards, agy's shell and sub-agent tools always asked, no "Always". */
-export function agyRunApprovals(d: Pick<RunApprovalsDeps, 'runs' | 'grants' | 'activity' | 'interrupt' | 'timeoutMs'>): RunApprovals {
+export function agyRunApprovals(d: Pick<RunApprovalsDeps, 'runs' | 'grants' | 'activity' | 'interrupt' | 'timeoutMs'> & Partial<Pick<RunApprovalsDeps, 'judge' | 'hasWindow' | 'speakDeny'>>): RunApprovals {
   return new RunApprovals({ ...d, prefix: 'aperm_', shellTools: [...AGY_SHELL_TOOLS], subagentTools: [...AGY_SUBAGENT_TOOLS] });
 }
 
@@ -520,6 +520,7 @@ export class AgyBrain implements Brain {
     resume?: string;
     jobId?: string;
     routineRunId?: string;
+    specialistId?: string;
     onStage?: (s: StageEvent) => void;
     onSession?: (id: string) => void;
     onEvent?: (e: AgyEvent) => void;
@@ -537,6 +538,7 @@ export class AgyBrain implements Brain {
         workers: o.workers,
         ...(o.jobId ? { jobId: o.jobId } : {}),
         ...(o.routineRunId ? { routineRunId: o.routineRunId } : {}),
+        ...(o.specialistId ? { specialistId: o.specialistId } : {}),
       });
       if (ws && ep) writeMcpConfig(cwd, ep.url, run.token);
       let argv: string[];
@@ -701,6 +703,7 @@ export class AgyBrain implements Brain {
       ...(opts.resumeSessionId ? { resume: opts.resumeSessionId } : {}),
       ...(opts.jobId ? { jobId: opts.jobId } : {}),
       ...(opts.routineRunId ? { routineRunId: opts.routineRunId } : {}),
+      ...(opts.specialist ? { specialistId: opts.specialist.id } : {}),
       ...(opts.onStage ? { onStage: opts.onStage } : {}),
       ...(opts.onSession ? { onSession: opts.onSession } : {}),
       onEvent: (e) => {

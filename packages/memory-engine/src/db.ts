@@ -30,7 +30,7 @@ export function openDb(dbPath?: string): DB {
   return db;
 }
 
-function migrate(db: DB): void {
+export function migrate(db: DB): void {
   dropPathKeyedVaultIndex(db);
   db.exec(`
     CREATE TABLE IF NOT EXISTS conversations (
@@ -204,6 +204,29 @@ function migrate(db: DB): void {
       started_at  INTEGER NOT NULL,
       ended_at    INTEGER
     );
+    CREATE TABLE IF NOT EXISTS specialists (
+      id TEXT PRIMARY KEY, name TEXT NOT NULL COLLATE NOCASE UNIQUE, initials TEXT NOT NULL,
+      good_at TEXT NOT NULL, instructions TEXT NOT NULL, agent TEXT NOT NULL, model TEXT NOT NULL,
+      effort TEXT NOT NULL, permission TEXT NOT NULL, folders_json TEXT NOT NULL,
+      connectors_json TEXT NOT NULL, skills_json TEXT NOT NULL, enabled INTEGER NOT NULL,
+      source_json TEXT, created_at INTEGER NOT NULL, updated_at INTEGER NOT NULL, changed_by TEXT NOT NULL
+    );
+    CREATE TABLE IF NOT EXISTS specialist_decisions (
+      id TEXT PRIMARY KEY, at INTEGER NOT NULL, run_id TEXT NOT NULL, specialist_id TEXT NOT NULL,
+      kind TEXT NOT NULL, target TEXT NOT NULL, decision TEXT NOT NULL, reason_type TEXT NOT NULL,
+      reason TEXT NOT NULL, verdict TEXT, cost_usd REAL
+    );
+    CREATE INDEX IF NOT EXISTS idx_specialist_decisions_at ON specialist_decisions(at DESC);
+    CREATE INDEX IF NOT EXISTS idx_specialist_decisions_specialist_at ON specialist_decisions(specialist_id, at DESC);
+    CREATE TABLE IF NOT EXISTS specialist_policy (
+      id TEXT PRIMARY KEY, kind TEXT NOT NULL, pattern TEXT NOT NULL, decision TEXT NOT NULL,
+      source TEXT NOT NULL, created_at INTEGER NOT NULL
+    );
+    CREATE TABLE IF NOT EXISTS specialist_versions (
+      id TEXT PRIMARY KEY, specialist_id TEXT NOT NULL, snapshot_json TEXT NOT NULL,
+      changed_by TEXT NOT NULL, reason TEXT NOT NULL, at INTEGER NOT NULL
+    );
+    CREATE INDEX IF NOT EXISTS idx_specialist_versions_specialist ON specialist_versions(specialist_id, at DESC);
     CREATE INDEX IF NOT EXISTS idx_work_log_started ON work_log(started_at);
 
     -- The Activity log, kept 7 days so it survives restarts. The daemon's
@@ -374,6 +397,13 @@ function migrate(db: DB): void {
   addColumnIfMissing(db, 'harness_runs', 'skills', 'TEXT');
   addColumnIfMissing(db, 'harness_feedback', 'notes', 'TEXT');
   addColumnIfMissing(db, 'harness_feedback', 'target', 'TEXT');
+  addColumnIfMissing(db, 'work_log', 'specialist_id', 'TEXT');
+  addColumnIfMissing(db, 'work_log', 'brain', 'TEXT');
+  addColumnIfMissing(db, 'work_log', 'model', 'TEXT');
+  addColumnIfMissing(db, 'work_log', 'flagged', 'INTEGER NOT NULL DEFAULT 0');
+  addColumnIfMissing(db, 'spend_entries', 'specialist_id', 'TEXT');
+  addColumnIfMissing(db, 'specialists', 'color', 'TEXT');
+  addColumnIfMissing(db, 'specialists', 'time_limit_min', 'INTEGER');
   // Indexes on the new columns can only be created once the columns exist.
   db.exec(`
     CREATE INDEX IF NOT EXISTS idx_messages_day ON messages(day);

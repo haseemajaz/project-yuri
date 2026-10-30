@@ -316,6 +316,11 @@ describe('jobAnnouncement', () => {
     expect(jobAnnouncement(job, 'failed', 'x', null)).toContain('Job id: job_abc123');
   });
 
+  it('announces a specialist job by name', () => {
+    const text = jobAnnouncement({ ...job, specialistId: 'sp_1' }, 'finished', 'done', [], 'Code reviewer');
+    expect(text).toContain('The Code reviewer is done');
+  });
+
   it('a job that ends with a question tells her to send the answer back with continueJob', () => {
     const tail = 'I found an older draft.\n\nI can either merge those into the current file or replace it with the new draft. Tell me which, or if you\'d rather leave it as it is.';
     const t = jobAnnouncement(job, 'finished', tail, []);

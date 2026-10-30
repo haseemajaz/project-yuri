@@ -37,11 +37,13 @@ import type { ReasoningEffort, TierModel } from '../brain-choice';
 import type { YuriForm } from '../forms';
 import type { PermissionReply, PermissionRequest } from '../permissions';
 import type { ProfileName } from '../permission-profiles';
-import { RunApprovals } from '../run-approvals';
+import { RunApprovals, type RunApprovalsDeps } from '../run-approvals';
 import { BRAIN_TOKEN_ENV, writeRunFiles, type RunFiles } from '../run-files';
 import type { RunQuestions } from '../run-questions';
 import type { BrainRun, BrainRunKind, BrainRuns } from '../runs';
 import type { Worker } from '../workers';
+import type { SpecialistRun } from '../../specialists/run';
+import { specialistSandboxSettings, CLAUDE_SHELL_JUDGEABLE } from './sandbox';
 import { ensureClaudeSettings, persistClaudeAlways } from './always';
 import { claudeArgv } from './argv';
 import { runClaude, type ClaudeRunHandle, type ClaudeRunResult } from './run';
@@ -89,7 +91,7 @@ const NOT_SIGNED_IN = "Claude Code isn't signed in — run `claude` in a termina
 export interface ClaudeBrainDeps {
   runs: BrainRuns;
   /** What this brain's RunApprovals (prefix `cperm_`) needs from outside; the brain builds it (it owns interrupt + persist). */
-  approvals: { grants: Pick<RoutineGrants, 'forRun'>; activity: Pick<ActivityLog, 'record'>; timeoutMs?: number };
+  approvals: { grants: Pick<RoutineGrants, 'forRun'>; activity: Pick<ActivityLog, 'record'>; timeoutMs?: number; judge?: RunApprovalsDeps['judge']; hasWindow?: RunApprovalsDeps['hasWindow']; speakDeny?: RunApprovalsDeps['speakDeny'] };
   questions: RunQuestions;
   /** The loopback endpoint's MCP url; null while it is down (only roll-ups run then). */
   endpoint: () => { url: string } | null;
@@ -116,6 +118,8 @@ interface RunSpec {
   resumeSessionId?: string;
   jobId?: string;
   routineRunId?: string;
+  specialistId?: string;
+  specialist?: SpecialistRun;
   workers: Worker[];
   hardMs: number;
   idleMs?: number;
@@ -317,6 +321,7 @@ export class ClaudeBrain implements Brain {
       runs: deps.runs,
       grants: deps.approvals.grants,
       activity: deps.approvals.activity,
+      judge: deps.approvals.judge, hasWindow: deps.approvals.hasWindow, speakDeny: deps.approvals.speakDeny,
       interrupt: (token) => this.declineRun(token),
       persistAlways: (tool, input) => this.persistAlways(tool, input),
       shellTools: CLAUDE_SHELL_TOOLS,
@@ -463,6 +468,8 @@ export class ClaudeBrain implements Brain {
       agent: 'claude', sessionId, kind: spec.kind, cwd: spec.cwd, title: spec.title, workers: spec.workers,
       ...(spec.jobId ? { jobId: spec.jobId } : {}),
       ...(spec.routineRunId ? { routineRunId: spec.routineRunId } : {}),
+      ...(spec.specialistId ? { specialistId: spec.specialistId } : {}),
+      ...(spec.specialistId ? { shellJudgeable: false } : {}),
     });
     const token = run.token;
     let files: RunFiles | null = null;
@@ -478,8 +485,20 @@ export class ClaudeBrain implements Brain {
       } catch (err) {
         throw new BrainUnavailable(`Yuri's Claude settings file could not be created (${errText(err).slice(0, 120)})`);
       }
+      let perRunSettings: ((runDir: string) => Record<string, unknown>) | undefined;
+      if (spec.specialist && CLAUDE_SHELL_JUDGEABLE) {
+        try {
+          const saved = JSON.parse(fs.readFileSync(this.deps.dirs.settingsFile, 'utf8')) as Record<string, unknown>;
+          perRunSettings = (runDir) => ({ ...saved, ...specialistSandboxSettings({ writeAllow: spec.specialist!.folders, runDir }) });
+          run.shellJudgeable = true;
+        } catch (err) {
+          run.shellJudgeable = false;
+          console.warn('[YURI:brain] specialist sandbox settings unavailable; shell requests stay with the user:', errText(err));
+        }
+      }
       files = writeRunFiles(this.deps.dirs.runFiles, {
         ...(brief && !resume ? { brief } : {}),
+        ...(perRunSettings ? { settings: perRunSettings } : {}),
         ...(endpoint ? { mcp: { endpointUrl: endpoint.url, token, consumer: CONSUMER, tokenFromEnv: true } } : {}),
       });
       let argv: string[];
@@ -487,7 +506,7 @@ export class ClaudeBrain implements Brain {
         // Validates the model and session id before they enter argv.
         argv = [BIN, ...claudeArgv({
           prompt: spec.prompt, sessionId, resume, model: spec.model, profile: spec.profile,
-          mcpConfig: files.mcpConfig ?? null, settingsFile: this.deps.dirs.settingsFile,
+          mcpConfig: files.mcpConfig ?? null, settingsFile: files.settingsFile ?? this.deps.dirs.settingsFile,
           ...(files.briefFile ? { briefFile: files.briefFile } : {}),
           ...(resume && brief ? { briefText: brief } : {}),
         })];
@@ -678,6 +697,14 @@ export class ClaudeBrain implements Brain {
     throw ClaudeBrain.failure(o, false, timeoutMs);
   }
 
+  async judge(prompt: string, opts: { timeoutMs: number; model: TierModel; signal?: AbortSignal }): Promise<{ text: string; usage?: Usage }> {
+    await this.assertUsable();
+    const o = await this.execute({ kind: 'summary', prompt, cwd: this.thinkDir(), title: 'specialist judgment', profile: 'summary', model: opts.model, workers: [], hardMs: opts.timeoutMs, ...(opts.signal ? { signal: opts.signal } : {}) });
+    const text = ClaudeBrain.answer(o);
+    if (!text?.trim()) throw ClaudeBrain.failure(o, false, opts.timeoutMs);
+    return { text: text.trim(), ...(o.res.result?.usage ? { usage: o.res.result.usage } : {}) };
+  }
+
   async runJob(task: string, cwd: string, opts: RunJobOptions & { model: TierModel }): Promise<string> {
     const timeoutMs = opts.timeoutMs ?? JOB_TIMEOUT_MS;
     if (opts.resumeSessionId !== undefined && !UUID_RE.test(opts.resumeSessionId)) {
@@ -709,6 +736,8 @@ export class ClaudeBrain implements Brain {
       ...(opts.resumeSessionId ? { resumeSessionId: opts.resumeSessionId } : {}),
       ...(opts.jobId ? { jobId: opts.jobId } : {}),
       ...(opts.routineRunId ? { routineRunId: opts.routineRunId } : {}),
+      ...(opts.specialist ? { specialistId: opts.specialist.id } : {}),
+      ...(opts.specialist ? { specialist: opts.specialist } : {}),
       ...(opts.signal ? { signal: opts.signal } : {}),
       ...(opts.onSession ? { onSession: opts.onSession } : {}),
       ...(opts.onStage ? { onStage: opts.onStage } : {}),

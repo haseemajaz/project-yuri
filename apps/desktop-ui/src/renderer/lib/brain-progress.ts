@@ -1,7 +1,7 @@
 /** Mirrors apps/daemon/src/brain/brain-router.ts (BrainProgress) — the renderer never imports daemon code. */
 export type BrainStage =
   | 'queued' | 'starting' | 'thinking' | 'using_tool' | 'waiting_approval' | 'waiting_answer'
-  | 'writing' | 'retrying' | 'done' | 'failed' | 'cancelled'
+  | 'writing' | 'retrying' | 'done' | 'failed' | 'cancelled' | 'blocked'
 
 export interface BrainProgress {
   taskId: string
@@ -15,13 +15,20 @@ export interface BrainProgress {
   startedAt: number
   updatedAt: number
   log: Array<{ at: number; text: string }>
+  specialistId?: string
+  jobId?: string
+  sessionId?: string
+  needs?: 'approval' | 'question'
+  toolUseCount?: number
+  tokens?: number
+  flagged?: boolean
 }
 
 /** How long a finished task stays listed (the daemon drops it then too). */
 export const FINISHED_VISIBLE_MS = 10 * 60_000
 
 export const isFinished = (t: Pick<BrainProgress, 'stage'>): boolean =>
-  t.stage === 'done' || t.stage === 'failed' || t.stage === 'cancelled'
+  t.stage === 'done' || t.stage === 'failed' || t.stage === 'cancelled' || t.stage === 'blocked'
 
 export const isWaiting = (t: Pick<BrainProgress, 'stage'>): boolean =>
   t.stage === 'waiting_approval' || t.stage === 'waiting_answer'
@@ -44,6 +51,7 @@ export function stageLabel(t: Pick<BrainProgress, 'stage' | 'detail'>): string {
     case 'done': return 'Done'
     case 'failed': return 'Failed'
     case 'cancelled': return 'Cancelled'
+    case 'blocked': return 'Blocked on you'
   }
 }
 

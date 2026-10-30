@@ -99,22 +99,24 @@ export const TOOLS: YuriTool[] = [
   {
     name: 'delegate',
     description:
-      'Hand a task to Claude Code or Antigravity and wait for its result. Only when the user named that worker for this task; otherwise it is refused.',
+      'Hand a task to Claude Code or Antigravity and wait for its result, or hand it to a named specialist and return while that specialist works. Only use a raw worker when the user named it for this task.',
     input: {
       type: 'object',
       properties: {
         worker: { type: 'string', enum: ['claude', 'antigravity'], description: 'The worker the user named.' },
         task: str('What the worker should do, self-contained.'),
         directory: str('Absolute directory to work in (defaults to this session\'s).'),
+        specialist: str('The named specialist from Yuri’s roster.'),
       },
-      required: ['worker', 'task'],
+      required: ['task'],
     },
     method: 'delegate',
     body: (i, ctx) => ({
       sessionID: ctx.sessionID,
-      worker: s(i.worker),
+      ...(typeof i.worker === 'string' && i.worker ? { worker: s(i.worker) } : {}),
       task: s(i.task),
       ...(typeof i.directory === 'string' && i.directory ? { directory: i.directory } : {}),
+      ...(typeof i.specialist === 'string' && i.specialist ? { specialist: s(i.specialist) } : {}),
     }),
   },
 ];

@@ -1,0 +1,166 @@
+<!DOCTYPE html>
+<html lang="en">
+<head>
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width, initial-scale=1">
+<title>Yuri Team Prototype</title>
+<link rel="stylesheet" href="yuri.css">
+<link rel="stylesheet" href="team.css">
+</head>
+<body>
+<div id="root">
+<div class="shell">
+  <nav class="rail" aria-label="Views">
+    <button type="button" class="rail-mark" data-act="home" aria-label="Yuri — home"><img src="yuri-mark.png" alt="" draggable="false"></button>
+    <div id="rail-routes" style="display:contents"></div>
+    <span class="rail-spacer" aria-hidden="true"></span>
+    <span class="rail-version">v1.9.1</span>
+  </nav>
+
+  <main class="stage" id="stage">
+    <canvas class="orb-canvas" id="orb" aria-hidden="true"></canvas>
+    <div class="tm-orbfail" id="orbfail" hidden>orb.js did not load — the real orb renderer is missing.</div>
+    <svg class="tm-orbsvg" id="orbsvg" aria-hidden="true"><g id="orb-teth"></g><g id="orb-halo"></g></svg>
+
+    <div class="top">
+      <span class="wordmark">YURI<sup>OS</sup></span>
+      <div class="top-mid">
+        <button type="button" class="vpill" data-voice="live" aria-label="Disconnect voice"><span class="dot" aria-hidden="true"></span><span>Listening</span></button>
+        <button type="button" class="vmute" aria-pressed="false" aria-label="Mute microphone"><svg viewBox="0 0 24 24" aria-hidden="true"><rect x="9.5" y="3" width="5" height="11" rx="2.5"/><path d="M5.5 11.5a6.5 6.5 0 0 0 13 0"/><path d="M12 18v3"/></svg>Mute</button>
+        <button type="button" class="vmute" aria-pressed="false">Screen sight</button>
+      </div>
+      <button type="button" class="qpill" aria-label="Spending today" data-over="false">
+        <span class="qk">Spend</span>
+        <svg class="spark" viewBox="0 0 42 14" aria-hidden="true"><polyline points="0,11 7,9 14,12 21,6 28,8 35,4 42,5" fill="none" stroke="currentColor" stroke-width="1.4" stroke-linejoin="round"/></svg>
+        <span class="qcost">$0.42</span><span class="qn">61k</span>
+      </button>
+    </div>
+
+    <div class="doing" id="doing" role="status"></div>
+
+    <section class="vpanel" id="vpanel" data-view="home" data-open="false" aria-hidden="true">
+      <button type="button" class="vpanel-close" data-act="home" aria-label="Close and return to Yuri">✕</button>
+      <div class="vpanel-body scrollarea">
+        <div id="stub" hidden></div>
+        <div id="team" hidden>
+          <header class="viewhead">
+            <h2 class="viewtitle">Team</h2>
+            <p class="viewsub">Specialists Yuri hands work to, and everyone working for her right now.</p>
+          </header>
+          <div class="ptabs" role="tablist" aria-label="Team">
+            <button type="button" role="tab" data-act="tab" data-id="live">Live<span id="tab-count-live"></span></button>
+            <button type="button" role="tab" data-act="tab" data-id="specs">Specialists</button>
+            <button type="button" role="tab" data-act="tab" data-id="agents">Agents</button>
+            <button type="button" role="tab" data-act="tab" data-id="history">History</button>
+          </div>
+
+          <div id="tab-live">
+            <div class="tm-livebar">
+              <div id="live-sum"></div>
+              <div class="tm-legend"><span><i></i>working</span><span><i class="w"></i>needs you</span><span><i class="o"></i>yours</span></div>
+            </div>
+            <div class="tm-live">
+              <div id="live-a">
+                <svg class="tm-cons" id="cons"><g id="cons-teth"></g><g id="cons-nodes"></g></svg>
+                <canvas class="tm-core" id="core" aria-hidden="true"></canvas>
+                <span class="tm-corename" id="core-name">YURI</span>
+                <div class="tm-roster" id="roster"></div>
+              </div>
+              <div id="live-b" hidden>
+                <div class="tm-axis" id="lanes-axis"></div>
+                <div class="tm-lanes scrollarea"><div id="lanes-rows"></div><div class="tm-lanes-empty" id="lanes-empty" hidden>Nobody is working right now.</div></div>
+              </div>
+            </div>
+          </div>
+          <div id="tab-specs" hidden></div>
+          <div id="tab-agents" hidden></div>
+          <div id="tab-history" hidden></div>
+        </div>
+      </div>
+
+      <aside class="sidepanel tm-side" id="side" data-open="false" aria-hidden="true" aria-label="Run">
+        <header class="sidepanel-head">
+          <div><span class="sidepanel-badge" id="sp-badge"></span><h3 id="sp-title"></h3><p class="sidepanel-sub" id="sp-sub"></p></div>
+          <button type="button" class="iconbtn" data-act="close-side" aria-label="Close"><svg width="14" height="14" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.7" stroke-linecap="round"><path d="M18 6 6 18M6 6l12 12"/></svg></button>
+        </header>
+        <div class="sidepanel-actions" id="sp-actions"></div>
+        <div class="sidepanel-body scrollarea">
+          <div id="sp-pending"></div>
+          <dl class="tm-facts" id="sp-facts"></dl>
+          <div class="flabel">Live transcript</div>
+          <pre class="tm-log" id="sp-log" role="log"></pre>
+        </div>
+      </aside>
+    </section>
+
+    <section class="glance left" id="glance-left" data-away="false" data-compact="false" aria-label="Today">
+      <div class="hclock" role="timer" aria-label="Local time"><span class="t" id="hclock-t"></span><span class="d" id="hclock-d"></span></div>
+      <article class="gcard">
+        <div class="ghead"><b>Next up</b><span>· Today</span></div>
+        <div class="next"><div class="when">4:30 PM<small>in 1h 12m</small></div><div class="what">Design review — Team page</div><div class="where">Zoom · 4 people</div></div>
+        <ul class="later"><li><span class="t">6:00 PM</span>Gym</li><li><span class="t">8:30 PM</span>Call with Neha</li></ul>
+      </article>
+      <article class="gcard" id="needs"></article>
+    </section>
+
+    <div class="naming" id="naming" data-away="false">
+      <div class="sname">YURI</div>
+      <div class="tm-hchips" id="halochips"></div>
+      <div class="smeta">listening — the team is on it, I’ll tell you when something needs you</div>
+      <div class="hchips"><button type="button" class="hchip">What’s on today?</button><button type="button" class="hchip">Summarise my inbox</button><button type="button" class="hchip add" aria-label="Add a quick action">+</button></div>
+    </div>
+
+    <section class="glance right" id="glance-right" data-away="false" aria-label="In motion">
+      <article class="gcard" id="motion"></article>
+      <article class="gcard">
+        <div class="ghead"><b>Lately</b><button type="button" class="more">All outputs</button></div>
+        <div class="shelf">
+          <div class="out"><div class="k">Routine</div><div class="ti">Morning inbox sweep</div><div class="wh">8:02 AM</div></div>
+          <div class="out"><div class="k">Research</div><div class="ti">Background-agent UI scan</div><div class="wh">yesterday</div></div>
+          <div class="out"><div class="k">Review</div><div class="ti">PR #16 review</div><div class="wh">Tue</div></div>
+        </div>
+      </article>
+    </section>
+
+    <button type="button" class="orbhome" id="orbhome" data-shown="false" data-act="home" aria-label="Back to Yuri"><span>Yuri</span></button>
+
+    <div class="tm-sats" id="sats"></div>
+    <span class="tm-sattip pill" id="sattip" hidden></span>
+    <div class="tm-cchips tm-hchips" id="cornerchips" data-shown="false"></div>
+
+    <section class="dock" id="dock" aria-label="Live conversation">
+      <div class="dtabs" role="tablist" aria-label="Dock">
+        <button type="button" role="tab" class="tab" aria-selected="true">Conversation</button>
+        <button type="button" role="tab" class="tab" aria-selected="false" id="dock-doing">Doing</button>
+        <span class="dlive"><span class="dotmark good" aria-hidden="true"></span></span>
+      </div>
+      <div class="dstatus" id="dstatus"></div>
+      <div class="dthread-wrap"><div class="dthread" id="dthread"></div></div>
+      <form class="comp" onsubmit="return false">
+        <span class="chip" aria-hidden="true"></span>
+        <textarea rows="1" placeholder="Type a task, question, note, or link — Enter sends" aria-label="Message Yuri"></textarea>
+        <button class="send" type="button" disabled aria-label="Send"><svg viewBox="0 0 24 24" aria-hidden="true"><path d="M12 19V5M5 12l7-7 7 7"/></svg></button>
+      </form>
+      <div class="dwave"><div class="tm-wave" aria-hidden="true">
+        <i style="height:4px"></i><i style="height:7px"></i><i style="height:12px"></i><i style="height:6px"></i><i style="height:15px"></i><i style="height:9px"></i><i style="height:5px"></i><i style="height:11px"></i><i style="height:18px"></i><i style="height:8px"></i><i style="height:4px"></i><i style="height:10px"></i><i style="height:6px"></i><i style="height:13px"></i><i style="height:5px"></i><i style="height:3px"></i>
+      </div></div>
+    </section>
+  </main>
+</div>
+</div>
+
+<div class="tm-proto" role="toolbar" aria-label="Prototype controls">
+  <span class="tm-plabel">PROTOTYPE</span>
+  <span class="tm-pk">Live</span>
+  <span class="seg2"><button type="button" data-act="p-live" data-id="A" aria-pressed="true">A · Constellation</button><button type="button" data-act="p-live" data-id="B" aria-pressed="false">B · Lanes</button></span>
+  <span class="tm-pk">Orb</span>
+  <span class="seg2"><button type="button" data-act="p-orb" data-id="A" aria-pressed="true">A · Satellites</button><button type="button" data-act="p-orb" data-id="B" aria-pressed="false">B · Halo</button></span>
+  <button type="button" class="chip" data-act="p-own" data-on="false" aria-pressed="false">Show my own sessions</button>
+  <button type="button" class="hbtn hbtn-pri" data-act="p-sim">Simulate: new task</button>
+  <button type="button" class="hbtn" data-act="p-reset">Reset</button>
+</div>
+
+<script src="orb.js"></script>
+<script src="team.js"></script>
+</body>
+</html>

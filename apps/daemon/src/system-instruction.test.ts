@@ -1,6 +1,13 @@
 import { describe, it, expect } from 'vitest';
 import type { MemoryEntry } from '@yuri/memory-engine';
-import { ago, buildActiveMemoryBlock, buildPersonBlock, buildModelsBlock, buildRecentWorkBlock, buildWorkingStateBlock } from './system-instruction';
+import { ago, buildActiveMemoryBlock, buildPersonBlock, buildModelsBlock, buildRecentWorkBlock, buildWorkingStateBlock, buildSystemInstruction } from './system-instruction';
+
+describe('specialist system prompt', () => {
+  it('places the live specialist roster directly after agentsContext', () => {
+    const prompt = buildSystemInstruction({ basePrompt: 'base', agentsContext: 'agents', specialistsContext: 'specialists', connectorsContext: 'connectors' });
+    expect(prompt.indexOf('specialists')).toBe(prompt.indexOf('agents') + 'agents\n\n'.length);
+  });
+});
 
 describe('buildModelsBlock', () => {
   it('states the active Gemini model and that voice/embeddings have their own models', () => {

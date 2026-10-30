@@ -6,6 +6,11 @@ import {
 import { createOrbRenderer } from '../../lib/orb-render'
 import { publishPresence, readPresence } from '../../lib/presence'
 import { isWindowVisible, onWindowVisibilityChange } from '../../lib/visibility'
+import { useBrainTasksStore } from '../../stores/brainTasks'
+import { isFinished } from '../../lib/brain-progress'
+
+/** Her runs still out (read per frame, like the other stores, so the loop never subscribes). */
+const runningRuns = () => useBrainTasksStore.getState().tasks.filter((t) => !isFinished(t) || t.stage === 'blocked').length
 
 /**
  * Yuri herself: a particle cloud on a full-stage canvas that morphs between a
@@ -73,7 +78,7 @@ export default function Orb({ engaged = false, mode = 'stage', className = '' }:
     const home = (): Target =>
       mode === 'mini'
         ? { x: w / 2, y: h / 2, r: Math.min(w, h) * 0.36 }
-        : target(w, h, engagedRef.current, true)
+        : target(w, h, engagedRef.current, true, runningRuns())
 
     // null until the first frame: seeding at the target rather than at the
     // origin stops her flying in from the top-left corner on every mount.

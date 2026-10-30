@@ -2,10 +2,12 @@ import { PermissionTier } from '@yuri/shared-types';
 import type { ToolResult, AgentsConfig, MacPermissionNeed } from '@yuri/shared-types';
 import fs from 'fs';
 import os from 'os';
+import path from 'path';
 import { isDirectory, resolveJobCwd } from './job-cwd';
 import { checkDispatch, dispatchToolText, resolveContinuation, type PastJob } from './agent-policy';
 
 import { jobManager } from '../job-manager';
+import { jobGroups } from '../job-groups';
 import { persistentMemory, type TaskAction } from '@yuri/memory-engine';
 import { activityLog } from '../activity-log';
 import { brain } from '../brain/brain-router';
@@ -34,6 +36,10 @@ import { webSearchTool } from '../tools/web-search';
 import { findConnectedTools, isConnectorToolName, useConnectedTool, type VoiceHub } from '../connectors/voice-tools';
 import { gitDiff, runProjectTests } from '../tools/git-tools';
 import type { RoutineService } from '../routines/service';
+import type { SpecialistService } from '../specialists/service';
+import { makeYuriSpecialistTools } from '../specialists/yuri-tools';
+import { matchSpecialistName, namedInTask } from '../specialists/roster';
+import { resolveSpecialistCwd, toSpecialistRun } from '../specialists/run';
 import { describeDelivery } from '../routines/schedule';
 import { saveMemoryFor } from './save-memory';
 import { recordDispatchedJob } from './job-record';
@@ -106,6 +112,8 @@ export interface ToolAgent {
   setMacPermissions(n: MacPermissionNotices | null): void;
   /** Wire the routine service behind create_routine & co. (null: they refuse honestly). */
   setRoutineService(svc: RoutineService | null): void;
+  /** Wire the live specialist roster used by dispatch_subagent. */
+  setSpecialistService(svc: SpecialistService | null): void;
   runTaskAction(action: TaskAction): Promise<{ text: string; exitZero?: boolean }>;
 }
 
@@ -130,6 +138,10 @@ function param(type: ToolParameter['type'], description: string, required = fals
   if (items) p.items = items
   return p
 }
+
+/** dispatch_subagent: Yuri is the orchestrator — specialists cannot call each other, so splitting is hers. */
+const SPECIALIST_GROUPS =
+  ' When one request needs several specialists (e.g. a frontend and a backend review), you are the orchestrator: call this once per specialist, each with only its own part and the same group label, and answer the user once when the combined result arrives. Specialists cannot call each other.';
 
 /** think / dispatch_subagent: which model tier the run uses (the router decides when omitted). */
 function depthParam(): ToolParameter {
@@ -201,6 +213,10 @@ const TOOL_CATEGORIES: Record<string, string> = {
   resume_routine: 'automation',
   delete_routine: 'automation',
   run_routine_now: 'automation',
+  // Specialists — team management
+  create_specialist: 'automation',
+  update_specialist: 'automation',
+  retire_specialist: 'automation',
   // Memory — durable recall about the user & people
   save_memory: 'memory',
   get_memories: 'memory',
@@ -279,6 +295,8 @@ export class ToolAgentImpl implements ToolAgent {
   private spendGate: ((label: string) => Promise<string | null>) | null = null;
   private conversationModeFn: ((mode: string, bargeIn: string | undefined) => string) | null = null;
   private routineService: RoutineService | null = null;
+  private specialistTools: ReturnType<typeof makeYuriSpecialistTools> | null = null;
+  private specialistService: SpecialistService | null = null;
 
   constructor() {
     this.registry = new ToolRegistry();
@@ -377,6 +395,14 @@ export class ToolAgentImpl implements ToolAgent {
     this.routineService = svc;
   }
 
+  setSpecialistTools(tools: ReturnType<typeof makeYuriSpecialistTools> | null): void {
+    this.specialistTools = tools;
+  }
+
+  setSpecialistService(service: SpecialistService | null): void {
+    this.specialistService = service;
+  }
+
   /** Never let project bookkeeping fail the tool that triggered it. */
   private touchProject(dir: unknown): void {
     if (typeof dir !== 'string' || !dir) return;
@@ -387,7 +413,7 @@ export class ToolAgentImpl implements ToolAgent {
     const tool = this.registry.get('dispatch_subagent');
     if (!tool) return;
     const text = dispatchToolText(this.agentSettingsFn?.());
-    tool.description = text.description;
+    tool.description = `${text.description} For work covered by a specialist in the SPECIALISTS roster, pass its name as specialist; the specialist's pinned agent is used. Leave it out when no specialist fits.${SPECIALIST_GROUPS}`;
     if (tool.parameters.agent) tool.parameters.agent.description = text.agentParam;
   }
 
@@ -511,19 +537,68 @@ export class ToolAgentImpl implements ToolAgent {
 
     this.registry.register({
       name: 'dispatch_subagent',
-      description: 'Dispatch a LARGE, long-running coding/build task to a background sub-agent (opencode, claude or antigravity) that runs asynchronously while you keep talking. Use ONLY for heavy multi-file builds or jobs that take minutes. For quick reasoning/answers, use the `think` tool instead (it returns immediately).',
+      description: 'Dispatch a LARGE, long-running coding/build task to a background sub-agent (opencode, claude or antigravity) that runs asynchronously while you keep talking. Use ONLY for heavy multi-file builds or jobs that take minutes. For quick reasoning/answers, use the `think` tool instead (it returns immediately). For work covered by a specialist in the SPECIALISTS roster, pass its name as specialist; the specialist’s pinned agent is used. Leave specialist out when none fits.' + SPECIALIST_GROUPS,
       parameters: {
         agent: param('string', 'The agent to use: "opencode", "claude" or "antigravity"'),
         task: param('string', 'The detailed prompt/task for the agent to execute'),
         workingDir: param('string', 'Optional absolute path to the directory where the agent should run', false),
         continueJob: param('string', 'Optional: the id of a PAST job (from RECENT AGENT WORK) to continue in that job\'s own session, so the agent keeps everything it already knew and did. Use when the user says "continue/pick up/finish that job", and it is also the way to answer a question a finished job asked: put the user\'s answer in task as an instruction (a finished job is never "closed"). Its agent and folder are reused; workingDir is ignored.', false),
         workers: workersParam(),
+        specialist: param('string', 'The specialist from the SPECIALISTS roster whose good-at line fits, or whose name the user asked for. Leave out if none fits.', false),
+        group: param('string', 'Only when one request needs SEVERAL specialists at once (e.g. "review it with the frontend and backend reviewers"): the same short label (e.g. "review auth change") on each of those dispatches, one call per specialist, each with only its own part. Their results are then reported to you together, once all are back, so you answer once. Leave out for a single job.', false),
         depth: depthParam(),
         effort: effortParam(),
         check: param('string', 'Optional check after the job, ONLY one of: "test", "typecheck", "build", "lint" (the project\'s own script; the user is asked first), "file_exists: <path inside the folder>", or "diff_non_empty". Anything else is ignored.', false),
       },
       permissionTier: PermissionTier.Safe,
       handler: async (args) => {
+        const specialistService = this.specialistService;
+        const task = String(args.task ?? '');
+        const enabledSpecialists = specialistService?.enabled() ?? [];
+        const explicitSpecialist = typeof args.specialist === 'string' ? args.specialist.trim() : '';
+        const group = typeof args.group === 'string' && args.group.trim() ? args.group.trim().slice(0, 80) : undefined;
+        // A name in the task wins (the user named one), except in a group: there one part's task can mention the
+        // other specialist ("…while the backend reviewer checks the API"), and the explicit name is the part's owner.
+        const namedSpecialist = group && explicitSpecialist ? null : namedInTask(task, enabledSpecialists);
+        const specialist = namedSpecialist ?? (explicitSpecialist ? matchSpecialistName(explicitSpecialist, enabledSpecialists) : null);
+        if (namedSpecialist || explicitSpecialist) {
+          if (!specialist) {
+            const name = namedSpecialist?.name ?? explicitSpecialist.replace(/^the\s+/i, '').trim();
+            return { id: crypto.randomUUID(), name: 'dispatch_subagent', success: false, error: `I don't have a specialist called ${name}.` };
+          }
+          const refusal = await specialistService!.refusal(specialist);
+          if (refusal) return { id: crypto.randomUUID(), name: 'dispatch_subagent', success: false, error: refusal };
+          const specialistRun = toSpecialistRun(specialist);
+          const resolved = resolveSpecialistCwd(
+            specialistRun,
+            typeof args.workingDir === 'string' ? args.workingDir : undefined,
+            path.join(os.homedir(), '.yuri', 'workspace'),
+          );
+          if (!resolved.ok) return { id: crypto.randomUUID(), name: 'dispatch_subagent', success: false, error: resolved.error };
+          const overBudget = await this.spendGate?.(task);
+          if (overBudget) return { id: crypto.randomUUID(), name: 'dispatch_subagent', success: false, error: overBudget };
+          try {
+            const cwd = resolved.cwd;
+            this.touchProject(cwd);
+            const brief = await this.projectHooks?.briefFor?.(cwd, task).catch(() => undefined);
+            const check = typeof args.check === 'string' ? args.check : undefined;
+            const job = jobManager.dispatch(specialist.agent as any, task, cwd, {
+              specialist: specialistRun,
+              ...(brief ? { brief } : {}),
+              ...(check ? { check } : {}),
+            });
+            recordDispatchedJob(job, task, { 'specialist': specialist.name, 'cwd from': 'specialist folders', ...(group ? { group } : {}) });
+            const grouped = group ? jobGroups.join(group, job.id) : false;
+            return {
+              id: crypto.randomUUID(), name: 'dispatch_subagent', success: true,
+              result: grouped
+                ? `Handing that part to the ${specialist.name}. Job dispatched (ID: ${job.id}) in group "${group}"; when every job in the group is back you get all their results together. Tell the user once (not per job) who is working on what.`
+                : `Handing that to the ${specialist.name}. Job dispatched (ID: ${job.id}); tell the user that it has started and will report back when it finishes.`,
+            };
+          } catch (e: any) {
+            return { id: crypto.randomUUID(), name: 'dispatch_subagent', success: false, error: e.message };
+          }
+        }
         // The guard: a disabled agent is refused here even if she asks for it —
         // the description and her prompt tell her, this makes it true.
         const cfg = this.agentSettingsFn?.();
@@ -572,7 +647,7 @@ export class ToolAgentImpl implements ToolAgent {
           const brief = resume || !cwd ? undefined : await this.projectHooks?.briefFor?.(cwd, String(args.task)).catch(() => undefined);
           const workers = taskWorkers(args.workers, String(args.task ?? ''));
           const checkCmd = args.check ? String(args.check) : undefined;
-          const job = jobManager.dispatch(agent as any, args.task as string, cwd, { model, resume, brief, ...(workers.length ? { workers } : {}), ...tierArgs(args), ...(checkCmd ? { check: checkCmd } : {}) });
+          const job = jobManager.dispatch(agent as any, task, cwd, { model, resume, brief, ...(workers.length ? { workers } : {}), ...tierArgs(args), ...(checkCmd ? { check: checkCmd } : {}) });
           recordDispatchedJob(job, String(args.task), { 'cwd from': cwdReason });
           return {
             id: crypto.randomUUID(), name: 'dispatch_subagent', success: true,
@@ -1528,6 +1603,89 @@ export class ToolAgentImpl implements ToolAgent {
         return out.ok
           ? ok('run_routine_now', 'Started. Tell the user in one short sentence that it is running and you will tell them when it is done.')
           : err('run_routine_now', out.error);
+      }),
+    });
+
+    // Yuri manages the specialist roster (spec §6.2a, Task 8)
+    const withSpecialistTools = (name: string, fn: (tools: NonNullable<ToolAgentImpl['specialistTools']>, args: Record<string, unknown>) => Promise<ToolResult>) =>
+      async (args: Record<string, unknown>): Promise<ToolResult> => {
+        const tools = this.specialistTools;
+        if (!tools) return err(name, 'Specialist management is unavailable right now.');
+        try {
+          return await fn(tools, args ?? {});
+        } catch (e: any) {
+          return err(name, String(e?.message ?? e));
+        }
+      };
+
+    this.registry.register({
+      name: 'create_specialist',
+      description:
+        'Create a new specialist role for Yuri\'s team: e.g. "Code reviewer", "Researcher", "Release-notes writer". ' +
+        'By default, permission is read-only (or ask first). Raising or creating with "edits" (allowed edits in its folders) asks the user on screen first. ' +
+        'Tell the user in one sentence what you changed or created.',
+      parameters: {
+        name: param('string', 'Specialist name (e.g. "Code reviewer")', true),
+        goodAt: param('string', 'One line: what it is good at, which Yuri reads to pick it', true),
+        instructions: param('string', 'Instructions / role prompt for how it works', true),
+        agent: param('string', 'Brain CLI: "claude", "opencode", or "agy"', false),
+        model: param('string', 'Model ID to pin for this specialist', false),
+        effort: param('string', 'Reasoning effort: "default", "low", "medium", "high", "max"', false),
+        permission: param('string', '"readonly" (default), "ask", or "edits" (needs user confirmation)', false),
+        folders: param('array', 'Allowed absolute project folder paths', false, param('string', 'path')),
+        connectors: param('array', 'Allowed connected integration IDs', false, param('string', 'id')),
+        skills: param('array', 'Skills or MCP tools to use', false, param('string', 'skill')),
+        reason: param('string', 'Why this specialist was created', false),
+      },
+      permissionTier: PermissionTier.Safe,
+      handler: withSpecialistTools('create_specialist', async (tools, args) => {
+        const reason = typeof args.reason === 'string' && args.reason.trim() ? args.reason.trim() : 'created by voice';
+        return await tools.create(args, reason);
+      }),
+    });
+
+    this.registry.register({
+      name: 'update_specialist',
+      description:
+        'Update an existing specialist\'s details (goodAt, instructions, model, effort, permission, folders, connectors, skills). ' +
+        'Pass only what changes; null, "" and {} are ignored. Raising permission to "edits" asks the user on screen first. ' +
+        'Tell the user in one sentence what was updated.',
+      parameters: {
+        id: param('string', 'Specialist ID or exact name', false),
+        name: param('string', 'Specialist name (or new name)', false),
+        goodAt: param('string', 'Updated what it is good at line', false),
+        instructions: param('string', 'Updated instructions / role prompt', false),
+        agent: param('string', 'Updated brain CLI', false),
+        model: param('string', 'Updated model ID', false),
+        effort: param('string', 'Updated reasoning effort', false),
+        permission: param('string', 'Updated permission level', false),
+        folders: param('array', 'Updated allowed folders', false, param('string', 'path')),
+        connectors: param('array', 'Updated allowed connectors', false, param('string', 'id')),
+        skills: param('array', 'Updated skills', false, param('string', 'skill')),
+        reason: param('string', 'Reason for updating the specialist', false),
+      },
+      permissionTier: PermissionTier.Safe,
+      handler: withSpecialistTools('update_specialist', async (tools, args) => {
+        const id = typeof args.id === 'string' ? args.id : undefined;
+        const name = typeof args.name === 'string' ? args.name : undefined;
+        const reason = typeof args.reason === 'string' && args.reason.trim() ? args.reason.trim() : 'updated by voice';
+        return await tools.update(id, name, args, reason);
+      }),
+    });
+
+    this.registry.register({
+      name: 'retire_specialist',
+      description:
+        'Retire (disable) a specialist from Yuri\'s team so it is no longer picked. Tell the user in one sentence that it was retired.',
+      parameters: {
+        id: param('string', 'Specialist ID or exact name to retire', true),
+        reason: param('string', 'Reason for retiring the specialist', false),
+      },
+      permissionTier: PermissionTier.Safe,
+      handler: withSpecialistTools('retire_specialist', async (tools, args) => {
+        const idOrName = String(args.id ?? '').trim();
+        const reason = typeof args.reason === 'string' && args.reason.trim() ? args.reason.trim() : 'retired by voice';
+        return await tools.retire(idOrName, reason);
       }),
     });
   }

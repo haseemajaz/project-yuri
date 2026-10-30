@@ -36,8 +36,12 @@ describe('BRAIN_TOOLS', () => {
     expect(BRAIN_TOOLS.map((t) => t.name)).toEqual([
       'yuri_recall', 'yuri_remember', 'yuri_person', 'yuri_notes_search', 'yuri_note_read',
       'yuri_note_update', 'yuri_notify', 'yuri_ask_user', 'yuri_delegate',
+      'yuri_specialist_create', 'yuri_specialist_update', 'yuri_specialist_retire',
     ]);
     for (const t of BRAIN_TOOLS) expect(t.inputSchema.type).toBe('object');
+    const delegate = BRAIN_TOOLS.find((t) => t.name === 'yuri_delegate')!;
+    expect(delegate.inputSchema.properties.specialist).toMatchObject({ type: 'string' });
+    expect(delegate.inputSchema.required).toEqual(['task']);
     expect(isBrainTool('yuri_recall')).toBe(true);
     expect(isBrainTool('github__list_issues')).toBe(false);
   });
@@ -100,6 +104,20 @@ describe('callBrainTool', () => {
     expect(await callBrainTool('yuri_delegate', { worker: 'claude', task: 't', directory: '/p' }, r, h)).toEqual({ text: 'job done', isError: false });
     expect(delegateForRun.mock.calls[0]!.slice(0, 4)).toEqual([r, 'claude', 't', '/p']);
     expect(runDelegate).not.toHaveBeenCalled();
+  });
+
+  it('a specialist delegate does not need a named-worker permission', async () => {
+    const runSpecialist = vi.fn(async () => ({ jobId: 'job_sp', text: 'The Researcher is on it.' }));
+    const specialist = {
+      id: 'sp_research', name: 'Researcher', initials: 'R', goodAt: 'Research', instructions: 'Research',
+      agent: 'claude', model: 'sonnet', effort: 'default', permission: 'readonly', folders: ['/work'],
+      connectors: [], skills: [], enabled: true, source: null, createdAt: 1, updatedAt: 1, changedBy: 'user',
+    } as any;
+    const h = pluginHandlers(sources({ specialists: () => [specialist], runSpecialist }));
+    const r = run({ workers: [], specialistId: undefined });
+    const out = await callBrainTool('yuri_delegate', { specialist: 'Researcher', task: 'Compare sources' }, r, h);
+    expect(out).toEqual({ text: JSON.stringify({ jobId: 'job_sp', text: 'The Researcher is on it.' }), isError: false });
+    expect(runSpecialist).toHaveBeenCalledWith('ses_c', specialist, 'Compare sources', undefined, undefined);
   });
 
   it('a model-chosen sessionID never picks the caller: the run does', async () => {

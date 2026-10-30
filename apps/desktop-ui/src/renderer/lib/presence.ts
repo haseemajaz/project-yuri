@@ -87,3 +87,18 @@ export function publishPresence(
     st.setProperty('--orb-bottom', `${Math.round(hm.y + hm.r)}px`)
   }
 }
+
+/** Read her live position and radius published by publishPresence on the stage element. */
+export function readOrbLive(el: HTMLElement | null): { x: number; y: number; r: number } | null {
+  if (!el) return null
+  const style = window.getComputedStyle(el)
+  const xStr = style.getPropertyValue('--orb-live-x').trim()
+  const yStr = style.getPropertyValue('--orb-live-y').trim()
+  const rStr = style.getPropertyValue('--orb-live-r').trim()
+  if (!xStr || !yStr || !rStr) return null
+  const x = parseFloat(xStr)
+  const y = parseFloat(yStr)
+  const r = parseFloat(rStr)
+  if (Number.isNaN(x) || Number.isNaN(y) || Number.isNaN(r)) return null
+  return { x, y, r }
+}

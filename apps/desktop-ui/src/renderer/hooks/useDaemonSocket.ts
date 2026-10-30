@@ -14,6 +14,7 @@ import { useAudioStore } from '../stores/audio'
 import { useMCPServersStore } from '../stores/mcp-servers'
 import { useIntegrationsStore } from '../stores/integrations'
 import { useRoutinesStore } from '../stores/routines'
+import { useSpecialistsStore } from '../stores/specialists'
 import { useActivityStore } from '../stores/activity'
 import { useJobsStore } from '../stores/jobs'
 import { useAgentsStore } from '../stores/agents'
@@ -503,6 +504,46 @@ export function useDaemonSocket(port = 9600, onProjectDirs?: ProjectDirsCallback
           // Routines page: state arrives in the join snapshot and on every change.
           case 'routines_state':
             if (Array.isArray(payload.routines)) useRoutinesStore.getState().setRoutines(payload.routines);
+            break;
+          case 'specialists_state':
+            if (Array.isArray(payload.specialists)) {
+              useSpecialistsStore.getState().setState({
+                specialists: payload.specialists,
+                changedByYuri: Array.isArray(payload.changedByYuri) ? payload.changedByYuri : undefined,
+              });
+            }
+            break;
+          case 'specialist_imports':
+            if (Array.isArray(payload.offers)) useSpecialistsStore.getState().setImports(payload.offers);
+            break;
+          case 'specialist_op_result':
+            useSpecialistsStore.getState().setOpResult(String(payload.requestId ?? ''), {
+              ok: payload.ok === true,
+              ...(typeof payload.id === 'string' ? { id: payload.id } : {}),
+              ...(payload.errors && typeof payload.errors === 'object' ? { errors: payload.errors } : {}),
+            });
+            break;
+          case 'specialist_history':
+            useSpecialistsStore.getState().setHistory({
+              requestId: String(payload.requestId ?? ''),
+              rows: Array.isArray(payload.rows) ? payload.rows : [],
+              hasMore: payload.hasMore === true,
+            });
+            break;
+          case 'specialist_decisions':
+            useSpecialistsStore.getState().setDecisions({
+              requestId: String(payload.requestId ?? ''),
+              rows: Array.isArray(payload.rows) ? payload.rows : [],
+              hasMore: payload.hasMore === true,
+            });
+            break;
+          case 'specialist_decision':
+            if (payload.row && typeof payload.row === 'object') {
+              useSpecialistsStore.getState().addLiveDecision(payload.row);
+            }
+            break;
+          case 'specialist_policy':
+            if (Array.isArray(payload.rules)) useSpecialistsStore.getState().setPolicy(payload.rules);
             break;
           case 'tasks_state':
             if (Array.isArray(payload.tasks)) useRoutinesStore.getState().setTasks(payload.tasks);
