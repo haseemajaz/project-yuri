@@ -78,6 +78,22 @@ export default function SpecialistForm({
   const [agent, setAgent] = useState(prefill?.agent ?? editing?.agent ?? defaultAgentId)
   const [model, setModel] = useState(prefill?.model ?? editing?.model ?? defaultModel)
   const [effort, setEffort] = useState(editing?.effort ?? 'default')
+
+  // The agent and model lists come from the daemon on request, and only Settings and the Agents tab asked for
+  // them — after a reload the form opened with none (an empty Agent list, a bare text box for the model).
+  const agentsLoading = thinkerModels === null
+  useEffect(() => {
+    if (linkUp && agentsLoading) onSend({ type: 'get_thinker_models' })
+  }, [linkUp, agentsLoading, onSend])
+
+  // A new specialist was seeded with the fallback 'claude'/'sonnet' before the list came; once it is here, move
+  // to a real agent and model if those are not in it. An edit or an import keeps its own values.
+  useEffect(() => {
+    if (agentsLoading || editing || prefill || !availableAgents.length) return
+    const info = availableAgents.find((a) => a.agent === agent) ?? availableAgents[0]
+    if (info.agent !== agent) setAgent(info.agent)
+    if (!info.models.some((m) => m.model === model)) setModel(info.models[0]?.model ?? '')
+  }, [agentsLoading]) // eslint-disable-line react-hooks/exhaustive-deps
   const [permission, setPermission] = useState<SpecialistPermissionUI>(
     prefill?.permission ?? editing?.permission ?? 'readonly'
   )
@@ -271,9 +287,11 @@ export default function SpecialistForm({
             <div className="selwrap">
               <select
                 id="f-agent"
-                value={agent}
+                value={agentsLoading ? '' : agent}
+                disabled={agentsLoading}
                 onChange={(e) => handleAgentChange(e.target.value)}
               >
+                {agentsLoading && <option value="">Loading agents…</option>}
                 {availableAgents.map((a) => (
                   <option key={a.agent} value={a.agent}>
                     {a.agent === 'claude'
@@ -290,12 +308,20 @@ export default function SpecialistForm({
 
           <div className="field">
             <label htmlFor="f-model">Model</label>
-            <ModelPicker
-              id="f-model"
-              models={currentAgentInfo?.models ?? []}
-              value={model}
-              onChange={setModel}
-            />
+            {agentsLoading ? (
+              <div className="selwrap">
+                <select id="f-model" disabled value="">
+                  <option value="">Loading models…</option>
+                </select>
+              </div>
+            ) : (
+              <ModelPicker
+                id="f-model"
+                models={currentAgentInfo?.models ?? []}
+                value={model}
+                onChange={setModel}
+              />
+            )}
             {fieldErrors.model && <div className="ferror">{fieldErrors.model}</div>}
           </div>
         </div>
