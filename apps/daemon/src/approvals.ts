@@ -23,13 +23,26 @@ import type { PermissionReply, PermissionRequest } from './brain/permissions';
 
 export interface ApprovalNeed {
   /** Groups "Always": approving one force-push does not approve a file write. */
-  kind: 'write_outside_projects' | 'destructive_shell' | 'connector_write' | 'routine_allow_changes' | 'agent_shell' | 'agent_write' | 'agent_tool' | 'over_budget' | 'harness_proposal';
+  kind: 'write_outside_projects' | 'destructive_shell' | 'connector_write' | 'routine_allow_changes' | 'specialist_rights' | 'agent_shell' | 'agent_write' | 'agent_tool' | 'over_budget' | 'harness_proposal';
   action: string;
   target: string;
   /** What "Always" will allow, when that is not just `target` (shown on the button). */
   always?: string;
   /** Never remembered: "Always" counts as yes for this one request only. */
   once?: true;
+  canAlways?: boolean;
+}
+
+export function specialistRightsNeed(name: string, folders: string[]): ApprovalNeed {
+  const n = name.replace(/\s+/g, ' ').trim().slice(0, 40) || 'unnamed';
+  const f = folders.length ? folders.join(', ') : 'its workspace';
+  return {
+    kind: 'specialist_rights',
+    action: `wants to let ${n} edit files in ${f}`,
+    target: `${n}: edit files in ${f}`,
+    once: true,
+    canAlways: false,
+  };
 }
 
 /** What approvalNeeded needs to know about an existing routine (update_routine). */

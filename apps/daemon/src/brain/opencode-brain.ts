@@ -167,6 +167,7 @@ export interface CreateSessionOptions {
   workers?: Worker[];
   jobId?: string;
   routineRunId?: string;
+  specialistId?: string;
 }
 
 /** Whether a permission/session event belongs to a session Yuri created. */
@@ -354,7 +355,7 @@ export class OpencodeBrain {
   /** session → its parent, from session.created / session.get, for the "a parent is hers" rule. */
   private parents = new Map<string, string>();
   /** Sessions whose metadata says they are Yuri's, with that metadata. */
-  private ownMeta = new Map<string, { kind?: string; workers?: Worker[] }>();
+  private ownMeta = new Map<string, { kind?: string; workers?: Worker[]; specialistId?: string }>();
   /** Looked up and not hers: no second session.get for each of their events. */
   private notOwn = new Set<string>();
   /** Directory and title of sessions she created or looked up (the plugin's brief reads them). */
@@ -891,10 +892,14 @@ export class OpencodeBrain {
   private learnSession(id: unknown, parentID: unknown, metadata: unknown): void {
     if (typeof id !== 'string' || !id) return;
     if (typeof parentID === 'string' && parentID) this.parents.set(id, parentID);
-    const y = (metadata as { yuri?: { owner?: unknown; kind?: unknown; workers?: unknown } } | null)?.yuri;
+    const y = (metadata as { yuri?: { owner?: unknown; kind?: unknown; workers?: unknown; specialistId?: unknown } } | null)?.yuri;
     if (y?.owner === 'yuri') {
       const workers = Array.isArray(y.workers) ? y.workers.filter(isWorker) : undefined;
-      this.ownMeta.set(id, { ...(typeof y.kind === 'string' ? { kind: y.kind } : {}), ...(workers ? { workers } : {}) });
+      this.ownMeta.set(id, {
+        ...(typeof y.kind === 'string' ? { kind: y.kind } : {}),
+        ...(workers ? { workers } : {}),
+        ...(typeof y.specialistId === 'string' ? { specialistId: y.specialistId } : {}),
+      });
       this.notOwn.delete(id);
     }
   }
@@ -1041,6 +1046,7 @@ export class OpencodeBrain {
     if (o.workers) yuri.workers = o.workers;
     if (o.jobId) yuri.jobId = o.jobId;
     if (o.routineRunId) yuri.routineRunId = o.routineRunId;
+    if (o.specialistId) yuri.specialistId = o.specialistId;
     const info = await client.session.create({
       parentID: root,
       title: `Yuri · ${o.title}`,
@@ -1102,6 +1108,21 @@ export class OpencodeBrain {
       const info: any = await client.session.get({ sessionID: sessionId });
       this.learnSession(info?.id ?? sessionId, info?.parentID, info?.metadata);
       return this.ownMeta.get(sessionId)?.kind;
+    } catch {
+      return undefined;
+    }
+  }
+
+  /** A session's trusted specialist tag, read from the metadata Yuri wrote when creating it. */
+  async sessionSpecialistId(sessionId: string): Promise<string | undefined> {
+    const known = this.ownMeta.get(sessionId);
+    if (known?.specialistId) return known.specialistId;
+    const client = this.client ?? (await this.ensureServer());
+    if (!client) return undefined;
+    try {
+      const info: any = await client.session.get({ sessionID: sessionId });
+      this.learnSession(info?.id ?? sessionId, info?.parentID, info?.metadata);
+      return this.ownMeta.get(sessionId)?.specialistId;
     } catch {
       return undefined;
     }
@@ -1641,6 +1662,24 @@ export class OpencodeBrain {
     }
   }
 
+  async judge(prompt: string, opts: { timeoutMs: number; model: TierModel; signal?: AbortSignal }): Promise<{ text: string; usage?: Usage }> {
+    let client: OpenCodeClient | null;
+    try { client = await this.ensureServer(); } catch (err) { throw new BrainUnavailable(errText(err)); }
+    if (!client) throw new BrainUnavailable(this.failureDetail || "Yuri's opencode server is not running");
+    const sessions: string[] = [];
+    let single = false;
+    try {
+      const plan = await this.planTier(client, opts.model);
+      single = !!plan.only;
+      const text = await this.think(client, 'specialist judgment', prompt, this.thinkDir(), opts.timeoutMs,
+        { kind: 'summary', profile: 'summary', capMs: opts.timeoutMs }, [], sessions, { plan, signal: opts.signal });
+      if (text === DECLINED || !text.trim()) throw new Error('empty answer from opencode');
+      const usage = sessions.map((id) => this.takeUsage([id])).find((u) => u !== null) ?? undefined;
+      return { text: text.trim(), ...(usage ? { usage } : {}) };
+    } catch (err) { throw OpencodeBrain.brainError(err, single); }
+    finally { for (const session of sessions) this.archive(client, session); }
+  }
+
   /**
    * One think, with the model fallback chain. Each attempt is its OWN session: parallel
    * thinks sharing one stole each other's answers, and a failed model can taint session
@@ -1901,6 +1940,7 @@ export class OpencodeBrain {
         ...(opts.workers?.length ? { workers: opts.workers } : {}),
         ...(opts.jobId ? { jobId: opts.jobId } : {}),
         ...(opts.routineRunId ? { routineRunId: opts.routineRunId } : {}),
+        ...(opts.specialist ? { specialistId: opts.specialist.id } : {}),
       });
       console.log(`[YURI:brain] job session created: ${sessionId} (cwd=${cwd})`);
     }

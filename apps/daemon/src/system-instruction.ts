@@ -323,6 +323,8 @@ export interface SystemInstructionParts {
   recentWork?: string;
   /** Which background agents are enabled (agent-policy.ts agentsPromptBlock). */
   agentsContext?: string;
+  /** The live names Yuri may send work to; tool schemas cannot be rebuilt during a voice session. */
+  specialistsContext?: string;
   /** connectorsPromptBlock — which platforms are connected right now. */
   connectorsContext?: string;
   /** conversation-mode.ts buildVoiceModeBlock — which voice mode is on. */
@@ -347,6 +349,7 @@ export function buildSystemInstruction(parts: SystemInstructionParts): string {
   if (parts.projectDirs) sections.push(parts.projectDirs);
   if (parts.modelsContext) sections.push(parts.modelsContext);
   if (parts.agentsContext) sections.push(parts.agentsContext);
+  if (parts.specialistsContext) sections.push(parts.specialistsContext);
   if (parts.connectorsContext) sections.push(parts.connectorsContext);
   if (parts.voiceMode) sections.push(parts.voiceMode);
 

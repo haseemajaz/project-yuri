@@ -778,6 +778,23 @@ describe('summarise', () => {
   });
 });
 
+describe('judge', () => {
+  it('sends exactly the judgment prompt in a summary session and archives it', async () => {
+    const client = fakeClient();
+    const { brain: b } = makeBrain(client); brain = b;
+    client.session.prompt.mockImplementation(async (i: any) => {
+      setTimeout(() => { b.dispatchEvent(ev('session.step.started', i.sessionID)); b.dispatchEvent(forSession('session-execution-succeeded', i.sessionID)); }, 0);
+      return {};
+    });
+    const prompt = 'Return JSON verdict only.';
+    await b.judge(prompt, { timeoutMs: 15_000, model: { model: '' } });
+    expect((client.session.prompt.mock.calls[0]![0] as any).text).toBe(prompt);
+    const created = client.session.create.mock.calls.map((c) => c[0] as any).filter((i) => i.metadata.yuri.kind !== 'root');
+    expect(created[0]).toMatchObject({ metadata: { yuri: { kind: 'summary' } }, permissions: profileRules('summary') });
+    expect(client.session.update).toHaveBeenCalledWith({ sessionID: 'ses_1', archived: true });
+  });
+});
+
 describe('permissions and forms', () => {
   it('routes permission.asked for own sessions to onPermission; ignores others', async () => {
     const client = fakeClient();

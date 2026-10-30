@@ -20,6 +20,7 @@ import { noteAutoApprovedPermission } from '../routines/auto-approve';
 import type { RoutineGrants } from '../routines/grants';
 import type { PermissionReply, PermissionRequest } from './permissions';
 import type { BrainRun, BrainRuns } from './runs';
+import type { JudgeOutcome } from '../specialists/judge';
 
 /** How often an ask that came before its run reported a session looks again. */
 const SESSION_POLL_MS = 250;
@@ -40,6 +41,9 @@ export interface RunApprovalsDeps {
   shellTools: string[];
   subagentTools: string[];
   timeoutMs?: number;
+  judge?: (run: BrainRun, toolName: string, input: unknown) => Promise<JudgeOutcome | null>;
+  hasWindow?: () => boolean;
+  speakDeny?: (run: BrainRun, toolName: string, input: unknown) => void;
 }
 
 interface Pending {
@@ -61,12 +65,13 @@ export class RunApprovals {
   /** Tokens already interrupted by a reject, so a second reject does not interrupt again. */
   private readonly interrupted = new Set<string>();
   private readonly timeoutMs: number;
+  private readonly spokenDenies = new Set<string>();
 
   constructor(private readonly d: RunApprovalsDeps) {
     this.timeoutMs = d.timeoutMs ?? APPROVAL_TIMEOUT_MS;
   }
 
-  ask(run: BrainRun, toolName: string, input: unknown, signal: AbortSignal): Promise<ApprovalAnswer> {
+  async ask(run: BrainRun, toolName: string, input: unknown, signal: AbortSignal): Promise<ApprovalAnswer> {
     const args = (typeof input === 'object' && input !== null && !Array.isArray(input) ? input : {}) as Record<string, unknown>;
     if (signal.aborted) return Promise.resolve({ allow: false, message: WITHDRAWN });
     if (!run.token || this.d.runs.byToken(run.token) !== run) return Promise.resolve({ allow: false, message: 'That run has ended.' });
@@ -78,6 +83,24 @@ export class RunApprovals {
     const built = toolApprovalNeed(toolName, args, this.d.shellTools);
     if (!built.ok) return Promise.resolve({ allow: false, message: built.message });
     const need = built.need;
+    let userPrefix = '';
+
+    if (run.kind === 'job' && run.specialistId && this.d.judge) {
+      // Routine grants retain their historical path; specialist asks are independently judged.
+      const outcome = await this.d.judge(run, toolName, input);
+      if (outcome) {
+        if (outcome.decision === 'allow') return { allow: true };
+        if (outcome.decision === 'deny') {
+          if (!this.spokenDenies.has(run.token)) {
+            this.spokenDenies.add(run.token);
+            try { this.d.speakDeny?.(run, toolName, input); } catch { /* speech must not affect the run */ }
+          }
+          return { allow: false, message: `Yuri declined: ${outcome.reason}` };
+        }
+        if (!this.d.hasWindow?.()) return { allow: false, message: `Yuri wasn't sure: ${outcome.reason}` };
+        if (outcome.reasonType === 'brain_timeout' || outcome.reasonType === 'cap') userPrefix = `Yuri wasn't sure: ${outcome.reason}. `;
+      }
+    }
 
     if (!shell && !subagent && need.kind !== 'agent_shell' && run.kind === 'routine' && run.routineRunId) {
       const grant = this.d.grants.forRun(run.routineRunId);
@@ -88,7 +111,7 @@ export class RunApprovals {
     }
 
     const kind = shell ? 'bash' : subagent ? 'task' : need.kind === 'agent_write' ? 'edit' : toolName;
-    const action = subagent ? 'wants to start a sub-agent' : need.action;
+    const action = `${userPrefix}${subagent ? 'wants to start a sub-agent' : need.action}`;
     const id = `${this.d.prefix}${crypto.randomUUID()}`;
     const always = this.d.persistAlways ? [need.target] : [];
     const build = (sessionId: string): PermissionRequest => ({
@@ -168,6 +191,7 @@ export class RunApprovals {
       if (p.run.token === token) this.finish(p.id, { allow: false, message: WITHDRAWN }, 'expired');
     }
     this.interrupted.delete(token);
+    this.spokenDenies.delete(token);
   }
 
   private show(p: Pending, sessionId: string): void {

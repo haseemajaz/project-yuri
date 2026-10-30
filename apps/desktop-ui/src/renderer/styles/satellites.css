@@ -1,0 +1,98 @@
+/* Satellites around Yuri's orb / Mochi avatar (spec §7.2) */
+
+.satellites-overlay {
+  position: absolute;
+  inset: 0;
+  width: 100%;
+  height: 100%;
+  pointer-events: none;
+  z-index: 7;
+  overflow: visible;
+}
+
+.sat-teth {
+  stroke: var(--plan);
+  stroke-opacity: .32;
+  stroke-width: 1;
+  transition: stroke-opacity .25s ease, stroke-width .25s ease;
+}
+
+.sat-teth.pulse {
+  stroke-opacity: .95;
+  stroke-width: 1.8;
+}
+
+.sat-teth[data-tone="needs"] {
+  stroke: var(--warn);
+  stroke-opacity: .7;
+}
+
+.sat-teth[data-tone="failed"] {
+  stroke: var(--danger);
+  stroke-opacity: .7;
+}
+
+.sat {
+  position: absolute;
+  width: 24px;
+  height: 24px;
+  margin-left: -12px;
+  margin-top: -12px;
+  padding: 0;
+  border-radius: 7px;
+  display: grid;
+  place-items: center;
+  pointer-events: auto;
+  font-family: var(--disp);
+  font-size: 9.5px;
+  letter-spacing: .03em;
+  color: var(--plan);
+  background: color-mix(in srgb, var(--plan) 20%, var(--bg));
+  border: 1px solid color-mix(in srgb, var(--plan) 50%, transparent);
+  transition: box-shadow .25s ease, border-color .25s ease;
+  cursor: pointer;
+  outline: none;
+}
+
+.sat:hover,
+.sat:focus-visible {
+  border-color: var(--plan);
+  box-shadow: 0 0 0 2px color-mix(in srgb, var(--plan) 30%, transparent);
+}
+
+.sat.pulse {
+  box-shadow: 0 0 0 3px color-mix(in srgb, var(--plan) 35%, transparent);
+}
+
+.sat[data-tone="needs"] {
+  color: var(--warn);
+  background: color-mix(in srgb, var(--warn) 18%, var(--bg));
+  border-color: var(--warn);
+  animation: sat-breathe 1.6s ease-in-out infinite;
+}
+
+.sat[data-tone="failed"] {
+  color: var(--danger);
+  background: color-mix(in srgb, var(--danger) 18%, var(--bg));
+  border-color: var(--danger);
+}
+
+.sat-overflow {
+  font-family: var(--mono);
+  font-size: 8.5px;
+  color: var(--mut);
+  background: var(--panel2);
+  border-color: var(--line2);
+}
+
+@keyframes sat-breathe {
+  50% {
+    opacity: .45;
+  }
+}
+
+@media (prefers-reduced-motion: reduce) {
+  .sat[data-tone="needs"] {
+    animation: none;
+  }
+}

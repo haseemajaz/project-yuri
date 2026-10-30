@@ -11,4 +11,11 @@ describe('dispatch_subagent harness schema', () => {
     agent.setHarnessEnabledFn(() => true);
     expect((declaration().parameters as any).properties).toHaveProperty('check');
   });
+
+  it('dispatch_subagent has an optional specialist string, not an enum', () => {
+    const agent = new ToolAgentImpl();
+    const parameter = agent.getRegistry().get('dispatch_subagent')!.parameters.specialist;
+    expect(parameter).toMatchObject({ type: 'string', required: false });
+    expect(parameter).not.toHaveProperty('enum');
+  });
 });

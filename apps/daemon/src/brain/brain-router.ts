@@ -49,6 +49,7 @@ import { matchSkills } from '../harness/skill-matcher';
 import type { Skill } from '../harness/skills';
 import type { HarnessBudgetConfig } from '@yuri/shared-types';
 import type { HarnessStore } from '@yuri/memory-engine';
+import { roleBlock } from '../specialists/run';
 
 export type ConsultStatus = 'ok' | 'failed' | 'declined' | 'unavailable' | 'cancelled';
 
@@ -76,13 +77,20 @@ export interface BrainProgress {
   startedAt: number;
   updatedAt: number;
   log: Array<{ at: number; text: string }>;
+  specialistId?: string;
+  jobId?: string;
+  sessionId?: string;
+  needs?: 'approval' | 'question';
+  toolUseCount?: number;
+  tokens?: number;
+  flagged?: boolean;
 }
 
 const LOG_LINES = 50;
 const LOG_CHARS = 120;
 const THROTTLE_MS = 250;
 export const FINISHED_KEEP_MS = 10 * 60_000;
-const TERMINAL: ReadonlySet<BrainStage> = new Set(['done', 'failed', 'cancelled']);
+const TERMINAL: ReadonlySet<BrainStage> = new Set(['done', 'failed', 'cancelled', 'blocked']);
 
 /** One line, at most `n` chars (the ellipsis included). */
 function clip(s: string, n = LOG_CHARS): string {
@@ -123,6 +131,10 @@ export class BrainTasks {
     if (e.agent) t.agent = e.agent;
     if (e.model !== undefined) t.model = e.model;
     if (e.tier) t.tier = e.tier;
+    if (e.stage === 'using_tool') t.toolUseCount = (t.toolUseCount ?? 0) + 1;
+    if (e.stage === 'waiting_approval') t.needs = 'approval';
+    else if (e.stage === 'waiting_answer') t.needs = 'question';
+    else delete t.needs;
     // A fallback's own line is its detail ("Claude was busy — trying opencode").
     const line = e.logLine ?? (e.stage === 'retrying' ? e.detail : undefined);
     if (line) {
@@ -133,17 +145,32 @@ export class BrainTasks {
     this.changed();
   }
 
-  end(taskId: string, stage: 'done' | 'failed' | 'cancelled'): void {
+  meta(taskId: string, patch: Partial<Pick<BrainProgress, 'sessionId' | 'needs' | 'toolUseCount' | 'tokens'>>): void {
+    const task = this.tasks.get(taskId);
+    if (!task || task.endedAt !== undefined) return;
+    Object.assign(task, patch);
+    task.updatedAt = this.now();
+    this.changed();
+  }
+
+  end(taskId: string, stage: 'done' | 'failed' | 'cancelled' | 'blocked', flagged?: boolean): void {
     const t = this.tasks.get(taskId);
     if (!t || t.endedAt !== undefined) return;
     const at = this.now();
     t.stage = stage;
+    if (flagged !== undefined) t.flagged = flagged;
     delete t.detail;
     t.updatedAt = at;
     t.endedAt = at;
     this.changed();
     const drop = setTimeout(() => { if (this.prune()) this.changed(); }, FINISHED_KEEP_MS + 1);
     drop.unref?.();
+  }
+
+  reviewJob(jobId: string, stage: 'blocked' | 'done', flagged: boolean): void {
+    const task = [...this.tasks.values()].find((item) => item.jobId === jobId);
+    if (!task || task.endedAt === undefined) return;
+    task.stage = stage; task.flagged = flagged; task.updatedAt = this.now(); this.changed();
   }
 
   list(): BrainProgress[] {
@@ -227,6 +254,7 @@ export type RouterJobOptions = Omit<RunJobOptions, 'kind'> & {
    * text for the spend row, or null when routing is today's single opencode (labels unchanged).
    */
   onRoute?: (r: { agent: BrainId; label: string | null }) => void;
+  onModel?: (model: string) => void;
   check?: string;
 };
 
@@ -241,6 +269,10 @@ const CANCEL_SETTLE_MS = 30_000;
 /** Less than this left: no new attempt, the think ends as timed out. */
 const MIN_ATTEMPT_MS = 15_000;
 const errText = (err: unknown): string => (err as Error)?.message ?? String(err);
+const specialistRefusal = (specialist: { name: string; agent: BrainId }, detail: string): string => {
+  const label = specialist.agent === 'opencode' ? 'opencode' : specialist.agent === 'claude' ? 'Claude Code' : 'Antigravity';
+  return `The ${specialist.name} runs on ${label}, which ${detail}`;
+};
 
 interface Candidate { brain: Brain; choice: BrainChoice }
 
@@ -259,6 +291,7 @@ export class BrainRouter {
   /** Running thinks' abort controllers, and the job manager's id for each running job's task (Cancel). */
   private readonly thinkAborts = new Map<string, AbortController>();
   private readonly jobOfTask = new Map<string, string>();
+  private readonly taskOfJob = new Map<string, string>();
   /** Live progress changed (throttled). The `brain_tasks` broadcast subscribes here (I2). */
   onTasksChange: ((tasks: BrainProgress[]) => void) | null = null;
 
@@ -811,6 +844,26 @@ export class BrainRouter {
 
   // ── Roll-ups ──
 
+  /** Tool-free, fast-tier judgment with the ordinary configured fallback order. */
+  async judge(prompt: string, o: { specialistId: string; runId: string; timeoutMs?: number }): Promise<{ text: string; costUsd: number | null } | null> {
+    const timeoutMs = o.timeoutMs ?? 20_000;
+    const plan = this.plan('summary', []);
+    for (const { brain, choice } of plan) {
+      if (!brain.judge || brain.id === 'agy') continue;
+      const tm = this.modelFor(choice, 'fast');
+      if (!tm) continue;
+      try {
+        const result = await brain.judge(prompt, { timeoutMs, model: tm.model });
+        const usage = result.usage ?? null;
+        const record = { source: 'judge' as const, agent: brain.id, refId: o.runId, label: 'Yuri judgment', specialistId: o.specialistId, usage };
+        this.onSpend?.(record);
+        const costUsd = usage?.costUsd ?? null;
+        return { text: result.text, costUsd };
+      } catch { /* walk to the next configured brain */ }
+    }
+    return null;
+  }
+
   /**
    * A roll-up on the first brain that can run with no tools. Throws the last error (the roller
    * counts failures); a brain that is unavailable hands it to the next.
@@ -874,17 +927,33 @@ export class BrainRouter {
    * synchronously, so `onSession` and the call itself happen as they did on opencode.
    */
   runJob(task: string, cwd: string, opts: RouterJobOptions = {}): Promise<string> {
-    const { depth: askedDepth, effort: askedEffort, kind: wanted, onRoute, onSession, onStage, ...rest } = opts;
+    const { depth: askedDepth, effort: askedEffort, kind: wanted, onRoute, onModel, onSession, onStage, ...rest } = opts;
     // Today's routing ignores the voice model's depth and effort entirely (R22).
     const depth = this.plain ? undefined : askedDepth;
-    const effort = this.plain ? undefined : askedEffort;
+    const effort = opts.specialist?.effort ?? (this.plain ? undefined : askedEffort);
     const kind: 'job' | 'routine' | 'bootstrap' = wanted ?? (opts.routineRunId ? 'routine' : 'job');
-    const work: WorkKind = opts.profile === 'routine-allow' ? 'routine-allow'
-      : kind === 'job' && (opts.profile === 'readonly' || opts.agent === 'plan') ? 'job-readonly'
+    const profile = opts.specialist?.profile ?? opts.profile;
+    const work: WorkKind = profile === 'routine-allow' ? 'routine-allow'
+      : kind === 'job' && (profile === 'readonly' || opts.agent === 'plan') ? 'job-readonly'
       : kind;
     const trace: string[] = [];
     let pick: Candidate | null = null;
-    if (opts.resumeSessionId) {
+    if (opts.specialist) {
+      const specialist = opts.specialist;
+      const brain = this.registered().find((candidate) => candidate.id === specialist.agent);
+      if (!brain) return Promise.reject(new Error(specialistRefusal(specialist, 'is unavailable')));
+      if (brain.status.state === 'failed') {
+        const detail = 'detail' in brain.status && brain.status.detail ? brain.status.detail : 'is unavailable';
+        return Promise.reject(new Error(specialistRefusal(specialist, detail)));
+      }
+      if (specialist.profile === 'readonly' && !brain.capabilities.enforcedReadonly) {
+        return Promise.reject(new Error(specialistRefusal(specialist, "can't keep a read-only run from editing your files")));
+      }
+      if (specialist.profile !== 'readonly' && brain.capabilities.approvals === 'none') {
+        return Promise.reject(new Error(specialistRefusal(specialist, "can't send its approvals to your cards")));
+      }
+      pick = { brain, choice: this.choices.find((choice) => choice.agent === specialist.agent) ?? DEFAULT_CHOICE };
+    } else if (opts.resumeSessionId) {
       const owner = this.ownerOf(opts.resumeSessionId);
       if (owner) pick = { brain: owner, choice: this.choices.find((c) => c.agent === owner.id) ?? DEFAULT_CHOICE };
     } else {
@@ -898,7 +967,9 @@ export class BrainRouter {
     let policyReason: string | undefined;
     let taskClass: string | undefined;
 
-    if (this.harnessEnabled) {
+    if (opts.specialist) {
+      tier = 'deep';
+    } else if (this.harnessEnabled) {
       const recentAttempts = this.deps.harnessStore ? this.deps.harnessStore.getRecentAttempts(200) : [];
       const stats = computeTierStats(recentAttempts);
       const policy = decideTier({
@@ -919,10 +990,19 @@ export class BrainRouter {
       tier = pickTier({ kind, task, cwd, projectDirs: this.deps.projectDirs(), smart: this.smart, ...(depth ? { depth } : {}) });
     }
 
-    const first = this.modelFor(choice, tier, effort) ?? { tier: 'deep' as Tier, model: { model: '' } };
-    const taskId = this.tasks.begin({ kind, title: task.split('\n')[0], agent: b.id, model: first.model.model || 'default', tier: first.tier });
+    const first = opts.specialist
+      ? { tier: 'deep' as Tier, model: { model: opts.specialist.model, effort: opts.specialist.effort } }
+      : this.modelFor(choice, tier, effort) ?? { tier: 'deep' as Tier, model: { model: '' } };
+    const taskId = this.tasks.begin({
+      kind, title: task.split('\n')[0], agent: b.id, model: first.model.model || 'default', tier: first.tier,
+      ...(opts.specialist ? { specialistId: opts.specialist.id } : {}),
+      ...(opts.jobId ? { jobId: opts.jobId } : {}),
+    });
     let started = false;
-    if (opts.jobId) this.jobOfTask.set(taskId, opts.jobId);
+    if (opts.jobId) {
+      this.jobOfTask.set(taskId, opts.jobId);
+      this.taskOfJob.set(opts.jobId, taskId);
+    }
 
     const isHarness = this.harnessEnabled;
     let matchedSkills: Skill[] = [];
@@ -935,17 +1015,18 @@ export class BrainRouter {
     const skillIds = matchedSkills.length ? matchedSkills.map((s) => `${s.name}@${s.version}`).join(',') : undefined;
     const skillBriefs = matchedSkills.map((s) => `${s.name}@${s.version}: ${s.description}\n${s.content.trim()}`);
 
-    const jobPrompt = isHarness
+    const basePrompt = isHarness
       ? buildBrief({
           kind: 'job',
           task,
           workspace: cwd,
-          profile: opts.profile,
+          profile,
           check: opts.check,
           skills: skillBriefs,
           tier: 'deep',
         })
       : task;
+    const jobPrompt = opts.specialist ? `${roleBlock(opts.specialist)}\n\n${basePrompt}` : basePrompt;
     const briefBytes = Buffer.byteLength(jobPrompt, 'utf8');
 
     if (isHarness && this.deps.harnessStore) {
@@ -982,12 +1063,19 @@ export class BrainRouter {
         });
       }
       try { onRoute?.({ agent: b.id, label: this.plain ? null : describeTier(b.id, tm.tier, tm.model) }); } catch (e) { console.error('[YURI:brain] onRoute failed:', e); }
+      try { onModel?.(tm.model.model); } catch (e) { console.error('[YURI:brain] onModel failed:', e); }
       this.tasks.stage(taskId, { stage: 'starting', agent: b.id, model: tm.model.model || 'default', tier: tm.tier });
       const jobOpts: RunJobOptions & { model: TierModel } = {
         ...rest,
         ...(kind === 'bootstrap' ? { kind: 'bootstrap' as const } : wanted === 'job' ? { kind: 'job' as const } : {}),
+        ...(profile ? { profile } : {}),
         model: tm.model,
-        onSession: (sid) => { started = true; onSession?.(sid); },
+        onSession: (sid) => {
+          started = true;
+          const linkedTaskId = this.taskOfJob.get(opts.jobId ?? '') ?? taskId;
+          this.tasks.meta(linkedTaskId, { sessionId: sid });
+          onSession?.(sid);
+        },
         onStage: (s) => {
           this.stage(taskId, s);
           try { onStage?.(s); } catch (e) { console.error('[YURI:brain] onStage failed:', e); }
@@ -999,7 +1087,7 @@ export class BrainRouter {
             if (isHarness) {
               if (opts.check) {
                 const vResult = await runVerification(
-                  { check: opts.check, cwd, profile: opts.profile },
+                  { check: opts.check, cwd, profile },
                   { approve: this.deps.approveCheck },
                 );
                 if (this.deps.harnessStore) {
@@ -1042,7 +1130,7 @@ export class BrainRouter {
 
     return run(first)
       .catch((err) => {
-        if (!started && first.tier === 'max' && err instanceof BrainUnavailable && err.modelUnavailable) {
+        if (!opts.specialist && !started && first.tier === 'max' && err instanceof BrainUnavailable && err.modelUnavailable) {
           const deep = tierModel(choice, 'deep', effort);
           if (deep && deep.tier === 'deep') {
             const from = describeTier(b.id, first.tier, first.model);
@@ -1063,11 +1151,13 @@ export class BrainRouter {
             this.deps.harnessStore.finishRun(taskId, outcomeRes.outcome, outcomeRes.source, 'completed');
           }
           this.jobOfTask.delete(taskId);
+          if (opts.jobId) this.taskOfJob.delete(opts.jobId);
           this.tasks.end(taskId, 'done');
           return text;
         },
         (err) => {
           this.jobOfTask.delete(taskId);
+          if (opts.jobId) this.taskOfJob.delete(opts.jobId);
           const name = (err as Error)?.name;
           const isCancelled = name === 'AbortError' || name === 'JobDeclined';
           if (isHarness && this.deps.harnessStore) {

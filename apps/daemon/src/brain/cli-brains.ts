@@ -18,6 +18,7 @@ import type { RunApprovals } from './run-approvals';
 import { BRAIN_RUNS_DIR } from './run-files';
 import { RunQuestions } from './run-questions';
 import { BrainRuns, type BrainRun } from './runs';
+import type { JudgeOutcome } from '../specialists/judge';
 
 /** Question ids per brain: `yuri-form-cq_c_…` is Claude's, `yuri-form-cq_a_…` agy's. */
 export const CLAUDE_QUESTION_PREFIX = 'cq_c_';
@@ -43,6 +44,11 @@ export interface CliBrainsDeps {
   endpoint(): { url: string; token: string; baseUrl: string } | null;
   /** The `yuri` plugin's brief for a run. */
   briefFor(run: BrainRun): Promise<string>;
+  /** The connector ids assigned to a specialist, or null for an ordinary run. */
+  specialistConnectors?(specialistId: string): Promise<string[] | null>;
+  judge?(run: BrainRun, toolName: string, input: unknown): Promise<JudgeOutcome | null>;
+  hasWindow?(): boolean;
+  speakDeny?(run: BrainRun, toolName: string, input: unknown): void;
   /** Claude models the user configured (listed after the aliases). */
   claudeModels?: () => string[];
   /** Test seams. */
@@ -59,6 +65,8 @@ export interface CliBrains {
   askUser(run: BrainRun, question: string, options: string[] | undefined, signal?: AbortSignal): Promise<string>;
   /** A run's `approval_prompt` (Claude Code's --permission-prompt-tool): a card from the owning brain. */
   approveTool(run: BrainRun, toolName: string, input: Record<string, unknown>, signal: AbortSignal): Promise<ApprovalAnswer>;
+  /** Resolves the connector scope from the run registry's trusted specialist id. */
+  specialistConnectors(run: BrainRun): Promise<string[] | null>;
   /** `/agy/approve` for `brain_<run id>` jobs (an agy run's shell commands). */
   agyApprove: AgyBrainApprove;
   /**
@@ -88,7 +96,7 @@ export function createCliBrains(d: CliBrainsDeps): CliBrains {
   const claudeQuestions = new RunQuestions(d.questionTimeoutMs, { prefix: CLAUDE_QUESTION_PREFIX, isLive });
   const claude = new ClaudeBrain({
     runs,
-    approvals: { grants: d.grants, activity: d.activity, ...(d.claude?.approvalTimeoutMs !== undefined ? { timeoutMs: d.claude.approvalTimeoutMs } : {}) },
+    approvals: { grants: d.grants, activity: d.activity, judge: d.judge, hasWindow: d.hasWindow, speakDeny: d.speakDeny, ...(d.claude?.approvalTimeoutMs !== undefined ? { timeoutMs: d.claude.approvalTimeoutMs } : {}) },
     questions: claudeQuestions,
     endpoint: () => {
       const ep = d.endpoint();
@@ -105,7 +113,7 @@ export function createCliBrains(d: CliBrainsDeps): CliBrains {
 
   let agy: AgyBrain | null = null;
   const agyApprovals: RunApprovals = agyRunApprovals({
-    runs, grants: d.grants, activity: d.activity,
+    runs, grants: d.grants, activity: d.activity, judge: d.judge, hasWindow: d.hasWindow, speakDeny: d.speakDeny,
     interrupt: (token) => agy?.interrupt(token),
     ...(d.agy?.approvalTimeoutMs !== undefined ? { timeoutMs: d.agy.approvalTimeoutMs } : {}),
   });
@@ -140,6 +148,9 @@ export function createCliBrains(d: CliBrainsDeps): CliBrains {
       // agy has no permission-prompt tool: its shell reaches cards through /agy/approve only.
       return Promise.resolve({ allow: false, message: 'Approvals for this run go through its own hook.' });
     },
+    specialistConnectors: (run) => run.specialistId && d.specialistConnectors
+      ? d.specialistConnectors(run.specialistId)
+      : Promise.resolve(null),
     agyApprove: agyBrainApprove({ runs, approvals: agyApprovals }),
     sweep: () => {
       const swept = runs.sweepInterrupted();

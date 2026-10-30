@@ -11,7 +11,7 @@
 export const APPROVAL_BURST_MS = 3000;
 
 /** Kinds that need a deliberate yes: never grouped (and never answered in bulk on screen). */
-const SOLO_KINDS: ReadonlySet<string> = new Set(['routine_allow_changes', 'destructive_shell', 'over_budget', 'harness_proposal']);
+const SOLO_KINDS: ReadonlySet<string> = new Set(['routine_allow_changes', 'specialist_rights', 'destructive_shell', 'over_budget', 'harness_proposal']);
 
 /**
  * Which card an approval belongs on: `who` + session, else the job the card carries; a

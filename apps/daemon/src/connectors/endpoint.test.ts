@@ -441,7 +441,7 @@ describe('CLI-brain runs (consumer "Yuri (<agent>)", identified only by the run 
   const call = (name: string, args: Record<string, unknown>, meta?: Record<string, unknown>) =>
     ({ jsonrpc: '2.0', id: 3, method: 'tools/call', params: { name, arguments: args, ...(meta ? { _meta: meta } : {}) } });
 
-  function setup(o: { approve?: (run: BrainRun, toolName: string, input: unknown, signal: AbortSignal) => Promise<{ allow: boolean; message?: string }>; grants?: RoutineGrants } = {}) {
+  function setup(o: { approve?: (run: BrainRun, toolName: string, input: unknown, signal: AbortSignal) => Promise<{ allow: boolean; message?: string }>; grants?: RoutineGrants; specialistConnectors?: (callerSession: string | undefined, run: BrainRun | undefined) => Promise<string[] | null> } = {}) {
     const dir = fs.mkdtempSync(path.join(os.tmpdir(), 'yuri-ep-runs-'));
     const runs = new BrainRuns(path.join(dir, 'runs.json'));
     const hub = makeHub();
@@ -454,9 +454,10 @@ describe('CLI-brain runs (consumer "Yuri (<agent>)", identified only by the run 
       grants: o.grants ?? new RoutineGrants(), record: () => {},
     });
     return {
-      dir, runs, hub, saveMemory,
+      dir, runs, hub, saveMemory, handlers, specialistConnectors: o.specialistConnectors,
       start: () => startConnectorEndpoint(hub, undefined, {
         brainRun: (t) => runs.byToken(t), brainTools: handlers, grants: o.grants,
+        ...(o.specialistConnectors ? { specialistConnectors: o.specialistConnectors } : {}),
         ...(o.approve ? { approveBrainTool: o.approve } : {}),
         claudeApprove: async () => ({ allow: true }),
       }),
@@ -497,6 +498,72 @@ describe('CLI-brain runs (consumer "Yuri (<agent>)", identified only by the run 
     expect(s.hub.calls.map((c) => c.who)).toEqual(['Claude Code']);
     const r = await rpc(call('yuri_recall', { query: 'x' }), { 'x-yuri-consumer': 'Yuri (agy)' });
     expect(r.json.result.isError).toBe(true);
+    s.cleanup();
+  });
+
+  it('tools/list from a specialist run hides tools of other connectors', async () => {
+    const specialistConnectors = vi.fn(async (_session: string | undefined, run: BrainRun | undefined) =>
+      run?.specialistId === 'spec_1' ? ['github'] : null);
+    const s = setup({ specialistConnectors });
+    const run = s.runs.start({ agent: 'claude', sessionId: 'ses_spec', kind: 'job', cwd: '/w', title: 't', workers: [], specialistId: 'spec_1' });
+    const gmail: HubTool = { ...tool, name: 'gmail__search_messages', connectorId: 'gmail', tool: 'search_messages' };
+    const hub = { ...s.hub, tools: () => [...s.hub.tools(), gmail] };
+
+    const listed = await handleRpc({ jsonrpc: '2.0', id: 1, method: 'tools/list' }, hub, 'Yuri (claude)', undefined, undefined, undefined, undefined, undefined, {
+      run,
+      specialistConnectors,
+    });
+
+    expect((listed as any).result.tools.map((t: any) => t.name)).toContain('github__list_issues');
+    expect((listed as any).result.tools.map((t: any) => t.name)).not.toContain('gmail__search_messages');
+    expect(specialistConnectors).toHaveBeenCalledWith('ses_spec', run);
+    s.cleanup();
+  });
+
+  it('tools/call to a hidden connector is refused with the spec text', async () => {
+    const s = setup({ specialistConnectors: async () => ['github'] });
+    const run = s.runs.start({ agent: 'claude', sessionId: null, kind: 'job', cwd: '/w', title: 't', workers: [], specialistId: 'spec_1' });
+    const gmail: HubTool = { ...tool, name: 'gmail__search_messages', connectorId: 'gmail', tool: 'search_messages' };
+    const hub = { ...s.hub, tools: () => [...s.hub.tools(), gmail] };
+
+    const result = await handleRpc(call('gmail__search_messages', {}), hub, 'Yuri (claude)', undefined, undefined, undefined, undefined, undefined, {
+      run,
+      specialistConnectors: async () => [],
+    });
+
+    expect((result as any).result).toEqual({
+      content: [{ type: 'text', text: "This specialist isn't allowed to use gmail" }],
+      isError: true,
+    });
+    expect(s.hub.calls).toEqual([]);
+    s.cleanup();
+  });
+
+  it('yuri_* tools stay listed for a specialist run', async () => {
+    const s = setup({ specialistConnectors: async () => ['github'] });
+    const run = s.runs.start({ agent: 'claude', sessionId: null, kind: 'job', cwd: '/w', title: 't', workers: [], specialistId: 'spec_1' });
+
+    const listed = await handleRpc({ jsonrpc: '2.0', id: 1, method: 'tools/list' }, s.hub, 'Yuri (claude)', undefined, undefined, undefined, undefined, undefined, {
+      run,
+      specialistConnectors: async () => ['github'],
+      tools: s.handlers,
+    } as any);
+
+    expect((listed as any).result.tools.map((t: any) => t.name)).toContain('yuri_recall');
+    expect((listed as any).result.tools.map((t: any) => t.name)).toContain('yuri_delegate');
+    s.cleanup();
+  });
+
+  it('non-specialist callers keep seeing every hub tool', async () => {
+    const s = setup({ specialistConnectors: async (_session, run) => run?.specialistId ? ['github'] : null });
+    const run = s.runs.start({ agent: 'claude', sessionId: null, kind: 'job', cwd: '/w', title: 't', workers: [] });
+
+    const listed = await handleRpc({ jsonrpc: '2.0', id: 1, method: 'tools/list' }, s.hub, 'Yuri (claude)', undefined, undefined, undefined, undefined, undefined, {
+      run,
+      specialistConnectors: s.specialistConnectors,
+    } as any);
+
+    expect((listed as any).result.tools.map((t: any) => t.name)).toContain('github__create_issue');
     s.cleanup();
   });
 

@@ -27,6 +27,9 @@ export interface BrainRun {
   title: string;
   jobId?: string;
   routineRunId?: string;
+  specialistId?: string;
+  /** False when this specialist run could not be given the verified Claude sandbox. */
+  shellJudgeable?: boolean;
   /** The workers the user named for this task: the only ones `yuri_delegate` may use. */
   workers: Worker[];
   /** The run's bearer. '' for a run read back from disk: tokens never survive a restart. */

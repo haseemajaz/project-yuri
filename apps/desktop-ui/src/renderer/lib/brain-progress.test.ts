@@ -1,5 +1,5 @@
 import { describe, expect, it } from 'vitest'
-import { agentLabel, canOpenInTerminal, formatElapsed, isCancellable, liveThinkText, stageLabel, taskElapsed, type BrainProgress } from './brain-progress'
+import { agentLabel, canOpenInTerminal, formatElapsed, isCancellable, isFinished, liveThinkText, stageLabel, taskElapsed, type BrainProgress } from './brain-progress'
 
 const task = (over: Partial<BrainProgress> = {}): BrainProgress => ({
   taskId: 't', kind: 'think', title: 'x', stage: 'thinking', agent: 'opencode', model: 'm', tier: 'deep',
@@ -15,6 +15,7 @@ describe('stageLabel', () => {
     expect(stageLabel({ stage: 'waiting_answer' })).toBe('Waiting for your answer')
     expect(stageLabel({ stage: 'retrying', detail: 'Claude was busy — trying opencode' })).toBe('Claude was busy — trying opencode')
     expect(stageLabel({ stage: 'cancelled' })).toBe('Cancelled')
+    expect(stageLabel({ stage: 'blocked' })).toBe('Blocked on you')
   })
 })
 
@@ -46,6 +47,8 @@ describe('cancellable', () => {
     expect(isCancellable(task({ kind: 'job' }))).toBe(true)
     expect(isCancellable(task({ kind: 'summary' }))).toBe(false)
     expect(isCancellable(task({ stage: 'done' }))).toBe(false)
+    expect(isFinished(task({ stage: 'blocked' }))).toBe(true)
+    expect(isCancellable(task({ stage: 'blocked' }))).toBe(false)
   })
 })
 

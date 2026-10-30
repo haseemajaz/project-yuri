@@ -2,7 +2,7 @@ import type { DB } from './db';
 import { getDb } from './db';
 import { addDays } from './day-key';
 
-export type SpendSource = 'think' | 'job' | 'routine' | 'delegated' | 'brain-job';
+export type SpendSource = 'think' | 'job' | 'routine' | 'delegated' | 'brain-job' | 'judge';
 
 export interface SpendEntryInput {
   at: number;
@@ -18,6 +18,7 @@ export interface SpendEntryInput {
   tokensIn: number;
   tokensOut: number;
   tokensCache: number;
+  specialistId?: string;
 }
 
 /** Append-only ledger of what Yuri's agent work cost. Synchronous, caller-driven. */
@@ -31,10 +32,10 @@ export class SpendStore {
   record(e: SpendEntryInput): void {
     this.db
       .prepare(
-        `INSERT INTO spend_entries (at, day, source, agent, ref_id, label, model, cost_usd, tokens_in, tokens_out, tokens_cache)
-         VALUES (@at, @day, @source, @agent, @refId, @label, @model, @costUsd, @tokensIn, @tokensOut, @tokensCache)`,
+        `INSERT INTO spend_entries (at, day, source, agent, ref_id, label, model, cost_usd, tokens_in, tokens_out, tokens_cache, specialist_id)
+         VALUES (@at, @day, @source, @agent, @refId, @label, @model, @costUsd, @tokensIn, @tokensOut, @tokensCache, @specialistId)`,
       )
-      .run({ ...e, model: e.model ?? null });
+      .run({ ...e, model: e.model ?? null, specialistId: e.specialistId ?? null });
   }
 
   /** One row per day from `fromDay` to `toDay` inclusive, empty days included, oldest first. */

@@ -11,6 +11,7 @@ export interface SpendRecord {
   /** null = the run reported nothing: stored as 0 tokens and an unknown price. */
   usage: Usage | null
   at?: number
+  specialistId?: string;
 }
 
 export interface SpendPeriod {
@@ -110,6 +111,7 @@ export class SpendLedger {
       refId: r.refId,
       label: r.label.trim().slice(0, LABEL_MAX),
       model: r.model,
+      specialistId: r.specialistId,
       costUsd: r.usage ? r.usage.costUsd : null,
       tokensIn: r.usage?.tokensIn ?? 0,
       tokensOut: r.usage?.tokensOut ?? 0,

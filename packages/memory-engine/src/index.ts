@@ -32,6 +32,10 @@ export type { Person, IdentifyResult } from './person-store';
 
 export { TaskStore } from './task-store';
 export { RoutineStore, WEEKDAYS } from './routine-store';
+export { SpecialistStore } from './specialist-store';
+export { SpecialistDecisionStore } from './specialist-decision-store';
+export type { DecisionKind, DecisionValue, ReasonType, DecisionRow, PolicyRule } from './specialist-decision-store';
+export type { SpecialistVersion } from './specialist-store';
 export type {
   Weekday, RoutineSchedule, RoutineDelivery, RoutineRunStatus, DeliveredVia, Routine, RoutineRun,
 } from './routine-store';
@@ -40,7 +44,7 @@ export { ActivityStore } from './activity-store';
 export type { StoredActivity, ActivityPageQuery } from './activity-store';
 export { ProjectStore, projectSlug } from './project-store';
 export type { ProjectRecord } from './project-store';
-export type { WorkLogEntry } from './work-log-store';
+export type { WorkLogEntry, HistoryQuery, HistoryPage, HistoryRow } from './work-log-store';
 export type { TaskKind, TaskStatus, TaskAction, StopWhen, BackgroundTask } from './task-store';
 
 export { UsageStore, usageDayKey } from './usage-store';

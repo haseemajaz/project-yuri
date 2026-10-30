@@ -2,6 +2,7 @@ import { useEffect, useMemo, useState } from 'react'
 import { useJobsStore, visibleJobs } from '../../stores/jobs'
 import { useAgentWatchStore } from '../../stores/agent-watch'
 import { useBrainTasksStore } from '../../stores/brainTasks'
+import { useSpecialistsStore } from '../../stores/specialists'
 import { inMotion, type MotionRow } from '../../lib/home/in-motion'
 import { isCancellable, isFinished, stageLabel, taskElapsed, type BrainProgress } from '../../lib/brain-progress'
 
@@ -59,6 +60,7 @@ export default function InMotionCard({ now, onSend }: { now: number; onSend: (ms
   const dismissed = useJobsStore((s) => s.dismissed)
   const sessions = useAgentWatchStore((s) => s.sessions)
   const brain = useBrainTasksStore((s) => s.tasks)
+  const specialists = useSpecialistsStore((s) => s.specialists)
   // Elapsed time moves each second, but only while one of her tasks runs.
   const [tick, setTick] = useState(() => Date.now())
   const live = brain.some((t) => !isFinished(t))
@@ -69,8 +71,8 @@ export default function InMotionCard({ now, onSend }: { now: number; onSend: (ms
   }, [live])
   const clock = Math.max(now, tick)
   const rows = useMemo(
-    () => inMotion({ jobs: visibleJobs({ jobs: jobsMap, dismissed }), sessions, now: clock, brain }),
-    [jobsMap, dismissed, sessions, clock, brain],
+    () => inMotion({ jobs: visibleJobs({ jobs: jobsMap, dismissed }), sessions, now: clock, brain, specialists }),
+    [jobsMap, dismissed, sessions, clock, brain, specialists],
   )
 
   return (
