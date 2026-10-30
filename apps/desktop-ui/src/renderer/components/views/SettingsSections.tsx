@@ -6,10 +6,10 @@ import { useThinkerStore } from '../../stores/thinker'
 import {
   addFallback, agentOptions, capabilityNotes, draftForAgent, effortOptions, fallbackCandidates, fromSetting, MAX_FALLBACKS,
   opencodeOnly, setTierModel, toUpdate, withLiveStatus,
-  type AgentDraft, type AgentId, type BrainForm, type AgentInfo, type Effort, type ModelOption, type Tier, type TierDraft,
+  type AgentDraft, type AgentId, type BrainForm, type AgentInfo, type Effort, type Tier, type TierDraft,
 } from '../../lib/brain-choice'
 import { Section, Switch } from '../ui'
-import SearchSelect from '../ui/SearchSelect'
+import ModelPicker from '../ui/ModelPicker'
 
 /**
  * The Settings sections for what used to be environment variables (.env). They
@@ -110,41 +110,6 @@ const TIERS: Array<{ tier: Tier; label: string; hint: string }> = [
   { tier: 'deep', label: 'Deep model', hint: 'Analysis, comparison, planning — anything multi-step.' },
   { tier: 'max', label: 'Max model', hint: 'Big builds and architecture, only when she is asked to go all out.' },
 ]
-
-/** A model picker: searchable when the agent listed models, free text when it listed none (opencode unreachable). */
-function ModelPicker({ id, models, value, none, onChange }: { id: string; models: ModelOption[]; value: string; none?: string; onChange: (v: string) => void }) {
-  if (models.length === 0) {
-    return <input id={id} type="text" value={value} onChange={(e) => onChange(e.target.value)} placeholder={none ?? 'provider/model'} />
-  }
-  const byProvider = new Map<string, ModelOption[]>()
-  for (const m of models) {
-    const at = m.model.indexOf('/')
-    const key = at === -1 ? '' : m.model.slice(0, at)
-    byProvider.set(key, [...(byProvider.get(key) ?? []), m])
-  }
-  const listed = models.some((m) => m.model === value)
-  return (
-    <SearchSelect
-      id={id}
-      value={value}
-      onChange={onChange}
-      searchPlaceholder="Search models…"
-      groups={[
-        {
-          label: '',
-          options: [
-            ...(none !== undefined ? [{ value: '', label: none }] : []),
-            ...(value && !listed ? [{ value, label: value, hint: 'current — not offered' }] : []),
-          ],
-        },
-        ...[...byProvider].map(([label, list]) => ({
-          label,
-          options: list.map((m) => ({ value: m.model, label: m.label, hint: m.label === m.model ? undefined : m.model })),
-        })),
-      ]}
-    />
-  )
-}
 
 function TierField({ id, label, hint, info, agents, tier, noneLabel, onChange }: {
   id: string; label: string; hint: string; info: AgentInfo; agents: AgentInfo[]

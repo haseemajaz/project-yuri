@@ -364,4 +364,6 @@ input[type="range"] {
 .ssel-option[aria-selected="true"] .ssel-option-label { color: var(--acc); }
 .ssel-option-label { flex: 1; min-width: 0; overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
 .ssel-check { width: 14px; height: 14px; flex: 0 0 auto; fill: none; stroke: var(--acc); stroke-width: 2.2; stroke-linecap: round; stroke-linejoin: round; }
+.ssel[data-wide] .ssel-pop { left: auto; min-width: 100%; width: max-content; max-width: min(520px, 80vw); }
+.ssel[data-wide] .ssel-option-label { white-space: normal; overflow-wrap: anywhere; }
 .ssel-empty { margin: 0; padding: 12px 12px; color: var(--mut); font-size: 12.5px; }

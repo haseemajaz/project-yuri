@@ -8,7 +8,7 @@ import { filterGroups, indexOfValue, nextActive, type SelectGroup } from '../../
  * close, Tab moves on). The focused search box is the combobox and the list its
  * listbox (ARIA 1.2 pattern), so screen readers follow the highlight.
  */
-export default function SearchSelect({ id, value, groups, onChange, placeholder = 'Select…', searchPlaceholder = 'Search…', disabled }: {
+export default function SearchSelect({ id, value, groups, onChange, placeholder = 'Select…', searchPlaceholder = 'Search…', disabled, wide }: {
   id: string
   value: string
   groups: SelectGroup[]
@@ -16,6 +16,8 @@ export default function SearchSelect({ id, value, groups, onChange, placeholder 
   placeholder?: string
   searchPlaceholder?: string
   disabled?: boolean
+  /** The list may grow wider than the field (to fit long names), opening leftward from its right edge. */
+  wide?: boolean
 }) {
   const [open, setOpen] = useState(false)
   const [query, setQuery] = useState('')
@@ -80,7 +82,7 @@ export default function SearchSelect({ id, value, groups, onChange, placeholder 
 
   let index = -1
   return (
-    <div className="ssel" ref={root} onBlur={onBlur}>
+    <div className="ssel" data-wide={wide || undefined} ref={root} onBlur={onBlur}>
       <button
         type="button" id={id} ref={trigger} className="ssel-trigger" disabled={disabled}
         aria-haspopup="listbox" aria-expanded={open} aria-controls={open && flat.length > 0 ? listId : undefined}

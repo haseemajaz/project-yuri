@@ -22,6 +22,12 @@ describe('filterGroups', () => {
     expect(filterGroups(groups, 'zen')[0].options).toHaveLength(2)
   })
 
+  it('matches hidden keywords (a model id) without showing them', () => {
+    const g: SelectGroup[] = [{ label: 'console-nvidia', options: [{ value: 'console-nvidia/deepseek-v4.1-flash', label: 'DeepSeek V4.1 Flash', keywords: 'console-nvidia/deepseek-v4.1-flash' }] }]
+    expect(filterGroups(g, 'v4.1-flash')[0].options).toHaveLength(1)
+    expect(filterGroups(g, 'v4.1-flash')[0].options[0].hint).toBeUndefined()
+  })
+
   it('matches every word in any order, and drops empty groups', () => {
     expect(filterGroups(groups, 'free nemotron')[0].options[0].label).toBe('Nemotron 3.5 Lightning Free')
     expect(filterGroups(groups, 'nothing-like-this')).toEqual([])

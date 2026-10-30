@@ -1,6 +1,7 @@
 /** One choice in a SearchSelect. `hint` is secondary text (e.g. a model id) that is
  *  also searched. */
-export interface SelectOption { value: string; label: string; hint?: string }
+/** `keywords` is matched by the search but never shown (e.g. a model's full id under a provider group). */
+export interface SelectOption { value: string; label: string; hint?: string; keywords?: string }
 /** A labelled group of options (e.g. one opencode provider). */
 export interface SelectGroup { label: string; options: SelectOption[] }
 
@@ -16,7 +17,7 @@ export function filterGroups(groups: SelectGroup[], query: string): SelectGroup[
     .map((g) => ({
       ...g,
       options: g.options.filter((o) => {
-        const hay = `${o.label} ${o.hint ?? ''} ${g.label}`.toLowerCase()
+        const hay = `${o.label} ${o.hint ?? ''} ${o.keywords ?? ''} ${g.label}`.toLowerCase()
         return want.every((w) => hay.includes(w))
       }),
     }))
