@@ -1,5 +1,5 @@
 import { describe, expect, it } from 'vitest'
-import { constellation, nodeTone } from './constellation'
+import { consSizes, constellation, layoutConstellation, nodeTone, routineName } from './constellation'
 import type { BrainProgress } from '../brain-progress'
 import type { SpecialistUI } from '../../stores/specialists'
 
@@ -35,6 +35,7 @@ const specialist = (over: Partial<SpecialistUI> = {}): SpecialistUI => ({
   createdAt: 0,
   updatedAt: 0,
   changedBy: 'user',
+  color: 'teal', timeLimitMin: 60,
   ...over,
 })
 
@@ -103,19 +104,60 @@ describe('constellation', () => {
     expect(nodeTone({ stage: 'thinking' })).toBe('working')
   })
 
-  it('ninth node goes to orbit 2', () => {
-    const tasks = Array.from({ length: 10 }, (_, i) => task({ taskId: `t_${i}` }))
+  it('names a routine run by the routine, not its prompt', () => {
+    const t = task({
+      kind: 'routine',
+      title: 'This runs unattended for the routine "Morning briefing" — nobody is watching, so stay read-only',
+    })
+    const { nodes } = constellation({ tasks: [t], specialists: [], now: 1000 })
+    expect(nodes[0].label).toBe('Morning briefing')
+    expect(nodes[0].initials).toBe('RT')
+    expect(nodes[0].kind).toBe('worker')
+    expect(routineName('no quotes here')).toBeNull()
+  })
+
+  it('gives each node a stage line and an agent line', () => {
+    const t = task({ stage: 'waiting_approval', specialistId: 'sp_1' })
+    const { nodes } = constellation({ tasks: [t], specialists: [specialist()], now: 1000 })
+    expect(nodes[0].stage).toBe('Waiting for your OK')
+    expect(nodes[0].sub).toBe('Claude Code · sonnet')
+    expect(nodes[0].kind).toBe('spec')
+  })
+
+  it("colours a specialist's node with its colour and leaves her other runs in her own", () => {
     const { nodes } = constellation({
-      tasks,
-      specialists: [],
+      tasks: [task({ taskId: 't_spec', specialistId: 'sp_1' }), task({ taskId: 't_job' })],
+      specialists: [specialist({ color: 'violet' })],
       now: 1000,
     })
+    expect(nodes.find((n) => n.id === 't_spec')?.hue).toBe('#b38cf5')
+    expect(nodes.find((n) => n.id === 't_job')?.hue).toBeUndefined()
+  })
 
-    expect(nodes).toHaveLength(10)
-    const orbit1Nodes = nodes.filter((n) => n.orbit === 1)
-    const orbit2Nodes = nodes.filter((n) => n.orbit === 2)
-    expect(orbit1Nodes).toHaveLength(8)
-    expect(orbit2Nodes).toHaveLength(2)
+  it('grows orbs with the view and draws Yuri in while anyone works', () => {
+    const small = consSizes(600, 360)
+    const big = consSizes(1400, 800)
+    expect(big.node).toBeGreaterThan(small.node)
+    expect(small.node).toBeGreaterThanOrEqual(72)
+    expect(big.node).toBeLessThanOrEqual(130)
+    expect(consSizes(1400, 800, 2).core).toBeLessThan(consSizes(1400, 800, 0).core)
+  })
+
+  it('lays nodes on two arcs either side of Yuri, clear of her and inside the view', () => {
+    const ids = Array.from({ length: 6 }, (_, i) => `t_${i}`)
+    const w = 1100
+    const h = 560
+    const { cx, cy, points } = layoutConstellation(ids, w, h)
+    expect(cx).toBe(550)
+    expect(points).toHaveLength(6)
+    expect(points.filter((p) => p.x > cx)).toHaveLength(3)
+    expect(points.filter((p) => p.x < cx)).toHaveLength(3)
+    expect(points.find((p) => p.id === 't_0')!.x).toBeGreaterThan(cx)
+    for (const p of points) {
+      expect(Math.hypot(p.x - cx, p.y - cy)).toBeGreaterThan(110)
+      expect(p.x).toBeGreaterThanOrEqual(110)
+      expect(p.x).toBeLessThanOrEqual(w - 110)
+    }
   })
 
   it('roster lists enabled specialists not running', () => {

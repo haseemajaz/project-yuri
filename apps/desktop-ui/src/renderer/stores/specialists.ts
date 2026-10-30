@@ -1,4 +1,5 @@
 import { create } from 'zustand'
+import type { SpecialistColor, SpecialistTimeLimit } from '../lib/team/specialist-ui'
 
 export type SpecialistPermissionUI = 'readonly' | 'ask' | 'edits'
 
@@ -15,6 +16,8 @@ export interface SpecialistUI {
   folders: string[]
   connectors: string[]
   skills: string[]
+  color: SpecialistColor
+  timeLimitMin: SpecialistTimeLimit
   enabled: boolean
   source: { kind: 'claude-agent' | 'opencode-agent'; path: string; importedAt: number; sha256: string } | null
   createdAt: number
@@ -114,6 +117,8 @@ interface SpecialistsStore {
   decisionsSeenAt: number
   seenChangesAt: number
   selectedTaskId: string | null
+  /** A specialist another surface (the run drawer) asked the Team page to open for editing; TeamView takes it. */
+  editRequest: string | null
 
   setState: (data: { specialists: SpecialistUI[]; changedByYuri?: ChangeUI[]; seenChangesAt?: number }) => void
   setOpResult: (requestId: string, res: OpResult) => void
@@ -127,6 +132,7 @@ interface SpecialistsStore {
   markDecisionsSeen: (upTo?: number) => void
   markChangesSeen: () => void
   selectTask: (taskId: string | null) => void
+  requestEdit: (specialistId: string | null) => void
 }
 
 export const useSpecialistsStore = create<SpecialistsStore>((set) => ({
@@ -141,6 +147,7 @@ export const useSpecialistsStore = create<SpecialistsStore>((set) => ({
   decisionsSeenAt: 0,
   seenChangesAt: 0,
   selectedTaskId: null,
+  editRequest: null,
 
   setState: (data) =>
     set((state) => ({
@@ -197,4 +204,5 @@ export const useSpecialistsStore = create<SpecialistsStore>((set) => ({
   markChangesSeen: () => set({ seenChangesAt: Date.now() }),
 
   selectTask: (selectedTaskId) => set({ selectedTaskId }),
+  requestEdit: (editRequest) => set({ editRequest }),
 }))

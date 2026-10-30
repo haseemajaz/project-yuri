@@ -11,6 +11,8 @@ import { levelSupport, levelLabel } from '../../lib/team/specialist-ui'
 import type { SpecialistPrefillUI, SpecialistImportSourceUI } from '../../lib/team/imports'
 import { Icon } from '../ui'
 import { Overlay } from './connector-ui'
+import ModelPicker from '../ui/ModelPicker'
+import { DEFAULT_TIME_LIMIT, pickColor, SPECIALIST_COLORS, SPECIALIST_TIME_LIMITS, type SpecialistColor, type SpecialistTimeLimit } from '../../lib/team/specialist-ui'
 
 const STARTER_TEMPLATES = {
   'Code reviewer': {
@@ -57,6 +59,7 @@ export default function SpecialistForm({
   const opResults = useSpecialistsStore((s) => s.opResults)
   const thinkerModels = useSettingsStore((s) => s.thinkerModels)
   const connectors = useIntegrationsStore((s) => s.connectors)
+  const specialists = useSpecialistsStore((s) => s.specialists)
 
   const availableAgents = thinkerModels?.agents ?? []
   const connectedConnectors = connectors
@@ -68,6 +71,8 @@ export default function SpecialistForm({
   const defaultModel = defaultAgentInfo?.models[0]?.model ?? 'sonnet'
 
   const [name, setName] = useState(prefill?.name ?? editing?.name ?? '')
+  const [timeLimitMin, setTimeLimitMin] = useState<SpecialistTimeLimit>(editing?.timeLimitMin ?? DEFAULT_TIME_LIMIT)
+  const [color, setColor] = useState<SpecialistColor>(editing?.color ?? pickColor(specialists.filter((s) => s.enabled).map((s) => s.color)))
   const [goodAt, setGoodAt] = useState(prefill?.goodAt ?? editing?.goodAt ?? '')
   const [instructions, setInstructions] = useState(prefill?.instructions ?? editing?.instructions ?? '')
   const [agent, setAgent] = useState(prefill?.agent ?? editing?.agent ?? defaultAgentId)
@@ -88,6 +93,10 @@ export default function SpecialistForm({
 
   const currentAgentInfo = availableAgents.find((a) => a.agent === agent)
   const currentLevelSupport = levelSupport(currentAgentInfo)
+  // Default (no variant) runs on every model; any other effort only where the model offers it.
+  const modelEfforts = currentAgentInfo?.models.find((m) => m.model === model)?.efforts
+  const effortOffered = (eff: string): boolean =>
+    eff === 'default' || !modelEfforts || (modelEfforts as readonly string[]).includes(eff)
 
   // When changing agent, adapt model and effort choices
   const handleAgentChange = (newAgent: string) => {
@@ -160,6 +169,8 @@ export default function SpecialistForm({
 
     const payload = {
       name: name.trim(),
+      color,
+      timeLimitMin,
       goodAt: goodAt.trim(),
       instructions: instructions.trim(),
       agent,
@@ -229,6 +240,31 @@ export default function SpecialistForm({
           {fieldErrors.name && <div className="ferror">{fieldErrors.name}</div>}
         </div>
 
+        <div className="field">
+          <span className="flabel">Colour</span>
+          <div className="chips" role="group" aria-label="Colour">
+            {SPECIALIST_COLORS.map(({ id, hex }) => (
+              <button
+                key={id}
+                type="button"
+                aria-pressed={color === id}
+                aria-label={id}
+                title={id}
+                onClick={() => setColor(id)}
+                style={{
+                  width: 28,
+                  height: 28,
+                  minWidth: 28,
+                  padding: 0,
+                  borderRadius: '50%',
+                  background: hex,
+                  border: color === id ? '2px solid var(--ink)' : '2px solid transparent',
+                }}
+              />
+            ))}
+          </div>
+        </div>
+
         <div className="fgrid">
           <div className="field">
             <label htmlFor="f-agent">Agent</label>
@@ -254,19 +290,12 @@ export default function SpecialistForm({
 
           <div className="field">
             <label htmlFor="f-model">Model</label>
-            <div className="selwrap">
-              <select
-                id="f-model"
-                value={model}
-                onChange={(e) => setModel(e.target.value)}
-              >
-                {currentAgentInfo?.models.map((m) => (
-                  <option key={m.model} value={m.model}>
-                    {m.label || m.model}
-                  </option>
-                ))}
-              </select>
-            </div>
+            <ModelPicker
+              id="f-model"
+              models={currentAgentInfo?.models ?? []}
+              value={model}
+              onChange={setModel}
+            />
             {fieldErrors.model && <div className="ferror">{fieldErrors.model}</div>}
           </div>
         </div>
@@ -284,6 +313,8 @@ export default function SpecialistForm({
                   key={eff}
                   type="button"
                   aria-pressed={effort === eff}
+                  disabled={!effortOffered(eff)}
+                  title={effortOffered(eff) ? undefined : 'This model has no such effort'}
                   onClick={() => setEffort(eff)}
                 >
                   {eff}
@@ -359,9 +390,30 @@ export default function SpecialistForm({
         </div>
 
         <div className="field">
+          <span className="flabel">Time limit</span>
+          <div className="seg" role="radiogroup" aria-label="Time limit">
+            {SPECIALIST_TIME_LIMITS.map((m) => (
+              <button
+                key={m}
+                type="button"
+                role="radio"
+                aria-checked={timeLimitMin === m}
+                aria-pressed={timeLimitMin === m}
+                onClick={() => setTimeLimitMin(m)}
+              >
+                {m} min
+              </button>
+            ))}
+          </div>
+          <span className="fhint">The most one run may take. A run with no new step for 10 minutes is stopped sooner.</span>
+          {fieldErrors.timeLimitMin && <div className="ferror">{fieldErrors.timeLimitMin}</div>}
+        </div>
+
+        <div className="field">
           <span className="flabel">Folders</span>
           {projectDirs.length > 0 ? (
-            <div className="chips">
+            <>
+            <div className="chips specialist-folder-chips">
               {projectDirs.map((dir) => (
                 <button
                   key={dir}
@@ -371,10 +423,17 @@ export default function SpecialistForm({
                   aria-pressed={folders.includes(dir)}
                   onClick={() => toggleFolder(dir)}
                 >
+                  {folders.includes(dir) && (
+                    <svg className="specialist-folder-check" viewBox="0 0 14 14" aria-hidden="true">
+                      <path d="m2.5 7.2 3 3 6-6.2" />
+                    </svg>
+                  )}
                   {dir}
                 </button>
               ))}
             </div>
+            <span className="fhint">Click to choose. None chosen: it works only in Yuri's workspace.</span>
+            </>
           ) : (
             <span className="fhint">
               No project folders configured in Settings.

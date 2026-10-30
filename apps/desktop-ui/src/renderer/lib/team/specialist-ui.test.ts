@@ -1,5 +1,5 @@
 import { describe, expect, it } from 'vitest'
-import { costText, levelLabel, levelSupport } from './specialist-ui'
+import { costText, levelLabel, levelSupport, modelDisplayName } from './specialist-ui'
 import type { SpecialistPermissionUI } from '../../stores/specialists'
 import type { AgentInfo } from '../brain-choice'
 
@@ -8,6 +8,25 @@ describe('levelLabel', () => {
     expect(levelLabel('readonly')).toBe('Read-only')
     expect(levelLabel('ask')).toBe('Asks first')
     expect(levelLabel('edits')).toBe('Edits its folders')
+  })
+})
+
+describe('modelDisplayName', () => {
+  const agents: AgentInfo[] = [{
+    agent: 'opencode',
+    status: { state: 'ready' },
+    capabilities: { toolFreeRuns: true, approvals: 'cards' },
+    models: [{ model: 'console-nvidia/deepseek-ai/deepseek-v4.1-flash', label: 'DeepSeek V4.1 Flash', efforts: [] }],
+    defaults: {},
+  }]
+
+  it('uses the model label when it is available', () => {
+    expect(modelDisplayName(agents, 'opencode', 'console-nvidia/deepseek-ai/deepseek-v4.1-flash')).toBe('DeepSeek V4.1 Flash')
+  })
+
+  it('falls back to the last model id segment when the model is not found or agents are empty', () => {
+    expect(modelDisplayName(agents, 'opencode', 'provider/team/model-id')).toBe('model-id')
+    expect(modelDisplayName([], 'opencode', 'provider/team/model-id')).toBe('model-id')
   })
 })
 

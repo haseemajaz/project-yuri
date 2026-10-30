@@ -13,6 +13,7 @@ export interface RunPanelProps {
   onClose: () => void
   onSend: (msg: Record<string, unknown>) => void
   onOpenEditSpecialist?: (specialistId: string) => void
+  titleId?: string
 }
 
 export default function RunPanel({
@@ -20,6 +21,7 @@ export default function RunPanel({
   onClose,
   onSend,
   onOpenEditSpecialist,
+  titleId,
 }: RunPanelProps) {
   const tasks = useBrainTasksStore((s) => s.tasks)
   const specialists = useSpecialistsStore((s) => s.specialists)
@@ -85,7 +87,7 @@ export default function RunPanel({
             {task.toolUseCount !== undefined && <> · {task.toolUseCount} tools</>}
             {task.tokens !== undefined && <> · {task.tokens.toLocaleString()} tokens</>}
           </span>
-          <h3>{title}</h3>
+          <h3 id={titleId}>{title}</h3>
           <p className="sidepanel-sub">{task.title || title}</p>
         </div>
         <button

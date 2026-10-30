@@ -1,6 +1,31 @@
 import type { AgentInfo } from '../brain-choice'
 import type { SpecialistPermissionUI } from '../../stores/specialists'
 
+/** Mirrors `SPECIALIST_COLORS` in packages/shared-types/src/specialist.ts (the renderer does not depend on that
+ *  package, as with SpendSource): change both. Bright particle-renderer hues, distinct from Yuri's own (lib/orb.ts). */
+export const SPECIALIST_COLORS = [
+  { id: 'teal', hex: '#4fd1c5' }, { id: 'violet', hex: '#b38cf5' }, { id: 'sky', hex: '#5fb4ff' },
+  { id: 'lime', hex: '#a5d86b' }, { id: 'rose', hex: '#f47fb0' }, { id: 'gold', hex: '#f3cf63' },
+  { id: 'mint', hex: '#7be3a8' }, { id: 'lilac', hex: '#d79cf0' },
+] as const
+export type SpecialistColor = (typeof SPECIALIST_COLORS)[number]['id']
+
+/** Mirrors `SPECIALIST_TIME_LIMITS` / `DEFAULT_TIME_LIMIT` in packages/shared-types/src/specialist.ts: change both. */
+export const SPECIALIST_TIME_LIMITS = [15, 30, 60] as const
+export type SpecialistTimeLimit = (typeof SPECIALIST_TIME_LIMITS)[number]
+export const DEFAULT_TIME_LIMIT: SpecialistTimeLimit = 60
+
+/** The colour the daemon would assign next: least used, ties in palette order (shared-types `pickColor`). */
+export function pickColor(used: readonly string[]): SpecialistColor {
+  const counts = new Map<string, number>(SPECIALIST_COLORS.map(({ id }) => [id, 0]))
+  for (const id of used) counts.set(id, (counts.get(id) ?? 0) + 1)
+  return SPECIALIST_COLORS.reduce((best, c) => (counts.get(c.id)! < counts.get(best.id)! ? c : best)).id
+}
+
+export function specialistHex(color: string): string {
+  return SPECIALIST_COLORS.find((entry) => entry.id === color)?.hex ?? SPECIALIST_COLORS[0].hex
+}
+
 /** Maps permission level to spec display phrase. */
 export function levelLabel(perm: SpecialistPermissionUI): string {
   switch (perm) {
@@ -11,6 +36,13 @@ export function levelLabel(perm: SpecialistPermissionUI): string {
     case 'edits':
       return 'Edits its folders'
   }
+}
+
+/** Resolves a specialist model to its friendly label, or its short id when unavailable. */
+export function modelDisplayName(agents: AgentInfo[] | undefined, agent: string, model: string): string {
+  return agents?.find((item) => item.agent === agent)?.models.find((item) => item.model === model)?.label
+    ?? model.split('/').pop()
+    ?? model
 }
 
 /**

@@ -3,9 +3,11 @@ import {
   type SpecialistUI,
   useSpecialistsStore,
 } from '../../../stores/specialists'
-import { levelLabel } from '../../../lib/team/specialist-ui'
+import { levelLabel, modelDisplayName, specialistHex } from '../../../lib/team/specialist-ui'
+import { useSettingsStore } from '../../../stores/settings'
 import type { SpecialistImportUI } from '../../../stores/specialists'
 import { Icon, Switch } from '../../ui'
+import Markdown from '../../ui/Markdown'
 
 const DELETE_CONFIRM_MS = 3000
 
@@ -33,6 +35,8 @@ function SpecialistCard({
   onReviewImport: (offer: SpecialistImportUI, specialist?: SpecialistUI) => void
 }) {
   const [confirming, setConfirming] = useState(false)
+  const thinkerModels = useSettingsStore((s) => s.thinkerModels)
+  const modelName = modelDisplayName(thinkerModels?.agents, specialist.agent, specialist.model)
   const confirmTimer = useRef<ReturnType<typeof setTimeout> | null>(null)
 
   useEffect(() => () => {
@@ -78,72 +82,17 @@ function SpecialistCard({
 
   return (
     <div className="row tm-spec sp-card" data-tone={!specialist.enabled ? 'dim' : ''}>
-      <span className="tm-av">{specialist.initials}</span>
+      <span className="tm-av" data-sp style={{ '--sp': specialistHex(specialist.color) } as React.CSSProperties}>
+        {specialist.initials}
+      </span>
       <div className="row-main">
         <span className="row-title">
-          {specialist.name}
+          <span className="tm-spec-name">{specialist.name}</span>
           <span className="pill">{agentDisplay}</span>
-          <span className="pill">{specialist.model}</span>
+          <span className="pill tm-spec-model" title={specialist.model}>{modelName}</span>
           <span className="pill">{levelLabel(specialist.permission)}</span>
           {!specialist.enabled && <span className="pill">Disabled</span>}
         </span>
-        <span className="tm-good">Good at: {specialist.goodAt}</span>
-        {specialist.changedOnDisk && (
-          <button type="button" className="btn" disabled={!linkUp} onClick={() => {
-            const offer = useSpecialistsStore.getState().imports.find((item) => item.path === specialist.source?.path)
-            if (offer) onReviewImport(offer, specialist)
-          }}>Changed on disk — review update</button>
-        )}
-
-        <dl className="tm-facts tm-facts-3">
-          <div>
-            <dt>Agent</dt>
-            <dd>{agentDisplay}</dd>
-          </div>
-          <div>
-            <dt>Model · effort</dt>
-            <dd>
-              {specialist.model} · {specialist.agent === 'agy' ? 'in model id' : specialist.effort}
-            </dd>
-          </div>
-          <div>
-            <dt>Permission</dt>
-            <dd>{levelLabel(specialist.permission)}</dd>
-          </div>
-          <div>
-            <dt>Folders</dt>
-            <dd>{specialist.folders.length ? specialist.folders.join(', ') : 'None'}</dd>
-          </div>
-          <div>
-            <dt>Connectors</dt>
-            <dd>{specialist.connectors.join(', ') || 'None'}</dd>
-          </div>
-          <div>
-            <dt>Skills & MCP</dt>
-            <dd>{specialist.skills.join(', ') || 'None'}</dd>
-          </div>
-        </dl>
-
-        {specialist.instructions && (
-          <details className="tm-instr">
-            <summary>Instructions</summary>
-            <div className="code">{specialist.instructions}</div>
-          </details>
-        )}
-
-        {yuriChangeReason && (
-          <div className="tm-yuri-change">
-            <span>Changed by Yuri · {yuriChangeReason.reason}</span>
-            <button
-              type="button"
-              className="btn-undo"
-              disabled={!linkUp}
-              onClick={() => handleUndo(yuriChangeReason.versionId)}
-            >
-              Undo
-            </button>
-          </div>
-        )}
       </div>
 
       <div className="row-actions" style={{ display: 'flex', alignItems: 'center', gap: 8 }}>
@@ -166,6 +115,72 @@ function SpecialistCard({
           <Icon name="trash" /> {confirming ? 'Confirm delete' : 'Delete'}
         </button>
       </div>
+
+      {/* Below the head and its buttons, spanning the card: the buttons no longer narrow it. */}
+      <div className="tm-spec-body">
+        <span className="tm-good">Good at: {specialist.goodAt}</span>
+        {specialist.changedOnDisk && (
+          <button type="button" className="btn" disabled={!linkUp} onClick={() => {
+            const offer = useSpecialistsStore.getState().imports.find((item) => item.path === specialist.source?.path)
+            if (offer) onReviewImport(offer, specialist)
+          }}>Changed on disk — review update</button>
+        )}
+
+        <dl className="tm-facts tm-facts-3">
+          <div>
+            <dt>Agent</dt>
+            <dd>{agentDisplay}</dd>
+          </div>
+          <div>
+            <dt>Model · effort</dt>
+            <dd>
+              {modelName} · {specialist.agent === 'agy' ? 'in model id' : specialist.effort}
+            </dd>
+          </div>
+          <div>
+            <dt>Permission</dt>
+            <dd>{levelLabel(specialist.permission)}</dd>
+          </div>
+          <div>
+            <dt>Folders</dt>
+            <dd>{specialist.folders.length ? specialist.folders.join(', ') : "None — only Yuri's workspace"}</dd>
+          </div>
+          <div>
+            <dt>Connectors</dt>
+            <dd>{specialist.connectors.join(', ') || 'None'}</dd>
+          </div>
+          <div>
+            <dt>Skills & MCP</dt>
+            <dd>{specialist.skills.join(', ') || 'None'}</dd>
+          </div>
+          <div>
+            <dt>Time limit</dt>
+            <dd>{specialist.timeLimitMin} min · stops after 10 min idle</dd>
+          </div>
+        </dl>
+
+        {specialist.instructions && (
+          <details className="tm-instr">
+            <summary>Instructions</summary>
+            <div className="tm-instr-body"><Markdown source={specialist.instructions} /></div>
+          </details>
+        )}
+
+        {yuriChangeReason && (
+          <div className="tm-yuri-change">
+            <span>Changed by Yuri · {yuriChangeReason.reason}</span>
+            <button
+              type="button"
+              className="btn-undo"
+              disabled={!linkUp}
+              onClick={() => handleUndo(yuriChangeReason.versionId)}
+            >
+              Undo
+            </button>
+          </div>
+        )}
+      </div>
+
     </div>
   )
 }

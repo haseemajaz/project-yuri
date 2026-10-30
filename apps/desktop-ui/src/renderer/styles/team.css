@@ -132,16 +132,75 @@
   margin: 0 0 12px;
 }
 
+/* Avatar · title · buttons on the first line, the body spanning everything under the title. As a
+   flex row the buttons' column ran the card's full height and squeezed the body into half of it. */
 .row.tm-spec {
-  gap: 12px;
+  display: grid;
+  grid-template-columns: auto minmax(0, 1fr) auto;
+  align-items: start;
+  gap: 4px 12px;
   padding: 12px 14px;
+}
+
+.tm-spec-body {
+  grid-column: 2 / -1;
+  min-width: 0;
+}
+
+/* Six short facts read best in one row across a wide card, wrapping as it narrows. */
+.tm-spec-body .tm-facts-3 {
+  grid-template-columns: repeat(auto-fill, minmax(160px, 1fr));
 }
 
 .row.tm-spec .row-title {
   display: flex;
+  flex-wrap: wrap;
   align-items: center;
   gap: 8px;
   font-size: 13.5px;
+}
+
+/* break-word, not anywhere: "anywhere" lets min-content fall to one character, which is how the name
+   ended up one letter per line beside a long pill. */
+.tm-spec-name {
+  flex: 0 1 auto;
+  min-width: min-content;
+  overflow-wrap: break-word;
+}
+
+.row.tm-spec .row-title .pill {
+  flex: 0 0 auto;
+  white-space: nowrap;
+}
+
+.row.tm-spec .row-title .tm-spec-model {
+  max-width: min(260px, 100%);
+  overflow: hidden;
+  text-overflow: ellipsis;
+}
+
+.tm-facts-3 > div {
+  min-width: 0;
+}
+
+.tm-facts-3 dd {
+  overflow-wrap: anywhere;
+}
+
+.specialist-folder-chips button.chip[data-on="true"] {
+  background: color-mix(in srgb, var(--acc) 14%, transparent);
+}
+
+.specialist-folder-check {
+  width: 14px;
+  height: 14px;
+  flex: 0 0 auto;
+  fill: none;
+  stroke: var(--acc);
+  stroke-width: 2.2;
+  stroke-linecap: round;
+  stroke-linejoin: round;
+  vertical-align: -2px;
 }
 
 .tm-good {
@@ -167,11 +226,18 @@
   color: var(--mut);
 }
 
-.tm-instr .code {
-  font-family: var(--body);
-  font-size: 12px;
-  margin-top: 4px;
-  white-space: pre-wrap;
+/* Instructions are usually markdown (imported agents always are): rendered, readable, and tall
+   enough to read without a tiny scroll box; long ones still scroll. */
+.tm-instr-body {
+  margin-top: 6px;
+  padding: 12px 16px;
+  max-height: min(60vh, 560px);
+  overflow-y: auto;
+  border: 1px solid var(--line);
+  border-radius: 8px;
+  background: var(--bg);
+  font-size: 13px;
+  line-height: 1.55;
   color: var(--ink);
 }
 
@@ -290,11 +356,44 @@
 
 .tm-live {
   position: relative;
-  height: 420px;
-  min-height: 320px;
+  height: calc(100vh - 400px);
+  min-height: 340px;
   border: 1px solid var(--line);
   border-radius: 12px;
   overflow: hidden;
+}
+
+/* Her orb at the centre, faded at the rim so it sits in the view rather than on it. */
+.tm-core {
+  position: absolute;
+  width: 160px;
+  height: 160px;
+  display: grid;
+  pointer-events: none;
+  -webkit-mask-image: radial-gradient(closest-side, black 62%, transparent);
+  mask-image: radial-gradient(closest-side, black 62%, transparent);
+}
+
+.tm-core canvas {
+  width: 100%;
+  height: 100%;
+}
+
+.tm-live-empty {
+  position: absolute;
+  left: 0;
+  right: 0;
+  bottom: 18px;
+  margin: 0;
+  text-align: center;
+  font-size: 12.5px;
+  color: var(--dim);
+}
+
+/* The Decisions badge makes the tabs a touch taller, and overflow-x:auto turns that into a
+   stray vertical scrollbar. */
+#team .ptabs {
+  overflow-y: hidden;
 }
 
 /* Constellation */
@@ -308,6 +407,8 @@
 }
 
 .tm-corename {
+  position: absolute;
+  transform: translateX(-50%);
   font-family: var(--disp);
   font-size: 10px;
   letter-spacing: .32em;
@@ -401,8 +502,39 @@
   animation: tm-breathe 1.6s ease-in-out infinite;
 }
 
-.tm-node[data-tone="waiting"] .tm-ini {
+.tm-node .tm-nstage {
+  font-family: var(--mono);
+  font-size: 10.5px;
+  fill: var(--acc);
+}
+
+.tm-node .tm-nagent {
+  font-family: var(--mono);
+  font-size: 9.5px;
+  fill: var(--dim);
+}
+
+/* Her runs that aren't a specialist's (a think, a routine, a plain job) sit back a little. */
+.tm-node[data-kind="worker"] .tm-box {
+  fill: var(--panel2);
+  stroke: var(--line2);
+}
+
+.tm-node[data-kind="worker"] .tm-ini {
+  fill: var(--mut);
+}
+
+.tm-node[data-tone="waiting"] .tm-ini,
+.tm-node[data-tone="waiting"] .tm-nstage {
   fill: var(--warn);
+}
+
+.tm-node[data-tone="failed"] .tm-nstage {
+  fill: var(--danger);
+}
+
+.tm-node[data-tone="done"] .tm-nstage {
+  fill: var(--good);
 }
 
 .tm-node[data-tone="done"],
@@ -586,3 +718,58 @@ button.chip.tm-idle:hover {
     background: color-mix(in srgb, var(--acc) 14%, var(--panel));
   }
 }
+
+/* ---- specialist orbs (Live constellation) ---- */
+.tm-node-orb {
+  position: absolute;
+  width: 56px;
+  height: 56px;
+  pointer-events: none;
+  transition: opacity .4s ease;
+}
+
+.tm-node-orb[data-tone="done"],
+.tm-node-orb[data-tone="failed"] {
+  opacity: .45;
+}
+
+.tm-node .tm-hit {
+  fill: transparent;
+  stroke: none;
+}
+
+.sp-orb {
+  display: block;
+}
+
+@media (prefers-reduced-motion: reduce) {
+  .tm-node-orb { transition: none; }
+}
+
+/* A specialist's avatar on its card wears its colour (--sp, set inline). */
+.tm-av[data-sp] {
+  color: var(--sp);
+  background: color-mix(in srgb, var(--sp) 16%, transparent);
+  box-shadow: inset 0 0 0 1px color-mix(in srgb, var(--sp) 45%, transparent);
+}
+
+/* Idle chips: the specialist's colour as a small dot before its initials. */
+.tm-idle .tm-mini {
+  display: inline-flex;
+  align-items: center;
+  gap: 5px;
+}
+
+.tm-idle .tm-mini::before {
+  content: "";
+  width: 8px;
+  height: 8px;
+  border-radius: 50%;
+  background: var(--sp, var(--mut));
+  box-shadow: 0 0 6px var(--sp, transparent);
+}
+
+/* Live tethers: only while Yuri deals with the run directly (lib/team/tether.ts). */
+.tm-tether { opacity: 0; transition: opacity .4s ease; }
+.tm-tether[data-on="true"] { opacity: 1; }
+@media (prefers-reduced-motion: reduce) { .tm-tether { transition: none; } }

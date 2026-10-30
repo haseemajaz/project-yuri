@@ -56,7 +56,7 @@ describe('inMotion', () => {
         specialists: [{
           id: 'sp_1', name: 'Code reviewer', initials: 'CR', goodAt: 'Reviewing', instructions: '',
           agent: 'claude', model: 'sonnet', effort: 'default', permission: 'readonly', folders: [], connectors: [],
-          skills: [], enabled: true, source: null, createdAt: 0, updatedAt: 0, changedBy: 'user',
+          skills: [], enabled: true, source: null, createdAt: 0, updatedAt: 0, changedBy: 'user', color: 'teal', timeLimitMin: 60,
         }],
       })
       expect(rows[0]).toMatchObject({ name: 'Code reviewer', initials: 'CR' })

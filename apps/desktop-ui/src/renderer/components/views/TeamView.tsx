@@ -81,6 +81,14 @@ export default function TeamView({ onSend, projectDirs }: TeamViewProps) {
     }
   }
 
+  // The run drawer asks for a specialist by id; open it here once the roster has it.
+  const editRequest = useSpecialistsStore((s) => s.editRequest)
+  useEffect(() => {
+    if (!editRequest || !specialists.some((spec) => spec.id === editRequest)) return
+    useSpecialistsStore.getState().requestEdit(null)
+    handleOpenSpecialistsTabWith(editRequest)
+  }, [editRequest, specialists]) // eslint-disable-line react-hooks/exhaustive-deps
+
   const handleCloseForm = () => {
     setFormOpen(false)
     setEditingSpecialist(undefined)

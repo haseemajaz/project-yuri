@@ -3,6 +3,8 @@ import { useJobsStore, visibleJobs } from '../../stores/jobs'
 import { useAgentWatchStore } from '../../stores/agent-watch'
 import { useBrainTasksStore } from '../../stores/brainTasks'
 import { useSpecialistsStore } from '../../stores/specialists'
+import { useRunDrawerStore } from '../../stores/runDrawer'
+import { specialistHex } from '../../lib/team/specialist-ui'
 import { inMotion, type MotionRow } from '../../lib/home/in-motion'
 import { isCancellable, isFinished, stageLabel, taskElapsed, type BrainProgress } from '../../lib/brain-progress'
 
@@ -14,33 +16,32 @@ const TAG: Record<MotionRow['tag'], { label: string; cls: string }> = {
   failed: { label: 'Failed', cls: 'tag bad' },
 }
 
-/** One of her own runs: stage chip, elapsed, model label, the latest log line; click for the live log. */
+/** One of her own runs: stage chip, elapsed, model label, the latest log line. */
 function BrainRow({ row, task, now, onSend }: {
   row: MotionRow
   task: BrainProgress
   now: number
   onSend: (msg: Record<string, unknown>) => void
 }) {
-  const [open, setOpen] = useState(false)
   const last = task.log[task.log.length - 1]?.text
   const finished = isFinished(task)
+  const spec = useSpecialistsStore((s) => (task.specialistId ? s.specialists.find((sp) => sp.id === task.specialistId) : undefined))
+  const hue = spec ? specialistHex(spec.color) : undefined
   return (
     <li className={`mrow brain${finished ? ' fin' : ''}`} data-stage={task.stage}>
-      <span className="av" data-tone={row.tag}>{row.initials}</span>
+      {/* A specialist's run wears its colour; the animated orbs live only around Yuri and on Team → Live. */}
+      <span className="av" data-tone={row.tag} data-sp={hue ? true : undefined} style={hue ? ({ '--sp': hue } as React.CSSProperties) : undefined}>
+        {row.initials}
+      </span>
       <div>
-        <button type="button" className="mmain" aria-expanded={open} aria-controls={`mlog-${task.taskId}`} onClick={() => setOpen((o) => !o)}>
+        <button type="button" className="mmain" onClick={() => useRunDrawerStore.getState().open(task.taskId)}>
           <span className="name">{row.name}</span>
           <span className="sub">
             <span className="stg">{stageLabel(task)}</span>
             {' · '}{taskElapsed(task, now)}{task.model ? ` · ${task.model}` : ''}
           </span>
-          {last && !open && <span className="sub last">{last}</span>}
+          {last && <span className="sub last">{last}</span>}
         </button>
-        {open && (
-          <pre className="mlog" id={`mlog-${task.taskId}`} role="log" aria-label="Live log">
-            {task.log.length ? task.log.map((l) => l.text).join('\n') : 'No steps yet.'}
-          </pre>
-        )}
       </div>
       <span className="mside">
         <span className={TAG[row.tag].cls}>{TAG[row.tag].label}</span>

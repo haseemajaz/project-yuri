@@ -326,4 +326,9 @@ describe('shapePoint', () => {
     const span = (k: number) => Math.max(...pts.map((p) => p[k])) - Math.min(...pts.map((p) => p[k]))
     expect(span(0)).toBeGreaterThan(span(1))
   })
+
+  it('draws in while her runs are out, except in the corner', () => {
+    expect(target(1384, 900, false, true, 2).r).toBeLessThan(target(1384, 900, false, true, 0).r)
+    expect(target(1384, 900, true, true, 2)).toEqual(target(1384, 900, true, true, 0))
+  })
 })

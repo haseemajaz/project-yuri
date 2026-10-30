@@ -33,6 +33,7 @@ describe('useSpecialistsStore', () => {
     createdAt: 1000,
     updatedAt: 1000,
     changedBy: 'user',
+    color: 'teal', timeLimitMin: 60,
   }
 
   const fakeChange: ChangeUI = {

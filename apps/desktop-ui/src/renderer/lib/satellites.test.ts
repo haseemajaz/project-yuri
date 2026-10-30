@@ -1,5 +1,5 @@
 import { describe, expect, it } from 'vitest'
-import { satellites } from './satellites'
+import { satelliteSize, satellites } from './satellites'
 import type { BrainProgress } from './brain-progress'
 import type { SpecialistUI } from '../stores/specialists'
 
@@ -35,11 +35,12 @@ const specialist = (over: Partial<SpecialistUI> = {}): SpecialistUI => ({
   createdAt: 0,
   updatedAt: 0,
   changedBy: 'user',
+  color: 'teal', timeLimitMin: 60,
   ...over,
 })
 
 describe('satellites', () => {
-  it('places ≤ 6 dots on r + 26 and reports overflow', () => {
+  it('places ≤ 6 dots just clear of her limb (r + 14 + half a dot) and reports overflow', () => {
     const tasks = Array.from({ length: 9 }, (_, i) =>
       task({ taskId: `t_${i}`, title: `Task ${i}` })
     )
@@ -57,10 +58,11 @@ describe('satellites', () => {
     expect(res.dots).toHaveLength(6)
     expect(res.overflow).toBe(3)
 
-    // Distance to orb center should be r + 26 = 106
+    // r = 80 → a 34px dot (satelliteSize), centred 14px + half a dot beyond her edge: 80 + 14 + 17 = 111
     for (const dot of res.dots) {
       const dist = Math.hypot(dot.x - orb.x, dot.y - orb.y)
-      expect(Math.round(dist)).toBe(80 + 26)
+      expect(dot.size).toBe(34)
+      expect(Math.round(dist)).toBe(80 + 14 + 17)
     }
   })
 
@@ -117,6 +119,23 @@ describe('satellites', () => {
 
     // Normal non-speaking: rotates with t
     expect(resRotating.dots[0].x).not.toBeCloseTo(resT0.dots[0].x, 1)
+  })
+
+  it("draws a specialist's satellite in its colour, her other runs in her own", () => {
+    const res = satellites({
+      tasks: [task({ taskId: 't_spec', specialistId: 'sp_1' }), task({ taskId: 't_job' })],
+      specialists: [specialist({ id: 'sp_1', color: 'rose' })],
+      orb: { x: 200, y: 200, r: 80 }, t: 0, speaking: false, reduced: true, corner: false,
+    })
+    expect(res.dots.find((d) => d.id === 't_spec')?.hue).toBe('#f47fb0')
+    expect(res.dots.find((d) => d.id === 't_job')?.hue).toBeUndefined()
+  })
+
+  it('grows satellites with her radius, within bounds, and keeps them small in the corner', () => {
+    expect(satelliteSize(60, false)).toBe(32)
+    expect(satelliteSize(200, false)).toBe(84)
+    expect(satelliteSize(500, false)).toBe(110)
+    expect(satelliteSize(220, true)).toBe(24)
   })
 
   it('uses r + 14 in the corner', () => {

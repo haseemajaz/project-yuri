@@ -9,6 +9,7 @@ import Home from './Home'
 import Dock from './Dock'
 import Doing from './Doing'
 import SpendPanel from '../home/SpendPanel'
+import RunDrawer from './RunDrawer'
 import {
   ActivityView, ChatView, HarnessView, IntegrationsView, MemoryView, ModelsView, RoutinesView, SettingsView, TeamView, ToolsView, UsageView,
 } from '../views'
@@ -158,6 +159,7 @@ export default function Stage(props: StageProps) {
       </button>
 
       <SpendPanel onSend={props.onSend} />
+      <RunDrawer onSend={props.onSend} />
 
       <Dock displayState={props.displayState} onSendText={props.onSendText} onCancelJob={props.onCancelJob} onOpenOpencode={props.onOpenOpencode} onOpenTerminal={props.onOpenTerminal} />
     </main>

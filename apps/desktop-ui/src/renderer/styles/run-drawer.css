@@ -1,0 +1,35 @@
+.run-drawer {
+  /* Over the right column (the dock and the cards above it): right edge and bottom match .dock. */
+  position: absolute;
+  right: 18px;
+  top: 80px;
+  bottom: 18px;
+  width: min(520px, calc(100% - 36px));
+  z-index: 9;
+  pointer-events: none;
+}
+
+.run-drawer[data-open="true"] { pointer-events: auto; }
+
+.run-drawer-panel {
+  position: absolute;
+  inset: 0;
+  overflow: hidden;
+  background: var(--panel);
+  border: 1px solid var(--line2);
+  border-radius: 14px;
+  box-shadow: -18px 0 44px rgb(0 0 0 / .35);
+  transform: translateX(104%);
+  transition: transform 180ms ease;
+}
+
+.run-drawer[data-open="true"] .run-drawer-panel { transform: translateX(0); }
+.run-drawer .sidepanel.tm-side { position: relative; inset: auto; width: 100%; height: 100%; border-radius: 14px; }
+
+.run-drawer-missing { padding: 18px; }
+.run-drawer-missing h3 { margin: 4px 0 8px; font-size: 17px; }
+.run-drawer-missing p { color: var(--mut); }
+
+@media (prefers-reduced-motion: reduce) {
+  .run-drawer-panel { transition: none; }
+}

@@ -2,6 +2,7 @@ import { useMemo, useState, useEffect } from 'react'
 import { useBrainTasksStore } from '../../../stores/brainTasks'
 import { useSpecialistsStore } from '../../../stores/specialists'
 import { constellation } from '../../../lib/team/constellation'
+import { specialistHex } from '../../../lib/team/specialist-ui'
 import Constellation from './Constellation'
 import RunPanel from './RunPanel'
 
@@ -15,6 +16,7 @@ export default function LiveTab({ onSend, onOpenSpecialistsTabWith }: LiveTabPro
   const specialists = useSpecialistsStore((s) => s.specialists)
   const selectedTaskId = useSpecialistsStore((s) => s.selectedTaskId)
   const selectTask = useSpecialistsStore((s) => s.selectTask)
+  const decisions = useSpecialistsStore((s) => s.liveDecisions)
 
   const [now, setNow] = useState(() => Date.now())
 
@@ -24,18 +26,19 @@ export default function LiveTab({ onSend, onOpenSpecialistsTabWith }: LiveTabPro
   }, [])
 
   const { nodes, roster } = useMemo(
-    () => constellation({ tasks, specialists, now }),
-    [tasks, specialists, now]
+    () => constellation({ tasks, specialists, now, decisions }),
+    [tasks, specialists, now, decisions]
   )
 
-  const workingCount = nodes.filter((n) => n.tone === 'working').length
+  // Finished runs linger on the map for 10 minutes; only live ones count as working.
+  const workingCount = nodes.filter((n) => n.tone === 'working' || n.tone === 'needs').length
   const needsCount = nodes.filter((n) => n.tone === 'needs').length
 
   return (
     <div className="viewsec">
       <div className="tm-livebar">
         <div className="tm-sum">
-          <b>{nodes.length}</b> working for Yuri
+          <b>{workingCount}</b> working for Yuri
           {needsCount > 0 && (
             <>
               {' · '}
@@ -75,12 +78,14 @@ export default function LiveTab({ onSend, onOpenSpecialistsTabWith }: LiveTabPro
                   title={s.goodAt}
                   onClick={() => onOpenSpecialistsTabWith?.(s.id)}
                 >
-                  <span className="tm-mini">{s.initials}</span>
+                  <span className="tm-mini" style={{ '--sp': specialistHex(s.color) } as React.CSSProperties}>{s.initials}</span>
                   {s.name}
                 </button>
               ))
+            ) : specialists.some((s) => s.enabled) ? (
+              <span className="tm-dim">Everyone’s busy.</span>
             ) : (
-              <span className="tm-dim">Everyone is busy.</span>
+              <span className="tm-dim">No specialists yet — add one on the Specialists tab.</span>
             )}
           </div>
         </div>
