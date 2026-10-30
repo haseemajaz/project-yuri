@@ -50,6 +50,7 @@ import { duplicateThink } from './brain/think-guard';
 import { jobManager, routineJobOutcome, type Job } from './job-manager';
 import { agentsPromptBlock, applyAgentsUpdate, checkDispatch } from './agents/agent-policy';
 import { jobAnnouncement, opencodeWebPath } from './job-progress';
+import { jobGroups } from './job-groups';
 import { echoTailMs, isSelfEcho } from './barge-in';
 import { APPROVAL_TIMEOUT_MS, ApprovalBroker, type ApprovalNeed, approvalNeeded, connectorApprovalNeed, noWindowReply, withCallerSession, type YuriApprovalRequest } from './approvals';
 import { ConnectorHub, type ConnectorApproval } from './connectors/hub';
@@ -1140,7 +1141,9 @@ export class DaemonServer {
       try {
         const specialistName = job.specialistName
           ?? (job.specialistId ? this.specialists.get(job.specialistId)?.name : undefined);
-        m.getTaskScheduler().announce(jobAnnouncement(job, verb, summary, changed, specialistName));
+        // A member of a group Yuri dispatched together waits for the rest: she is told once, with every part.
+        const text = jobGroups.finish(job.id, jobAnnouncement(job, verb, summary, changed, specialistName));
+        if (text) m.getTaskScheduler().announce(text);
       } catch (e) { console.error('[YURI:daemon] job announce failed:', e); }
     }).catch(() => {});
     // Desktop notification to the focused window only (avoids a duplicate from each window).

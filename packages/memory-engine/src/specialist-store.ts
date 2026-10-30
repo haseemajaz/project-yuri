@@ -1,5 +1,5 @@
 import { randomUUID } from 'node:crypto';
-import { initialsFor, type Specialist, type SpecialistInput } from '@yuri/shared-types';
+import { colorForId, DEFAULT_TIME_LIMIT, initialsFor, SPECIALIST_COLORS, SPECIALIST_TIME_LIMITS, type Specialist, type SpecialistInput } from '@yuri/shared-types';
 import { getDb, type DB } from './db';
 
 export interface SpecialistVersion {
@@ -12,7 +12,7 @@ export interface SpecialistVersion {
 }
 
 const COLUMNS = `id, name, initials, good_at, instructions, agent, model, effort, permission,
-  folders_json, connectors_json, skills_json, enabled, source_json, created_at, updated_at, changed_by`;
+  folders_json, connectors_json, skills_json, enabled, source_json, created_at, updated_at, changed_by, color, time_limit_min`;
 
 /** Maps persisted JSON and SQLite booleans back to the shared contract. */
 function mapRow(row: any): Specialist {
@@ -29,12 +29,29 @@ function mapRow(row: any): Specialist {
     folders: JSON.parse(row.folders_json),
     connectors: JSON.parse(row.connectors_json),
     skills: JSON.parse(row.skills_json),
+    color: colorForIdIfValid(row.color, row.id),
+    timeLimitMin: timeLimitIfValid(row.time_limit_min),
     enabled: !!row.enabled,
     source: row.source_json ? JSON.parse(row.source_json) : null,
     createdAt: row.created_at,
     updatedAt: row.updated_at,
     changedBy: row.changed_by,
   };
+}
+
+function colorForIdIfValid(color: unknown, id: string): Specialist['color'] {
+  return SPECIALIST_COLORS.some(({ id: known }) => known === color)
+    ? color as Specialist['color']
+    : colorForId(id);
+}
+
+/** Rows and snapshots from before the time limit existed read the default. */
+function timeLimitIfValid(value: unknown): Specialist['timeLimitMin'] {
+  return SPECIALIST_TIME_LIMITS.find((m) => m === value) ?? DEFAULT_TIME_LIMIT;
+}
+
+function withSnapshotColor(snapshot: Omit<Specialist, 'color' | 'timeLimitMin'> & { color?: unknown; timeLimitMin?: unknown }): Specialist {
+  return { ...snapshot, color: colorForIdIfValid(snapshot.color, snapshot.id), timeLimitMin: timeLimitIfValid(snapshot.timeLimitMin) };
 }
 
 /** Synchronous persistence for the specialist roster and its undo history. */
@@ -68,9 +85,12 @@ export class SpecialistStore {
 
   create(input: SpecialistInput, by: 'user' | 'yuri', reason: string, source?: NonNullable<Specialist['source']>): Specialist {
     const now = Date.now();
+    const id = `sp_${randomUUID()}`;
     const specialist: Specialist = {
       ...input,
-      id: `sp_${randomUUID()}`,
+      id,
+      color: input.color ?? colorForId(id),
+      timeLimitMin: input.timeLimitMin ?? DEFAULT_TIME_LIMIT,
       initials: input.initials?.trim().toUpperCase() || initialsFor(input.name),
       enabled: true,
       source: source ?? null,
@@ -80,7 +100,7 @@ export class SpecialistStore {
     };
     const insert = this.db.prepare(
       `INSERT INTO specialists (${COLUMNS})
-       VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)`,
+       VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)`,
     );
 
     try {
@@ -89,7 +109,7 @@ export class SpecialistStore {
           specialist.id, specialist.name, specialist.initials, specialist.goodAt, specialist.instructions,
           specialist.agent, specialist.model, specialist.effort, specialist.permission,
           JSON.stringify(specialist.folders), JSON.stringify(specialist.connectors), JSON.stringify(specialist.skills),
-          1, specialist.source ? JSON.stringify(specialist.source) : null, now, now, by,
+          1, specialist.source ? JSON.stringify(specialist.source) : null, now, now, by, specialist.color, specialist.timeLimitMin,
         );
         this.saveVersion(specialist, by, reason, now);
       })();
@@ -123,7 +143,7 @@ export class SpecialistStore {
     const update = this.db.prepare(
       `UPDATE specialists SET name = ?, initials = ?, good_at = ?, instructions = ?, agent = ?,
        model = ?, effort = ?, permission = ?, folders_json = ?, connectors_json = ?, skills_json = ?,
-       enabled = ?, updated_at = ?, changed_by = ? WHERE id = ?`,
+       enabled = ?, updated_at = ?, changed_by = ?, color = ?, time_limit_min = ? WHERE id = ?`,
     );
 
     try {
@@ -132,7 +152,7 @@ export class SpecialistStore {
         update.run(
           next.name, next.initials, next.goodAt, next.instructions, next.agent, next.model, next.effort,
           next.permission, JSON.stringify(next.folders), JSON.stringify(next.connectors),
-          JSON.stringify(next.skills), next.enabled ? 1 : 0, updatedAt, by, id,
+          JSON.stringify(next.skills), next.enabled ? 1 : 0, updatedAt, by, next.color, next.timeLimitMin, id,
         );
       })();
     } catch (error) {
@@ -148,13 +168,13 @@ export class SpecialistStore {
     const specialist: Specialist = { ...snapshot, updatedAt: now, changedBy: by };
     this.db.transaction(() => {
       this.db.prepare(
-        `INSERT INTO specialists (${COLUMNS}) VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)`,
+        `INSERT INTO specialists (${COLUMNS}) VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)`,
       ).run(
         specialist.id, specialist.name, specialist.initials, specialist.goodAt, specialist.instructions,
         specialist.agent, specialist.model, specialist.effort, specialist.permission,
         JSON.stringify(specialist.folders), JSON.stringify(specialist.connectors), JSON.stringify(specialist.skills),
         specialist.enabled ? 1 : 0, specialist.source ? JSON.stringify(specialist.source) : null,
-        specialist.createdAt, specialist.updatedAt, by,
+        specialist.createdAt, specialist.updatedAt, by, specialist.color ?? colorForId(specialist.id), timeLimitIfValid(specialist.timeLimitMin),
       );
       this.saveVersion(specialist, by, reason, now);
     })();
@@ -201,7 +221,7 @@ export class SpecialistStore {
     return {
       id: row.id,
       specialistId: row.specialist_id,
-      snapshot: JSON.parse(row.snapshot_json),
+      snapshot: withSnapshotColor(JSON.parse(row.snapshot_json)),
       changedBy: row.changed_by,
       reason: row.reason,
       at: row.at,

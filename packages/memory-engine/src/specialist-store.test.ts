@@ -1,6 +1,7 @@
 import { afterEach, describe, expect, it } from 'vitest';
 import { openDb, migrate, type DB } from './db';
 import { SpecialistStore } from './specialist-store';
+import { colorForId } from '@yuri/shared-types';
 import { WorkLogStore } from './work-log-store';
 import { SpendStore } from './spend-store';
 
@@ -14,6 +15,28 @@ describe('SpecialistStore', () => {
   it('byName is case-insensitive', () => { db = openDb(':memory:'); const store = new SpecialistStore(db); store.create(input, 'user', ''); expect(store.byName('  code REVIEWER ')?.name).toBe('Code reviewer'); });
   it('refuses a duplicate name', () => { db = openDb(':memory:'); const store = new SpecialistStore(db); store.create(input, 'user', ''); expect(() => store.create(input, 'user', '')).toThrow(/name/i); });
   it('update snapshots the previous state', () => { db = openDb(':memory:'); const store = new SpecialistStore(db); const s = store.create(input, 'user', ''); store.update(s.id, { goodAt: 'new' }, 'yuri', 'tune'); const v = store.versions(s.id)[0]; expect(v.snapshot.goodAt).toBe('Reviews a diff'); expect(v.changedBy).toBe('yuri'); });
+  it('defaults the time limit to 60, saves a chosen one, and reads a NULL legacy value as 60', () => {
+    db = openDb(':memory:'); const store = new SpecialistStore(db);
+    expect(store.create(input, 'user', '').timeLimitMin).toBe(60);
+    const s = store.create({ ...input, name: 'Quick', timeLimitMin: 15 }, 'user', '');
+    expect(store.get(s.id)?.timeLimitMin).toBe(15);
+    store.update(s.id, { timeLimitMin: 30 }, 'user', '');
+    expect(store.get(s.id)?.timeLimitMin).toBe(30);
+    db.prepare('UPDATE specialists SET time_limit_min = NULL WHERE id = ?').run(s.id);
+    expect(store.get(s.id)?.timeLimitMin).toBe(60);
+  });
+  it('round-trips colour and maps a NULL legacy value from its id', () => {
+    db = openDb(':memory:'); const store = new SpecialistStore(db); const s = store.create({ ...input, color: 'rose' }, 'user', '');
+    expect(store.get(s.id)?.color).toBe('rose');
+    db.prepare('UPDATE specialists SET color = NULL WHERE id = ?').run(s.id);
+    expect(store.get(s.id)?.color).toBe(colorForId(s.id));
+  });
+  it('restores legacy snapshots without a colour deterministically', () => {
+    db = openDb(':memory:'); const store = new SpecialistStore(db); const s = store.create(input, 'user', '');
+    const legacy = { ...s } as any; delete legacy.color;
+    db.prepare('UPDATE specialist_versions SET snapshot_json = ?').run(JSON.stringify(legacy));
+    expect(store.versions(s.id)[0]?.snapshot.color).toBe(colorForId(s.id));
+  });
   it('work_log and spend_entries accept specialist_id, brain, model', () => { db = openDb(':memory:'); const wl = new WorkLogStore(db); wl.record({ id: 'job', agent: 'opencode', task: 'x', status: 'done', startedAt: 1, specialistId: 'sp_x', brain: 'claude', model: 'sonnet' }); new SpendStore(db).record({ at: 1, day: '2026-01-01', source: 'job', agent: 'claude', refId: 'job', label: 'x', costUsd: null, tokensIn: 0, tokensOut: 0, tokensCache: 0, specialistId: 'sp_x' }); expect(db.prepare('SELECT specialist_id, brain, model FROM work_log').get()).toEqual({ specialist_id: 'sp_x', brain: 'claude', model: 'sonnet' }); expect((db.prepare('SELECT specialist_id FROM spend_entries').get() as any).specialist_id).toBe('sp_x'); });
   it('pruneVersions drops rows older than 90 days', () => { db = openDb(':memory:'); const store = new SpecialistStore(db); const s = store.create(input, 'user', ''); db.prepare('UPDATE specialist_versions SET at = ?').run(1); expect(store.pruneVersions(90 * 86400000, 90 * 86400000 + 2)).toBe(1); expect(store.versions(s.id)).toHaveLength(0); });
   it('migrate is idempotent on the same database', () => { db = openDb(':memory:'); expect(() => migrate(db)).not.toThrow(); });

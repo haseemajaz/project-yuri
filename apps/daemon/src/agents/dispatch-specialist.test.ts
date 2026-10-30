@@ -15,7 +15,7 @@ const { ToolAgentImpl } = await import('./tool-agent');
 const codeReviewer: Specialist = {
   id: 'sp_review', name: 'Code reviewer', initials: 'CR', goodAt: 'Reviews code', instructions: 'Review carefully.',
   agent: 'claude', model: 'sonnet', effort: 'high', permission: 'readonly', folders: ['/work'],
-  connectors: [], skills: [], enabled: true, source: null, createdAt: 1, updatedAt: 1, changedBy: 'user',
+  connectors: [], skills: [], color: 'teal', enabled: true, source: null, createdAt: 1, updatedAt: 1, changedBy: 'user',
 };
 
 function toolAgent(list: Specialist[] = [codeReviewer]) {
@@ -47,6 +47,16 @@ describe('dispatch_subagent specialist selection', () => {
     } as any, {} as any);
     expect(result.success).toBe(true);
     expect(dispatch.mock.calls[0]?.[3]).toMatchObject({ specialist: { id: 'sp_research' } });
+  });
+
+  it('in a group the explicit specialist owns its part even when the task names another', async () => {
+    dispatch.mockClear();
+    const other = { ...codeReviewer, id: 'sp_research', name: 'Researcher', initials: 'R', goodAt: 'Researches topics' };
+    const result: any = await dispatchTool(toolAgent([codeReviewer, other]))({
+      agent: 'opencode', task: 'Review the UI while the researcher checks the sources', specialist: 'Code reviewer', group: 'review pr',
+    } as any, {} as any);
+    expect(dispatch.mock.calls[0]?.[3]).toMatchObject({ specialist: { id: 'sp_review' } });
+    expect(result.result).toContain('in group "review pr"');
   });
 
   it('specialist dispatch passes no model or workers and says Handing that to', async () => {

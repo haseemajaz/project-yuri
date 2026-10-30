@@ -33,7 +33,9 @@ export function checkAgainstAgent(
     return errors;
   }
   if (!facts.models.some((model) => model.id === input.model)) errors.model = 'This model is not offered by the selected agent';
-  if (input.agent !== 'agy' && !facts.models.find((model) => model.id === input.model)?.efforts.includes(input.effort)) {
+  // "default" is no effort choice at all (opencode: no variant), so every model takes it; opencode
+  // lists only real variants and would otherwise refuse Default on every model.
+  if (input.agent !== 'agy' && input.effort !== 'default' && !facts.models.find((model) => model.id === input.model)?.efforts.includes(input.effort)) {
     errors.effort = 'This effort is not offered for the selected model';
   }
   const support = levelSupport(facts)[input.permission];

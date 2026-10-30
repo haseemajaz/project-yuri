@@ -6,7 +6,7 @@ function specialist(name: string, goodAt = 'Reviews code'): Specialist {
   return {
     id: name, name, initials: name.slice(0, 2).toUpperCase(), goodAt, instructions: 'Do the work.',
     agent: 'claude', model: 'sonnet', effort: 'default', permission: 'readonly',
-    folders: ['/work'], connectors: [], skills: [], enabled: true, source: null,
+    folders: ['/work'], connectors: [], skills: [], color: 'teal', enabled: true, source: null,
     createdAt: 1, updatedAt: 1, changedBy: 'user',
   };
 }

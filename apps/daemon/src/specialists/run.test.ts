@@ -5,7 +5,7 @@ import type { Specialist } from '@yuri/shared-types';
 const specialist: Specialist = {
   id: 'sp_1', name: 'Code reviewer', initials: 'CR', goodAt: 'Reviews diffs', instructions: 'Be careful.',
   agent: 'claude', model: 'sonnet', effort: 'high', permission: 'ask', folders: ['/a'], connectors: ['mail'], skills: ['review'],
-  enabled: true, source: null, createdAt: 1, updatedAt: 1, changedBy: 'user',
+  color: 'teal', enabled: true, source: null, createdAt: 1, updatedAt: 1, changedBy: 'user',
 };
 
 describe('specialist run helpers', () => {

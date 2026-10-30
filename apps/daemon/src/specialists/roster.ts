@@ -2,7 +2,7 @@ import type { Specialist } from '@yuri/shared-types';
 
 const MAX_LINES = 12;
 const MAX_LINE_CHARS = 200;
-const INSTRUCTION = 'Pick the one whose line fits, or the one the user named; leave `specialist` out for work none covers.';
+const INSTRUCTION = 'Pick the one whose line fits, or the one the user named; leave `specialist` out for work none covers. Needs several? One dispatch each, same `group`, one combined answer.';
 
 function agentLabel(agent: Specialist['agent']): string {
   if (agent === 'claude') return 'Claude Code';

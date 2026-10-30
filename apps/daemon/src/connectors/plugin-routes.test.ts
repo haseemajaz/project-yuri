@@ -65,7 +65,7 @@ function sources(o: Partial<PluginSources> = {}): PluginSources {
 const researcher: Specialist = {
   id: 'sp_research', name: 'Researcher', initials: 'R', goodAt: 'Researches topics', instructions: 'Research carefully.',
   agent: 'claude', model: 'sonnet', effort: 'default', permission: 'readonly', folders: ['/work'],
-  connectors: [], skills: [], enabled: true, source: null, createdAt: 1, updatedAt: 1, changedBy: 'user',
+  connectors: [], skills: [], color: 'teal', enabled: true, source: null, createdAt: 1, updatedAt: 1, changedBy: 'user',
 };
 
 let ep: ConnectorEndpoint | null = null;

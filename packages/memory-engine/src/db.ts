@@ -402,6 +402,8 @@ export function migrate(db: DB): void {
   addColumnIfMissing(db, 'work_log', 'model', 'TEXT');
   addColumnIfMissing(db, 'work_log', 'flagged', 'INTEGER NOT NULL DEFAULT 0');
   addColumnIfMissing(db, 'spend_entries', 'specialist_id', 'TEXT');
+  addColumnIfMissing(db, 'specialists', 'color', 'TEXT');
+  addColumnIfMissing(db, 'specialists', 'time_limit_min', 'INTEGER');
   // Indexes on the new columns can only be created once the columns exist.
   db.exec(`
     CREATE INDEX IF NOT EXISTS idx_messages_day ON messages(day);

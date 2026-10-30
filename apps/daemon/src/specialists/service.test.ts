@@ -25,6 +25,18 @@ describe('SpecialistService', () => {
     expect(onChange).toHaveBeenCalledOnce(); db.close();
   });
   it('passes import source metadata through create', async () => { const { db, svc } = setup(); const source = { kind: 'opencode-agent' as const, path: '/home/helper.md', importedAt: 123, sha256: 'hash' }; const result = await svc.create(input, 'user', 'imported', source); expect(result.ok && result.specialist.source).toEqual(source); db.close(); });
+  it('auto-assigns least-used colours among enabled specialists and keeps omitted update colours', async () => {
+    const { db, svc } = setup();
+    const first = await svc.create(input, 'user', 'created');
+    const second = await svc.create({ ...input, name: 'Researcher' }, 'user', 'imported');
+    expect(first.ok && first.specialist.color).toBe('teal');
+    expect(second.ok && second.specialist.color).toBe('violet');
+    if (first.ok) {
+      await svc.update(first.specialist.id, { goodAt: 'Updated' }, 'user', 'edit');
+      expect(svc.get(first.specialist.id)?.color).toBe('teal');
+    }
+    db.close();
+  });
   it('update ignores null, empty string and empty object patch fields', async () => {
     const { db, store, svc } = setup();
     const created = store.create(input as any, 'user', 'created');

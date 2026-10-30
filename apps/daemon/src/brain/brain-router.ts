@@ -90,6 +90,10 @@ const LOG_LINES = 50;
 const LOG_CHARS = 120;
 const THROTTLE_MS = 250;
 export const FINISHED_KEEP_MS = 10 * 60_000;
+/** A specialist run with no new step for this long is stuck and is stopped, whatever its time limit — time spent
+ *  waiting on the user (an approval card, a question) does not count. */
+export const SPECIALIST_IDLE_MS = 10 * 60_000;
+const IDLE_CHECK_MS = 30_000;
 const TERMINAL: ReadonlySet<BrainStage> = new Set(['done', 'failed', 'cancelled', 'blocked']);
 
 /** One line, at most `n` chars (the ellipsis included). */
@@ -1065,8 +1069,24 @@ export class BrainRouter {
       try { onRoute?.({ agent: b.id, label: this.plain ? null : describeTier(b.id, tm.tier, tm.model) }); } catch (e) { console.error('[YURI:brain] onRoute failed:', e); }
       try { onModel?.(tm.model.model); } catch (e) { console.error('[YURI:brain] onModel failed:', e); }
       this.tasks.stage(taskId, { stage: 'starting', agent: b.id, model: tm.model.model || 'default', tier: tm.tier });
+      // A specialist run: its time limit is the hard cap, and a watcher stops it once no step has come for
+      // SPECIALIST_IDLE_MS (a busy run on a slow model keeps going; a stuck one ends early).
+      const idle = opts.specialist ? new AbortController() : null;
+      let stalled = false;
+      if (idle && rest.signal) {
+        if (rest.signal.aborted) idle.abort();
+        else rest.signal.addEventListener('abort', () => idle.abort(), { once: true });
+      }
+      const watch = idle ? setInterval(() => {
+        const t = this.tasks.list().find((x) => x.taskId === taskId);
+        if (!t || t.needs || t.stage === 'waiting_approval' || t.stage === 'waiting_answer') return;
+        if (Date.now() - t.updatedAt > SPECIALIST_IDLE_MS) { stalled = true; idle.abort(); }
+      }, IDLE_CHECK_MS) : null;
+      watch?.unref?.();
       const jobOpts: RunJobOptions & { model: TierModel } = {
         ...rest,
+        ...(opts.specialist && rest.timeoutMs === undefined ? { timeoutMs: opts.specialist.timeLimitMs } : {}),
+        ...(idle ? { signal: idle.signal } : {}),
         ...(kind === 'bootstrap' ? { kind: 'bootstrap' as const } : wanted === 'job' ? { kind: 'job' as const } : {}),
         ...(profile ? { profile } : {}),
         model: tm.model,
@@ -1082,6 +1102,12 @@ export class BrainRouter {
         },
       };
       return b.runJob(jobPrompt, cwd, jobOpts)
+        .finally(() => { if (watch) clearInterval(watch); })
+        .catch((err) => {
+          // The brain saw an abort; say why, so the job reads "stopped: no progress", not "cancelled".
+          if (stalled) throw new Error(`stopped: no new step for ${Math.round(SPECIALIST_IDLE_MS / 60_000)} min`);
+          throw err;
+        })
         .then(
           async (res) => {
             if (isHarness) {

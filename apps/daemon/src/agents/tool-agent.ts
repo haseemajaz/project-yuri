@@ -7,6 +7,7 @@ import { isDirectory, resolveJobCwd } from './job-cwd';
 import { checkDispatch, dispatchToolText, resolveContinuation, type PastJob } from './agent-policy';
 
 import { jobManager } from '../job-manager';
+import { jobGroups } from '../job-groups';
 import { persistentMemory, type TaskAction } from '@yuri/memory-engine';
 import { activityLog } from '../activity-log';
 import { brain } from '../brain/brain-router';
@@ -137,6 +138,10 @@ function param(type: ToolParameter['type'], description: string, required = fals
   if (items) p.items = items
   return p
 }
+
+/** dispatch_subagent: Yuri is the orchestrator — specialists cannot call each other, so splitting is hers. */
+const SPECIALIST_GROUPS =
+  ' When one request needs several specialists (e.g. a frontend and a backend review), you are the orchestrator: call this once per specialist, each with only its own part and the same group label, and answer the user once when the combined result arrives. Specialists cannot call each other.';
 
 /** think / dispatch_subagent: which model tier the run uses (the router decides when omitted). */
 function depthParam(): ToolParameter {
@@ -408,7 +413,7 @@ export class ToolAgentImpl implements ToolAgent {
     const tool = this.registry.get('dispatch_subagent');
     if (!tool) return;
     const text = dispatchToolText(this.agentSettingsFn?.());
-    tool.description = `${text.description} For work covered by a specialist in the SPECIALISTS roster, pass its name as specialist; the specialist's pinned agent is used. Leave it out when no specialist fits.`;
+    tool.description = `${text.description} For work covered by a specialist in the SPECIALISTS roster, pass its name as specialist; the specialist's pinned agent is used. Leave it out when no specialist fits.${SPECIALIST_GROUPS}`;
     if (tool.parameters.agent) tool.parameters.agent.description = text.agentParam;
   }
 
@@ -532,7 +537,7 @@ export class ToolAgentImpl implements ToolAgent {
 
     this.registry.register({
       name: 'dispatch_subagent',
-      description: 'Dispatch a LARGE, long-running coding/build task to a background sub-agent (opencode, claude or antigravity) that runs asynchronously while you keep talking. Use ONLY for heavy multi-file builds or jobs that take minutes. For quick reasoning/answers, use the `think` tool instead (it returns immediately). For work covered by a specialist in the SPECIALISTS roster, pass its name as specialist; the specialist’s pinned agent is used. Leave specialist out when none fits.',
+      description: 'Dispatch a LARGE, long-running coding/build task to a background sub-agent (opencode, claude or antigravity) that runs asynchronously while you keep talking. Use ONLY for heavy multi-file builds or jobs that take minutes. For quick reasoning/answers, use the `think` tool instead (it returns immediately). For work covered by a specialist in the SPECIALISTS roster, pass its name as specialist; the specialist’s pinned agent is used. Leave specialist out when none fits.' + SPECIALIST_GROUPS,
       parameters: {
         agent: param('string', 'The agent to use: "opencode", "claude" or "antigravity"'),
         task: param('string', 'The detailed prompt/task for the agent to execute'),
@@ -540,6 +545,7 @@ export class ToolAgentImpl implements ToolAgent {
         continueJob: param('string', 'Optional: the id of a PAST job (from RECENT AGENT WORK) to continue in that job\'s own session, so the agent keeps everything it already knew and did. Use when the user says "continue/pick up/finish that job", and it is also the way to answer a question a finished job asked: put the user\'s answer in task as an instruction (a finished job is never "closed"). Its agent and folder are reused; workingDir is ignored.', false),
         workers: workersParam(),
         specialist: param('string', 'The specialist from the SPECIALISTS roster whose good-at line fits, or whose name the user asked for. Leave out if none fits.', false),
+        group: param('string', 'Only when one request needs SEVERAL specialists at once (e.g. "review it with the frontend and backend reviewers"): the same short label (e.g. "review auth change") on each of those dispatches, one call per specialist, each with only its own part. Their results are then reported to you together, once all are back, so you answer once. Leave out for a single job.', false),
         depth: depthParam(),
         effort: effortParam(),
         check: param('string', 'Optional check after the job, ONLY one of: "test", "typecheck", "build", "lint" (the project\'s own script; the user is asked first), "file_exists: <path inside the folder>", or "diff_non_empty". Anything else is ignored.', false),
@@ -549,8 +555,11 @@ export class ToolAgentImpl implements ToolAgent {
         const specialistService = this.specialistService;
         const task = String(args.task ?? '');
         const enabledSpecialists = specialistService?.enabled() ?? [];
-        const namedSpecialist = namedInTask(task, enabledSpecialists);
         const explicitSpecialist = typeof args.specialist === 'string' ? args.specialist.trim() : '';
+        const group = typeof args.group === 'string' && args.group.trim() ? args.group.trim().slice(0, 80) : undefined;
+        // A name in the task wins (the user named one), except in a group: there one part's task can mention the
+        // other specialist ("…while the backend reviewer checks the API"), and the explicit name is the part's owner.
+        const namedSpecialist = group && explicitSpecialist ? null : namedInTask(task, enabledSpecialists);
         const specialist = namedSpecialist ?? (explicitSpecialist ? matchSpecialistName(explicitSpecialist, enabledSpecialists) : null);
         if (namedSpecialist || explicitSpecialist) {
           if (!specialist) {
@@ -578,10 +587,13 @@ export class ToolAgentImpl implements ToolAgent {
               ...(brief ? { brief } : {}),
               ...(check ? { check } : {}),
             });
-            recordDispatchedJob(job, task, { 'specialist': specialist.name, 'cwd from': 'specialist folders' });
+            recordDispatchedJob(job, task, { 'specialist': specialist.name, 'cwd from': 'specialist folders', ...(group ? { group } : {}) });
+            const grouped = group ? jobGroups.join(group, job.id) : false;
             return {
               id: crypto.randomUUID(), name: 'dispatch_subagent', success: true,
-              result: `Handing that to the ${specialist.name}. Job dispatched (ID: ${job.id}); tell the user that it has started and will report back when it finishes.`,
+              result: grouped
+                ? `Handing that part to the ${specialist.name}. Job dispatched (ID: ${job.id}) in group "${group}"; when every job in the group is back you get all their results together. Tell the user once (not per job) who is working on what.`
+                : `Handing that to the ${specialist.name}. Job dispatched (ID: ${job.id}); tell the user that it has started and will report back when it finishes.`,
             };
           } catch (e: any) {
             return { id: crypto.randomUUID(), name: 'dispatch_subagent', success: false, error: e.message };

@@ -13,6 +13,8 @@ export interface SpecialistRun {
   folders: string[];
   connectors: string[];
   skills: string[];
+  /** The run's hard ceiling (its time limit); the router also stops it after SPECIALIST_IDLE_MS with no step. */
+  timeLimitMs: number;
 }
 
 export function toSpecialistRun(specialist: Specialist): SpecialistRun {
@@ -30,6 +32,7 @@ export function toSpecialistRun(specialist: Specialist): SpecialistRun {
     folders: specialist.folders,
     connectors: specialist.connectors,
     skills: specialist.skills,
+    timeLimitMs: specialist.timeLimitMin * 60_000,
   };
 }
 

@@ -4,7 +4,7 @@
 // router.consult against OpencodeBrain.consult on the same fake opencode failures (R14).
 import { describe, it, expect, afterEach, beforeEach, vi } from 'vitest';
 import { readFileSync } from 'node:fs';
-import { BrainRouter, BrainTasks, canRun, opencodeChain, type BrainProgress } from './brain-router';
+import { BrainRouter, BrainTasks, canRun, opencodeChain, SPECIALIST_IDLE_MS, type BrainProgress } from './brain-router';
 import {
   BrainTimeout, BrainUnavailable, UNREACHABLE_MSG, UNREACHABLE_TEXT,
   type Brain, type BrainCapabilities, type BrainStage, type ThinkRequest,
@@ -267,7 +267,31 @@ describe('capabilities', () => {
 });
 
 describe('runJob', () => {
-  const specialist = { id: 'sp_1', name: 'Code reviewer', agent: 'claude', model: 'sonnet', effort: 'high', instructions: 'Review carefully.', profile: 'readonly', folders: ['/w'], connectors: [], skills: [] } as const;
+  const specialist = { id: 'sp_1', name: 'Code reviewer', agent: 'claude', model: 'sonnet', effort: 'high', instructions: 'Review carefully.', profile: 'readonly', folders: ['/w'], connectors: [], skills: [], timeLimitMs: 30 * 60_000 } as const;
+
+  it("caps a specialist run at its time limit", async () => {
+    const claude = fakeBrain('claude');
+    const { router } = setup([claude], [claudeChoice]);
+    await router.runJob('review it', '/w', { specialist });
+    expect((claude.runJob as any).mock.calls[0][2]).toMatchObject({ timeoutMs: 30 * 60_000 });
+  });
+
+  it('stops a specialist run after 10 minutes with no new step, and says so', async () => {
+    vi.useFakeTimers();
+    try {
+      // A brain that never reports a step and only ends when its signal aborts.
+      const claude = fakeBrain('claude', { runJob: vi.fn((_t: string, _c: string, o: any) => new Promise<string>((_r, reject) => {
+        o.signal.addEventListener('abort', () => { const e = new Error('cancelled'); e.name = 'AbortError'; reject(e); });
+      })) });
+      const { router } = setup([claude], [claudeChoice]);
+      const p = router.runJob('review it', '/w', { specialist });
+      const settled = expect(p).rejects.toThrow('stopped: no new step for 10 min');
+      await vi.advanceTimersByTimeAsync(SPECIALIST_IDLE_MS + 60_000);
+      await settled;
+    } finally {
+      vi.useRealTimers();
+    }
+  });
 
   it('specialist run on a failed brain fails before start', async () => {
     const claude = fakeBrain('claude', { state: 'failed' });

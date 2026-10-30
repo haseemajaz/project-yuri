@@ -1,4 +1,4 @@
-import type { Specialist, SpecialistInput } from '@yuri/shared-types';
+import { pickColor, type Specialist, type SpecialistInput } from '@yuri/shared-types';
 import type { SpecialistStore } from '@yuri/memory-engine';
 import type { ActivityKind, ActivityStatus } from '../activity-log';
 import { validateSpecialistInput } from '@yuri/shared-types';
@@ -51,7 +51,8 @@ export class SpecialistService {
     const errors = await this.validate(parsed.value);
     if (Object.keys(errors).length) return { ok: false, errors };
     try {
-      const specialist = this.store.create(parsed.value, by, reason, source);
+      const value = { ...parsed.value, color: parsed.value.color ?? pickColor(this.enabled().map((item) => item.color)) };
+      const specialist = this.store.create(value, by, reason, source);
       this.recordMutation(by, `created the ${specialist.name} (${this.agentLabel(specialist.agent)}, ${specialist.permission})`, reason);
       this.onChange();
       return { ok: true, specialist };
@@ -128,6 +129,8 @@ export class SpecialistService {
       folders: snapshot.folders,
       connectors: snapshot.connectors,
       skills: snapshot.skills,
+      color: snapshot.color,
+      timeLimitMin: snapshot.timeLimitMin,
       enabled: snapshot.enabled,
     };
     const specialist = current
@@ -179,6 +182,6 @@ function cleanPatch(patch: unknown): Record<string, any> {
     if (value === null || value === undefined) return false;
     if (typeof value === 'string' && !value.trim()) return false;
     if (value && typeof value === 'object' && !Array.isArray(value) && Object.keys(value).length === 0) return false;
-    return ['name', 'initials', 'goodAt', 'instructions', 'agent', 'model', 'effort', 'permission', 'folders', 'connectors', 'skills', 'enabled'].includes(key);
+    return ['name', 'initials', 'goodAt', 'instructions', 'agent', 'model', 'effort', 'permission', 'folders', 'connectors', 'skills', 'color', 'timeLimitMin', 'enabled'].includes(key);
   }));
 }
