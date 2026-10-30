@@ -106,6 +106,9 @@ Quick local typecheck of one app without turbo overhead:
 | Routines (schedule math, runner, grants/auto-approve, delivery, service, memory guard, WS contract) | `apps/daemon/src/routines/*.ts`; running-task descriptions `apps/daemon/src/tasks/task-view.ts`; wired in `server.ts startRoutines()` |
 | Specialists (service + agent checks, run pin helpers, roster block + name match, Yuri's roster tools, WS contract) | `apps/daemon/src/specialists/{service,validate,run,roster,yuri-tools,ws-contract}.ts`; type + validation `packages/shared-types/src/specialist.ts`; store `packages/memory-engine/src/specialist-store.ts` (tables `specialists`, `specialist_versions`) |
 | Specialist judgment, policy, imports and hand-back review | `apps/daemon/src/specialists/{hard-lines,rules,judge,judge-prompt,import,handback}.ts`; Claude sandbox `apps/daemon/src/brain/claude/sandbox.ts`; decisions/policy store `packages/memory-engine/src/specialist-decision-store.ts` |
+| Orchestrated job groups (parallel specialists, combined announcement) | `apps/daemon/src/job-groups.ts` |
+| Specialist mini orb + ticker (particle renderer in specialist colour, 30fps visibility-aware loop) | `apps/desktop-ui/src/renderer/components/shell/SpecialistOrb.tsx`, `lib/specialist-orb.ts`, `lib/orb-ticker.ts` |
+| Run drawer (right-side run panel over conversation on satellite / In motion click) | `apps/desktop-ui/src/renderer/components/shell/RunDrawer.tsx`, `stores/runDrawer.ts`, `styles/run-drawer.css` |
 | Team page (Live constellation + run panel, Specialists, Agents, History) and the satellites around the orb | `apps/desktop-ui/src/renderer/components/views/{TeamView,SpecialistForm}.tsx`, `components/views/team/*`, `components/shell/Satellites.tsx`; pure `lib/team/{constellation,specialist-ui}.ts`, `lib/satellites.ts`; store `stores/specialists.ts`; styles `styles/{team,satellites}.css` |
 | Team decisions | `apps/desktop-ui/src/renderer/components/views/team/DecisionsTab.tsx`; pure `lib/team/decisions.ts` |
 | Routine store (tables + queries) | `packages/memory-engine/src/routine-store.ts` |
@@ -769,7 +772,11 @@ plans `docs/superpowers/plans/2026-10-29-specialists-foundation.md` and `…/202
   `opencode` for router jobs, so read `brain`); `spend_entries.specialist_id`. History joins them on `ref_id`.
 - **Satellites** (`components/shell/Satellites.tsx`) read `--orb-live-*` each frame (rAF, stopped when hidden — the hidden branch
   must not reschedule, or each re-show stacks a loop); ≤ 6 dots + `+N`, unfinished work only, static while she speaks or under
-  reduced motion.
+  reduced motion; satellites draw inside their own loop.
+- **Colour:** 8-entry palette in shared-types, mirrored in the renderer (change both); auto-assigned least-used at create/import; NULL column reads `colorForId`; changeable in the form.
+- **Orbs:** every run is a small orb of Yuri's renderer (`OrbFrame.hue` overrides colour, the shape still shows state: ribbons working, pulse needs-you, sphere otherwise); her non-specialist runs draw in her own colours; all mini orbs share one visibility-aware 30fps ticker; reduced motion draws one still.
+- **Drawer:** satellite / In motion clicks open `RunDrawer` over the right column (not the Team page); "Edit specialist" goes through `requestEdit` (no DOM clicking).
+- **Groups:** Yuri is the orchestrator (a specialist still cannot call another: `plugin-routes.ts` refuses it); `dispatch_subagent` `group` holds each member's end announcement in `jobGroups` until all are back, then one combined announcement (≤ 6 per group); in a group the explicit `specialist` beats a name found in the task text, outside a group the name in the task still wins.
 
 ### Routines
 

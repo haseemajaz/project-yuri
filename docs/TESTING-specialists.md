@@ -290,7 +290,89 @@ A step-by-step walk for the maintainer to test the Specialists feature live with
 - **Expect:** The live sandbox checks pass on the pinned Claude Code version. This check is optional; rerun it whenever Claude Code is bumped.
 - **Fail if:** A denied read, loopback/network access, or out-of-folder write succeeds, or an in-folder write fails.
 
-## 16. Manual Walk Results Table
+---
+
+## 16. Specialist Colours
+
+**Goal:** Verify auto-assignment of least-used palette colours, distinct assignment across specialists, and colour customization via the form.
+
+- **Do:**
+  1. In **Team** view, click the **Specialists** tab, then click **New specialist**.
+  2. Observe the Colour swatches under the form's `Colour` field.
+  3. Create a specialist (e.g. choose starter template `"Code reviewer"`).
+  4. Click **New specialist** again to create a second specialist (e.g. starter template `"Researcher"`).
+  5. Edit the first specialist, select a different colour swatch (e.g. `rose` or `gold`), and click **Save**.
+  6. Dispatch a run for this specialist and observe the card on **Specialists**, the node in **Live**, and the satellite around Yuri's orb.
+- **Expect:**
+  - In the New specialist form, a colour swatch is preselected automatically (the least-used palette colour).
+  - Creating two new specialists auto-assigns differing colours.
+  - After changing colour in the edit form and saving, the specialist's card on the **Specialists** tab, its node on the **Live** constellation, and its satellite dot around the orb immediately follow the chosen colour.
+- **Fail if:**
+  - No colour swatch is preselected, consecutive creations choose identical colours while alternatives are unused, or changing the colour does not update the card, Live node, or satellite.
+
+---
+
+## 17. Specialist Orbs & Particle Renderer
+
+**Goal:** Verify that specialist runs render mini particle orbs reflecting specialist colour, dynamic operational state shapes, and OS reduced-motion stills.
+
+- **Do:**
+  1. Start a specialist run (e.g. ask Yuri to have the Code reviewer review a diff).
+  2. Inspect the specialist's run representation on **Team** → **Live** constellation, on the Home **In motion** card, and in the satellites around Yuri's orb.
+  3. Trigger a stage that needs attention (e.g. an approval card or question).
+  4. Allow the run to complete or finish.
+  5. Turn on macOS **Reduce motion** (**System Settings** → **Accessibility** → **Display** → **Reduce motion**) while a specialist runs.
+- **Expect:**
+  - A running specialist shows ribbons in its own specialist colour on the **Live** constellation, on **In motion**, and in its satellite.
+  - Non-specialist runs by Yuri draw in her own default state colours.
+  - A run that needs attention (needs-you) shows a pulsing orb shape.
+  - A finished run fades out gracefully.
+  - When **Reduce motion** is turned on, animated mini orbs stop ticking and render a settled still frame instead of continuous ribbon rotation.
+- **Fail if:**
+  - Specialist colour is ignored (e.g. draws Yuri's cyan/amber instead), ribbons do not animate during working state, needs-you does not pulse, or particles continue moving when Reduce motion is enabled.
+
+---
+
+## 18. Run Drawer
+
+**Goal:** Verify that clicking a satellite dot or In motion row opens the right-side RunDrawer over the conversation, keyboard navigation works, and "Edit specialist" transitions properly.
+
+- **Do:**
+  1. While a specialist run is active, navigate to the Home view.
+  2. In the orb area, click the running specialist's satellite dot.
+  3. Close the drawer, then in the **In motion** card click the running specialist's row.
+  4. Press the `Escape` key.
+  5. Open the drawer again from either satellite or In motion, then click the **Edit specialist** button inside the drawer header actions.
+- **Expect:**
+  - Clicking a satellite or an In motion row opens `RunDrawer` sliding out over the right column above the conversation, without navigating away from the current page to the Team page.
+  - Focus moves into the drawer panel on open.
+  - Pressing `Escape` closes the drawer and returns focus to the previously active element.
+  - Clicking **Edit specialist** closes the drawer, navigates to **Team** → **Specialists**, and opens the `SpecialistForm` for that specialist via `requestEdit`.
+- **Fail if:**
+  - Clicking a satellite navigates away to the Team view instead of opening the drawer, Esc fails to close the drawer, focus is lost, or "Edit specialist" fails to open the edit form on the Specialists tab.
+
+---
+
+## 19. Yuri-Orchestrated Groups
+
+**Goal:** Verify multi-specialist dispatch under a single group label, Yuri's spoken signpost, and a single combined spoken announcement upon completion.
+
+- **Do:**
+  1. Speak to Yuri: *"Review <folder> with the frontend reviewer and the backend reviewer"*.
+  2. Observe the initial verbal acknowledgment and the dispatched jobs.
+  3. Wait for the two specialist background jobs to complete.
+- **Expect:**
+  - Two background jobs start under the same `group`.
+  - Yuri acknowledges once verbally explaining who is working on what (not an announcement per job).
+  - Each specialist's completion announcement is held until both jobs finish.
+  - When both finishes arrive, Yuri delivers ONE combined spoken answer covering both specialists' findings, agreements, and highlights.
+  - In a group dispatch, explicit `specialist` parameter beats any specialist name mentioned within the task text.
+- **Fail if:**
+  - Only one job starts, Yuri speaks two separate completion announcements, or she speaks after the first finishes without waiting for the second.
+
+---
+
+## 20. Manual Walk Results Table
 
 | # | Step / Test Case | Pass / Fail | Notes |
 |---|---|:---:|---|
@@ -318,3 +400,7 @@ A step-by-step walk for the maintainer to test the Specialists feature live with
 | 13 | Import opencode agents and detect source update | [ ] | |
 | 14 | Flagged hand-back and Blocked on you | [ ] | |
 | 15 | Claude sandbox opt-in (optional) | [ ] | |
+| 16 | Specialist Colours: auto-assigned palette, distinct, form edit | [ ] | |
+| 17 | Specialist Orbs: ribbons in colour, needs-you pulse, reduced motion still | [ ] | |
+| 18 | Run Drawer: satellite / In motion click, Esc close & focus, Edit specialist | [ ] | |
+| 19 | Orchestrated Groups: multi-specialist dispatch, single announcement | [ ] | |
