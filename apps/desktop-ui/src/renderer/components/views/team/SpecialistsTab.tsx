@@ -195,6 +195,12 @@ export default function SpecialistsTab({
   const specialists = useSpecialistsStore((s) => s.specialists)
   const changedByYuri = useSpecialistsStore((s) => s.changedByYuri)
   const imports = useSpecialistsStore((s) => s.imports)
+  // The cards show each model by its display name, which comes from the agents' model lists; without this the tab
+  // showed raw id fragments until the form was opened once (found by the e2e screens, apps/e2e).
+  const modelsLoading = useSettingsStore((s) => s.thinkerModels === null)
+  useEffect(() => {
+    if (linkUp && modelsLoading) onSend({ type: 'get_thinker_models' })
+  }, [linkUp, modelsLoading, onSend])
 
   useEffect(() => {
     if (!linkUp) return

@@ -1,0 +1,21 @@
+{
+  "name": "@yuri/e2e",
+  "version": "0.1.0",
+  "private": true,
+  "type": "module",
+  "scripts": {
+    "test": "echo 'e2e runs on demand: pnpm --filter @yuri/e2e e2e'",
+    "e2e": "pnpm --filter @yuri/daemon build:e2e && vitest run --config vitest.config.ts",
+    "e2e:live": "YURI_E2E_LIVE=1 vitest run --config vitest.config.ts tests/live",
+    "typecheck": "tsc --noEmit",
+    "e2e:app": "pnpm --filter @yuri/daemon build:e2e && pnpm --filter @yuri/desktop-ui build && playwright test --config playwright.config.ts"
+  },
+  "devDependencies": {
+    "@playwright/test": "1.64.1",
+    "@types/node": "^22.0.0",
+    "@types/ws": "^8.5.13",
+    "typescript": "^5.8.0",
+    "vitest": "^3.2.6",
+    "ws": "^8.18.0"
+  }
+}

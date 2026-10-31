@@ -39,6 +39,8 @@ import { describeTier, pickTier, tierModel, type Depth } from './tiers';
 import { resolveThinkerModels } from './thinker-model';
 import { opencodeBrain, type BrainModel, type ConsultOptions } from './opencode-brain';
 import { opencodeAsBrain } from './opencode-adapter';
+import { FakeBrain } from './fake-brain';
+import { isE2E } from '../e2e-mode';
 import { buildBrief, parseSpokenReply } from '../harness/brief';
 import { isHarnessEnabled } from '../harness/harness-flag';
 import { resolveOutcome } from '../harness/outcomes';
@@ -1312,7 +1314,8 @@ export function opencodeChain(choice: BrainChoice | undefined, thinker: BrainMod
 }
 
 export const brain = new BrainRouter({ activity: activityLog, projectDirs: () => [] });
-brain.register(opencodeAsBrain(opencodeBrain));
+// The e2e suite's scripted brain stands in for opencode in test mode (e2e-mode.ts): no model, no download.
+brain.register(typeof __YURI_E2E_BUILD__ !== 'undefined' && __YURI_E2E_BUILD__ && isE2E() ? new FakeBrain() : opencodeAsBrain(opencodeBrain));
 
 /** Apply `ai.brain` / `ai.thinker` to the router and to opencode's own chain. */
 export function applyBrainConfig(config: YuriConfig, router: BrainRouter = brain, oc: { configure(m?: BrainModel, f?: BrainModel[]): void } = opencodeBrain): void {

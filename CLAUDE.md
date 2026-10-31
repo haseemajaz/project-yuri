@@ -109,6 +109,7 @@ Quick local typecheck of one app without turbo overhead:
 | Orchestrated job groups (parallel specialists, combined announcement) | `apps/daemon/src/job-groups.ts` |
 | Specialist mini orb + ticker (particle renderer in specialist colour, 30fps visibility-aware loop) | `apps/desktop-ui/src/renderer/components/shell/SpecialistOrb.tsx`, `lib/specialist-orb.ts`, `lib/orb-ticker.ts` |
 | Run drawer (right-side run panel over conversation on satellite / In motion click) | `apps/desktop-ui/src/renderer/components/shell/RunDrawer.tsx`, `stores/runDrawer.ts`, `styles/run-drawer.css` |
+| End-to-end suite (temp-HOME daemon harness, scripted fake brain standing in for opencode, `e2e_tool_call` test door, live Gemini text tests; test mode compiled OUT of the shipped `dist/` by `__YURI_E2E_BUILD__`, only `build:e2e` → `dist-e2e/` has it) | `apps/e2e/*` (see its README), `apps/daemon/src/{e2e-mode,e2e-build.d}.ts`, `apps/daemon/src/brain/fake-brain.ts` |
 | Team page (Live constellation + run panel, Specialists, Agents, History) and the satellites around the orb | `apps/desktop-ui/src/renderer/components/views/{TeamView,SpecialistForm}.tsx`, `components/views/team/*`, `components/shell/Satellites.tsx`; pure `lib/team/{constellation,specialist-ui}.ts`, `lib/satellites.ts`; store `stores/specialists.ts`; styles `styles/{team,satellites}.css` |
 | Team decisions | `apps/desktop-ui/src/renderer/components/views/team/DecisionsTab.tsx`; pure `lib/team/decisions.ts` |
 | Routine store (tables + queries) | `packages/memory-engine/src/routine-store.ts` |
