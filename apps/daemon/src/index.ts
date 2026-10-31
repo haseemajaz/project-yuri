@@ -4,6 +4,7 @@ import { DaemonServer } from './server';
 import { installSystemPath } from './system-path';
 import { builtinClients } from './connectors/builtin-clients';
 import { takeSocketAuth } from './socket-auth';
+import { isE2E } from './e2e-mode';
 
 // Yuri's own agents must not show up in the user's notch plugin as the user's sessions. Every
 // child inherits this: job-manager's spawned agents (claude, opencode, antigravity/agy),
@@ -34,23 +35,26 @@ async function main(): Promise<void> {
   // Integrations before anything can start opencode (a window's request, or the
   // warm-up below): opencode reads its MCP config — the connector endpoint — only
   // when its server starts. Never throws; without it Yuri runs without integrations.
-  await server.startConnectors();
+  // Test mode (e2e-mode.ts) keeps to the temp HOME: no Keychain-backed connectors, no hook.sock, no opencode
+  // download, no roll-ups, no calendar. Routines still run (their jobs reach the e2e fake brain).
+  const e2e = isE2E();
+  if (!e2e) await server.startConnectors();
   await orchestrator.restoreTasks();
   server.start(config.server.port, socketAuth);
   // Before the thinker warms: its foreign-session callbacks must be set when the first event lands.
-  await server.startAgentWatch();
+  if (!e2e) await server.startAgentWatch();
   // Warm once saved connections are up (bounded), so opencode's first tool list has them.
   // The period roller after it (warm never throws): its first check needs a ready thinker.
-  void server.whenConnectorsSettled().then(() => orchestrator.warmThinker()).then(() => server.startPeriodRoller());
+  if (!e2e) void server.whenConnectorsSettled().then(() => orchestrator.warmThinker()).then(() => server.startPeriodRoller());
   // Routines likewise: a run caught up at launch must see the connectors (mail, calendar).
-  void server.whenConnectorsSettled().then(() => { server.startRoutines(); server.startHome(); });
+  void server.whenConnectorsSettled().then(() => { server.startRoutines(); if (!e2e) server.startHome(); });
 
   const shutdown = async () => {
     console.log('[YURI:daemon] Shutting down...');
     server.stop();
     await orchestrator.shutdown();
     // After opencode is down: stop the platforms' local servers and the endpoint.
-    await Promise.race([Promise.all([server.stopConnectors(), server.stopAgentWatch()]), new Promise((r) => setTimeout(r, 5_000))]);
+    if (!e2e) await Promise.race([Promise.all([server.stopConnectors(), server.stopAgentWatch()]), new Promise((r) => setTimeout(r, 5_000))]);
     process.exit(0);
   };
 

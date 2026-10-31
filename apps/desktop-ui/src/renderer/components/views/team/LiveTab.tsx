@@ -1,6 +1,8 @@
 import { useMemo, useState, useEffect } from 'react'
 import { useBrainTasksStore } from '../../../stores/brainTasks'
 import { useSpecialistsStore } from '../../../stores/specialists'
+import { useSettingsStore } from '../../../stores/settings'
+import { useConnectionStore } from '../../../stores/connection'
 import { constellation } from '../../../lib/team/constellation'
 import { specialistHex } from '../../../lib/team/specialist-ui'
 import Constellation from './Constellation'
@@ -17,6 +19,12 @@ export default function LiveTab({ onSend, onOpenSpecialistsTabWith }: LiveTabPro
   const selectedTaskId = useSpecialistsStore((s) => s.selectedTaskId)
   const selectTask = useSpecialistsStore((s) => s.selectTask)
   const decisions = useSpecialistsStore((s) => s.liveDecisions)
+  const thinkerModels = useSettingsStore((s) => s.thinkerModels)
+  // The nodes name each model by its display name; ask for the lists if no other page has yet (as the Specialists tab does).
+  const linkUp = useConnectionStore((s) => s.link === 'up')
+  useEffect(() => {
+    if (linkUp && thinkerModels === null) onSend({ type: 'get_thinker_models' })
+  }, [linkUp, thinkerModels, onSend])
 
   const [now, setNow] = useState(() => Date.now())
 
@@ -26,8 +34,8 @@ export default function LiveTab({ onSend, onOpenSpecialistsTabWith }: LiveTabPro
   }, [])
 
   const { nodes, roster } = useMemo(
-    () => constellation({ tasks, specialists, now, decisions }),
-    [tasks, specialists, now, decisions]
+    () => constellation({ tasks, specialists, now, decisions, agents: thinkerModels?.agents }),
+    [tasks, specialists, now, decisions, thinkerModels?.agents]
   )
 
   // Finished runs linger on the map for 10 minutes; only live ones count as working.

@@ -51,6 +51,7 @@ import { jobManager, routineJobOutcome, type Job } from './job-manager';
 import { agentsPromptBlock, applyAgentsUpdate, checkDispatch } from './agents/agent-policy';
 import { jobAnnouncement, opencodeWebPath } from './job-progress';
 import { jobGroups } from './job-groups';
+import { isE2E } from './e2e-mode';
 import { echoTailMs, isSelfEcho } from './barge-in';
 import { APPROVAL_TIMEOUT_MS, ApprovalBroker, type ApprovalNeed, approvalNeeded, connectorApprovalNeed, noWindowReply, withCallerSession, type YuriApprovalRequest } from './approvals';
 import { ConnectorHub, type ConnectorApproval } from './connectors/hub';
@@ -1735,6 +1736,8 @@ export class DaemonServer {
       console.log(`[YURI:daemon] WebSocket server listening on ${host}:${p}`);
       // How a window finds the token when main did not fork this daemon (dev: turbo starts it).
       try { writeTokenFile(auth.token); } catch (err) { console.error('[YURI:daemon] Could not write the socket token:', err); }
+      // Test mode: no Gemini-backed background work (embeddings, extraction, compaction) — e2e-mode.ts.
+      if (isE2E()) return;
       // After startup settles: embed the user's notes in the background.
       setTimeout(() => {
         try { this.scheduleEmbedBackfill(); } catch (err) { this.reportVaultError(err); }
@@ -4107,6 +4110,20 @@ ${agentsPromptBlock(agents)}` }] }],
         this.headphones = payload.headphones === true;
         break;
 
+      // Test mode only (e2e-mode.ts): plays the part of Gemini choosing a tool, so the e2e suite can drive the
+      // real tool path without a Live session. Absent from the switch outside test mode, like any unknown type.
+      case 'e2e_tool_call': {
+        // Compiled out of the shipped daemon (e2e-build.d.ts); refused at runtime outside test mode as well.
+        if (typeof __YURI_E2E_BUILD__ !== 'undefined' && __YURI_E2E_BUILD__ && isE2E()) {
+          const requestId = payload.requestId;
+          const name = typeof payload.name === 'string' ? payload.name : '';
+          void this.toolAgent.handleToolCall(name, payload.args && typeof payload.args === 'object' ? payload.args : {})
+            .then((result) => replyTo({ type: 'e2e_tool_result', requestId, result }))
+            .catch((err) => replyTo({ type: 'e2e_tool_result', requestId, result: { success: false, error: String(err?.message ?? err) } }));
+        }
+        break;
+      }
+
       // A message TYPED in the app's composer (task / requirement / info / link).
       case 'user_text':
         if (!session) return;
@@ -4377,7 +4394,9 @@ ${agentsPromptBlock(agents)}` }] }],
    * for models; a never-checked one only runs its cached `--version` check (`warm`).
    */
   private async handleGetThinkerModels(ws: WebSocket, force = false): Promise<void> {
-    const providers = await opencodeBrain.listModels();
+    // Test mode: the real opencode never starts (the e2e fake brain stands in for it, e2e-mode.ts), so asking it for
+    // providers would wait forever; its models come through the router's agents like every other brain's.
+    const providers = isE2E() ? null : await opencodeBrain.listModels();
     const agents = await brain.agentsInfo({ force });
     this.send(ws, { type: 'thinker_models', providers: providers ?? [], available: providers !== null, agents });
   }

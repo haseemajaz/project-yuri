@@ -743,8 +743,12 @@ button.chip.tm-idle:hover {
   stroke: none;
 }
 
+/* The orb's halo is drawn wider than its square canvas; fading the canvas to a circle keeps the canvas edge from
+   showing as a dark square (caught by the e2e screens, apps/e2e). Solid to 80% so the particles keep their rim. */
 .sp-orb {
   display: block;
+  -webkit-mask-image: radial-gradient(closest-side, black 80%, transparent);
+  mask-image: radial-gradient(closest-side, black 80%, transparent);
 }
 
 @media (prefers-reduced-motion: reduce) {

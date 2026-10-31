@@ -198,6 +198,12 @@ export default function SpecialistsTab({
   // A file that is already a specialist's source is not "an agent you can add": offering it again invited a
   // duplicate. It stays in the store for that specialist's "Changed on disk — review update".
   const imports = allImports.filter((offer) => !specialists.some((s) => s.source?.path === offer.path))
+  // The cards show each model by its display name, which comes from the agents' model lists; without this the tab
+  // showed raw id fragments until the form was opened once (found by the e2e screens, apps/e2e).
+  const modelsLoading = useSettingsStore((s) => s.thinkerModels === null)
+  useEffect(() => {
+    if (linkUp && modelsLoading) onSend({ type: 'get_thinker_models' })
+  }, [linkUp, modelsLoading, onSend])
 
   useEffect(() => {
     if (!linkUp) return

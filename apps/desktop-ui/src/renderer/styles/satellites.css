@@ -126,6 +126,9 @@
   height: 100%;
   display: block;
   pointer-events: none;
+  /* As .sp-orb: fade the square canvas to a circle so its edge never shows. */
+  -webkit-mask-image: radial-gradient(closest-side, black 80%, transparent);
+  mask-image: radial-gradient(closest-side, black 80%, transparent);
 }
 
 /* Tethers show only while Yuri deals with a run directly (lib/team/tether.ts); otherwise the orbs stand alone. */
