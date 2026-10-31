@@ -89,6 +89,30 @@ export function agentLabel(agent: string): string {
 }
 
 /**
+ * Line shown in the live transcript when a task has no log entries yet.
+ * Unfinished tasks starting/thinking say who they wait for and how long; finished tasks say "No steps recorded.".
+ */
+export function waitingLine(
+  task: Pick<BrainProgress, 'stage' | 'startedAt' | 'updatedAt'>,
+  modelLabel: string,
+  now: number
+): string {
+  if (isFinished(task)) return 'No steps recorded.'
+  switch (task.stage) {
+    case 'queued':
+    case 'starting':
+    case 'thinking':
+    case 'retrying': {
+      const label = modelLabel.trim() || 'the model'
+      const elapsed = taskElapsed(task, now)
+      return `Waiting for ${label} to reply · ${elapsed}`
+    }
+    default:
+      return 'No steps recorded.'
+  }
+}
+
+/**
  * The Doing pill's text for a think while one runs ("Thinking — reading server.ts"); null when
  * none does, so the fixed label stands. A think asks the newest running one.
  */

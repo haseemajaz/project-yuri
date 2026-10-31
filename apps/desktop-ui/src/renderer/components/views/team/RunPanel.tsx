@@ -1,11 +1,11 @@
-import { useMemo } from 'react'
+import { useEffect, useMemo, useState } from 'react'
 import { useBrainTasksStore } from '../../../stores/brainTasks'
 import { useSpecialistsStore } from '../../../stores/specialists'
 import { usePermissionsStore } from '../../../stores/permissions'
 import { useAgentWatchStore } from '../../../stores/agent-watch'
 import { useSpendStore } from '../../../stores/spend'
 import { useSettingsStore } from '../../../stores/settings'
-import { isCancellable, stageLabel, taskElapsed } from '../../../lib/brain-progress'
+import { isCancellable, stageLabel, taskElapsed, waitingLine } from '../../../lib/brain-progress'
 import { levelLabel, modelDisplayName } from '../../../lib/team/specialist-ui'
 import { reasonTypeLabel } from '../../../lib/team/decisions'
 import { Icon } from '../../ui'
@@ -36,6 +36,16 @@ export default function RunPanel({
 
   const task = tasks.find((t) => t.taskId === taskId)
   const runDecisions = liveDecisions.filter((row) => row.runId === task?.jobId || row.runId === task?.taskId)
+
+  const [now, setNow] = useState(() => Date.now())
+  useEffect(() => {
+    const id = setInterval(() => setNow(Date.now()), 1000)
+    return () => clearInterval(id)
+  }, [])
+
+  const modelLabel =
+    (task?.model ? modelDisplayName(thinkerModels?.agents, task.agent, task.model) : '') ||
+    'the model'
 
   const specialist = task?.specialistId
     ? specialists.find((s) => s.id === task.specialistId)
@@ -175,7 +185,7 @@ export default function RunPanel({
           </div>
           <div>
             <dt>Elapsed</dt>
-            <dd>{taskElapsed(task, Date.now())}</dd>
+            <dd>{taskElapsed(task, now)}</dd>
           </div>
           <div>
             <dt>Cost</dt>
@@ -209,7 +219,7 @@ export default function RunPanel({
                     })}  ${l.text}`
                 )
                 .join('\n')
-            : 'No steps recorded.'}
+            : waitingLine(task, modelLabel, now)}
         </pre>
       </div>
     </aside>
