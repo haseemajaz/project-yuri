@@ -52,6 +52,46 @@ describe('handleSpecialistMessage', () => {
     expect(x.decisions.setVerdict).toHaveBeenCalledWith('d1', 'always_fine');
     expect(x.broadcastPolicy).toHaveBeenCalled();
   });
+  it('an import keeps its source file, and a reviewed update saves the new hash', async () => {
+    const x = setup();
+    const offer = { kind: 'claude', path: '/u/.claude/agents/a.md', sha256: 'abc' };
+    const imports = { offers: () => [offer], dismiss: vi.fn() } as any;
+    x.svc.create.mockResolvedValue({ ok: true, specialist: { id: 'sp_new' } });
+    await handleSpecialistMessage(x.svc, x.history, { type: 'create_specialist', requestId: 'c', input: { name: 'A', source: { path: offer.path, sha256: 'abc' } } }, x.reply, x, imports);
+    expect(x.svc.create.mock.calls[0][3]).toMatchObject({ kind: 'claude', path: offer.path, sha256: 'abc' });
+    await handleSpecialistMessage(x.svc, x.history, { type: 'update_specialist', requestId: 'u', id: 'sp_1', patch: {}, source: { path: offer.path, sha256: 'abc' } }, x.reply, x, imports);
+    expect(x.svc.update.mock.calls[0][4]).toMatchObject({ path: offer.path, sha256: 'abc' });
+    await handleSpecialistMessage(x.svc, x.history, { type: 'update_specialist', requestId: 'u2', id: 'sp_1', patch: {}, source: { path: offer.path, sha256: 'forged' } }, x.reply, x, imports);
+    expect(x.svc.update.mock.calls[1][4]).toBeUndefined();
+  });
+  it('a decision takes one verdict; the changed row goes back to every window', async () => {
+    const x = setup(); const broadcastDecision = vi.fn();
+    await handleSpecialistMessage(x.svc, x.history, { type: 'set_decision_verdict', requestId: 'v', id: 'd1', verdict: 'wrong' }, x.reply, { ...x, broadcastDecision });
+    expect(broadcastDecision).toHaveBeenCalledWith({ id: 'd1', verdict: 'wrong' });
+    x.decisions.get.mockReturnValue({ id: 'd1', kind: 'shell', target: 'git status', reasonType: 'brain', verdict: 'wrong' });
+    x.decisions.addRule.mockClear();
+    await handleSpecialistMessage(x.svc, x.history, { type: 'set_decision_verdict', requestId: 'v2', id: 'd1', verdict: 'always_fine' }, x.reply, x);
+    expect(x.decisions.addRule).not.toHaveBeenCalled();
+    expect(x.messages.at(-1)).toMatchObject({ ok: false, errors: { verdict: 'You already answered that one.' } });
+  });
+  it('a newer verdict on the same pattern replaces the older rule', async () => {
+    const x = setup();
+    x.decisions.rules.mockReturnValue([{ id: 'old', kind: 'shell', pattern: 'git status', decision: 'deny', source: 'user_verdict' }, { id: 'keep', kind: 'shell', pattern: 'git diff', decision: 'deny', source: 'user_verdict' }]);
+    await handleSpecialistMessage(x.svc, x.history, { type: 'set_decision_verdict', id: 'd1', verdict: 'always_fine' }, x.reply, x);
+    expect(x.decisions.deleteRule).toHaveBeenCalledWith('old');
+    expect(x.decisions.deleteRule).not.toHaveBeenCalledWith('keep');
+  });
+  it.each([
+    ['shell', 'git status && rm -rf build'],
+    ['shell', `grep ${'x'.repeat(130)}`],
+    ['edit', 'Edit'],
+    ['read', '/a.ts'],
+  ])('refuses a verdict that would make a too-broad rule (%s %s)', async (kind, target) => {
+    const x = setup(); x.decisions.get.mockReturnValue({ id: 'd1', kind, target, reasonType: 'brain', verdict: null });
+    await handleSpecialistMessage(x.svc, x.history, { type: 'set_decision_verdict', id: 'd1', verdict: 'always_fine' }, x.reply, x);
+    expect(x.decisions.addRule).not.toHaveBeenCalled();
+    expect(x.decisions.setVerdict).not.toHaveBeenCalled();
+  });
   it('edit verdict scopes the policy to that path directory', async () => {
     const x = setup(); x.decisions.get.mockReturnValue({ id: 'd1', kind: 'edit', target: '/repo/src/a.ts', reasonType: 'brain' });
     await handleSpecialistMessage(x.svc, x.history, { type: 'set_decision_verdict', id: 'd1', verdict: 'wrong' }, x.reply, x);

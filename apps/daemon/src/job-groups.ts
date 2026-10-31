@@ -21,6 +21,12 @@ export class JobGroups {
     return true;
   }
 
+  /** Whether this job is still awaited by a group. */
+  isMember(jobId: string): boolean {
+    for (const g of this.groups.values()) if (g.pending.has(jobId)) return true;
+    return false;
+  }
+
   /**
    * A job ended with this announcement. For a group member, returns the combined announcement once the last
    * member is in (and forgets the group), else null — the caller says nothing yet. Any other job's comes back

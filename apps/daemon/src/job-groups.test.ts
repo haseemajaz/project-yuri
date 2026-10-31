@@ -34,6 +34,15 @@ describe('JobGroups', () => {
     expect(g.join('big', 'j6')).toBe(false);
   });
 
+  it('knows which jobs a group still awaits', () => {
+    const g = new JobGroups();
+    g.join('r', 'j1');
+    expect(g.isMember('j1')).toBe(true);
+    expect(g.isMember('j2')).toBe(false);
+    g.finish('j1', 'done');
+    expect(g.isMember('j1')).toBe(false);
+  });
+
   it('a single part is announced as itself', () => {
     expect(groupAnnouncement('g', ['only'])).toBe('only');
   });

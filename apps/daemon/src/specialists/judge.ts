@@ -3,7 +3,7 @@ import type { BrainId } from '../brain/brain-choice';
 import type { BrainRouter } from '../brain/brain-router';
 import type { SpecialistService } from './service';
 import { hardLine, normalizeRequest } from './hard-lines';
-import { DEFAULT_RULES, folderGrant, matchRule, projectScriptRules } from './rules';
+import { defaultRulesFor, folderGrant, matchRule, projectScriptRules } from './rules';
 import { judgePrompt, parseVerdict } from './judge-prompt';
 import { redactGrants } from '../job-progress';
 
@@ -23,7 +23,8 @@ export class SpecialistJudge {
     if (request.kind === 'shell' && !(run.shellJudgeable ?? this.d.shellJudgeable(run.agent))) return emit('user', 'hard_line', 'commands ask you on this agent');
     if (request.kind === 'subagent') return emit('user', 'hard_line', 'sub-agent requests ask you');
     if (folderGrant(request, spec, this.d.realpath)) return emit('allow', 'grant', 'Inside the specialist folders');
-    const rules = [...this.d.store.rules(), ...DEFAULT_RULES.map((r: any) => ({ ...r, id: 'default', source: 'default', createdAt: 0 })), ...projectScriptRules(run.cwd, this.d.readJson).map((r: any) => ({ ...r, id: 'project', source: 'default', createdAt: 0 }))];
+    const scripts = spec.permission === 'readonly' ? [] : projectScriptRules(run.cwd, this.d.readJson);
+    const rules = [...this.d.store.rules(), ...defaultRulesFor(spec.permission).map((r: any) => ({ ...r, id: 'default', source: 'default', createdAt: 0 })), ...scripts.map((r: any) => ({ ...r, id: 'project', source: 'default', createdAt: 0 }))];
     const rule = matchRule(request, rules);
     if (rule) return emit(rule.decision, rule.source === 'default' ? 'rule' : 'verdict_rule', `Matched ${rule.pattern}`);
     const now = this.d.now?.() ?? Date.now(), day = localDayKey(now);

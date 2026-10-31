@@ -125,6 +125,8 @@ export class SpecialistStore {
     patch: Partial<SpecialistInput> & { enabled?: boolean },
     by: 'user' | 'yuri',
     reason: string,
+    /** The imported file this save was reviewed from (its new hash), so "Changed on disk" clears. */
+    source?: NonNullable<Specialist['source']>,
   ): Specialist | null {
     const previous = this.get(id);
     if (!previous) return null;
@@ -135,7 +137,7 @@ export class SpecialistStore {
       ...patch,
       id,
       enabled: patch.enabled ?? previous.enabled,
-      source: previous.source,
+      source: source ?? previous.source,
       createdAt: previous.createdAt,
       updatedAt,
       changedBy: by,
@@ -143,7 +145,7 @@ export class SpecialistStore {
     const update = this.db.prepare(
       `UPDATE specialists SET name = ?, initials = ?, good_at = ?, instructions = ?, agent = ?,
        model = ?, effort = ?, permission = ?, folders_json = ?, connectors_json = ?, skills_json = ?,
-       enabled = ?, updated_at = ?, changed_by = ?, color = ?, time_limit_min = ? WHERE id = ?`,
+       enabled = ?, updated_at = ?, changed_by = ?, color = ?, time_limit_min = ?, source_json = ? WHERE id = ?`,
     );
 
     try {
@@ -152,7 +154,8 @@ export class SpecialistStore {
         update.run(
           next.name, next.initials, next.goodAt, next.instructions, next.agent, next.model, next.effort,
           next.permission, JSON.stringify(next.folders), JSON.stringify(next.connectors),
-          JSON.stringify(next.skills), next.enabled ? 1 : 0, updatedAt, by, next.color, next.timeLimitMin, id,
+          JSON.stringify(next.skills), next.enabled ? 1 : 0, updatedAt, by, next.color, next.timeLimitMin,
+          next.source ? JSON.stringify(next.source) : null, id,
         );
       })();
     } catch (error) {

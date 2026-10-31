@@ -579,7 +579,8 @@ export class DaemonServer {
         return ep ? { url: ep.url, token: ep.token, baseUrl: ep.baseUrl } : null;
       },
       briefFor: (run) => this.brainHandlers().forRun(run).brief(run.sessionId || `brain_${run.id}`),
-      specialistConnectors: async (id) => this.specialists.get(id)?.connectors ?? null,
+      // Only asked for a specialist's run, so a specialist that is gone (deleted, undone) gets none, never all.
+      specialistConnectors: async (id) => this.specialists.get(id)?.connectors ?? [],
       judge: (run, toolName, input) => this.judgeRunApproval(run, toolName, input),
       hasWindow: () => this.clients.size > 0,
       speakDeny: (run, _toolName, input) => {
@@ -803,7 +804,8 @@ export class DaemonServer {
       realpath: (value) => fs.realpathSync.native(value),
       readJson: (value) => JSON.parse(fs.readFileSync(value, 'utf8')),
       shellJudgeable: (agent) => agent === 'claude' && CLAUDE_SHELL_JUDGEABLE,
-      broadcast: (row) => this.broadcast({ type: 'specialist_decision', decision: row }),
+      // `row`, as CLAUDE.md §4 names it and the renderer reads it.
+      broadcast: (row) => this.broadcast({ type: 'specialist_decision', row }),
     });
     this.toolAgent.setSpecialistService(this.specialists);
     this.routines.setBridges({
@@ -3870,6 +3872,7 @@ ${agentsPromptBlock(agents)}` }] }],
         decisions: this.specialistDecisions,
         markSeen: () => this.markDecisionsSeen(),
         broadcastPolicy: () => this.broadcast(this.specialistPolicySnapshot()),
+        broadcastDecision: (row) => this.broadcast({ type: 'specialist_decision', row }),
       }, {
         offers: () => scanImports({ home: os.homedir(), projectDirs: this.config.projectDirs ?? [], read: (file) => { try { return fs.readFileSync(file, 'utf8'); } catch { return null; } }, list: (dir) => { try { return fs.readdirSync(dir); } catch { return []; } }, realpath: (value) => fs.realpathSync.native(value), dismissed: this.dismissedSpecialistImports() }),
         dismiss: (file) => this.dismissSpecialistImport(file),

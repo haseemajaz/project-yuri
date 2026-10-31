@@ -59,6 +59,19 @@ describe('dispatch_subagent specialist selection', () => {
     expect(result.result).toContain('in group "review pr"');
   });
 
+  it('a cancelled group member counts as back, so the rest of the group is still announced', async () => {
+    dispatch.mockClear();
+    dispatch.mockImplementationOnce((agent: string, task: string, cwd?: string, opts?: unknown) => ({ id: 'job_cancel', agent, task, cwd, opts, logFile: '/tmp/job.log' }));
+    const { jobGroups } = await import('../job-groups');
+    await dispatchTool(toolAgent())({ agent: 'opencode', task: 'review the UI', specialist: 'Code reviewer', group: 'pr 9' } as any, {} as any);
+    const opts = dispatch.mock.calls[0]?.[3] as any;
+    jobGroups.join('pr 9', 'job_other');
+    opts.onSettled({ id: 'job_cancel', status: 'cancelled' });
+    const combined = jobGroups.finish('job_other', 'backend report');
+    expect(combined).toContain('All 2 parts of "pr 9" are back');
+    expect(combined).toContain("The Code reviewer's part was cancelled before it finished.");
+  });
+
   it('specialist dispatch passes no model or workers and says Handing that to', async () => {
     dispatch.mockClear();
     const result: any = await dispatchTool(toolAgent())({ agent: 'opencode', task: 'review this', specialist: 'the code reviewer' } as any, {} as any);

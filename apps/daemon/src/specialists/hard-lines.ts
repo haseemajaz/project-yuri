@@ -9,6 +9,8 @@ export interface JudgeRequest {
   paths: string[];
   cwd: string;
   connectorWrite?: boolean;
+  /** A web fetch or search tool. */
+  network?: boolean;
 }
 
 export interface HardLine {
@@ -17,6 +19,24 @@ export interface HardLine {
 }
 
 const SUBAGENT = /^(agent|task|invoke_subagent|define_subagent|manage_subagents|browser_subagent|dispatch_subagent|spawn_agent|subagent)$/i;
+// Kinds come from EXACT tool names (Claude Code, opencode permission names, agy). A substring test once read
+// `mcp__github__merge_pull_request` ("meRGe") and Slack `post_to_channeLS` as reads, which `read *` allows.
+const READ_TOOLS = new Set([
+  'read', 'glob', 'grep', 'ls', 'list', 'notebookread',
+  'view_file', 'view_file_outline', 'view_code_item', 'list_dir', 'grep_search', 'find_by_name', 'codebase_search',
+]);
+const EDIT_TOOLS = new Set([
+  'edit', 'write', 'multiedit', 'notebookedit', 'patch', 'apply_patch',
+  'write_to_file', 'replace_file_content', 'multi_replace_file_content',
+]);
+const SHELL_TOOLS = new Set([
+  'bash', 'bashoutput', 'killshell', 'killbash', 'shell', 'run_command', 'send_command_input', 'notebook_execution',
+]);
+/** Tools that send a request out (a URL or query can carry anything the run has read), like curl. */
+const NETWORK_TOOLS = new Set(['webfetch', 'websearch', 'web_fetch', 'web_search', 'read_url_content', 'search_web']);
+/** A connector tool whose own name says it only reads (`get_issue`, `listChannels`, `search_messages`). */
+const READ_ONLY_LEAF = /^(?:get|list|search|read|find|fetch|query|view|describe|lookup|count)(?:_|[A-Z]|$)/;
+const WRITE_WORDS = /write|send|post|create|update|delete|merge|remove|close|publish|upload|move|archive|invite|set|add|charge|pay|transfer/i;
 const SEPARATOR = new Set([';', '&&', '||', '|', '\n']);
 const REDIRECTS = new Set(['>', '>>', '2>', '&>', '>|']);
 const WRAPPERS = new Set([
@@ -43,8 +63,15 @@ function collectPaths(value: unknown): string[] {
   const object = objectValue(value);
   const paths: string[] = [];
   for (const [key, child] of Object.entries(object)) {
-    if (typeof child === 'string' && /(?:path|file|directory|folder|cwd)/i.test(key)) {
+    const pathKey = /(?:path|file|directory|folder|cwd|resource)/i.test(key);
+    if (typeof child === 'string' && pathKey) {
       paths.push(child);
+    } else if (Array.isArray(child) && pathKey) {
+      // Every entry counts: checking only the first let `[in-folder/a.ts, ~/.zshrc]` through the folder grant.
+      for (const entry of child) {
+        if (typeof entry === 'string') paths.push(entry);
+        else paths.push(...collectPaths(entry));
+      }
     } else if (child && typeof child === 'object') {
       paths.push(...collectPaths(child));
     }
@@ -60,15 +87,20 @@ export function normalizeRequest(
   home: string,
 ): JudgeRequest {
   const inputObject = objectValue(input);
+  const name = toolName.trim().toLowerCase();
+  // `mcp__<server>__<tool>` (Claude Code): an outside MCP server is a connector; Yuri's own `yuri` server
+  // (recall, remember, ask…) is not, and the hub still asks for its connector writes itself.
+  const mcp = /^mcp__([^_]+(?:_[^_]+)*?)__(.+)$/.exec(toolName.trim());
+  const hubTool = /connected_tool|connector/.test(name);
   let kind: DecisionKind = SUBAGENT.test(toolName)
     ? 'subagent'
-    : /edit|write|patch/i.test(toolName)
+    : EDIT_TOOLS.has(name)
       ? 'edit'
-      : /read|cat|grep|rg|glob|list|ls|find/i.test(toolName)
+      : READ_TOOLS.has(name)
         ? 'read'
-        : /bash|shell|run_command/i.test(toolName)
+        : SHELL_TOOLS.has(name)
           ? 'shell'
-          : /connector/i.test(toolName)
+          : (mcp && mcp[1] !== 'yuri') || hubTool
             ? 'connector'
             : 'other';
   const command = typeof inputObject.command === 'string'
@@ -94,9 +126,19 @@ export function normalizeRequest(
     ...(command ? { command } : {}),
     paths,
     cwd: absolutePath(cwd, cwd, home),
-    connectorWrite: kind === 'connector'
-      && /write|send|post|create|update|delete/i.test(`${toolName} ${JSON.stringify(input)}`),
+    connectorWrite: kind === 'connector' && connectorWrites(mcp ? mcp[2]! : toolName, hubTool, input),
+    ...(NETWORK_TOOLS.has(name) ? { network: true } : {}),
   };
+}
+
+/**
+ * Whether a connector call may change something. An outside MCP tool is a write unless its own name
+ * starts with a read verb; Yuri's hub wrapper names the real tool in its input, so that is read too.
+ * Unsure reads as a write: a write always asks the user.
+ */
+function connectorWrites(leaf: string, hubTool: boolean, input: unknown): boolean {
+  if (hubTool) return WRITE_WORDS.test(`${leaf} ${JSON.stringify(input ?? '')}`);
+  return !READ_ONLY_LEAF.test(leaf) || WRITE_WORDS.test(leaf.replace(READ_ONLY_LEAF, ''));
 }
 
 function tokenize(command: string): { tokens: string[]; parseable: boolean } {
@@ -414,7 +456,8 @@ function isSecret(value: string, cwd: string, home: string, realpath: (value: st
   const relative = path.relative(resolvedHome, target);
   return /(^|\/)\.env(?:\.|$)/i.test(target)
     || /\.(?:pem|key)$/i.test(target)
-    || /^(?:\.ssh|\.aws|\.yuri)(?:\/|$)/.test(relative)
+    || /^(?:\.ssh|\.aws|\.yuri|\.kube|\.gnupg|\.docker|\.config\/gh|\.config\/gcloud)(?:\/|$)/.test(relative)
+    || /^(?:\.netrc|\.npmrc|\.pypirc|\.git-credentials)$/.test(relative)
     || /^\.config\/opencode\/[^/]+\.json$/.test(relative);
 }
 
@@ -450,6 +493,7 @@ export function hardLine(
   // Sub-agent tools and connector writes always remain with the user.
   if (request.connectorWrite) return { hit: true, reason: 'connector writes always ask you' };
   if (request.kind === 'subagent' || SUBAGENT.test(request.tool)) return { hit: true, reason: 'sub-agents always ask you' };
+  if (request.network) return { hit: true, reason: 'uses the network' };
 
   const resolve = (value: string, cwd = request.cwd) => resolvedPath(value, cwd, specialist.home, realpath);
   const roots = specialist.folders.map((folder) => resolve(folder));

@@ -586,6 +586,15 @@ export class ToolAgentImpl implements ToolAgent {
               specialist: specialistRun,
               ...(brief ? { brief } : {}),
               ...(check ? { check } : {}),
+              // A cancelled job is never announced (no onComplete), so a group would wait for it forever and
+              // the other members' reports would never be told. Count it as back, with a part that says so.
+              ...(group ? {
+                onSettled: (settled: { id: string; status: string }) => {
+                  if (settled.status !== 'cancelled' || !jobGroups.isMember(settled.id)) return;
+                  const text = jobGroups.finish(settled.id, `The ${specialist.name}'s part was cancelled before it finished.`);
+                  if (text) import('../tasks/task-scheduler').then((m) => m.getTaskScheduler().announce(text)).catch(() => {});
+                },
+              } : {}),
             });
             recordDispatchedJob(job, task, { 'specialist': specialist.name, 'cwd from': 'specialist folders', ...(group ? { group } : {}) });
             const grouped = group ? jobGroups.join(group, job.id) : false;

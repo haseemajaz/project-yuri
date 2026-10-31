@@ -90,6 +90,30 @@ describe('YuriSpecialistTools', () => {
     db.close();
   });
 
+  it('widening an edits specialist (a new folder, another agent) needs a yes; a no keeps them', async () => {
+    const { db, tools, ask, svc } = setup();
+    ask.mockResolvedValue('yes');
+    await tools.create({ ...good, permission: 'edits' }, 'created');
+    ask.mockClear().mockResolvedValue('no');
+    const res = await tools.update(undefined, 'Code reviewer', { folders: ['/projects/app', '/projects/other'] }, 'more room');
+    expect(res.success).toBe(true);
+    expect(ask).toHaveBeenCalledWith(expect.objectContaining({ kind: 'specialist_rights', target: expect.stringContaining('/projects/other') }));
+    expect(svc.byName('Code reviewer')?.folders).toEqual(['/projects/app']);
+    ask.mockClear().mockResolvedValue('yes');
+    await tools.update(undefined, 'Code reviewer', { folders: ['/projects/app', '/projects/other'] }, 'more room');
+    expect(svc.byName('Code reviewer')?.folders).toEqual(['/projects/app', '/projects/other']);
+    db.close();
+  });
+
+  it('a readonly specialist may change folders and narrowing never asks', async () => {
+    const { db, tools, ask, svc } = setup();
+    await tools.create(good, 'created');
+    await tools.update(undefined, 'Code reviewer', { folders: ['/projects/other'] }, 'moved');
+    expect(ask).not.toHaveBeenCalled();
+    expect(svc.byName('Code reviewer')?.folders).toEqual(['/projects/other']);
+    db.close();
+  });
+
   it('create with edits asks specialist_rights; a yes saves it as edits', async () => {
     const { db, tools, ask, svc } = setup();
     ask.mockResolvedValue('yes');

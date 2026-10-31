@@ -204,13 +204,15 @@ export default function SpecialistForm({
         requestId: reqId,
         id: editing.id,
         patch: payload,
+        // Reviewing a "Changed on disk" update: the file's new hash, so the button clears once saved.
+        ...(source ? { source } : {}),
       })
     } else {
       onSend({
         type: 'create_specialist',
         requestId: reqId,
-        input: payload,
-        ...(source ? { source } : {}),
+        // Inside `input`, where the daemon reads it: beside it, every import was saved with no source.
+        input: source ? { ...payload, source } : payload,
       })
     }
   }

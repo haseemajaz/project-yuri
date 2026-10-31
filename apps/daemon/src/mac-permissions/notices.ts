@@ -24,7 +24,10 @@ export class MacPermissionNotices {
 
   raise(need: MacPermissionNeed): boolean {
     const last = this.raisedAt.get(need.kind);
-    if (this.open.has(need.kind) || (last !== undefined && this.now() - last < THROTTLE_MS)) return false;
+    // The throttle alone decides. "Still open" once blocked every later card of that kind until it was granted,
+    // so a card nobody saw (raised with no window open, or lost in a reload) silenced that kind for good.
+    // Past the throttle a new failure sends the card again; windows replace the one they hold by kind.
+    if (last !== undefined && this.now() - last < THROTTLE_MS) return false;
     this.raisedAt.set(need.kind, this.now());
     this.open.add(need.kind);
     this.send({ type: 'mac_permission_needed', ...need });

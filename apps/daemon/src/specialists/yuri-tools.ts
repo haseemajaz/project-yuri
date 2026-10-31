@@ -1,3 +1,4 @@
+import * as path from 'node:path';
 import type { ToolResult } from '@yuri/shared-types';
 import type { SpecialistService } from './service';
 import { specialistRightsNeed, type ApprovalNeed } from '../approvals';
@@ -48,15 +49,19 @@ export function makeYuriSpecialistTools(d: YuriSpecialistToolsDeps) {
         }
 
         let downgraded = false;
-        if (permission === 'edits') {
+        const connectors = Array.isArray(inp.connectors) ? inp.connectors.map(String) : [];
+        if (permission === 'edits' || connectors.length) {
           const folders = Array.isArray(inp.folders) ? inp.folders.map(String) : [];
-          const need = specialistRightsNeed(name, folders);
+          const need = specialistRightsNeed(name, folders, { edits: permission === 'edits', connectors });
           const answer = await approvals.ask(need);
           if (answer !== 'yes') {
-            const agents = await (svc as any).agents();
-            const facts = agents.find((a: any) => a.agent === agent);
-            const support = levelSupport(facts);
-            permission = support.readonly.ok ? 'readonly' : 'ask';
+            if (permission === 'edits') {
+              const agents = await (svc as any).agents();
+              const facts = agents.find((a: any) => a.agent === agent);
+              const support = levelSupport(facts);
+              permission = support.readonly.ok ? 'readonly' : 'ask';
+            }
+            inp.connectors = [];
             downgraded = true;
           }
         }
@@ -108,15 +113,30 @@ export function makeYuriSpecialistTools(d: YuriSpecialistToolsDeps) {
           if (given(v)) clean[k] = v;
         }
 
+        // Anything that widens what a specialist may do needs the user's on-screen yes, not only raising it to
+        // `edits`: on an `edits` specialist new folders or another agent widen where it writes unasked, and a
+        // new connector at any level lets it read that account. A no keeps those fields as they were.
         let downgraded = false;
-        if (clean.permission === 'edits' && specialist.permission !== 'edits') {
-          const folders = Array.isArray(clean.folders)
-            ? clean.folders.map(String)
-            : specialist.folders;
-          const need = specialistRightsNeed(specialist.name, folders);
+        const resolved = (list: string[]) => list.map((f) => path.resolve(f));
+        const raising = clean.permission === 'edits' && specialist.permission !== 'edits';
+        const willEdit = (clean.permission ?? specialist.permission) === 'edits';
+        const folders = Array.isArray(clean.folders) ? clean.folders.map(String) : specialist.folders;
+        const newFolders = resolved(folders).filter((f) => !resolved(specialist.folders).includes(f));
+        const newConnectors = Array.isArray(clean.connectors)
+          ? clean.connectors.map(String).filter((c) => !specialist.connectors.includes(c))
+          : [];
+        const newAgent = typeof clean.agent === 'string' && clean.agent !== specialist.agent ? clean.agent : undefined;
+        const widerEdits = raising || (willEdit && (newFolders.length > 0 || newAgent !== undefined));
+        if (widerEdits || newConnectors.length) {
+          const need = specialistRightsNeed(specialist.name, folders, {
+            edits: widerEdits, connectors: newConnectors, ...(widerEdits && newAgent ? { agent: newAgent } : {}),
+          });
           const answer = await approvals.ask(need);
           if (answer !== 'yes') {
-            delete clean.permission; // keep existing level
+            if (raising) delete clean.permission; // keep existing level
+            if (widerEdits && newFolders.length) delete clean.folders;
+            if (widerEdits && newAgent) { delete clean.agent; delete clean.model; delete clean.effort; }
+            if (newConnectors.length) delete clean.connectors;
             downgraded = true;
           }
         }
@@ -128,7 +148,7 @@ export function makeYuriSpecialistTools(d: YuriSpecialistToolsDeps) {
         }
 
         const updated = res.specialist;
-        const msg = `Done — Yuri changed the ${updated.name}: ${reason || 'updated'}${downgraded ? ' (edits permission not confirmed, kept at ' + updated.permission + ')' : ''}. Tell the user in one sentence.`;
+        const msg = `Done — Yuri changed the ${updated.name}: ${reason || 'updated'}${downgraded ? ' (the wider rights were not confirmed, so those fields were kept as they were)' : ''}. Tell the user in one sentence.`;
         speak?.(`I've updated the ${updated.name}.`);
         return ok('update_specialist', msg);
       } catch (e: any) {
