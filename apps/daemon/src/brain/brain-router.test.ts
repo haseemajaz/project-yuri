@@ -317,6 +317,49 @@ describe('runJob', () => {
     }
   });
 
+  describe('specialist stall', () => {
+    afterEach(() => { vi.useRealTimers(); });
+
+    it('retries a specialist whose model sends nothing, once, inside its time limit', async () => {
+      vi.useFakeTimers();
+      const silent = (_t: string, _c: string, o: any) => new Promise<string>((_r, reject) => {
+        o.onSession?.('ses_silent');
+        o.signal.addEventListener('abort', () => { const e = new Error('cancelled'); e.name = 'AbortError'; reject(e); });
+      });
+      const runJob = vi.fn(silent).mockImplementationOnce(silent).mockImplementationOnce(async () => 'review done');
+      const claude = fakeBrain('claude', { runJob });
+      const { router } = setup([claude], [claudeChoice]);
+      const p = router.runJob('review it', '/w', { specialist });
+      await vi.advanceTimersByTimeAsync(ROUTINE_STALL_MS + 30_000);
+      expect(await p).toBe('review done');
+      expect(runJob).toHaveBeenCalledTimes(2);
+      const second = runJob.mock.calls[1]![2] as any;
+      expect(second.timeoutMs).toBeLessThan(specialist.timeLimitMs - ROUTINE_STALL_MS);
+    });
+
+    it('leaves a specialist alone once its model has started a step', async () => {
+      vi.useFakeTimers();
+      const thinking = vi.fn((_t: string, _c: string, o: any) => new Promise<string>((resolve) => {
+        o.onSession?.('ses_think');
+        o.onStage?.({ stage: 'thinking' });
+        setTimeout(() => resolve('deep answer'), ROUTINE_STALL_MS * 2);
+      }));
+      const claude = fakeBrain('claude', { runJob: thinking });
+      const { router } = setup([claude], [claudeChoice]);
+      const p = router.runJob('review it', '/w', { specialist });
+      await vi.advanceTimersByTimeAsync(ROUTINE_STALL_MS * 2 + 1000);
+      expect(await p).toBe('deep answer');
+      expect(thinking).toHaveBeenCalledTimes(1);
+    });
+
+    it('titles the run by the task, not the brief the prompt starts with', async () => {
+      const claude = fakeBrain('claude');
+      const { router } = setup([claude], [claudeChoice]);
+      await router.runJob('## Project context (from memory)\n\nReview the diff', '/w', { specialist, title: 'Review the diff' });
+      expect(router.tasks.list()[0]?.title).toBe('Review the diff');
+    });
+  });
+
   describe('routine stall', () => {
     const routine = { routineRunId: 'run_1', timeoutMs: 10 * 60_000 };
     // A session that starts, then sends nothing until its signal aborts.

@@ -8,7 +8,7 @@ import { readFileSync } from 'node:fs';
 import * as fs from 'fs';
 import * as os from 'os';
 import * as path from 'path';
-import { MCP_SETTLE_MS, OpencodeBrain, isOwnPermission, resolvePluginPath, type BrainDeps, type BrainServerOps } from './opencode-brain';
+import { MCP_SETTLE_MS, OpencodeBrain, isOwnPermission, resolvePluginPath, stageMapper, type BrainDeps, type BrainServerOps } from './opencode-brain';
 import { BrainVersionMismatch } from './opencode-runtime';
 import { profileRules } from './permission-profiles';
 import { userOpencodeDb } from './brain-config';
@@ -1820,5 +1820,126 @@ describe('runJob on v2', () => {
     const err = await job;
     expect((err as Error).name).toBe('AbortError');
     expect(client.session.interrupt).toHaveBeenCalledWith({ sessionID: 'ses_1' });
+  });
+});
+
+describe('stageMapper', () => {
+  it('maps session.step.started to thinking with "Thinking…" log line', () => {
+    const events: any[] = [];
+    const map = stageMapper((s) => events.push(s));
+    map({ type: 'session.step.started' });
+    expect(events).toEqual([{ stage: 'thinking', logLine: 'Thinking…' }]);
+  });
+
+  it('drops repeated stages for thinking but allows after another stage', () => {
+    const events: any[] = [];
+    const map = stageMapper((s) => events.push(s));
+    map({ type: 'session.step.started' });
+    expect(events).toEqual([{ stage: 'thinking', logLine: 'Thinking…' }]);
+    // Repeat step.started without state change is dropped
+    map({ type: 'session.step.started' });
+    expect(events).toHaveLength(1);
+  });
+
+  it('yields one "Writing the reply…" line across multiple text deltas', () => {
+    const events: any[] = [];
+    const map = stageMapper((s) => events.push(s));
+    // First delta yields writing stage with log line
+    map({ type: 'session.text.delta' });
+    expect(events).toEqual([{ stage: 'writing', logLine: 'Writing the reply…' }]);
+
+    // Subsequent deltas are dropped by repeat check
+    map({ type: 'session.text.delta' });
+    map({ type: 'session.text.delta' });
+    expect(events).toHaveLength(1);
+  });
+
+  it('resets stage so next step start after a tool call yields "Thinking…" again', () => {
+    const events: any[] = [];
+    const map = stageMapper((s) => events.push(s));
+    // Step 1: Thinking
+    map({ type: 'session.step.started' });
+    expect(events).toEqual([{ stage: 'thinking', logLine: 'Thinking…' }]);
+
+    // Tool call in between
+    map({
+      type: 'session.tool.called',
+      data: { name: 'read_file' },
+    });
+    expect(events).toHaveLength(2);
+    expect(events[1]).toEqual({ stage: 'using_tool', detail: 'Using read_file', logLine: 'read_file' });
+
+    // Step 2: Next step after tool call emits thinking again
+    map({ type: 'session.step.started' });
+    expect(events).toHaveLength(3);
+    expect(events[2]).toEqual({ stage: 'thinking', logLine: 'Thinking…' });
+  });
+
+  it('asked → replied "once" gives waiting_approval then thinking with "Approved — carrying on"', () => {
+    const events: any[] = [];
+    const map = stageMapper((s) => events.push(s));
+    map({ type: 'permission.asked' });
+    map({ type: 'permission.replied', data: { reply: 'once' } });
+    expect(events).toEqual([
+      { stage: 'waiting_approval', detail: 'Waiting for your OK' },
+      { stage: 'thinking', detail: 'Carrying on', logLine: 'Approved — carrying on' },
+    ]);
+  });
+
+  it('a later session.step.started after the reply does NOT add a second "Thinking…"', () => {
+    const events: any[] = [];
+    const map = stageMapper((s) => events.push(s));
+    map({ type: 'permission.asked' });
+    map({ type: 'permission.replied', data: { reply: 'once' } });
+    expect(events).toHaveLength(2);
+    // Stage is already 'thinking', so subsequent step.started is dropped as a repeat
+    map({ type: 'session.step.started' });
+    expect(events).toHaveLength(2);
+  });
+
+  it('reject gives "You declined"', () => {
+    const events: any[] = [];
+    const map = stageMapper((s) => events.push(s));
+    map({ type: 'permission.asked' });
+    map({ type: 'permission.replied', data: { reply: 'reject' } });
+    expect(events).toEqual([
+      { stage: 'waiting_approval', detail: 'Waiting for your OK' },
+      { stage: 'thinking', detail: 'Declined', logLine: 'You declined' },
+    ]);
+  });
+
+  it('form.created → form.replied gives "Answered — carrying on"', () => {
+    const events: any[] = [];
+    const map = stageMapper((s) => events.push(s));
+    map({ type: 'form.created' });
+    map({ type: 'form.replied' });
+    expect(events).toEqual([
+      { stage: 'waiting_answer', detail: 'Waiting for your answer' },
+      { stage: 'thinking', detail: 'Carrying on', logLine: 'Answered — carrying on' },
+    ]);
+  });
+
+  it('form.created → form.cancelled gives "Question cancelled"', () => {
+    const events: any[] = [];
+    const map = stageMapper((s) => events.push(s));
+    map({ type: 'form.created' });
+    map({ type: 'form.cancelled' });
+    expect(events).toEqual([
+      { stage: 'waiting_answer', detail: 'Waiting for your answer' },
+      { stage: 'thinking', detail: 'Carrying on', logLine: 'Question cancelled' },
+    ]);
+  });
+
+  it('a permission.replied with no prior permission.asked emits nothing', () => {
+    const events: any[] = [];
+    const map = stageMapper((s) => events.push(s));
+    map({ type: 'permission.replied', data: { reply: 'once' } });
+    expect(events).toHaveLength(0);
+
+    // Also verify when in another stage (e.g. thinking)
+    map({ type: 'session.step.started' });
+    expect(events).toHaveLength(1);
+    map({ type: 'permission.replied', data: { reply: 'once' } });
+    expect(events).toHaveLength(1);
   });
 });

@@ -116,7 +116,6 @@ interface SpecialistsStore {
   policy: PolicyRuleUI[]
   decisionsSeenAt: number
   seenChangesAt: number
-  selectedTaskId: string | null
   /** A specialist another surface (the run drawer) asked the Team page to open for editing; TeamView takes it. */
   editRequest: string | null
 
@@ -136,7 +135,6 @@ interface SpecialistsStore {
   setPolicy: (rules: PolicyRuleUI[]) => void
   markDecisionsSeen: (upTo?: number) => void
   markChangesSeen: () => void
-  selectTask: (taskId: string | null) => void
   requestEdit: (specialistId: string | null) => void
 }
 
@@ -151,7 +149,6 @@ export const useSpecialistsStore = create<SpecialistsStore>((set) => ({
   policy: [],
   decisionsSeenAt: 0,
   seenChangesAt: 0,
-  selectedTaskId: null,
   editRequest: null,
   historyRequestId: null,
   decisionsRequestId: null,
@@ -221,6 +218,5 @@ export const useSpecialistsStore = create<SpecialistsStore>((set) => ({
 
   markChangesSeen: () => set({ seenChangesAt: Date.now() }),
 
-  selectTask: (selectedTaskId) => set({ selectedTaskId }),
   requestEdit: (editRequest) => set({ editRequest }),
 }))

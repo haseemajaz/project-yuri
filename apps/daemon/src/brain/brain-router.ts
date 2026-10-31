@@ -95,7 +95,6 @@ export const FINISHED_KEEP_MS = 10 * 60_000;
 /** A specialist run with no new step for this long is stuck and is stopped, whatever its time limit — time spent
  *  waiting on the user (an approval card, a question) does not count. */
 export const SPECIALIST_IDLE_MS = 10 * 60_000;
-const IDLE_CHECK_MS = 30_000;
 /** A routine run whose model has neither called a tool nor written a word this long after its session started
  *  is stuck (on 2026-10-31 a provider took 5.6 min to send one sentence and the brief ran out its 10 min). Nothing
  *  has happened yet, so it is stopped and run once more on the same model with the time it has left. */
@@ -273,6 +272,9 @@ export type RouterJobOptions = Omit<RunJobOptions, 'kind'> & {
   onRoute?: (r: { agent: BrainId; label: string | null }) => void;
   onModel?: (model: string) => void;
   check?: string;
+  /** What the run is called in the UI. The prompt can start with the project brief ("## Project context …"),
+   *  whose first line once titled every run that had one. */
+  title?: string;
 };
 
 const AGENT_NAME: Record<BrainId, string> = { opencode: 'opencode', claude: 'Claude', agy: 'Antigravity' };
@@ -947,7 +949,7 @@ export class BrainRouter {
    * synchronously, so `onSession` and the call itself happen as they did on opencode.
    */
   runJob(task: string, cwd: string, opts: RouterJobOptions = {}): Promise<string> {
-    const { depth: askedDepth, effort: askedEffort, kind: wanted, onRoute, onModel, onSession, onStage, ...rest } = opts;
+    const { depth: askedDepth, effort: askedEffort, kind: wanted, onRoute, onModel, onSession, onStage, title, ...rest } = opts;
     // Today's routing ignores the voice model's depth and effort entirely (R22).
     const depth = this.plain ? undefined : askedDepth;
     const effort = opts.specialist?.effort ?? (this.plain ? undefined : askedEffort);
@@ -1014,7 +1016,7 @@ export class BrainRouter {
       ? { tier: 'deep' as Tier, model: { model: opts.specialist.model, effort: opts.specialist.effort } }
       : this.modelFor(choice, tier, effort) ?? { tier: 'deep' as Tier, model: { model: '' } };
     const taskId = this.tasks.begin({
-      kind, title: task.split('\n')[0], agent: b.id, model: first.model.model || 'default', tier: first.tier,
+      kind, title: (title?.trim() || task).split('\n')[0], agent: b.id, model: first.model.model || 'default', tier: first.tier,
       ...(opts.specialist ? { specialistId: opts.specialist.id } : {}),
       ...(opts.jobId ? { jobId: opts.jobId } : {}),
     });
@@ -1068,9 +1070,13 @@ export class BrainRouter {
     let verificationPassed = false;
     let verificationFailed = false;
 
-    // A routine run is watched for a silent model (ROUTINE_STALL_MS); a resumed one already acted, so is not.
-    const watchStall = kind === 'routine' && !opts.specialist && !opts.resumeSessionId;
-    const deadline = rest.timeoutMs !== undefined ? Date.now() + rest.timeoutMs : null;
+    // Routine and specialist runs are watched for a silent model (ROUTINE_STALL_MS); a resumed one already acted,
+    // so is not. A specialist counts as working once its model starts a step: a deep-effort model may reason
+    // quietly for minutes, and its 10-min idle check still covers that. On 2026-10-31 a specialist's model sent
+    // nothing at all for minutes and the run sat in "Starting" until the idle check.
+    const watchStall = (kind === 'routine' || !!opts.specialist) && !opts.resumeSessionId;
+    const capMs = rest.timeoutMs ?? opts.specialist?.timeLimitMs;
+    const deadline = capMs !== undefined ? Date.now() + capMs : null;
     const stallMin = Math.round(ROUTINE_STALL_MS / 60_000);
     class Stalled extends Error {}
 
@@ -1104,14 +1110,16 @@ export class BrainRouter {
         if (rest.signal.aborted) idle.abort();
         else rest.signal.addEventListener('abort', () => idle.abort(), { once: true });
       }
-      const watch = idle && opts.specialist ? setInterval(() => {
+      const watch = idle ? setInterval(() => {
+        if (watchStall && !acted && sessionAt !== null && Date.now() - sessionAt > ROUTINE_STALL_MS) {
+          silent = true; idle.abort(); return;
+        }
+        if (!opts.specialist) return;
         const t = this.tasks.list().find((x) => x.taskId === taskId);
         // Waiting on the user, or inside one long tool (a test suite can run quietly for many minutes), is not
         // being stuck: the specialist's time limit still caps both.
         if (!t || t.needs || t.stage === 'waiting_approval' || t.stage === 'waiting_answer' || t.stage === 'using_tool') return;
         if (Date.now() - t.updatedAt > SPECIALIST_IDLE_MS) { stalled = true; idle.abort(); }
-      }, IDLE_CHECK_MS) : idle ? setInterval(() => {
-        if (!acted && sessionAt !== null && Date.now() - sessionAt > ROUTINE_STALL_MS) { silent = true; idle.abort(); }
       }, STALL_CHECK_MS) : null;
       watch?.unref?.();
       const jobOpts: RunJobOptions & { model: TierModel } = {
@@ -1130,7 +1138,7 @@ export class BrainRouter {
           onSession?.(sid);
         },
         onStage: (s) => {
-          if (ACTED.has(s.stage)) acted = true;
+          if (ACTED.has(s.stage) || (opts.specialist && s.stage === 'thinking')) acted = true;
           this.stage(taskId, s);
           try { onStage?.(s); } catch (e) { console.error('[YURI:brain] onStage failed:', e); }
         },

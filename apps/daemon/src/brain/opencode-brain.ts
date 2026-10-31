@@ -126,7 +126,7 @@ function toolStage(name: string, input: unknown): StageEvent {
 }
 
 /** Maps one run's opencode events to live stages (spec "Live progress"); repeats are dropped. */
-function stageMapper(onStage: (s: StageEvent) => void): (ev: any) => void {
+export function stageMapper(onStage: (s: StageEvent) => void): (ev: any) => void {
   const names = new Map<string, string>();
   let last: StageEvent['stage'] | null = null;
   const emit = (s: StageEvent) => {
@@ -137,12 +137,21 @@ function stageMapper(onStage: (s: StageEvent) => void): (ev: any) => void {
   return (ev) => {
     const type = typeof ev?.type === 'string' ? ev.type : '';
     const d = ev?.data ?? {};
-    if (type === 'session.step.started') emit({ stage: 'thinking' });
+    if (type === 'session.step.started') emit({ stage: 'thinking', logLine: 'Thinking…' });
     else if (type === 'session.tool.input.started' && typeof d.id === 'string') names.set(d.id, typeof d.name === 'string' ? d.name : '');
     else if (type === 'session.tool.called') emit(toolStage((typeof d.name === 'string' && d.name) || names.get(d.id) || '', d.input));
     else if (type === 'permission.asked') emit({ stage: 'waiting_approval', detail: 'Waiting for your OK' });
     else if (type === 'form.created') emit({ stage: 'waiting_answer', detail: 'Waiting for your answer' });
-    else if (type === 'session.text.delta') emit({ stage: 'writing' });
+    else if (type === 'permission.replied' && last === 'waiting_approval') {
+      const reply = d.reply;
+      if (reply === 'once' || reply === 'always') emit({ stage: 'thinking', detail: 'Carrying on', logLine: 'Approved — carrying on' });
+      else if (reply === 'reject') emit({ stage: 'thinking', detail: 'Declined', logLine: 'You declined' });
+    } else if (type === 'form.replied' && last === 'waiting_answer') {
+      emit({ stage: 'thinking', detail: 'Carrying on', logLine: 'Answered — carrying on' });
+    } else if (type === 'form.cancelled' && last === 'waiting_answer') {
+      emit({ stage: 'thinking', detail: 'Carrying on', logLine: 'Question cancelled' });
+    }
+    else if (type === 'session.text.delta') emit({ stage: 'writing', logLine: 'Writing the reply…' });
   };
 }
 

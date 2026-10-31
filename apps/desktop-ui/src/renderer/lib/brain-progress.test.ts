@@ -1,5 +1,5 @@
 import { describe, expect, it } from 'vitest'
-import { agentLabel, canOpenInTerminal, formatElapsed, isCancellable, isFinished, liveThinkText, stageLabel, taskElapsed, type BrainProgress } from './brain-progress'
+import { agentLabel, canOpenInTerminal, formatElapsed, isCancellable, isFinished, liveThinkText, stageLabel, taskElapsed, waitingLine, type BrainProgress } from './brain-progress'
 
 const task = (over: Partial<BrainProgress> = {}): BrainProgress => ({
   taskId: 't', kind: 'think', title: 'x', stage: 'thinking', agent: 'opencode', model: 'm', tier: 'deep',
@@ -78,5 +78,39 @@ describe('canOpenInTerminal', () => {
     expect(canOpenInTerminal({ agent: 'claude', sessionId: 's' })).toBe(false)
     expect(canOpenInTerminal({ agent: 'agy', viaBrain: false, sessionId: 's' })).toBe(false)
     expect(canOpenInTerminal({ agent: 'opencode' })).toBe(false)
+  })
+})
+
+describe('waitingLine', () => {
+  it('formats waiting line for queued, starting, thinking, and retrying stages with model label and elapsed', () => {
+    const t = { stage: 'starting' as const, startedAt: 1000, updatedAt: 1000 }
+    expect(waitingLine(t, 'Claude 3.5 Sonnet', 6000)).toBe('Waiting for Claude 3.5 Sonnet to reply · 5s')
+
+    const tThinking = { stage: 'thinking' as const, startedAt: 1000, updatedAt: 1000 }
+    expect(waitingLine(tThinking, 'GPT-4o', 65_000)).toBe('Waiting for GPT-4o to reply · 1m 04s')
+
+    const tQueued = { stage: 'queued' as const, startedAt: 1000, updatedAt: 1000 }
+    expect(waitingLine(tQueued, 'Claude', 2000)).toBe('Waiting for Claude to reply · 1s')
+
+    const tRetrying = { stage: 'retrying' as const, startedAt: 1000, updatedAt: 1000 }
+    expect(waitingLine(tRetrying, 'Claude', 3000)).toBe('Waiting for Claude to reply · 2s')
+  })
+
+  it('falls back to "the model" when model label is empty or whitespace', () => {
+    const t = { stage: 'thinking' as const, startedAt: 0, updatedAt: 0 }
+    expect(waitingLine(t, '', 10_000)).toBe('Waiting for the model to reply · 10s')
+    expect(waitingLine(t, '   ', 10_000)).toBe('Waiting for the model to reply · 10s')
+  })
+
+  it('returns "No steps recorded." for finished tasks', () => {
+    expect(waitingLine({ stage: 'done', startedAt: 0, updatedAt: 5000 }, 'Claude', 10_000)).toBe('No steps recorded.')
+    expect(waitingLine({ stage: 'failed', startedAt: 0, updatedAt: 5000 }, 'Claude', 10_000)).toBe('No steps recorded.')
+    expect(waitingLine({ stage: 'cancelled', startedAt: 0, updatedAt: 5000 }, 'Claude', 10_000)).toBe('No steps recorded.')
+    expect(waitingLine({ stage: 'blocked', startedAt: 0, updatedAt: 5000 }, 'Claude', 10_000)).toBe('No steps recorded.')
+  })
+
+  it('returns "No steps recorded." for other unfinished stages without log', () => {
+    expect(waitingLine({ stage: 'using_tool', startedAt: 0, updatedAt: 1000 }, 'Claude', 5000)).toBe('No steps recorded.')
+    expect(waitingLine({ stage: 'waiting_approval', startedAt: 0, updatedAt: 1000 }, 'Claude', 5000)).toBe('No steps recorded.')
   })
 })
