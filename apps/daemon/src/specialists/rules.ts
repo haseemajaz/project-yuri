@@ -32,10 +32,16 @@ export const DEFAULT_RULES: NewRule[] = [
   })),
 ];
 
-/** The shipped rules that apply to a specialist at this level: a read-only one gets no script allows. */
-export function defaultRulesFor(permission: SpecialistPermission): NewRule[] {
-  if (permission !== 'readonly') return DEFAULT_RULES;
-  return DEFAULT_RULES.filter((rule) => rule.kind !== 'shell' || READ_ONLY_COMMANDS.includes(rule.pattern));
+/** A shipped default's stable id, for switching it off in Team → Rules (kv `specialist_defaults_off`). */
+export function defaultRuleKey(rule: Pick<NewRule, 'kind' | 'pattern'>): string {
+  return `default:${rule.kind}:${rule.pattern}`;
+}
+
+/** The shipped rules that apply to a specialist at this level (a read-only one gets no script allows), minus any the user switched off. */
+export function defaultRulesFor(permission: SpecialistPermission, off: ReadonlySet<string> = new Set()): NewRule[] {
+  const level = permission !== 'readonly' ? DEFAULT_RULES
+    : DEFAULT_RULES.filter((rule) => rule.kind !== 'shell' || READ_ONLY_COMMANDS.includes(rule.pattern));
+  return off.size ? level.filter((rule) => !off.has(defaultRuleKey(rule))) : level;
 }
 
 const sourceRank = (source: PolicyRule['source']): number => {
@@ -89,8 +95,14 @@ function unsafeDefault(part: string): boolean {
   return false;
 }
 
+/** A tool rule names the tool exactly, or a prefix ending in `*` (`mcp__github__*`). */
+function toolMatches(pattern: string, tool: string): boolean {
+  return pattern.endsWith('*') ? tool.startsWith(pattern.slice(0, -1)) : tool === pattern;
+}
+
 function ruleMatchesPart(rule: PolicyRule, request: JudgeRequest, part: string): boolean {
   if (rule.kind !== request.kind) return false;
+  if (rule.kind === 'connector' || rule.kind === 'other') return toolMatches(rule.pattern, request.tool);
   if (rule.kind === 'shell') {
     // Also for the user's own allow rules: "Always fine" on `grep x` was never a yes to `grep x > src/a.ts`.
     if (rule.decision === 'allow' && unsafeDefault(part)) return false;
@@ -118,6 +130,56 @@ export function matchRule(request: JudgeRequest, rules: PolicyRule[]): PolicyRul
   if (denies.length) return ordered(denies)[0];
   if (partMatches.some((matches) => !matches.some((rule) => rule.decision === 'allow'))) return null;
   return ordered(partMatches.map((matches) => ordered(matches.filter((rule) => rule.decision === 'allow'))[0]))[0] ?? null;
+}
+
+/** The rules that apply to one specialist's runs: unscoped ones plus its own (never guidance — that goes to the judge). */
+export function rulesFor<T extends Pick<PolicyRule, 'kind' | 'specialistId'>>(rules: T[], specialistId: string): T[] {
+  return rules.filter((rule) => rule.kind !== 'guidance' && (!rule.specialistId || rule.specialistId === specialistId));
+}
+
+/** The user's guidance notes for one specialist's judge prompt. */
+export function guidanceFor(rules: Pick<PolicyRule, 'kind' | 'specialistId' | 'pattern'>[], specialistId: string): string[] {
+  return rules.filter((rule) => rule.kind === 'guidance' && (!rule.specialistId || rule.specialistId === specialistId)).map((rule) => rule.pattern);
+}
+
+export type RuleKindInput = 'shell' | 'edit' | 'read' | 'connector' | 'other' | 'guidance';
+export interface RuleInput { kind: RuleKindInput; pattern: string; decision: 'allow' | 'deny'; specialistId?: string | null }
+
+/**
+ * Checks a rule the user typed (Team → Rules) and returns it in its stored shape. The same breadth limits as a
+ * verdict: one simple command, never a writing form of it on an allow; an absolute folder that is not `/` or the
+ * home folder itself; a tool name (a trailing `*` for a prefix, never `*` alone); guidance up to 300 characters.
+ * Hard lines are checked before any rule, so none of these can allow what they forbid.
+ */
+export function validateRuleInput(input: unknown, home: string): { ok: true; rule: RuleInput } | { ok: false; error: string } {
+  const o = (input && typeof input === 'object' ? input : {}) as Record<string, unknown>;
+  const kind = o.kind;
+  const raw = typeof o.pattern === 'string' ? o.pattern.trim() : '';
+  const decision = o.decision === 'deny' ? 'deny' : o.decision === 'allow' ? 'allow' : null;
+  const specialistId = typeof o.specialistId === 'string' && o.specialistId ? o.specialistId : null;
+  if (!['shell', 'edit', 'read', 'connector', 'other', 'guidance'].includes(kind as string)) return { ok: false, error: 'Choose what the rule is about.' };
+  if (!raw) return { ok: false, error: 'The rule is empty.' };
+  if (kind === 'guidance') {
+    if (raw.length > 300) return { ok: false, error: 'Keep a guidance rule under 300 characters.' };
+    return { ok: true, rule: { kind, pattern: raw.replace(/\s+/g, ' '), decision: 'deny', specialistId } };
+  }
+  if (!decision) return { ok: false, error: 'Choose Allow or Never.' };
+  if (kind === 'shell') {
+    const split = splitCommand(raw);
+    if (raw.length > 120 || !split.parseable || split.parts.length !== 1) return { ok: false, error: 'Use one simple command, without ;, &&, | or $( ).' };
+    const part = split.parts[0]!;
+    if (decision === 'allow' && unsafeDefault(part)) return { ok: false, error: 'That form of the command can write or run something else, so it always asks.' };
+    return { ok: true, rule: { kind, pattern: part, decision, specialistId } };
+  }
+  if (kind === 'edit' || kind === 'read') {
+    const expanded = raw.replace(/^~(?=\/|$)/, home);
+    if (!path.isAbsolute(expanded)) return { ok: false, error: 'Use a full folder path, like /Users/you/project/docs.' };
+    const resolved = path.resolve(expanded);
+    if (resolved === path.parse(resolved).root || resolved === path.resolve(home)) return { ok: false, error: 'That folder is too broad for a rule.' };
+    return { ok: true, rule: { kind, pattern: resolved, decision, specialistId } };
+  }
+  if (!/^[A-Za-z0-9_.:-]+\*?$/.test(raw) || raw === '*' || raw.length > 120) return { ok: false, error: 'Use a tool name, like mcp__github__get_issue (a trailing * for a prefix).' };
+  return { ok: true, rule: { kind: kind as 'connector' | 'other', pattern: raw, decision, specialistId } };
 }
 
 /** Adds package scripts from the small project-script allow-list. */

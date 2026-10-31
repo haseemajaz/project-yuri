@@ -382,6 +382,8 @@ export function migrate(db: DB): void {
   // Idempotently add columns introduced after the original schema shipped.
   // CREATE TABLE IF NOT EXISTS won't alter a pre-existing table, so do it explicitly.
   addColumnIfMissing(db, 'messages', 'person_id', 'TEXT');
+  // A policy rule may apply to one specialist only (null = every specialist).
+  addColumnIfMissing(db, 'specialist_policy', 'specialist_id', 'TEXT');
   addColumnIfMissing(db, 'projects', 'bootstrap_attempted_at', 'INTEGER');
   addColumnIfMissing(db, 'vault_notes', 'file_mtime', 'REAL');
   addColumnIfMissing(db, 'vault_notes', 'file_size', 'INTEGER');

@@ -5,11 +5,17 @@ export type DecisionKind = 'edit' | 'shell' | 'read' | 'connector' | 'subagent' 
 export type DecisionValue = 'allow' | 'deny' | 'user';
 export type ReasonType = 'hard_line' | 'grant' | 'rule' | 'verdict_rule' | 'brain' | 'brain_timeout' | 'cap' | 'headless';
 export interface DecisionRow { id: string; at: number; runId: string; specialistId: string; kind: DecisionKind; target: string; decision: DecisionValue; reasonType: ReasonType; reason: string; verdict: null | 'wrong' | 'always_fine'; costUsd: number | null }
-export interface PolicyRule { id: string; kind: DecisionKind; pattern: string; decision: 'allow' | 'deny'; source: 'user_verdict' | 'user_edit' | 'default'; createdAt: number }
+/** `guidance` is a plain-language note the user wrote for Yuri's judgment model; it never matches a request by itself. */
+export type PolicyKind = DecisionKind | 'guidance';
+export interface PolicyRule {
+  id: string; kind: PolicyKind; pattern: string; decision: 'allow' | 'deny'; source: 'user_verdict' | 'user_edit' | 'default'; createdAt: number;
+  /** Only this specialist's runs; null/absent = every specialist. */
+  specialistId?: string | null;
+}
 
 const DECISION_COLUMNS = 'id, at, run_id, specialist_id, kind, target, decision, reason_type, reason, verdict, cost_usd';
 function mapDecision(r: any): DecisionRow { return { id:r.id, at:r.at, runId:r.run_id, specialistId:r.specialist_id, kind:r.kind, target:r.target, decision:r.decision, reasonType:r.reason_type, reason:r.reason, verdict:r.verdict, costUsd:r.cost_usd }; }
-function mapRule(r: any): PolicyRule { return { id:r.id, kind:r.kind, pattern:r.pattern, decision:r.decision, source:r.source, createdAt:r.created_at }; }
+function mapRule(r: any): PolicyRule { return { id:r.id, kind:r.kind, pattern:r.pattern, decision:r.decision, source:r.source, createdAt:r.created_at, specialistId:r.specialist_id ?? null }; }
 
 export class SpecialistDecisionStore {
   constructor(private db: DB = getDb()) {}
@@ -35,9 +41,17 @@ export class SpecialistDecisionStore {
   }
   rules(): PolicyRule[] { return (this.db.prepare('SELECT * FROM specialist_policy ORDER BY created_at, id').all() as any[]).flatMap((r) => { try { return [mapRule(r)]; } catch { return []; } }); }
   addRule(r: Omit<PolicyRule, 'id' | 'createdAt'>): PolicyRule {
-    const row: PolicyRule = { ...r, id:`spr_${randomUUID()}`, createdAt:Date.now() };
-    this.db.prepare('INSERT INTO specialist_policy (id,kind,pattern,decision,source,created_at) VALUES (?,?,?,?,?,?)').run(row.id,row.kind,row.pattern,row.decision,row.source,row.createdAt);
+    const row: PolicyRule = { ...r, specialistId:r.specialistId ?? null, id:`spr_${randomUUID()}`, createdAt:Date.now() };
+    this.db.prepare('INSERT INTO specialist_policy (id,kind,pattern,decision,source,created_at,specialist_id) VALUES (?,?,?,?,?,?,?)').run(row.id,row.kind,row.pattern,row.decision,row.source,row.createdAt,row.specialistId);
     return row;
+  }
+  /** Changes a rule's pattern, decision or scope; its kind and source stay. Null when it no longer exists. */
+  updateRule(id: string, patch: Partial<Pick<PolicyRule, 'pattern' | 'decision' | 'specialistId'>>): PolicyRule | null {
+    const current = this.rules().find((rule) => rule.id === id);
+    if (!current) return null;
+    const next: PolicyRule = { ...current, ...patch, specialistId:patch.specialistId !== undefined ? patch.specialistId : current.specialistId ?? null };
+    this.db.prepare('UPDATE specialist_policy SET pattern = ?, decision = ?, specialist_id = ? WHERE id = ?').run(next.pattern, next.decision, next.specialistId ?? null, id);
+    return next;
   }
   deleteRule(id: string): boolean { return this.db.prepare('DELETE FROM specialist_policy WHERE id = ?').run(id).changes > 0; }
   prune(olderThanMs: number, now = Date.now()): number { return this.db.prepare('DELETE FROM specialist_decisions WHERE at < ?').run(now - olderThanMs).changes; }

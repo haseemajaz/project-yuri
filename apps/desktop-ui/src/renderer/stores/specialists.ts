@@ -91,13 +91,23 @@ export interface DecisionRowUI {
   verdict: null | 'wrong' | 'always_fine'
   costUsd: number | null
 }
+export interface BuiltinDefaultUI {
+  key: string
+  kind: DecisionKind
+  pattern: string
+  decision: 'allow' | 'deny'
+  editorsOnly: boolean
+  enabled: boolean
+}
+
 export interface PolicyRuleUI {
   id: string
-  kind: DecisionKind
+  kind: DecisionKind | 'guidance'
   pattern: string
   decision: 'allow' | 'deny'
   source: 'user_verdict' | 'user_edit' | 'default'
   createdAt: number
+  specialistId: string | null
 }
 export interface DecisionsPageUI {
   rows: DecisionRowUI[]
@@ -114,6 +124,7 @@ interface SpecialistsStore {
   decisions: DecisionsPageUI
   liveDecisions: DecisionRowUI[]
   policy: PolicyRuleUI[]
+  builtins: { hardLines: string[]; defaults: BuiltinDefaultUI[] }
   decisionsSeenAt: number
   seenChangesAt: number
   /** A specialist another surface (the run drawer) asked the Team page to open for editing; TeamView takes it. */
@@ -133,6 +144,7 @@ interface SpecialistsStore {
   clearDecisions: () => void
   addLiveDecision: (row: DecisionRowUI) => void
   setPolicy: (rules: PolicyRuleUI[]) => void
+  setBuiltins: (builtins: { hardLines: string[]; defaults: BuiltinDefaultUI[] }) => void
   markDecisionsSeen: (upTo?: number) => void
   markChangesSeen: () => void
   requestEdit: (specialistId: string | null) => void
@@ -147,6 +159,7 @@ export const useSpecialistsStore = create<SpecialistsStore>((set) => ({
   decisions: { rows: [], hasMore: false, requestId: '' },
   liveDecisions: [],
   policy: [],
+  builtins: { hardLines: [], defaults: [] },
   decisionsSeenAt: 0,
   seenChangesAt: 0,
   editRequest: null,
@@ -210,6 +223,8 @@ export const useSpecialistsStore = create<SpecialistsStore>((set) => ({
     }),
 
   setPolicy: (policy) => set({ policy }),
+
+  setBuiltins: (builtins) => set({ builtins }),
 
   markDecisionsSeen: (upTo) => set((state) => {
     const seenAt = Math.max(state.decisionsSeenAt, upTo ?? 0, ...state.liveDecisions.map((row) => row.at))

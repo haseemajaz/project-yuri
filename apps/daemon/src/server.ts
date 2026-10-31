@@ -805,6 +805,7 @@ export class DaemonServer {
       realpath: (value) => fs.realpathSync.native(value),
       readJson: (value) => JSON.parse(fs.readFileSync(value, 'utf8')),
       shellJudgeable: (agent) => agent === 'claude' && CLAUDE_SHELL_JUDGEABLE,
+      defaultsOff: () => this.specialistDefaultsOff(),
       // `row`, as CLAUDE.md §4 names it and the renderer reads it.
       broadcast: (row) => this.broadcast({ type: 'specialist_decision', row }),
     });
@@ -967,7 +968,20 @@ export class DaemonServer {
   }
 
   private specialistPolicySnapshot(): Record<string, unknown> {
-    return specialistPolicyMessage(this.specialistDecisions, this.decisionsSeenAt());
+    return specialistPolicyMessage(this.specialistDecisions, this.decisionsSeenAt(), this.specialistDefaultsOff());
+  }
+
+  /** The shipped default rules the user switched off in Team → Rules (keys from `defaultRuleKey`). */
+  private specialistDefaultsOff(): Set<string> {
+    const row = getDb().prepare('SELECT value FROM kv WHERE key = ?').get('specialist_defaults_off') as { value?: string } | undefined;
+    try { const value = JSON.parse(row?.value ?? '[]'); return new Set(Array.isArray(value) ? value.filter((x): x is string => typeof x === 'string') : []); } catch { return new Set(); }
+  }
+
+  private setSpecialistDefaultEnabled(key: string, enabled: boolean): void {
+    const off = this.specialistDefaultsOff();
+    if (enabled) off.delete(key); else off.add(key);
+    getDb().prepare('INSERT INTO kv (key, value) VALUES (?, ?) ON CONFLICT(key) DO UPDATE SET value = excluded.value')
+      .run('specialist_defaults_off', JSON.stringify([...off]));
   }
 
   private tasksStateMessage(): Record<string, unknown> {
@@ -3893,6 +3907,7 @@ ${agentsPromptBlock(agents)}` }] }],
         markSeen: () => this.markDecisionsSeen(),
         broadcastPolicy: () => this.broadcast(this.specialistPolicySnapshot()),
         broadcastDecision: (row) => this.broadcast({ type: 'specialist_decision', row }),
+        setDefaultEnabled: (key, enabled) => this.setSpecialistDefaultEnabled(key, enabled),
         markChangesSeen: () => {
           this.markSpecialistChangesSeen();
           this.broadcast(this.specialistsStateMessage());

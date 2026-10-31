@@ -682,12 +682,9 @@ button.chip.tm-idle:hover {
 .tm-decision-rows { margin-top: 12px; }
 .tm-decision { display: flex; justify-content: space-between; align-items: center; gap: 14px; }
 .tm-decision-main { display: grid; gap: 4px; min-width: 0; }
-.tm-decision-main code, .tm-policy-row code, .tm-run-decision code { overflow-wrap: anywhere; }
+.tm-decision-main code, .tm-run-decision code { overflow-wrap: anywhere; }
 .tm-decision-time { color: var(--mut); font-size: 11px; }
 .tm-decision-actions { display: flex; gap: 6px; flex-shrink: 0; }
-.tm-policy { margin-top: 24px; }
-.tm-policy h3 { margin: 0 0 10px; font-size: 14px; }
-.tm-policy-row { display: flex; justify-content: space-between; align-items: center; gap: 12px; padding: 9px 0; border-top: 1px solid var(--line); font-size: 12px; }
 .tm-run-decisions { margin: 12px 0; }
 .tm-run-decision { padding: 6px 8px; margin-top: 5px; border-radius: 6px; background: var(--panel2); font-size: 11.5px; }
 .tm-imports { margin-top: 22px; }
@@ -782,3 +779,91 @@ button.chip.tm-idle:hover {
 .tm-tether { opacity: 0; transition: opacity .4s ease; }
 .tm-tether[data-on="true"] { opacity: 1; }
 @media (prefers-reduced-motion: reduce) { .tm-tether { transition: none; } }
+
+/* ---- Rules tab ---- */
+.tm-rules-section {
+  margin-top: 18px;
+}
+.tm-rules-heading {
+  font-family: var(--disp);
+  font-size: 13px;
+  letter-spacing: .06em;
+  text-transform: uppercase;
+  color: var(--ink);
+  margin: 0 0 4px;
+}
+.tm-rules-sub {
+  margin: 0 0 12px;
+}
+.tm-rules-rows {
+  margin-top: 10px;
+}
+.tm-rule-row {
+  display: flex;
+  justify-content: space-between;
+  align-items: center;
+  gap: 12px;
+}
+.tm-rule-row code {
+  overflow-wrap: anywhere;
+}
+.tm-rule-main {
+  display: flex;
+  flex-direction: column;
+  gap: 4px;
+  min-width: 0;
+  flex: 1;
+}
+.tm-rule-header {
+  display: flex;
+  align-items: center;
+  flex-wrap: wrap;
+  gap: 8px;
+  font-size: 12.5px;
+}
+.tm-rule-subinfo {
+  display: flex;
+  align-items: center;
+  gap: 6px;
+  font-size: 11.5px;
+}
+.tm-rule-actions {
+  display: flex;
+  align-items: center;
+  gap: 6px;
+  flex-shrink: 0;
+}
+.tm-rule-pill {
+  font-size: 10.5px;
+  color: var(--dim);
+}
+.tm-rule-locked {
+  background: var(--panel2);
+}
+.tm-rule-desc {
+  font-size: 12.5px;
+  color: var(--ink);
+}
+.tm-rule-lock-badge {
+  display: inline-flex;
+  align-items: center;
+  gap: 5px;
+  font-size: 11px;
+  color: var(--dim);
+  text-transform: uppercase;
+  letter-spacing: .05em;
+}
+.tm-rules-header-row {
+  display: flex;
+  justify-content: space-between;
+  align-items: center;
+}
+.tm-rule-switch {
+  flex-shrink: 0;
+}
+.tm-rule-switch .switch {
+  padding: 0;
+  border: none;
+  background: transparent;
+}
+
