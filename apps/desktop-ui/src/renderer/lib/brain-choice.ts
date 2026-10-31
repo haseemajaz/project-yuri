@@ -20,7 +20,13 @@ export interface TierModelValue { model: string; effort?: Effort }
 export interface AgentInfo {
   agent: AgentId
   status: { state: string; detail?: string }
-  capabilities: { toolFreeRuns: boolean; approvals: 'cards' | 'shell-only' | 'none' }
+  capabilities: {
+    toolFreeRuns: boolean
+    approvals: 'cards' | 'shell-only' | 'none'
+    /** Sent by the daemon (BrainCapabilities); optional so an older daemon's message still reads. */
+    enforcedReadonly?: boolean
+    auditedEdits?: boolean
+  }
   models: ModelOption[]
   defaults: { fast?: TierModelValue; deep?: TierModelValue; max?: TierModelValue }
 }

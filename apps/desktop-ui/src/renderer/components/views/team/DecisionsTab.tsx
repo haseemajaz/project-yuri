@@ -16,19 +16,24 @@ export default function DecisionsTab({ onSend, linkUp }: DecisionsTabProps) {
   const rules = useSpecialistsStore((s) => s.policy)
   const specialists = useSpecialistsStore((s) => s.specialists)
   const clearDecisions = useSpecialistsStore((s) => s.clearDecisions)
+  const setExpectedDecisionsRequestId = useSpecialistsStore((s) => s.setExpectedDecisionsRequestId)
   const [filterId, setFilterId] = useState('all')
 
   useEffect(() => {
     if (!linkUp) return
     clearDecisions()
-    onSend({ type: 'get_specialist_decisions', requestId: requestId(), limit: 50,
+    const reqId = requestId()
+    setExpectedDecisionsRequestId(reqId)
+    onSend({ type: 'get_specialist_decisions', requestId: reqId, limit: 50,
       ...(filterId !== 'all' ? { specialistId: filterId } : {}) })
-  }, [filterId, linkUp, onSend, clearDecisions])
+  }, [filterId, linkUp, onSend, clearDecisions, setExpectedDecisionsRequestId])
 
   const loadMore = () => {
     const last = page.rows[page.rows.length - 1]
     if (!last) return
-    onSend({ type: 'get_specialist_decisions', requestId: requestId(), limit: 50,
+    const reqId = requestId()
+    setExpectedDecisionsRequestId(reqId)
+    onSend({ type: 'get_specialist_decisions', requestId: reqId, limit: 50,
       ...(filterId !== 'all' ? { specialistId: filterId } : {}), before: last.at })
   }
 

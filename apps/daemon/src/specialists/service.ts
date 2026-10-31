@@ -66,6 +66,7 @@ export class SpecialistService {
     patch: unknown,
     by: 'user' | 'yuri',
     reason: string,
+    source?: NonNullable<Specialist['source']>,
   ): Promise<MutationResult> {
     const current = this.store.get(id);
     if (!current) return { ok: false, errors: { id: 'Specialist not found' } };
@@ -76,7 +77,7 @@ export class SpecialistService {
     const errors = await this.validate(parsed.value);
     if (Object.keys(errors).length) return { ok: false, errors };
     try {
-      const specialist = this.store.update(id, { ...parsed.value, enabled: typeof filtered.enabled === 'boolean' ? filtered.enabled : undefined }, by, reason);
+      const specialist = this.store.update(id, { ...parsed.value, enabled: typeof filtered.enabled === 'boolean' ? filtered.enabled : undefined }, by, reason, source);
       if (!specialist) return { ok: false, errors: { id: 'Specialist not found' } };
       this.recordMutation(by, `changed the ${specialist.name}: ${reason}`, reason);
       this.onChange();

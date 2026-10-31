@@ -35,24 +35,32 @@ const OUTCOME_LABELS: Record<string, { label: string; tone: string }> = {
   cancelled: { label: 'Cancelled', tone: '' },
 }
 
+function requestId(): string {
+  return `history_${Date.now()}_${Math.random().toString(36).slice(2, 8)}`
+}
+
 export default function HistoryTab({ onSend, linkUp }: HistoryTabProps) {
   const specialists = useSpecialistsStore((s) => s.specialists)
   const history = useSpecialistsStore((s) => s.history)
+  const setExpectedHistoryRequestId = useSpecialistsStore((s) => s.setExpectedHistoryRequestId)
   const [filterId, setFilterId] = useState<string>('all')
   const [expandedJobId, setExpandedJobId] = useState<string | null>(null)
 
   // Query specialist history on mount and when filter changes
   useEffect(() => {
     if (!linkUp) return
+    const reqId = requestId()
+    setExpectedHistoryRequestId(reqId)
     const query: Record<string, unknown> = {
       type: 'get_specialist_history',
+      requestId: reqId,
       limit: 50,
     }
     if (filterId !== 'all') {
       query.specialistId = filterId
     }
     onSend(query)
-  }, [filterId, linkUp, onSend])
+  }, [filterId, linkUp, onSend, setExpectedHistoryRequestId])
 
   const toggleExpand = (jobId: string) => {
     setExpandedJobId((prev) => (prev === jobId ? null : jobId))

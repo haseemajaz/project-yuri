@@ -113,7 +113,9 @@ export class RunApprovals {
     const kind = shell ? 'bash' : subagent ? 'task' : need.kind === 'agent_write' ? 'edit' : toolName;
     const action = `${userPrefix}${subagent ? 'wants to start a sub-agent' : need.action}`;
     const id = `${this.d.prefix}${crypto.randomUUID()}`;
-    const always = this.d.persistAlways ? [need.target] : [];
+    // Never on a specialist's card: a saved rule lands in Yuri's --settings, which specialist runs load, so
+    // Claude would then run it with no prompt at all, past Yuri's judgment and the hard lines.
+    const always = this.d.persistAlways && !run.specialistId ? [need.target] : [];
     const build = (sessionId: string): PermissionRequest => ({
       id, sessionId, directory: run.cwd, kind, patterns: [need.target], always,
       target: need.target, action, askedAt: Date.now(),
@@ -162,7 +164,7 @@ export class RunApprovals {
       return { ok: true };
     }
     let as: PermissionReply = 'once';
-    if (reply === 'always' && this.d.persistAlways) {
+    if (reply === 'always' && this.d.persistAlways && !p.run.specialistId) {
       try {
         this.d.persistAlways(p.toolName, p.input);
         as = 'always';

@@ -33,13 +33,22 @@ export interface ApprovalNeed {
   canAlways?: boolean;
 }
 
-export function specialistRightsNeed(name: string, folders: string[]): ApprovalNeed {
+export function specialistRightsNeed(
+  name: string,
+  folders: string[],
+  widen: { edits?: boolean; connectors?: string[]; agent?: string } = { edits: true },
+): ApprovalNeed {
   const n = name.replace(/\s+/g, ' ').trim().slice(0, 40) || 'unnamed';
   const f = folders.length ? folders.join(', ') : 'its workspace';
+  const parts = [
+    ...(widen.edits ? [`edit files in ${f}`] : []),
+    ...(widen.connectors?.length ? [`use ${widen.connectors.join(', ')}`] : []),
+    ...(widen.agent ? [`run on ${widen.agent}`] : []),
+  ];
   return {
     kind: 'specialist_rights',
-    action: `wants to let ${n} edit files in ${f}`,
-    target: `${n}: edit files in ${f}`,
+    action: `wants to let ${n} ${parts.join(' and ')}`,
+    target: `${n}: ${parts.join('; ')}`,
     once: true,
     canAlways: false,
   };

@@ -88,6 +88,39 @@ describe('hardLine', () => {
     expect(normalizeRequest('Read', { file_path: '~/.zshrc' }, '/work/project', home))
       .toMatchObject({ kind: 'read', paths: ['/Users/u/.zshrc'] });
   });
+  it.each([
+    // Names that merely contain "rg", "ls", "cat"… are not reads (review 2026-10-31, P0).
+    ['mcp__github__merge_pull_request', {}, 'connector', true],
+    ['mcp__stripe__create_charge', {}, 'connector', true],
+    ['mcp__slack__post_to_channels', {}, 'connector', true],
+    ['mcp__github__get_issue', {}, 'connector', false],
+    ['mcp__slack__list_channels', {}, 'connector', false],
+    ['mcp__github__list_and_delete', {}, 'connector', true],
+    ['KillShell', {}, 'shell', false],
+    ['mcp__yuri__yuri_recall', {}, 'other', false],
+    ['Read', {}, 'read', false],
+    ['Grep', {}, 'read', false],
+    ['view_file', {}, 'read', false],
+    ['write_to_file', {}, 'edit', false],
+    ['run_command', { command: 'ls' }, 'shell', false],
+  ] as const)('classifies %s by its exact name', (tool, input, kind, write) => {
+    const r = normalizeRequest(tool, input, '/work/project', home);
+    expect(r.kind).toBe(kind);
+    expect(!!r.connectorWrite).toBe(write);
+  });
+  it('asks the user for a connector write and a web fetch, whatever the level', () => {
+    for (const tool of ['mcp__github__merge_pull_request', 'WebFetch', 'WebSearch', 'webfetch']) {
+      expect(hardLine(normalizeRequest(tool, { url: 'https://x.test' }, '/work/project', home), context, realpath), tool).not.toBeNull();
+    }
+  });
+  it('checks every path of a multi-file request', () => {
+    const r = normalizeRequest('Edit', { file_path: '/work/project/a.ts', resources: ['/work/project/a.ts', '~/.zshrc'] }, '/work/project', home);
+    expect(r.paths).toEqual(['/work/project/a.ts', '/Users/u/.zshrc']);
+    expect(hardLine(r, context, realpath)?.reason).toMatch(/outside its folders/);
+  });
+  it.each(['~/.netrc', '~/.npmrc', '~/.config/gh/hosts.yml', '~/.kube/config'])('treats %s as a secret', (file) => {
+    expect(hardLine(normalizeRequest('Read', { file_path: file }, '/work/project', home), context, realpath)?.reason).toBe('accesses secrets');
+  });
   it('splits quote-aware compounds and rejects opaque syntax', () => {
     expect(splitCommand('echo "a;b" && git status').parts).toEqual(['echo "a;b"', 'git status']);
     for (const command of [

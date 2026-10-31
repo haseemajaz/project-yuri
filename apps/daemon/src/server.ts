@@ -580,7 +580,8 @@ export class DaemonServer {
         return ep ? { url: ep.url, token: ep.token, baseUrl: ep.baseUrl } : null;
       },
       briefFor: (run) => this.brainHandlers().forRun(run).brief(run.sessionId || `brain_${run.id}`),
-      specialistConnectors: async (id) => this.specialists.get(id)?.connectors ?? null,
+      // Only asked for a specialist's run, so a specialist that is gone (deleted, undone) gets none, never all.
+      specialistConnectors: async (id) => this.specialists.get(id)?.connectors ?? [],
       judge: (run, toolName, input) => this.judgeRunApproval(run, toolName, input),
       hasWindow: () => this.clients.size > 0,
       speakDeny: (run, _toolName, input) => {
@@ -713,9 +714,9 @@ export class DaemonServer {
     };
     this.toolAgent.setPastJobLookup((id) => {
       const live = jobManager.list().find((j) => j.id === id);
-      if (live) return { id: live.id, ...ownJob(live.agent, !!live.viaBrain, live.sessionId), sessionId: live.sessionId, directory: live.cwd, status: live.status };
+      if (live) return { id: live.id, ...ownJob(live.agent, !!live.viaBrain, live.sessionId), sessionId: live.sessionId, directory: live.cwd, status: live.status, ...(live.specialistId ? { specialistId: live.specialistId } : {}) };
       const past = this.workLog.get(id);
-      return past ? { id: past.id, ...ownJob(past.agent, false, past.sessionId), sessionId: past.sessionId, directory: past.directory, status: past.status } : undefined;
+      return past ? { id: past.id, ...ownJob(past.agent, false, past.sessionId), sessionId: past.sessionId, directory: past.directory, status: past.status, ...(past.specialistId ? { specialistId: past.specialistId } : {}) } : undefined;
     });
     this.toolAgent.setSwitchModel((model) => {
       const current = this.currentModelsConfig();
@@ -804,7 +805,8 @@ export class DaemonServer {
       realpath: (value) => fs.realpathSync.native(value),
       readJson: (value) => JSON.parse(fs.readFileSync(value, 'utf8')),
       shellJudgeable: (agent) => agent === 'claude' && CLAUDE_SHELL_JUDGEABLE,
-      broadcast: (row) => this.broadcast({ type: 'specialist_decision', decision: row }),
+      // `row`, as CLAUDE.md §4 names it and the renderer reads it.
+      broadcast: (row) => this.broadcast({ type: 'specialist_decision', row }),
     });
     this.toolAgent.setSpecialistService(this.specialists);
     this.routines.setBridges({
@@ -916,11 +918,28 @@ export class DaemonServer {
 
   private specialistsStateMessage(): Record<string, unknown> {
     try {
-      return specialistsStateMessage(this.specialists, (file) => { try { return fs.readFileSync(file, 'utf8'); } catch { return null; } });
+      return specialistsStateMessage(
+        this.specialists,
+        (file) => { try { return fs.readFileSync(file, 'utf8'); } catch { return null; } },
+        this.specialistChangesSeenAt(),
+      );
     } catch (err) {
       console.error('[YURI:daemon] specialists_state failed:', err);
       return { type: 'specialists_state', specialists: [], changedByYuri: [] };
     }
+  }
+
+  private markSpecialistChangesSeen(): number {
+    const at = Date.now();
+    getDb().prepare('INSERT INTO kv (key, value) VALUES (?, ?) ON CONFLICT(key) DO UPDATE SET value = excluded.value')
+      .run('specialist_changes_seen_at', String(at));
+    return at;
+  }
+
+  private specialistChangesSeenAt(): number {
+    const row = getDb().prepare('SELECT value FROM kv WHERE key = ?').get('specialist_changes_seen_at') as { value?: string } | undefined;
+    const at = Number(row?.value);
+    return Number.isFinite(at) ? at : 0;
   }
 
   private markDecisionsSeen(): number {
@@ -3873,6 +3892,11 @@ ${agentsPromptBlock(agents)}` }] }],
         decisions: this.specialistDecisions,
         markSeen: () => this.markDecisionsSeen(),
         broadcastPolicy: () => this.broadcast(this.specialistPolicySnapshot()),
+        broadcastDecision: (row) => this.broadcast({ type: 'specialist_decision', row }),
+        markChangesSeen: () => {
+          this.markSpecialistChangesSeen();
+          this.broadcast(this.specialistsStateMessage());
+        },
       }, {
         offers: () => scanImports({ home: os.homedir(), projectDirs: this.config.projectDirs ?? [], read: (file) => { try { return fs.readFileSync(file, 'utf8'); } catch { return null; } }, list: (dir) => { try { return fs.readdirSync(dir); } catch { return []; } }, realpath: (value) => fs.realpathSync.native(value), dismissed: this.dismissedSpecialistImports() }),
         dismiss: (file) => this.dismissSpecialistImport(file),
@@ -3897,7 +3921,10 @@ ${agentsPromptBlock(agents)}` }] }],
         break;
       }
       case 'mac_permission_raise': {
-        if (MAC_PERMISSION_KINDS.includes(payload.kind) && typeof payload.reason === 'string' && typeof payload.feature === 'string') {
+        // Only when that permission is known to be off: a cancelled screen picker rejects with the same
+        // NotAllowedError as a denied permission, and showed "Screen Recording is off" on every cancel.
+        if (MAC_PERMISSION_KINDS.includes(payload.kind) && typeof payload.reason === 'string' && typeof payload.feature === 'string'
+          && this.macPermissionNotices.status(payload.kind) === 'missing') {
           this.macPermissionNotices.raise({ kind: payload.kind, reason: payload.reason.slice(0, 300), feature: payload.feature.slice(0, 300) });
         }
         break;

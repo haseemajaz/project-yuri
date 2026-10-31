@@ -6,7 +6,8 @@ import { useRunDrawerStore } from '../../stores/runDrawer'
 import { tetherActive } from '../../lib/team/tether'
 import { ORB_MAX_DPR, FRAME_MS } from '../../lib/orb'
 import { createOrbRenderer } from '../../lib/orb-render'
-import { MINI_ORB_POINTS, MINI_ORB_POINTS_REDUCED, orbStateForTone } from '../../lib/specialist-orb'
+import { MINI_ORB_POINTS, MINI_ORB_POINTS_REDUCED, MINI_ORB_FPS, orbStateForTone, type RunTone } from '../../lib/specialist-orb'
+import { stageLabel } from '../../lib/brain-progress'
 import { useSpecialistsStore } from '../../stores/specialists'
 import { useConnectionStore } from '../../stores/connection'
 import { useUIStore } from '../../stores/ui'
@@ -24,15 +25,21 @@ export default function Satellites() {
   const svgRef = useRef<SVGSVGElement>(null)
   const dotsHostRef = useRef<HTMLDivElement>(null)
 
-  // Track previous pulse timestamps for tethers / dots
-  const prevPulsesRef = useRef<Record<string, number>>({})
-
   useEffect(() => {
     let animId: number
     const reduced = window.matchMedia?.('(prefers-reduced-motion: reduce)').matches ?? false
     // Each satellite is a small orb drawn in this same loop (one loop for the lot), keyed by task id.
-    const orbs = new Map<string, { draw: ReturnType<typeof createOrbRenderer>['draw']; cx: CanvasRenderingContext2D; cv: HTMLCanvasElement; size: number }>()
+    const orbs = new Map<string, {
+      draw: ReturnType<typeof createOrbRenderer>['draw']
+      cx: CanvasRenderingContext2D
+      cv: HTMLCanvasElement
+      size: number
+      lastTone?: RunTone
+      lastHue?: string
+      drawnOnce?: boolean
+    }>()
     const dpr = Math.min(window.devicePixelRatio || 1, ORB_MAX_DPR)
+    let lastDraw = 0
 
     const frame = (t: number) => {
       // Hidden: stop; the visibility listener starts exactly one loop again.
@@ -83,6 +90,7 @@ export default function Satellites() {
         if (!line) {
           line = document.createElementNS(SVGNS, 'line')
           line.setAttribute('data-teth', dot.id)
+          line.setAttribute('aria-hidden', 'true')
           line.classList.add('sat-teth')
           svg.appendChild(line)
         }
@@ -105,8 +113,20 @@ export default function Satellites() {
         }
       })
 
+      // Throttle mini orb draws to MINI_ORB_FPS (30fps) with clock-based dtFrames
+      const now = performance.now()
+      const shouldDrawDynamic = now - lastDraw >= 1000 / MINI_ORB_FPS - 1
+      const dtFrames = lastDraw ? Math.min((now - lastDraw) / FRAME_MS, 4) : 1
+      if (shouldDrawDynamic && !reduced) {
+        lastDraw = now
+      }
+
       // Render satellite dots
       dots.forEach((dot) => {
+        const run = tasks.find((task) => task.taskId === dot.id)
+        const stage = run ? stageLabel(run) : dot.tone
+        const label = `${dot.title} · ${stage}`
+
         let btn = dotsHost.querySelector(`[data-sat="${dot.id}"]`) as HTMLButtonElement | null
         if (!btn) {
           btn = document.createElement('button')
@@ -116,32 +136,53 @@ export default function Satellites() {
           btn.onclick = () => {
             useRunDrawerStore.getState().open(dot.id)
           }
-          btn.setAttribute('aria-label', dot.title)
+          btn.setAttribute('aria-label', label)
           const cv = document.createElement('canvas')
           cv.className = 'sat-orb'
+          cv.setAttribute('aria-hidden', 'true')
           btn.appendChild(cv)
           const cx = cv.getContext('2d')
           if (cx) orbs.set(dot.id, { draw: createOrbRenderer(reduced ? MINI_ORB_POINTS_REDUCED : MINI_ORB_POINTS).draw, cx, cv, size: 0 })
           dotsHost.appendChild(btn)
+        } else {
+          btn.setAttribute('aria-label', label)
         }
 
         // The size follows her radius (she shrinks while runs are out, the window resizes): resize the button
         // and its canvas only when it actually changed, since a canvas resize clears it.
         const orb = orbs.get(dot.id)
+        let sizeChanged = false
         if (orb && orb.size !== dot.size) {
           orb.size = dot.size
           orb.cv.width = Math.round(dot.size * dpr)
           orb.cv.height = Math.round(dot.size * dpr)
           orb.cx.setTransform(dpr, 0, 0, dpr, 0, 0)
           btn.style.setProperty('--sat-size', `${dot.size}px`)
+          sizeChanged = true
         }
+
         if (orb) {
-          orb.cx.clearRect(0, 0, dot.size, dot.size)
-          orb.draw(orb.cx, {
-            x: dot.size / 2, y: dot.size / 2, r: dot.size * 0.4,
-            state: orbStateForTone(dot.tone), amp: 0, t: reduced ? 0 : t / FRAME_MS, dtFrames: reduced ? 120 : 1,
-            muted: false, hue: dot.hue,
-          })
+          if (reduced) {
+            const propsChanged = sizeChanged || orb.lastTone !== dot.tone || orb.lastHue !== dot.hue || !orb.drawnOnce
+            if (propsChanged) {
+              orb.cx.clearRect(0, 0, dot.size, dot.size)
+              orb.draw(orb.cx, {
+                x: dot.size / 2, y: dot.size / 2, r: dot.size * 0.4,
+                state: orbStateForTone(dot.tone), amp: 0, t: 0, dtFrames: 120,
+                muted: false, hue: dot.hue,
+              })
+              orb.lastTone = dot.tone
+              orb.lastHue = dot.hue
+              orb.drawnOnce = true
+            }
+          } else if (shouldDrawDynamic || sizeChanged) {
+            orb.cx.clearRect(0, 0, dot.size, dot.size)
+            orb.draw(orb.cx, {
+              x: dot.size / 2, y: dot.size / 2, r: dot.size * 0.4,
+              state: orbStateForTone(dot.tone), amp: 0, t: t / FRAME_MS, dtFrames,
+              muted: false, hue: dot.hue,
+            })
+          }
         }
 
         btn.style.left = `${Math.round(dot.x)}px`
@@ -171,6 +212,7 @@ export default function Satellites() {
         ofBtn.style.left = `${Math.round(lastDot.x + 22)}px`
         ofBtn.style.top = `${Math.round(lastDot.y)}px`
         ofBtn.title = `${overflow} more running tasks`
+        ofBtn.setAttribute('aria-label', `${overflow} more running tasks`)
         ofBtn.textContent = `+${overflow}`
       } else if (ofBtn) {
         ofBtn.remove()
@@ -192,6 +234,7 @@ export default function Satellites() {
 
     const unsubVis = onWindowVisibilityChange((visible) => {
       cancelAnimationFrame(animId)
+      lastDraw = 0
       if (visible) animId = requestAnimationFrame(frame)
     })
 
@@ -202,8 +245,8 @@ export default function Satellites() {
   }, [])
 
   return (
-    <div ref={hostRef} className="satellites-overlay" aria-hidden="true">
-      <svg ref={svgRef} className="satellites-svg" style={{ position: 'absolute', inset: 0, width: '100%', height: '100%', pointerEvents: 'none' }} />
+    <div ref={hostRef} className="satellites-overlay">
+      <svg ref={svgRef} className="satellites-svg" aria-hidden="true" style={{ position: 'absolute', inset: 0, width: '100%', height: '100%', pointerEvents: 'none' }} />
       <div ref={dotsHostRef} className="satellites-dots" style={{ position: 'absolute', inset: 0, pointerEvents: 'none' }} />
     </div>
   )
