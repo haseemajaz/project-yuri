@@ -117,4 +117,30 @@ describe('useSpecialistsStore', () => {
     useSpecialistsStore.getState().dismissImport(offer.path)
     expect(useSpecialistsStore.getState().imports).toEqual([])
   })
+
+  it('setHistory and setDecisions ignore replies with stale requestId and accept latest', () => {
+    const store = useSpecialistsStore.getState()
+    store.setExpectedHistoryRequestId('req_h2')
+    store.setHistory({ rows: [{ jobId: 'j1' } as any], hasMore: false, requestId: 'req_h1' })
+    expect(useSpecialistsStore.getState().history.rows).toEqual([])
+
+    store.setHistory({ rows: [{ jobId: 'j2' } as any], hasMore: false, requestId: 'req_h2' })
+    expect(useSpecialistsStore.getState().history.rows).toHaveLength(1)
+
+    store.setExpectedDecisionsRequestId('req_d2')
+    store.setDecisions({ rows: [{ id: 'd1', at: 100 } as any], hasMore: false, requestId: 'req_d1' })
+    expect(useSpecialistsStore.getState().decisions.rows).toEqual([])
+
+    store.setDecisions({ rows: [{ id: 'd2', at: 200 } as any], hasMore: false, requestId: 'req_d2' })
+    expect(useSpecialistsStore.getState().decisions.rows).toHaveLength(1)
+  })
+
+  it('markDecisionsSeen with a daemon value raises the seen time', () => {
+    const store = useSpecialistsStore.getState()
+    expect(useSpecialistsStore.getState().decisionsSeenAt).toBe(0)
+    store.markDecisionsSeen(5000)
+    expect(useSpecialistsStore.getState().decisionsSeenAt).toBe(5000)
+    store.markDecisionsSeen(3000) // Lower value does not reduce seenAt
+    expect(useSpecialistsStore.getState().decisionsSeenAt).toBe(5000)
+  })
 })

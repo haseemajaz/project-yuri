@@ -1,5 +1,5 @@
 import { describe, expect, it } from 'vitest'
-import { costText, levelLabel, levelSupport, modelDisplayName } from './specialist-ui'
+import { costText, instructionsTooLong, INSTRUCTIONS_MAX, levelLabel, levelSupport, modelDisplayName } from './specialist-ui'
 import type { SpecialistPermissionUI } from '../../stores/specialists'
 import type { AgentInfo } from '../brain-choice'
 
@@ -85,5 +85,11 @@ describe('levelSupport', () => {
     expect(strictClaude.readonly.ok).toBe(false)
     expect(strictClaude.edits.ok).toBe(false)
     expect(strictClaude.ask.ok).toBe(true)
+  })
+
+  it('instructionsTooLong flags instructions over INSTRUCTIONS_MAX characters', () => {
+    expect(instructionsTooLong('short text')).toBe(false)
+    expect(instructionsTooLong('a'.repeat(INSTRUCTIONS_MAX))).toBe(false)
+    expect(instructionsTooLong('a'.repeat(INSTRUCTIONS_MAX + 1))).toBe(true)
   })
 })

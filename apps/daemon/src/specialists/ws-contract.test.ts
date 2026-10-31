@@ -16,12 +16,12 @@ function setup() {
     setVerdict: vi.fn((id: string, verdict: string) => ({ id, verdict })), addRule: vi.fn((rule: any) => ({ ...rule, id: 'rule1' })),
     rules: vi.fn(() => [{ id: 'rule1' }]), deleteRule: vi.fn(() => true),
   };
-  const markSeen = vi.fn(() => 1234); const broadcastPolicy = vi.fn();
-  return { svc, history, messages, reply, decisions, markSeen, broadcastPolicy };
+  const markSeen = vi.fn(() => 1234); const broadcastPolicy = vi.fn(); const markChangesSeen = vi.fn();
+  return { svc, history, messages, reply, decisions, markSeen, broadcastPolicy, markChangesSeen };
 }
 
 describe('handleSpecialistMessage', () => {
-  it('exposes the planned message types', () => { expect([...SPECIALIST_TYPES]).toEqual(['get_specialists','get_specialist_imports','dismiss_specialist_import','create_specialist','update_specialist','delete_specialist','set_specialist_enabled','undo_specialist_change','get_specialist_history','get_specialist_decisions','set_decision_verdict','delete_specialist_rule','mark_decisions_seen']); });
+  it('exposes the planned message types', () => { expect([...SPECIALIST_TYPES]).toEqual(['get_specialists','get_specialist_imports','dismiss_specialist_import','create_specialist','update_specialist','delete_specialist','set_specialist_enabled','undo_specialist_change','get_specialist_history','get_specialist_decisions','set_decision_verdict','delete_specialist_rule','mark_decisions_seen','mark_specialist_changes_seen']); });
   it('policy snapshot includes rules and the decisions seen watermark', () => {
     const x = setup();
     expect(specialistPolicyMessage(x.decisions, 1234)).toEqual({ type: 'specialist_policy', rules: [{ id: 'rule1' }], decisionsSeenAt: 1234 });
@@ -103,11 +103,17 @@ describe('handleSpecialistMessage', () => {
     expect(x.messages[0]).toEqual({ type: 'specialist_op_result', requestId: 'v', ok: false, errors: { verdict: 'That one is always yours to decide.' } });
     expect(x.decisions.addRule).not.toHaveBeenCalled();
   });
-  it('deleting a rule broadcasts policy and marking decisions seen saves a watermark', async () => {
+  it('deleting a rule broadcasts policy and marking decisions seen saves a watermark and re-broadcasts policy', async () => {
     const x = setup();
     await handleSpecialistMessage(x.svc, x.history, { type: 'delete_specialist_rule', requestId: 'x', id: 'rule1' }, x.reply, x);
     expect(x.decisions.deleteRule).toHaveBeenCalledWith('rule1'); expect(x.broadcastPolicy).toHaveBeenCalled();
     await handleSpecialistMessage(x.svc, x.history, { type: 'mark_decisions_seen' }, x.reply, x);
     expect(x.markSeen).toHaveBeenCalled();
+    expect(x.broadcastPolicy).toHaveBeenCalledTimes(2);
+  });
+  it('mark_specialist_changes_seen calls the markChangesSeen dep', async () => {
+    const x = setup();
+    await handleSpecialistMessage(x.svc, x.history, { type: 'mark_specialist_changes_seen' }, x.reply, x);
+    expect(x.markChangesSeen).toHaveBeenCalled();
   });
 });

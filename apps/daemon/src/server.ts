@@ -917,11 +917,28 @@ export class DaemonServer {
 
   private specialistsStateMessage(): Record<string, unknown> {
     try {
-      return specialistsStateMessage(this.specialists, (file) => { try { return fs.readFileSync(file, 'utf8'); } catch { return null; } });
+      return specialistsStateMessage(
+        this.specialists,
+        (file) => { try { return fs.readFileSync(file, 'utf8'); } catch { return null; } },
+        this.specialistChangesSeenAt(),
+      );
     } catch (err) {
       console.error('[YURI:daemon] specialists_state failed:', err);
       return { type: 'specialists_state', specialists: [], changedByYuri: [] };
     }
+  }
+
+  private markSpecialistChangesSeen(): number {
+    const at = Date.now();
+    getDb().prepare('INSERT INTO kv (key, value) VALUES (?, ?) ON CONFLICT(key) DO UPDATE SET value = excluded.value')
+      .run('specialist_changes_seen_at', String(at));
+    return at;
+  }
+
+  private specialistChangesSeenAt(): number {
+    const row = getDb().prepare('SELECT value FROM kv WHERE key = ?').get('specialist_changes_seen_at') as { value?: string } | undefined;
+    const at = Number(row?.value);
+    return Number.isFinite(at) ? at : 0;
   }
 
   private markDecisionsSeen(): number {
@@ -3873,6 +3890,10 @@ ${agentsPromptBlock(agents)}` }] }],
         markSeen: () => this.markDecisionsSeen(),
         broadcastPolicy: () => this.broadcast(this.specialistPolicySnapshot()),
         broadcastDecision: (row) => this.broadcast({ type: 'specialist_decision', row }),
+        markChangesSeen: () => {
+          this.markSpecialistChangesSeen();
+          this.broadcast(this.specialistsStateMessage());
+        },
       }, {
         offers: () => scanImports({ home: os.homedir(), projectDirs: this.config.projectDirs ?? [], read: (file) => { try { return fs.readFileSync(file, 'utf8'); } catch { return null; } }, list: (dir) => { try { return fs.readdirSync(dir); } catch { return []; } }, realpath: (value) => fs.realpathSync.native(value), dismissed: this.dismissedSpecialistImports() }),
         dismiss: (file) => this.dismissSpecialistImport(file),

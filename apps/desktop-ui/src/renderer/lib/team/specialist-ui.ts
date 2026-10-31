@@ -15,6 +15,13 @@ export const SPECIALIST_TIME_LIMITS = [15, 30, 60] as const
 export type SpecialistTimeLimit = (typeof SPECIALIST_TIME_LIMITS)[number]
 export const DEFAULT_TIME_LIMIT: SpecialistTimeLimit = 60
 
+/** Mirrors `SPECIALIST_LIMITS.instructions` in packages/shared-types/src/specialist.ts: change both. */
+export const INSTRUCTIONS_MAX = 8000
+
+export function instructionsTooLong(instructions: string): boolean {
+  return instructions.length > INSTRUCTIONS_MAX
+}
+
 /** The colour the daemon would assign next: least used, ties in palette order (shared-types `pickColor`). */
 export function pickColor(used: readonly string[]): SpecialistColor {
   const counts = new Map<string, number>(SPECIALIST_COLORS.map(({ id }) => [id, 0]))

@@ -120,6 +120,11 @@ interface SpecialistsStore {
   /** A specialist another surface (the run drawer) asked the Team page to open for editing; TeamView takes it. */
   editRequest: string | null
 
+  historyRequestId: string | null
+  decisionsRequestId: string | null
+  setExpectedHistoryRequestId: (id: string | null) => void
+  setExpectedDecisionsRequestId: (id: string | null) => void
+
   setState: (data: { specialists: SpecialistUI[]; changedByYuri?: ChangeUI[]; seenChangesAt?: number }) => void
   setOpResult: (requestId: string, res: OpResult) => void
   setHistory: (hist: HistoryStateUI) => void
@@ -148,6 +153,11 @@ export const useSpecialistsStore = create<SpecialistsStore>((set) => ({
   seenChangesAt: 0,
   selectedTaskId: null,
   editRequest: null,
+  historyRequestId: null,
+  decisionsRequestId: null,
+
+  setExpectedHistoryRequestId: (id) => set({ historyRequestId: id }),
+  setExpectedDecisionsRequestId: (id) => set({ decisionsRequestId: id }),
 
   setState: (data) =>
     set((state) => ({
@@ -162,23 +172,33 @@ export const useSpecialistsStore = create<SpecialistsStore>((set) => ({
       opResults: Object.fromEntries([...Object.entries(state.opResults), [requestId, res]].slice(-50)),
     })),
 
-  setHistory: (history) => set({ history }),
+  setHistory: (history) =>
+    set((state) => {
+      if (state.historyRequestId && history.requestId !== state.historyRequestId) return state
+      return { history }
+    }),
 
   setImports: (imports) => set({ imports }),
 
   dismissImport: (path) => set((state) => ({ imports: state.imports.filter((offer) => offer.path !== path) })),
 
-  setDecisions: (page) => set((state) => ({ decisions: {
-    ...page,
-    rows: [...state.decisions.rows, ...page.rows]
-      .reduce<DecisionRowUI[]>((rows, row) => {
-        const existing = rows.findIndex((item) => item.id === row.id)
-        if (existing >= 0) rows[existing] = row
-        else rows.push(row)
-        return rows
-      }, [])
-      .sort((a, b) => b.at - a.at),
-  } })),
+  setDecisions: (page) =>
+    set((state) => {
+      if (state.decisionsRequestId && page.requestId !== state.decisionsRequestId) return state
+      return {
+        decisions: {
+          ...page,
+          rows: [...state.decisions.rows, ...page.rows]
+            .reduce<DecisionRowUI[]>((rows, row) => {
+              const existing = rows.findIndex((item) => item.id === row.id)
+              if (existing >= 0) rows[existing] = row
+              else rows.push(row)
+              return rows
+            }, [])
+            .sort((a, b) => b.at - a.at),
+        },
+      }
+    }),
 
   clearDecisions: () => set({ decisions: { rows: [], hasMore: false, requestId: '' } }),
 

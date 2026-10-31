@@ -12,7 +12,7 @@ import type { SpecialistPrefillUI, SpecialistImportSourceUI } from '../../lib/te
 import { Icon } from '../ui'
 import { Overlay } from './connector-ui'
 import ModelPicker from '../ui/ModelPicker'
-import { DEFAULT_TIME_LIMIT, pickColor, SPECIALIST_COLORS, SPECIALIST_TIME_LIMITS, type SpecialistColor, type SpecialistTimeLimit } from '../../lib/team/specialist-ui'
+import { DEFAULT_TIME_LIMIT, INSTRUCTIONS_MAX, instructionsTooLong, pickColor, SPECIALIST_COLORS, SPECIALIST_TIME_LIMITS, type SpecialistColor, type SpecialistTimeLimit } from '../../lib/team/specialist-ui'
 
 const STARTER_TEMPLATES = {
   'Code reviewer': {
@@ -184,8 +184,14 @@ export default function SpecialistForm({
     setSkills((prev) => prev.filter((s) => s !== sk))
   }
 
+  const isOverLimit = instructionsTooLong(instructions)
+
   const handleSave = (e: React.FormEvent) => {
     e.preventDefault()
+    if (isOverLimit) {
+      setFieldErrors({ instructions: `Instructions must be at most ${INSTRUCTIONS_MAX.toLocaleString()} characters` })
+      return
+    }
     setFieldErrors({})
     const reqId = newRequestId('spec')
     setSaveRequestId(reqId)
@@ -383,13 +389,27 @@ export default function SpecialistForm({
             id="f-instr"
             rows={4}
             value={instructions}
-            maxLength={8000}
-            onChange={(e) => setInstructions(e.target.value)}
+            onChange={(e) => {
+              const val = e.target.value
+              setInstructions(val)
+              if (val.length > INSTRUCTIONS_MAX) {
+                setFieldErrors((prev) => ({ ...prev, instructions: `Instructions must be at most ${INSTRUCTIONS_MAX.toLocaleString()} characters` }))
+              } else {
+                setFieldErrors((prev) => {
+                  const next = { ...prev }
+                  delete next.instructions
+                  return next
+                })
+              }
+            }}
             placeholder="How it should work, in your words"
           />
-          {fieldErrors.instructions && (
-            <div className="ferror">{fieldErrors.instructions}</div>
-          )}
+          <div className="tm-instr-foot">
+            {fieldErrors.instructions ? <div className="ferror">{fieldErrors.instructions}</div> : <span />}
+            <span className="tm-instr-count" data-over={isOverLimit || undefined}>
+              {instructions.length.toLocaleString()} / {INSTRUCTIONS_MAX.toLocaleString()}
+            </span>
+          </div>
         </div>
 
         <div className="field">
@@ -543,7 +563,7 @@ export default function SpecialistForm({
           <button
             type="submit"
             className="btn primary"
-            disabled={!linkUp || saveRequestId !== null}
+            disabled={!linkUp || saveRequestId !== null || isOverLimit}
           >
             {editing ? 'Save changes' : <><Icon name="plus" /> Create specialist</>}
           </button>

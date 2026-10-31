@@ -695,6 +695,11 @@ button.chip.tm-idle:hover {
 .tm-import-offer { align-items: center; gap: 14px; }
 .tm-import-offer .row-main { min-width: 0; }
 .tm-import-duplicate { color: var(--warn); font-size: 11px; }
+.tm-import-long { color: var(--warn); font-size: 11px; }
+.tm-instr-foot { display: flex; justify-content: space-between; align-items: center; gap: 12px; margin-top: 4px; }
+.tm-instr-foot .ferror { margin-top: 0; }
+.tm-instr-count { margin-left: auto; font-size: 11px; color: var(--dim); font-variant-numeric: tabular-nums; }
+.tm-instr-count[data-over] { color: var(--danger); }
 
 @media (max-width: 680px) {
   .tm-decision { align-items: flex-start; flex-direction: column; }

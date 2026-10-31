@@ -11,6 +11,7 @@ export const SPECIALIST_TYPES = new Set([
   'get_specialists', 'get_specialist_imports', 'dismiss_specialist_import', 'create_specialist', 'update_specialist', 'delete_specialist',
   'set_specialist_enabled', 'undo_specialist_change', 'get_specialist_history',
   'get_specialist_decisions', 'set_decision_verdict', 'delete_specialist_rule', 'mark_decisions_seen',
+  'mark_specialist_changes_seen',
 ]);
 
 export interface DecisionMessageDeps {
@@ -19,6 +20,7 @@ export interface DecisionMessageDeps {
   broadcastPolicy(): void;
   /** Sends a changed row to every window (its verdict buttons go away). */
   broadcastDecision?(row: DecisionRow): void;
+  markChangesSeen?(): void;
 }
 
 /**
@@ -53,12 +55,18 @@ export function specialistPolicyMessage(store: Pick<SpecialistDecisionStore, 'ru
 const isString = (value: unknown): value is string => typeof value === 'string' && value.length > 0;
 const requestId = (payload: any): string => typeof payload?.requestId === 'string' ? payload.requestId : '';
 
-export function specialistsStateMessage(svc: SpecialistService, read?: (path: string) => string | null): {
+export function specialistsStateMessage(svc: SpecialistService, read?: (path: string) => string | null, seenChangesAt?: number): {
   type: 'specialists_state';
   specialists: Array<Specialist & { changedOnDisk?: boolean }>;
   changedByYuri: ReturnType<SpecialistService['changedByYuri']>;
+  seenChangesAt?: number;
 } {
-  return { type: 'specialists_state', specialists: svc.list().map((s) => read && s.source ? { ...s, changedOnDisk: changedOnDisk(s, read) } : s), changedByYuri: svc.changedByYuri(Date.now() - 7 * 24 * 60 * 60 * 1000) };
+  return {
+    type: 'specialists_state',
+    specialists: svc.list().map((s) => read && s.source ? { ...s, changedOnDisk: changedOnDisk(s, read) } : s),
+    changedByYuri: svc.changedByYuri(Date.now() - 7 * 24 * 60 * 60 * 1000),
+    ...(seenChangesAt !== undefined ? { seenChangesAt } : {}),
+  };
 }
 
 /** Handles roster operations and replies only to their requesting window. */
@@ -169,7 +177,15 @@ export async function handleSpecialistMessage(
       return true;
     }
     case 'mark_decisions_seen':
-      if (decisionDeps) decisionDeps.markSeen();
+      if (decisionDeps) {
+        decisionDeps.markSeen();
+        decisionDeps.broadcastPolicy();
+      }
+      return true;
+    case 'mark_specialist_changes_seen':
+      if (decisionDeps?.markChangesSeen) {
+        decisionDeps.markChangesSeen();
+      }
       return true;
   }
   return false;

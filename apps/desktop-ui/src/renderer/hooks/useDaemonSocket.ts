@@ -557,6 +557,9 @@ export function useDaemonSocket(port = 9600, onProjectDirs?: ProjectDirsCallback
             break;
           case 'specialist_policy':
             if (Array.isArray(payload.rules)) useSpecialistsStore.getState().setPolicy(payload.rules);
+            if (typeof payload.decisionsSeenAt === 'number') {
+              useSpecialistsStore.getState().markDecisionsSeen(payload.decisionsSeenAt);
+            }
             break;
           case 'tasks_state':
             if (Array.isArray(payload.tasks)) useRoutinesStore.getState().setTasks(payload.tasks);
