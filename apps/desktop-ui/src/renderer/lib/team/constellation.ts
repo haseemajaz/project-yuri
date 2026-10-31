@@ -1,7 +1,8 @@
 import type { BrainProgress } from '../brain-progress'
+import type { AgentInfo } from '../brain-choice'
 import type { SpecialistUI } from '../../stores/specialists'
 import { isFinished, isWaiting, FINISHED_VISIBLE_MS, agentLabel, stageLabel } from '../brain-progress'
-import { specialistHex } from './specialist-ui'
+import { modelDisplayName, specialistHex } from './specialist-ui'
 import { tetherActive } from './tether'
 import type { DecisionRowUI } from '../../stores/specialists'
 
@@ -82,6 +83,7 @@ export function constellation(q: {
   specialists: SpecialistUI[]
   now: number
   decisions?: DecisionRowUI[]
+  agents?: AgentInfo[]
 }): { nodes: NodeModel[]; roster: SpecialistUI[] } {
   // One node per unfinished (or finished < 10 min) task
   const activeTasks = q.tasks.filter(
@@ -107,7 +109,7 @@ export function constellation(q: {
       label,
       initials,
       stage: clip(stageLabel(t), 30),
-      sub: t.model ? `${agentLabel(t.agent)} · ${t.model}` : agentLabel(t.agent),
+      sub: t.model ? `${agentLabel(t.agent)} · ${modelDisplayName(q.agents, t.agent, t.model)}` : agentLabel(t.agent),
       kind: specialistId ? 'spec' : 'worker',
       hue: spec ? specialistHex(spec.color) : undefined,
       tone: nodeTone(t),

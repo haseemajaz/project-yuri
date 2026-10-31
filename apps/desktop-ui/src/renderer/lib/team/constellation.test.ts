@@ -2,6 +2,7 @@ import { describe, expect, it } from 'vitest'
 import { consSizes, constellation, layoutConstellation, nodeTone, routineName } from './constellation'
 import type { BrainProgress } from '../brain-progress'
 import type { SpecialistUI } from '../../stores/specialists'
+import type { AgentInfo } from '../brain-choice'
 
 const task = (over: Partial<BrainProgress> = {}): BrainProgress => ({
   taskId: 't1',
@@ -122,6 +123,23 @@ describe('constellation', () => {
     expect(nodes[0].stage).toBe('Waiting for your OK')
     expect(nodes[0].sub).toBe('Claude Code · sonnet')
     expect(nodes[0].kind).toBe('spec')
+  })
+
+  it('uses model display name when agents are provided, falling back to the last segment otherwise', () => {
+    const agents: AgentInfo[] = [{
+      agent: 'opencode',
+      status: { state: 'ready' },
+      capabilities: { toolFreeRuns: true, approvals: 'cards' },
+      models: [{ model: 'e2e/scripted', label: 'Scripted (e2e)', efforts: [] }],
+      defaults: {},
+    }]
+    const t = task({ agent: 'opencode', model: 'e2e/scripted' })
+
+    const withAgents = constellation({ tasks: [t], specialists: [], now: 1000, agents })
+    expect(withAgents.nodes[0].sub).toBe('opencode · Scripted (e2e)')
+
+    const withoutAgents = constellation({ tasks: [t], specialists: [], now: 1000 })
+    expect(withoutAgents.nodes[0].sub).toBe('opencode · scripted')
   })
 
   it("colours a specialist's node with its colour and leaves her other runs in her own", () => {

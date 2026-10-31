@@ -9,6 +9,7 @@ export default defineConfig({
   workers: 1,
   reporter: [['list']],
   snapshotPathTemplate: '{testDir}/baselines/{arg}{ext}',
-  expect: { toHaveScreenshot: { maxDiffPixelRatio: 0.02, animations: 'disabled' } },
+  // A small absolute budget, not a ratio: a ratio of a big screen lets a whole changed label through (it did).
+  expect: { toHaveScreenshot: { maxDiffPixels: 40, animations: 'disabled' } },
   outputDir: 'test-results',
 })

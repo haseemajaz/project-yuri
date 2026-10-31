@@ -21,7 +21,7 @@ answers the macOS microphone check "granted" inside the test app's main process 
 orbs are stills. Specs are `app/*.app.ts`; screenshot baselines live in `app/baselines/`.
 
 - A changed screen fails with a diff in `test-results/`. If the change is intended, look at the new image, then
-  re-run with `--update-snapshots` and commit the new baseline — a baseline is an approval.
+  re-run with `--update-snapshots=all` (plain `--update-snapshots` rewrites only the ones that failed) and commit the new baseline — a baseline is an approval.
 - Mask anything that changes run to run (times, durations, logs) with `toHaveScreenshot({ mask: [...] })`.
 - The rail's buttons toggle their view: check before clicking one that may already be open.
 

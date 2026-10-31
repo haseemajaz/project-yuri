@@ -56,7 +56,8 @@ test('Team → Live shows both working specialists, no tethers at rest', async (
   // Tethers show only while Yuri deals with a run directly (handing over: its first 4 s).
   await page.waitForTimeout(4_500)
   await expect(live.locator('.tm-tether[data-on="true"]')).toHaveCount(0)
-  await expect(live).toHaveScreenshot('team-live.png')
+  // Masked: Yuri's own core orb keeps turning even under reduced motion; the specialist orbs, labels and layout are stills.
+  await expect(live).toHaveScreenshot('team-live.png', { mask: [live.locator('.tm-core')] })
 })
 
 test('the specialist card keeps a long name on one line and shows the model by name', async () => {

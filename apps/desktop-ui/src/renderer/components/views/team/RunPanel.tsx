@@ -4,7 +4,9 @@ import { useSpecialistsStore } from '../../../stores/specialists'
 import { usePermissionsStore } from '../../../stores/permissions'
 import { useAgentWatchStore } from '../../../stores/agent-watch'
 import { useSpendStore } from '../../../stores/spend'
+import { useSettingsStore } from '../../../stores/settings'
 import { isCancellable, stageLabel, taskElapsed } from '../../../lib/brain-progress'
+import { levelLabel, modelDisplayName } from '../../../lib/team/specialist-ui'
 import { reasonTypeLabel } from '../../../lib/team/decisions'
 import { Icon } from '../../ui'
 
@@ -30,6 +32,7 @@ export default function RunPanel({
   const markSending = usePermissionsStore((s) => s.markSending)
   const questions = useAgentWatchStore((s) => s.questions)
   const spendState = useSpendStore((s) => s.state)
+  const thinkerModels = useSettingsStore((s) => s.thinkerModels)
 
   const task = tasks.find((t) => t.taskId === taskId)
   const runDecisions = liveDecisions.filter((row) => row.runId === task?.jobId || row.runId === task?.taskId)
@@ -83,7 +86,7 @@ export default function RunPanel({
       <header className="sidepanel-head">
         <div>
           <span className="sidepanel-badge">
-            {agentDisplay} · {task.model || 'model'}
+            {agentDisplay} · {task.model ? modelDisplayName(thinkerModels?.agents, task.agent, task.model) : 'model'}
             {task.toolUseCount !== undefined && <> · {task.toolUseCount} tools</>}
             {task.tokens !== undefined && <> · {task.tokens.toLocaleString()} tokens</>}
           </span>
@@ -180,7 +183,7 @@ export default function RunPanel({
           </div>
           <div>
             <dt>Permission</dt>
-            <dd>{specialist ? specialist.permission : 'Standard'}</dd>
+            <dd>{specialist ? levelLabel(specialist.permission) : 'Standard'}</dd>
           </div>
         </dl>
 
