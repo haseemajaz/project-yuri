@@ -101,6 +101,8 @@ export const ROUTINE_STALL_MS = 3 * 60_000;
 /** Less time than this left on the run's cap → no retry, the stall is the failure. */
 export const ROUTINE_RETRY_MIN_MS = 2 * 60_000;
 const STALL_CHECK_MS = 15_000;
+/** A judgment's budget on opencode (see `judge`). */
+export const JUDGE_OPENCODE_TIMEOUT_MS = 60_000;
 /** Stages that show a model did something (a stalled run never reaches one). */
 const ACTED: ReadonlySet<BrainStage> = new Set(['using_tool', 'writing', 'waiting_approval', 'waiting_answer']);
 const TERMINAL: ReadonlySet<BrainStage> = new Set(['done', 'failed', 'cancelled', 'blocked']);
@@ -866,7 +868,10 @@ export class BrainRouter {
       const tm = this.modelFor(choice, 'fast');
       if (!tm) continue;
       try {
-        const result = await brain.judge(prompt, { timeoutMs, model: tm.model });
+        // opencode v2 is silent for 20–40 s before a model's first chunk, so the CLI brains' budget would
+        // time almost every judgment out and send it to the user's card.
+        const budget = brain.id === 'opencode' ? Math.max(timeoutMs, JUDGE_OPENCODE_TIMEOUT_MS) : timeoutMs;
+        const result = await brain.judge(prompt, { timeoutMs: budget, model: tm.model });
         const usage = result.usage ?? null;
         const record = { source: 'judge' as const, agent: brain.id, refId: o.runId, label: 'Yuri judgment', specialistId: o.specialistId, usage };
         this.onSpend?.(record);

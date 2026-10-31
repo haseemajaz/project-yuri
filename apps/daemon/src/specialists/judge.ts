@@ -7,7 +7,8 @@ import { defaultRulesFor, folderGrant, matchRule, projectScriptRules } from './r
 import { judgePrompt, parseVerdict } from './judge-prompt';
 import { redactGrants } from '../job-progress';
 
-export const JUDGE_RUN_CAP = 20, JUDGE_DAILY_CAP = 60, JUDGE_TIMEOUT_MS = 20_000;
+// The CLI brains' budget; the router gives opencode more (its first chunk takes 20–40 s).
+export const JUDGE_RUN_CAP = 20, JUDGE_DAILY_CAP = 60, JUDGE_TIMEOUT_MS = 30_000;
 export interface JudgeOutcome { decision: DecisionValue; reasonType: ReasonType; reason: string; rowId: string }
 export class SpecialistJudge {
   private byRun = new Map<string, number>(); private byDay = new Map<string, number>();

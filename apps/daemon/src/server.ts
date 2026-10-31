@@ -713,9 +713,9 @@ export class DaemonServer {
     };
     this.toolAgent.setPastJobLookup((id) => {
       const live = jobManager.list().find((j) => j.id === id);
-      if (live) return { id: live.id, ...ownJob(live.agent, !!live.viaBrain, live.sessionId), sessionId: live.sessionId, directory: live.cwd, status: live.status };
+      if (live) return { id: live.id, ...ownJob(live.agent, !!live.viaBrain, live.sessionId), sessionId: live.sessionId, directory: live.cwd, status: live.status, ...(live.specialistId ? { specialistId: live.specialistId } : {}) };
       const past = this.workLog.get(id);
-      return past ? { id: past.id, ...ownJob(past.agent, false, past.sessionId), sessionId: past.sessionId, directory: past.directory, status: past.status } : undefined;
+      return past ? { id: past.id, ...ownJob(past.agent, false, past.sessionId), sessionId: past.sessionId, directory: past.directory, status: past.status, ...(past.specialistId ? { specialistId: past.specialistId } : {}) } : undefined;
     });
     this.toolAgent.setSwitchModel((model) => {
       const current = this.currentModelsConfig();

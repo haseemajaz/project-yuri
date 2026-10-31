@@ -22,6 +22,7 @@ function toolAgent(list: Specialist[] = [codeReviewer]) {
   const agent = new ToolAgentImpl();
   agent.setSpecialistService({
     enabled: () => list,
+    get: (id: string) => list.find((s) => s.id === id) ?? null,
     byName: (name: string) => list.find((s) => s.name.toLowerCase() === name.toLowerCase()) ?? null,
     refusal: async () => null,
   } as any);
@@ -57,6 +58,30 @@ describe('dispatch_subagent specialist selection', () => {
     } as any, {} as any);
     expect(dispatch.mock.calls[0]?.[3]).toMatchObject({ specialist: { id: 'sp_review' } });
     expect(result.result).toContain('in group "review pr"');
+  });
+
+  describe('continuing a specialist job', () => {
+    const past = { id: 'job_old', agent: 'opencode', brain: 'claude' as const, sessionId: 'ses_old', directory: '/work', status: 'completed', specialistId: 'sp_review' };
+
+    it('resumes it under that specialist, in its own session', async () => {
+      dispatch.mockClear();
+      const agent = toolAgent(); agent.setPastJobLookup(() => past);
+      const result: any = await dispatchTool(agent)({ agent: 'opencode', task: 'finish the review', continueJob: 'job_old' } as any, {} as any);
+      expect(result.success).toBe(true);
+      expect(dispatch.mock.calls[0]?.[0]).toBe('claude');
+      expect(dispatch.mock.calls[0]?.[3]).toMatchObject({ specialist: { id: 'sp_review', profile: 'readonly' }, resume: { sessionId: 'ses_old', fromJob: 'job_old' } });
+    });
+
+    it('refuses when the specialist is gone or now runs on another agent', async () => {
+      dispatch.mockClear();
+      const gone = toolAgent([]); gone.setPastJobLookup(() => past);
+      const r1: any = await dispatchTool(gone)({ agent: 'opencode', task: 'go on', continueJob: 'job_old' } as any, {} as any);
+      expect(r1).toMatchObject({ success: false, error: expect.stringMatching(/removed/) });
+      const moved = toolAgent([{ ...codeReviewer, agent: 'opencode' }]); moved.setPastJobLookup(() => past);
+      const r2: any = await dispatchTool(moved)({ agent: 'opencode', task: 'go on', continueJob: 'job_old' } as any, {} as any);
+      expect(r2).toMatchObject({ success: false, error: expect.stringMatching(/another agent/) });
+      expect(dispatch).not.toHaveBeenCalled();
+    });
   });
 
   it('a cancelled group member counts as back, so the rest of the group is still announced', async () => {

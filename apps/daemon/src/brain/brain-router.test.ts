@@ -4,7 +4,7 @@
 // router.consult against OpencodeBrain.consult on the same fake opencode failures (R14).
 import { describe, it, expect, afterEach, beforeEach, vi } from 'vitest';
 import { readFileSync } from 'node:fs';
-import { BrainRouter, BrainTasks, canRun, opencodeChain, ROUTINE_RETRY_MIN_MS, ROUTINE_STALL_MS, SPECIALIST_IDLE_MS, type BrainProgress } from './brain-router';
+import { BrainRouter, BrainTasks, canRun, opencodeChain, JUDGE_OPENCODE_TIMEOUT_MS, ROUTINE_RETRY_MIN_MS, ROUTINE_STALL_MS, SPECIALIST_IDLE_MS, type BrainProgress } from './brain-router';
 import {
   BrainTimeout, BrainUnavailable, UNREACHABLE_MSG, UNREACHABLE_TEXT,
   type Brain, type BrainCapabilities, type BrainStage, type ThinkRequest,
@@ -195,6 +195,14 @@ describe('consult', () => {
 });
 
 describe('judge', () => {
+  it('gives opencode time for its slow first chunk, the CLI brains the asked budget', async () => {
+    const oc = fakeBrain('opencode', { judge: vi.fn(async () => ({ text: 'oc' })) });
+    const claude = fakeBrain('claude', { judge: vi.fn(async () => ({ text: 'claude' })) });
+    await setup([oc], [ocChoice]).router.judge('p', { specialistId: 's', runId: 'r', timeoutMs: 30_000 });
+    expect((oc.judge as any).mock.calls[0][1].timeoutMs).toBe(JUDGE_OPENCODE_TIMEOUT_MS);
+    await setup([claude], [claudeChoice]).router.judge('p', { specialistId: 's', runId: 'r', timeoutMs: 30_000 });
+    expect((claude.judge as any).mock.calls[0][1].timeoutMs).toBe(30_000);
+  });
   it('skips agy and books judge spend with the specialist id', async () => {
     const agy = fakeBrain('agy', { judge: vi.fn(async () => ({ text: 'agy' })) });
     const claude = fakeBrain('claude', { judge: vi.fn(async () => ({ text: 'claude', usage: u(0.02) })) });

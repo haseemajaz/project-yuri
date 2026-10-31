@@ -75,4 +75,15 @@ describe('levelSupport', () => {
     expect(agySupport.edits.ok).toBe(false)
     expect(agySupport.edits.reason).toMatch(/audit.*edits/i)
   })
+
+  it('matches the daemon: no approvals means no "Asks first" or edits, and capabilities win over the agent id', () => {
+    const noHook = levelSupport({ ...agyAgent, capabilities: { toolFreeRuns: false, approvals: 'none' } })
+    expect(noHook.ask.ok).toBe(false)
+    expect(noHook.ask.reason).toMatch(/approval hook/i)
+    expect(noHook.edits.ok).toBe(false)
+    const strictClaude = levelSupport({ ...claudeAgent, capabilities: { toolFreeRuns: true, approvals: 'cards', enforcedReadonly: false, auditedEdits: false } })
+    expect(strictClaude.readonly.ok).toBe(false)
+    expect(strictClaude.edits.ok).toBe(false)
+    expect(strictClaude.ask.ok).toBe(true)
+  })
 })

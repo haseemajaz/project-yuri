@@ -32,7 +32,8 @@ const STARTER_TEMPLATES = {
 }
 
 const PERMISSION_OPTIONS: SpecialistPermissionUI[] = ['readonly', 'ask', 'edits']
-const EFFORTS = ['default', 'low', 'medium', 'high', 'max']
+// Every effort shared-types accepts; the buttons a model doesn't offer are disabled.
+const EFFORTS = ['default', 'low', 'medium', 'high', 'xhigh', 'max']
 
 const newRequestId = (prefix: string) =>
   `${prefix}-${Date.now().toString(36)}-${Math.random().toString(36).slice(2, 8)}`
@@ -113,6 +114,12 @@ export default function SpecialistForm({
   const modelEfforts = currentAgentInfo?.models.find((m) => m.model === model)?.efforts
   const effortOffered = (eff: string): boolean =>
     eff === 'default' || !modelEfforts || (modelEfforts as readonly string[]).includes(eff)
+
+  // A new agent or model may not offer the chosen effort: fall back to Default rather than keep a disabled,
+  // still-selected button that the save then refuses ("This effort is not offered").
+  useEffect(() => {
+    if (!effortOffered(effort)) setEffort('default')
+  }, [agent, model, modelEfforts]) // eslint-disable-line react-hooks/exhaustive-deps
 
   // When changing agent, adapt model and effort choices
   const handleAgentChange = (newAgent: string) => {
