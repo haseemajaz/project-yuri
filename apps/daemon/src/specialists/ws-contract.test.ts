@@ -21,10 +21,49 @@ function setup() {
 }
 
 describe('handleSpecialistMessage', () => {
-  it('exposes the planned message types', () => { expect([...SPECIALIST_TYPES]).toEqual(['get_specialists','get_specialist_imports','dismiss_specialist_import','create_specialist','update_specialist','delete_specialist','set_specialist_enabled','undo_specialist_change','get_specialist_history','get_specialist_decisions','set_decision_verdict','delete_specialist_rule','mark_decisions_seen','mark_specialist_changes_seen']); });
+  it('exposes the planned message types', () => { expect([...SPECIALIST_TYPES]).toEqual(['get_specialists','get_specialist_imports','dismiss_specialist_import','create_specialist','update_specialist','delete_specialist','set_specialist_enabled','undo_specialist_change','get_specialist_history','get_specialist_decisions','set_decision_verdict','delete_specialist_rule','mark_decisions_seen','mark_specialist_changes_seen','add_specialist_rule','update_specialist_rule','set_default_rule']); });
   it('policy snapshot includes rules and the decisions seen watermark', () => {
     const x = setup();
-    expect(specialistPolicyMessage(x.decisions, 1234)).toEqual({ type: 'specialist_policy', rules: [{ id: 'rule1' }], decisionsSeenAt: 1234 });
+    const msg = specialistPolicyMessage(x.decisions, 1234);
+    expect(msg).toMatchObject({ type: 'specialist_policy', rules: [{ id: 'rule1' }], decisionsSeenAt: 1234 });
+    // The built-in hard lines and shipped defaults ride along for Team → Rules (read-only there).
+    expect(msg.builtins.hardLines.length).toBeGreaterThan(0);
+    expect(msg.builtins.defaults).toContainEqual({ key: 'default:shell:git status', kind: 'shell', pattern: 'git status', decision: 'allow', editorsOnly: false, enabled: true });
+    expect(msg.builtins.defaults).toContainEqual({ key: 'default:shell:pnpm test', kind: 'shell', pattern: 'pnpm test', decision: 'allow', editorsOnly: true, enabled: true });
+  });
+  describe('hand-written rules', () => {
+    const svcWith = (x: ReturnType<typeof setup>) => { x.svc.get = vi.fn((id: string) => (id === 'sp_a' ? { id } : undefined)); return x; };
+
+    it('adds a checked rule as user_edit, scoped to a specialist', async () => {
+      const x = svcWith(setup());
+      await handleSpecialistMessage(x.svc, x.history, { type: 'add_specialist_rule', requestId: 'a', rule: { kind: 'shell', pattern: '  pnpm test:e2e ', decision: 'allow', specialistId: 'sp_a' } }, x.reply, { ...x, home: '/Users/u' });
+      expect(x.decisions.addRule).toHaveBeenCalledWith({ kind: 'shell', pattern: 'pnpm test:e2e', decision: 'allow', specialistId: 'sp_a', source: 'user_edit' });
+      expect(x.broadcastPolicy).toHaveBeenCalled();
+    });
+
+    it.each([
+      [{ kind: 'shell', pattern: 'pnpm test && rm -rf x', decision: 'allow' }, /one simple command/],
+      [{ kind: 'shell', pattern: 'grep x . > out.txt', decision: 'allow' }, /always asks/],
+      [{ kind: 'edit', pattern: '/', decision: 'allow' }, /too broad/],
+      [{ kind: 'edit', pattern: '~', decision: 'allow' }, /too broad/],
+      [{ kind: 'read', pattern: 'docs', decision: 'allow' }, /full folder path/],
+      [{ kind: 'connector', pattern: '*', decision: 'allow' }, /tool name/],
+      [{ kind: 'guidance', pattern: 'x'.repeat(301), decision: 'deny' }, /300/],
+      [{ kind: 'shell', pattern: 'pnpm test', decision: 'allow', specialistId: 'sp_gone' }, /no longer exists/],
+    ])('refuses %j', async (rule, error) => {
+      const x = svcWith(setup());
+      await handleSpecialistMessage(x.svc, x.history, { type: 'add_specialist_rule', requestId: 'a', rule }, x.reply, { ...x, home: '/Users/u' });
+      expect(x.decisions.addRule).not.toHaveBeenCalled();
+      expect(x.messages.at(-1)).toMatchObject({ ok: false, errors: { rule: expect.stringMatching(error) } });
+    });
+
+    it('edits a rule through the same checks, keeping its kind', async () => {
+      const x = svcWith(setup());
+      x.decisions.rules.mockReturnValue([{ id: 'r1', kind: 'edit', pattern: '/Users/u/p/docs', decision: 'deny', source: 'user_verdict', createdAt: 1, specialistId: null }]);
+      x.decisions.updateRule = vi.fn((id: string, patch: any) => ({ id, ...patch }));
+      await handleSpecialistMessage(x.svc, x.history, { type: 'update_specialist_rule', requestId: 'u', id: 'r1', patch: { pattern: '~/p/notes', specialistId: 'sp_a', kind: 'shell' } }, x.reply, { ...x, home: '/Users/u' });
+      expect(x.decisions.updateRule).toHaveBeenCalledWith('r1', { pattern: '/Users/u/p/notes', decision: 'deny', specialistId: 'sp_a' });
+    });
   });
   it('returns false for other types', async () => { const x = setup(); expect(await handleSpecialistMessage(x.svc, x.history, { type: 'audio' }, x.reply)).toBe(false); });
   it('create_specialist answers specialist_op_result with errors on bad input', async () => {
@@ -115,5 +154,22 @@ describe('handleSpecialistMessage', () => {
     const x = setup();
     await handleSpecialistMessage(x.svc, x.history, { type: 'mark_specialist_changes_seen' }, x.reply, x);
     expect(x.markChangesSeen).toHaveBeenCalled();
+  });
+});
+
+describe('built-in rules in the rules system', () => {
+  it('shows a switched-off default as off, and only defaults can be switched', async () => {
+    const decisions: any = { rules: vi.fn(() => []) };
+    const msg = specialistPolicyMessage(decisions, undefined, new Set(['default:shell:git log']));
+    expect(msg.builtins.defaults.find((d) => d.key === 'default:shell:git log')?.enabled).toBe(false);
+    expect(msg.builtins.defaults.find((d) => d.key === 'default:shell:git status')?.enabled).toBe(true);
+    const setDefaultEnabled = vi.fn(); const broadcastPolicy = vi.fn(); const messages: any[] = [];
+    const deps: any = { decisions, markSeen: vi.fn(), broadcastPolicy, setDefaultEnabled };
+    await handleSpecialistMessage({} as any, vi.fn() as any, { type: 'set_default_rule', requestId: 's', key: 'default:shell:git log', enabled: false }, (m) => messages.push(m), deps);
+    expect(setDefaultEnabled).toHaveBeenCalledWith('default:shell:git log', false);
+    expect(broadcastPolicy).toHaveBeenCalled();
+    await handleSpecialistMessage({} as any, vi.fn() as any, { type: 'set_default_rule', requestId: 't', key: 'hard:rm', enabled: false }, (m) => messages.push(m), deps);
+    expect(setDefaultEnabled).toHaveBeenCalledTimes(1);
+    expect(messages.at(-1)).toMatchObject({ ok: false });
   });
 });

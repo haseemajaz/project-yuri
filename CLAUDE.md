@@ -252,7 +252,7 @@ Doing pill (`liveThinkText`).
 UI → daemon: `get_specialists`, `create_specialist {input}`, `update_specialist {id, patch}`, `delete_specialist {id}`,
 `set_specialist_enabled {id, enabled}`, `undo_specialist_change {versionId}`, `get_specialist_history {specialistId?, before?, limit?}`
 (limit 1–200, default 50). Daemon → UI: `specialists_state {specialists, changedByYuri, seenChangesAt?}` (join snapshot + BROADCAST, debounced 250 ms),
-and to the ASKING window only `specialist_op_result {requestId, ok, id?, errors?}`, `specialist_history {requestId, rows, hasMore}`, `specialist_decisions {requestId, rows, hasMore, request}`, and `specialist_imports {requestId, offers}`. `get_specialist_decisions {requestId, specialistId?, before?, reasonType?, limit?}` (limit 1–200, default 50); `set_decision_verdict {id, verdict: 'wrong'|'always_fine'}`, `delete_specialist_rule {id}`, `mark_decisions_seen`, `mark_specialist_changes_seen`. Daemon BROADCAST: `specialist_decision {row}` per new row and `specialist_policy {rules, decisionsSeenAt?}` (join snapshot too). Import requests: `get_specialist_imports`; dismiss with `dismiss_specialist_import {path}`.
+and to the ASKING window only `specialist_op_result {requestId, ok, id?, errors?}`, `specialist_history {requestId, rows, hasMore}`, `specialist_decisions {requestId, rows, hasMore, request}`, and `specialist_imports {requestId, offers}`. `get_specialist_decisions {requestId, specialistId?, before?, reasonType?, limit?}` (limit 1–200, default 50); `set_decision_verdict {id, verdict: 'wrong'|'always_fine'}`, `delete_specialist_rule {id}`, `add_specialist_rule {rule: {kind, pattern, decision, specialistId}}`, `update_specialist_rule {id, patch}` (kind fixed; both checked by `validateRuleInput`), `set_default_rule {key, enabled}` (shipped defaults only; hard lines have no key), `mark_decisions_seen`, `mark_specialist_changes_seen`. Daemon BROADCAST: `specialist_decision {row}` per new row and `specialist_policy {rules, decisionsSeenAt?, builtins: {hardLines, defaults: [{key, kind, pattern, decision, editorsOnly, enabled}]}}` (join snapshot too). Import requests: `get_specialist_imports`; dismiss with `dismiss_specialist_import {path}`.
 Yuri raising a specialist to "allowed edits" asks with a `specialist_rights` card (`yuri-` id, once, never grouped: a solo kind
 in `approval-groups.ts`, the fixture and `approval-burst.ts`). `BrainProgress` (`brain_tasks`) now carries `specialistId?`, `jobId?`,
 `sessionId?`, `needs?`, `toolUseCount?`, `tokens?`; the Team page, satellites and In motion draw from `brain_tasks` alone.
@@ -751,7 +751,29 @@ plans `docs/superpowers/plans/2026-10-29-specialists-foundation.md` and `…/202
   is refused BEFORE `tasks.begin` with "The <name> runs on <Agent>, which …". The role block (`## Your role: <name>`) goes first in
   the prompt. `ask` and `edits` run on the `routine-allow` profile, never `default` (on opencode `default` lets edits, shell and
   sub-agents run unasked); with no grant bound, every ask is a card.
+- **Time limits and stalls** (`brain/brain-router.ts runJob`): the specialist's `timeLimitMin` (15/30/60, default 60) is the run's
+  hard cap. A run whose model sends NOTHING for `ROUTINE_STALL_MS` (3 min) after its session starts is stopped and retried once
+  on the same model with what is left of the cap; a second silence fails it "stopped: the model sent nothing in 3 min" (a specialist
+  counts as working once its model starts a step, so a deep model reasoning quietly is left alone). Then `SPECIALIST_IDLE_MS`
+  (10 min) with no new step stops it, except while it waits on the user or is inside one tool. Continuing a past specialist job
+  (`continueJob`) resumes under that specialist as it is now, or is refused (gone, off, on another agent, folder no longer its own).
 - **Judgment order:** hard lines (list in `specialists/hard-lines.ts`) → shell not judgeable → sub-agents → `edits` folder grant → user verdict rules, defaults, project scripts → caps 20/run and 60/day → tool-free `Brain.judge` on primary `ai.brain` (agy skipped); uncertainty fails closed to the user. Decisions and policy tables retain 90 days; verdicts are unavailable on hard-line rows. `judge` spend is “Yuri's judgment.” A Yuri deny never ends a run; only its first deny is spoken. Opencode grant-check carries only allow/no, so a Yuri deny falls back to a user card.
+- **Judgment details** (review 2026-10-31; each has a test): tool kinds come from EXACT tool names (`hard-lines.ts` sets), never
+  substrings; an outside MCP tool (`mcp__<server>__…`) is a connector and a write unless its own name starts with a read verb;
+  `WebFetch`/`WebSearch` are hard lines; every path of a multi-path request is checked. No allow rule (shipped or the user's)
+  covers the writing forms of read-only commands (`unsafeDefault` in `rules.ts`: redirects, `rg --pre`, `find -fprint`/`-exec`,
+  `git --output`, `git branch` beyond listing); read-only specialists get no free project scripts and their Claude sandbox writes
+  nowhere but the run dir. Specialist cards never offer or save "Always" (it would skip judgment next run). Yuri needs a
+  `specialist_rights` yes to widen a specialist (new folders/agent on `edits`, new connectors at any level). A verdict is one per
+  decision, replaces an older rule on the same pattern, and is refused when its rule would be too broad (`verdictPattern`). The
+  judge gets 30 s, 60 s on opencode (its first chunk takes 20–40 s).
+- **Rules (Team → Rules)** — every rule is in one system: hard lines (`HARD_LINE_SUMMARY`, display only, locked: no rule or
+  switch changes them), shipped defaults (`DEFAULT_RULES`, each switchable off by key `default:<kind>:<pattern>`, kv
+  `specialist_defaults_off`), and the user's rows in `specialist_policy` (from a verdict or typed by hand, `source`
+  `user_verdict`/`user_edit`; `specialist_id` NULL = every specialist). Kinds: shell (one simple command), edit/read (an
+  absolute folder, never `/` or home), connector/other (a tool name, trailing `*` = prefix), and `guidance` — plain text that is
+  never matched, only placed in the judge prompt ABOVE the untrusted-data line for that specialist's runs. The user's rules
+  outrank defaults; hard lines run before both. Project-script allows (`projectScriptRules`) stay per folder and are not listed.
 - **Shell:** Yuri may judge shell only on Claude specialist runs, which use `brain/claude/sandbox.ts`; `autoAllowBashIfSandboxed: false` keeps Claude from bypassing Yuri's judgment. Opencode and agy shell stays the user's. This relies on the live spike `docs/superpowers/specs/2026-10-30-specialists-sandbox-spike.md`; rerun it when Claude Code is bumped.
 - **Policy and imports:** import supports both agent formats, reports duplicates, copies source with SHA-256, and keeps dismissed paths in kv. `specialists/handback.ts` reviews final reports; flagged reports show `flagged`. A run ending with a hard-line card pending ends `blocked`. R27/R28 (“shell and sub-agents ask on screen”) changes apply to SPECIALIST runs only; routine runs are unchanged.
 - **Folders:** a requested folder must be inside the specialist's folders (else refused with a reason, never moved); none
@@ -773,11 +795,12 @@ plans `docs/superpowers/plans/2026-10-29-specialists-foundation.md` and `…/202
   `opencode` for router jobs, so read `brain`); `spend_entries.specialist_id`. History joins them on `ref_id`.
 - **Satellites** (`components/shell/Satellites.tsx`) read `--orb-live-*` each frame (rAF, stopped when hidden — the hidden branch
   must not reschedule, or each re-show stacks a loop); ≤ 6 dots + `+N`, unfinished work only, static while she speaks or under
-  reduced motion; satellites draw inside their own loop.
+  reduced motion; satellites draw inside their own loop (positions every frame, mini orbs at most 30 fps on a clock, once per
+  change under reduced motion).
 - **Colour:** 8-entry palette in shared-types, mirrored in the renderer (change both); auto-assigned least-used at create/import; NULL column reads `colorForId`; changeable in the form.
 - **Orbs:** every run is a small orb of Yuri's renderer (`OrbFrame.hue` overrides colour, the shape still shows state: ribbons working, pulse needs-you, sphere otherwise); her non-specialist runs draw in her own colours; all mini orbs share one visibility-aware 30fps ticker; reduced motion draws one still.
-- **Drawer:** satellite / In motion clicks open `RunDrawer` over the right column (not the Team page); "Edit specialist" goes through `requestEdit` (no DOM clicking).
-- **Groups:** Yuri is the orchestrator (a specialist still cannot call another: `plugin-routes.ts` refuses it); `dispatch_subagent` `group` holds each member's end announcement in `jobGroups` until all are back, then one combined announcement (≤ 6 per group); in a group the explicit `specialist` beats a name found in the task text, outside a group the name in the task still wins.
+- **Drawer:** satellite, In motion and Team → Live node clicks all open the one `RunDrawer` over the right column (Live highlights the node while its drawer is open); "Edit specialist" goes through `requestEdit` (no DOM clicking). Its transcript is `BrainProgress.log`: tool lines, plus "Thinking…"/"Writing the reply…" on opencode, "Waiting for <model> to reply · <elapsed>" while empty, and the stage leaves `waiting_*` as soon as the user answers (`permission.replied`/`form.*`).
+- **Groups:** Yuri is the orchestrator (a specialist still cannot call another: `plugin-routes.ts` refuses it); `dispatch_subagent` `group` holds each member's end announcement in `jobGroups` until all are back, then one combined announcement (≤ 6 per group); in a group the explicit `specialist` beats a name found in the task text, outside a group the name in the task still wins. A label joins an existing group only within `GROUP_JOIN_WINDOW_MS` (3 min) of its start, so a later request reusing "review" gets its own group; a cancelled member counts as back with a "was cancelled" part.
 
 ### Routines
 
@@ -785,7 +808,10 @@ Scheduled/one-off jobs (`routines/*`), created by voice (`create_routine`) or th
 
 - **A run is an opencode job** via the job manager (`origin: 'routine'`), on the `readonly` profile by
   default (`routine-allow` in allow mode; `routineJobOptions`). At most 2 run at once (rest queue FIFO);
-  each is capped at 10 minutes, with a watchdog behind the cap. No new `generateContent` calls anywhere in this feature (§6).
+  each is capped at 10 minutes, with a watchdog behind the cap. A run whose model sends nothing — no tool call, no text — for
+  `ROUTINE_STALL_MS` (3 min) after its session starts is stopped and retried once on the same model with the time left (on
+  2026-10-31 a provider stalled the morning brief for its whole 10 min); a second silence, or < 2 min left, fails it "stopped:
+  the model sent nothing in 3 min". No new `generateContent` calls anywhere in this feature (§6).
 - **Allow mode (`allowChanges`)** = a per-run grant bound to the run's **session id**
   (`grants.bindSession` as the job creates its session; Yuri knows the id because she created it). No
   token is in any prompt. Two places consult it: the plugin's permission `evaluate` hook asks

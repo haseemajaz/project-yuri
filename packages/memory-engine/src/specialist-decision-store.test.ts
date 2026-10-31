@@ -23,6 +23,17 @@ describe('SpecialistDecisionStore', () => {
     const r = store.addRule({ kind: 'shell', pattern: 'git status', decision: 'allow', source: 'user_verdict' });
     expect(store.rules()).toEqual([r]); expect(store.deleteRule(r.id)).toBe(true); expect(store.deleteRule(r.id)).toBe(false);
   });
+  it('stores a rule scoped to one specialist and edits pattern, decision and scope', () => {
+    const r = store.addRule({ kind: 'shell', pattern: 'pnpm test:e2e', decision: 'allow', source: 'user_edit', specialistId: 'sp_a' });
+    expect(store.rules()[0]).toMatchObject({ specialistId: 'sp_a', source: 'user_edit' });
+    expect(store.updateRule(r.id, { decision: 'deny', specialistId: null })).toMatchObject({ decision: 'deny', specialistId: null });
+    expect(store.rules()[0]).toMatchObject({ pattern: 'pnpm test:e2e', decision: 'deny', specialistId: null });
+    expect(store.updateRule('spr_missing', { decision: 'allow' })).toBeNull();
+  });
+  it('reads a pre-existing rule with no scope as every specialist', () => {
+    const r = store.addRule({ kind: 'guidance', pattern: 'Never touch payments code', decision: 'deny', source: 'user_edit' });
+    expect(store.rules()).toEqual([{ ...r, specialistId: null }]);
+  });
   it('prunes decisions older than retention threshold', () => {
     store.record(row(100)); store.record(row(200));
     expect(store.prune(150, 300)).toBe(1); expect(store.page({}).rows.map((r) => r.at)).toEqual([200]);

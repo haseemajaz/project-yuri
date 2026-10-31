@@ -195,6 +195,14 @@ describe('consult', () => {
 });
 
 describe('judge', () => {
+  it('books the usage of a judgment that failed, then asks the next brain', async () => {
+    const oc = fakeBrain('opencode', { judge: vi.fn(async () => { throw Object.assign(new Error('timeout'), { usage: u(0.01) }); }) });
+    const claude = fakeBrain('claude', { judge: vi.fn(async () => ({ text: 'claude', usage: u(0.02) })) });
+    const { router, spend } = setup([oc, claude], [ocChoice, claudeChoice]);
+    expect(await router.judge('p', { specialistId: 'sp-1', runId: 'run-1' })).toEqual({ text: 'claude', costUsd: 0.02 });
+    expect(spend).toHaveBeenCalledWith(expect.objectContaining({ source: 'judge', agent: 'opencode', usage: u(0.01) }));
+    expect(spend).toHaveBeenCalledWith(expect.objectContaining({ source: 'judge', agent: 'claude', usage: u(0.02) }));
+  });
   it('gives opencode time for its slow first chunk, the CLI brains the asked budget', async () => {
     const oc = fakeBrain('opencode', { judge: vi.fn(async () => ({ text: 'oc' })) });
     const claude = fakeBrain('claude', { judge: vi.fn(async () => ({ text: 'claude' })) });

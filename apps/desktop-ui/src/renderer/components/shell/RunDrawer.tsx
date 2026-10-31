@@ -1,9 +1,12 @@
-import { useEffect, useRef } from 'react'
+import { useEffect, useRef, useState } from 'react'
 import { useBrainTasksStore } from '../../stores/brainTasks'
 import { useRunDrawerStore } from '../../stores/runDrawer'
 import { useSpecialistsStore } from '../../stores/specialists'
 import { useUIStore } from '../../stores/ui'
 import RunPanel from '../views/team/RunPanel'
+
+const prefersReducedMotion = () =>
+  typeof window !== 'undefined' && window.matchMedia?.('(prefers-reduced-motion: reduce)').matches
 
 export default function RunDrawer({ onSend }: { onSend: (msg: Record<string, unknown>) => void }) {
   const taskId = useRunDrawerStore((s) => s.taskId)
@@ -13,6 +16,62 @@ export default function RunDrawer({ onSend }: { onSend: (msg: Record<string, unk
   const panelRef = useRef<HTMLDivElement>(null)
   const returnFocusRef = useRef<HTMLElement | null>(null)
   const wasOpenRef = useRef(false)
+
+  // Track the task to render: keep rendering the last taskId while sliding out
+  const [activeTaskId, setActiveTaskId] = useState<string | null>(taskId)
+  // Animation open state driving data-open
+  const [isOpen, setIsOpen] = useState(false)
+
+  useEffect(() => {
+    if (taskId) {
+      setActiveTaskId(taskId)
+      // Open transition: mount activeTaskId, then toggle data-open in next frame so CSS transition triggers
+      if (prefersReducedMotion()) {
+        setIsOpen(true)
+      } else {
+        const raf = requestAnimationFrame(() => {
+          setIsOpen(true)
+        })
+        return () => cancelAnimationFrame(raf)
+      }
+    } else {
+      // Close transition
+      if (prefersReducedMotion()) {
+        setIsOpen(false)
+        setActiveTaskId(null)
+      } else {
+        setIsOpen(false)
+      }
+    }
+  }, [taskId])
+
+  // Unmount activeTaskId after close transition ends
+  useEffect(() => {
+    if (isOpen || !activeTaskId) return
+
+    let fallbackTimer: ReturnType<typeof setTimeout> | null = null
+
+    const handleTransitionEnd = (e: TransitionEvent) => {
+      if (e.target === panelRef.current && e.propertyName === 'transform') {
+        setActiveTaskId(null)
+      }
+    }
+
+    const panel = panelRef.current
+    if (panel) {
+      panel.addEventListener('transitionend', handleTransitionEnd)
+      fallbackTimer = setTimeout(() => {
+        setActiveTaskId(null)
+      }, 250)
+    } else {
+      setActiveTaskId(null)
+    }
+
+    return () => {
+      if (panel) panel.removeEventListener('transitionend', handleTransitionEnd)
+      if (fallbackTimer) clearTimeout(fallbackTimer)
+    }
+  }, [isOpen, activeTaskId])
 
   useEffect(() => {
     if (taskId && !wasOpenRef.current) {
@@ -47,17 +106,18 @@ export default function RunDrawer({ onSend }: { onSend: (msg: Record<string, unk
     useUIStore.getState().setView('team')
   }
 
-  const task = tasks.find((item) => item.taskId === taskId)
+  const renderedTaskId = taskId || activeTaskId
+  const task = renderedTaskId ? tasks.find((item) => item.taskId === renderedTaskId) : undefined
   const specialist = task?.specialistId ? specialists.find((item) => item.id === task.specialistId) : undefined
   const title = specialist?.name ?? (task?.kind === 'think' ? "Yuri's brain" : task?.title || task?.kind || 'Run details')
 
   return (
-    <div className="run-drawer" data-open={Boolean(taskId)} aria-hidden={!taskId}>
-      {taskId && (
+    <div className="run-drawer" data-open={isOpen} aria-hidden={!isOpen}>
+      {activeTaskId && (
         <div ref={panelRef} className="run-drawer-panel" role="dialog" aria-modal="false" aria-labelledby="run-drawer-title">
           {task ? (
             <RunPanel
-              taskId={taskId}
+              taskId={renderedTaskId!}
               onClose={close}
               onSend={onSend}
               titleId="run-drawer-title"

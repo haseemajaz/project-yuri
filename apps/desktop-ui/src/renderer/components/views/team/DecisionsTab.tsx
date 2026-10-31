@@ -13,7 +13,6 @@ function requestId(): string {
 
 export default function DecisionsTab({ onSend, linkUp }: DecisionsTabProps) {
   const page = useSpecialistsStore((s) => s.decisions)
-  const rules = useSpecialistsStore((s) => s.policy)
   const specialists = useSpecialistsStore((s) => s.specialists)
   const clearDecisions = useSpecialistsStore((s) => s.clearDecisions)
   const setExpectedDecisionsRequestId = useSpecialistsStore((s) => s.setExpectedDecisionsRequestId)
@@ -63,16 +62,6 @@ export default function DecisionsTab({ onSend, linkUp }: DecisionsTabProps) {
         ))}
       </div>
       {page.hasMore && <button type="button" className="btn" onClick={loadMore}>Load more</button>}
-
-      <section className="tm-policy">
-        <h3>Policy rules</h3>
-        {rules.length === 0 ? <p className="tm-dim">No saved rules.</p> : rules.map((rule) => (
-          <div className="tm-policy-row" key={rule.id}>
-            <span><strong>{rule.decision === 'allow' ? 'Always fine' : 'Never allow'}</strong> · {rule.kind} · <code>{rule.pattern}</code></span>
-            <button type="button" className="btn" onClick={() => onSend({ type: 'delete_specialist_rule', requestId: requestId(), id: rule.id })}>Delete</button>
-          </div>
-        ))}
-      </section>
     </div>
   )
 }

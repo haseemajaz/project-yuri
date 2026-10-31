@@ -34,7 +34,7 @@ export { TaskStore } from './task-store';
 export { RoutineStore, WEEKDAYS } from './routine-store';
 export { SpecialistStore } from './specialist-store';
 export { SpecialistDecisionStore } from './specialist-decision-store';
-export type { DecisionKind, DecisionValue, ReasonType, DecisionRow, PolicyRule } from './specialist-decision-store';
+export type { DecisionKind, DecisionValue, ReasonType, DecisionRow, PolicyRule, PolicyKind } from './specialist-decision-store';
 export type { SpecialistVersion } from './specialist-store';
 export type {
   Weekday, RoutineSchedule, RoutineDelivery, RoutineRunStatus, DeliveredVia, Routine, RoutineRun,

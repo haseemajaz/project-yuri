@@ -557,6 +557,12 @@ export function useDaemonSocket(port = 9600, onProjectDirs?: ProjectDirsCallback
             break;
           case 'specialist_policy':
             if (Array.isArray(payload.rules)) useSpecialistsStore.getState().setPolicy(payload.rules);
+            if (payload.builtins && typeof payload.builtins === 'object') {
+              useSpecialistsStore.getState().setBuiltins({
+                hardLines: Array.isArray(payload.builtins.hardLines) ? payload.builtins.hardLines : [],
+                defaults: Array.isArray(payload.builtins.defaults) ? payload.builtins.defaults : [],
+              });
+            }
             if (typeof payload.decisionsSeenAt === 'number') {
               useSpecialistsStore.getState().markDecisionsSeen(payload.decisionsSeenAt);
             }

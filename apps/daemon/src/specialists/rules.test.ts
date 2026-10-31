@@ -1,5 +1,5 @@
 import { describe, expect, it } from 'vitest';
-import { DEFAULT_RULES, defaultRulesFor, folderGrant, matchRule, projectScriptRules } from './rules';
+import { DEFAULT_RULES, defaultRuleKey, defaultRulesFor, folderGrant, guidanceFor, matchRule, projectScriptRules, rulesFor } from './rules';
 import type { JudgeRequest } from './hard-lines';
 
 const base: JudgeRequest = {
@@ -57,6 +57,20 @@ describe('specialist rules', () => {
     expect(matchRule({ ...base, command: 'pnpm test', target: 'pnpm test' }, defaultRulesFor('edits') as any)?.decision).toBe('allow');
     expect(matchRule(base, ro as any)?.decision).toBe('allow');
   });
+  it('matches tool rules by tool name, exactly or by a trailing * prefix', () => {
+    const req = { ...base, kind: 'connector' as const, tool: 'mcp__github__get_issue', target: '/x', paths: ['/x'], command: undefined };
+    expect(matchRule(req, [rule({ kind: 'connector', pattern: 'mcp__github__get_issue', source: 'user_edit' })])?.decision).toBe('allow');
+    expect(matchRule(req, [rule({ kind: 'connector', pattern: 'mcp__github__*', decision: 'deny', source: 'user_edit' })])?.decision).toBe('deny');
+    expect(matchRule(req, [rule({ kind: 'connector', pattern: 'mcp__github__get', source: 'user_edit' })])).toBeNull();
+  });
+  it('scopes rules to every specialist or one, and keeps guidance out of matching', () => {
+    const all = rule({ id: 'all', pattern: 'pnpm e2e' });
+    const mine = rule({ id: 'mine', pattern: 'pnpm e2e', specialistId: 'sp_a' } as any);
+    const theirs = rule({ id: 'theirs', pattern: 'pnpm e2e', specialistId: 'sp_b' } as any);
+    const note = { ...rule({ id: 'note' }), kind: 'guidance' as const, pattern: 'Never touch payments' };
+    expect(rulesFor([all, mine, theirs, note] as any, 'sp_a').map((r: any) => r.id)).toEqual(['all', 'mine']);
+    expect(guidanceFor([all, note, { ...note, id: 'n2', pattern: 'Only for b', specialistId: 'sp_b' }] as any, 'sp_a')).toEqual(['Never touch payments']);
+  });
   it('prefers user verdicts and deny wins at equal source', () => {
     const rules = [...DEFAULT_RULES, rule({ id: 'verdict', decision: 'deny', source: 'user_verdict', createdAt: 1 })];
     expect(matchRule(base, rules)?.source).toBe('user_verdict');
@@ -75,5 +89,14 @@ describe('specialist rules', () => {
     expect(folderGrant({ ...request, paths: ['/work/link/a'] }, { permission: 'edits', folders: ['/work'] }, realpath)).toBe(false);
     expect(folderGrant(request, { permission: 'ask', folders: ['/work'] }, realpath)).toBe(false);
     expect(folderGrant({ ...request, paths: ['/work/a', '/tmp/b'] }, { permission: 'edits', folders: ['/work'] }, realpath)).toBe(false);
+  });
+});
+
+describe('switching shipped defaults off', () => {
+  it('drops exactly the switched-off defaults', () => {
+    const off = new Set([defaultRuleKey({ kind: 'shell', pattern: 'git log' })]);
+    expect(defaultRulesFor('edits', off).some((r) => r.pattern === 'git log')).toBe(false);
+    expect(defaultRulesFor('edits', off).some((r) => r.pattern === 'git status')).toBe(true);
+    expect(defaultRulesFor('edits').some((r) => r.pattern === 'git log')).toBe(true);
   });
 });

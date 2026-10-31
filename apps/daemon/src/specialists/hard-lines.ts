@@ -18,6 +18,21 @@ export interface HardLine {
   reason: string;
 }
 
+/**
+ * What always asks the user, in words, for Team → Rules (read-only there). Keep in step with `hardLine` and
+ * `commandHardLine` below: this list is display only, they are the rule.
+ */
+export const HARD_LINE_SUMMARY: readonly string[] = [
+  'Deleting files (rm, find -delete) or wiping work (git clean, reset --hard)',
+  'sudo, kill, launchctl, osascript, keychain tools',
+  'The network: curl, wget, ssh, scp, git clone/fetch/pull/push, web fetch and search',
+  'Installing packages or tools (npm/pnpm/yarn add, pip install, brew, npx, uvx …)',
+  'Secrets: .env, keys, ~/.ssh, ~/.aws, ~/.yuri, ~/.netrc, ~/.npmrc, gh/kube/docker credentials',
+  'Anything outside the specialist\'s folders, and commands that can\'t be read safely (eval, $( ), pipes into sh)',
+  'Starting sub-agents',
+  'Connector writes (sending, posting, creating, deleting in your accounts)',
+];
+
 const SUBAGENT = /^(agent|task|invoke_subagent|define_subagent|manage_subagents|browser_subagent|dispatch_subagent|spawn_agent|subagent)$/i;
 // Kinds come from EXACT tool names (Claude Code, opencode permission names, agy). A substring test once read
 // `mcp__github__merge_pull_request` ("meRGe") and Slack `post_to_channeLS` as reads, which `read *` allows.

@@ -9,11 +9,12 @@ import SpecialistsTab from './team/SpecialistsTab'
 import AgentsTab from './team/AgentsTab'
 import HistoryTab from './team/HistoryTab'
 import DecisionsTab from './team/DecisionsTab'
+import RulesTab from './team/RulesTab'
 import SpecialistForm from './SpecialistForm'
 import { offerToPrefill, type SpecialistPrefillUI, type SpecialistImportSourceUI } from '../../lib/team/imports'
 import type { SpecialistImportUI } from '../../stores/specialists'
 
-export type TeamTab = 'live' | 'specs' | 'agents' | 'history' | 'decisions'
+export type TeamTab = 'live' | 'specs' | 'agents' | 'history' | 'decisions' | 'rules'
 
 export interface TeamViewProps {
   onSend: (msg: Record<string, unknown>) => void
@@ -141,6 +142,9 @@ export default function TeamView({ onSend, projectDirs }: TeamViewProps) {
         <button type="button" role="tab" aria-selected={tab === 'decisions'} onClick={() => setTab('decisions')}>
           Decisions{unseenDecisions > 0 && <span className="tm-unseen-badge">{unseenDecisions}</span>}
         </button>
+        <button type="button" role="tab" aria-selected={tab === 'rules'} onClick={() => setTab('rules')}>
+          Rules
+        </button>
       </div>
 
       <div style={{ marginTop: 16 }}>
@@ -162,6 +166,7 @@ export default function TeamView({ onSend, projectDirs }: TeamViewProps) {
         {tab === 'agents' && <AgentsTab onSend={onSend} linkUp={linkUp} />}
         {tab === 'history' && <HistoryTab onSend={onSend} linkUp={linkUp} />}
         {tab === 'decisions' && <DecisionsTab onSend={onSend} linkUp={linkUp} />}
+        {tab === 'rules' && <RulesTab onSend={onSend} linkUp={linkUp} />}
       </div>
 
       {formOpen && (

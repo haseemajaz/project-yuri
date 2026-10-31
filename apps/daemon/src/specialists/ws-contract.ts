@@ -1,6 +1,8 @@
 import type { HistoryPage, HistoryQuery, HistoryRow } from '@yuri/memory-engine';
 import type { DecisionRow, PolicyRule, ReasonType, SpecialistDecisionStore } from '@yuri/memory-engine';
-import { splitCommand } from './hard-lines';
+import { HARD_LINE_SUMMARY, splitCommand } from './hard-lines';
+import { DEFAULT_RULES, defaultRuleKey, defaultRulesFor, validateRuleInput } from './rules';
+import os from 'node:os';
 import type { Specialist } from '@yuri/shared-types';
 import type { SpecialistService } from './service';
 import path from 'node:path';
@@ -11,16 +13,20 @@ export const SPECIALIST_TYPES = new Set([
   'get_specialists', 'get_specialist_imports', 'dismiss_specialist_import', 'create_specialist', 'update_specialist', 'delete_specialist',
   'set_specialist_enabled', 'undo_specialist_change', 'get_specialist_history',
   'get_specialist_decisions', 'set_decision_verdict', 'delete_specialist_rule', 'mark_decisions_seen',
-  'mark_specialist_changes_seen',
+  'mark_specialist_changes_seen', 'add_specialist_rule', 'update_specialist_rule', 'set_default_rule',
 ]);
 
 export interface DecisionMessageDeps {
-  decisions: Pick<SpecialistDecisionStore, 'page' | 'get' | 'setVerdict' | 'rules' | 'addRule' | 'deleteRule'>;
+  decisions: Pick<SpecialistDecisionStore, 'page' | 'get' | 'setVerdict' | 'rules' | 'addRule' | 'updateRule' | 'deleteRule'>;
   markSeen(): number;
   broadcastPolicy(): void;
   /** Sends a changed row to every window (its verdict buttons go away). */
   broadcastDecision?(row: DecisionRow): void;
   markChangesSeen?(): void;
+  /** The home folder, for `~` in a folder rule (tests pass their own). */
+  home?: string;
+  /** Switches one shipped default on or off (kv `specialist_defaults_off`). */
+  setDefaultEnabled?(key: string, enabled: boolean): void;
 }
 
 /**
@@ -41,15 +47,34 @@ export function verdictPattern(row: Pick<DecisionRow, 'kind' | 'target'>): strin
     const dir = path.dirname(first);
     return dir === path.parse(dir).root ? null : dir;
   }
-  return target;
+  // Tool rules match by tool NAME: a row whose target is a path or text, not a tool name, cannot become one.
+  return /^[A-Za-z0-9_.:-]+$/.test(target) ? target : null;
 }
 export interface ImportMessageDeps { offers(): ImportOffer[]; dismiss(path: string): void }
 
 export type { HistoryPage, HistoryQuery, HistoryRow };
 export type SpecialistHistoryPage = HistoryPage;
 
-export function specialistPolicyMessage(store: Pick<SpecialistDecisionStore, 'rules'>, decisionsSeenAt?: number): { type: 'specialist_policy'; rules: PolicyRule[]; decisionsSeenAt?: number } {
-  return { type: 'specialist_policy', rules: store.rules(), ...(decisionsSeenAt !== undefined ? { decisionsSeenAt } : {}) };
+export function specialistPolicyMessage(store: Pick<SpecialistDecisionStore, 'rules'>, decisionsSeenAt?: number, defaultsOff: ReadonlySet<string> = new Set()): {
+  type: 'specialist_policy'; rules: PolicyRule[]; decisionsSeenAt?: number;
+  builtins: {
+    hardLines: readonly string[];
+    defaults: Array<{ key: string; kind: string; pattern: string; decision: 'allow' | 'deny'; editorsOnly: boolean; enabled: boolean }>;
+  };
+} {
+  // Every rule that lives in code, for Team → Rules: hard lines (locked — the safety floor) and the shipped
+  // defaults (each can be switched off; the user's own rules already outrank them).
+  const readonlyDefaults = new Set(defaultRulesFor('readonly').map(defaultRuleKey));
+  return {
+    type: 'specialist_policy', rules: store.rules(), ...(decisionsSeenAt !== undefined ? { decisionsSeenAt } : {}),
+    builtins: {
+      hardLines: HARD_LINE_SUMMARY,
+      defaults: DEFAULT_RULES.map((r) => {
+        const key = defaultRuleKey(r);
+        return { key, kind: r.kind, pattern: r.pattern, decision: r.decision, editorsOnly: !readonlyDefaults.has(key), enabled: !defaultsOff.has(key) };
+      }),
+    },
+  };
 }
 
 const isString = (value: unknown): value is string => typeof value === 'string' && value.length > 0;
@@ -167,6 +192,34 @@ export async function handleSpecialistMessage(
         kind: row.kind, pattern, decision: payload.verdict === 'always_fine' ? 'allow' : 'deny', source: 'user_verdict',
       });
       operation(true, { id: payload.id }); decisionDeps.broadcastPolicy(); decisionDeps.broadcastDecision?.(updated);
+      return true;
+    }
+    case 'set_default_rule': {
+      // Only shipped defaults have keys; hard lines have none and cannot be switched off.
+      if (!decisionDeps?.setDefaultEnabled || !isString(payload.key) || typeof payload.enabled !== 'boolean'
+        || !DEFAULT_RULES.some((r) => defaultRuleKey(r) === payload.key)) {
+        operation(false, { errors: { rule: 'That built-in rule cannot be changed.' } }); return true;
+      }
+      decisionDeps.setDefaultEnabled(payload.key, payload.enabled);
+      operation(true, { id: payload.key }); decisionDeps.broadcastPolicy();
+      return true;
+    }
+    case 'add_specialist_rule':
+    case 'update_specialist_rule': {
+      if (!decisionDeps) { operation(false, { errors: { rule: 'Rules are unavailable.' } }); return true; }
+      const adding = type === 'add_specialist_rule';
+      const current = adding ? null : decisionDeps.decisions.rules().find((r) => r.id === payload.id) ?? null;
+      if (!adding && !current) { operation(false, { errors: { rule: 'That rule could not be found.' } }); return true; }
+      // An edit keeps the rule's kind; everything goes through the same checks as a new rule.
+      const draft = adding ? payload.rule : { pattern: current!.pattern, decision: current!.decision, specialistId: current!.specialistId ?? null, ...(payload.patch ?? {}), kind: current!.kind };
+      const checked = validateRuleInput(draft, decisionDeps.home ?? os.homedir());
+      if (!checked.ok) { operation(false, { errors: { rule: checked.error } }); return true; }
+      if (checked.rule.specialistId && !svc.get(checked.rule.specialistId)) { operation(false, { errors: { rule: 'That specialist no longer exists.' } }); return true; }
+      const saved = adding
+        ? decisionDeps.decisions.addRule({ ...checked.rule, source: 'user_edit' })
+        : decisionDeps.decisions.updateRule(current!.id, { pattern: checked.rule.pattern, decision: checked.rule.decision, specialistId: checked.rule.specialistId ?? null });
+      if (!saved) { operation(false, { errors: { rule: 'That rule could not be saved.' } }); return true; }
+      operation(true, { id: saved.id }); decisionDeps.broadcastPolicy();
       return true;
     }
     case 'delete_specialist_rule': {
