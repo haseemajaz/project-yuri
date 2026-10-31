@@ -1,5 +1,6 @@
 import { useCallback, useEffect, useState } from 'react'
 import { isReady, useSetupStore, type Permission } from '../../stores/setup'
+import { shouldShowSetupGate } from '../../lib/setup-step'
 import { useThinkerStore } from '../../stores/thinker'
 import { useConnectionStore } from '../../stores/connection'
 import { Icon } from '../ui'
@@ -41,6 +42,7 @@ export default function SetupGate({ onVerifyKey, onSaveKey, onDownloadModel }: S
   const hasKey = useSetupStore((s) => s.hasKey)
   const micPermission = useSetupStore((s) => s.micPermission)
   const setMicPermission = useSetupStore((s) => s.setMicPermission)
+  const completeOptional = useSetupStore((s) => s.completeOptional)
   const keyCheck = useSetupStore((s) => s.keyCheck)
   const startKeyCheck = useSetupStore((s) => s.startKeyCheck)
   const resetKeyCheck = useSetupStore((s) => s.resetKeyCheck)
@@ -251,6 +253,14 @@ export default function SetupGate({ onVerifyKey, onSaveKey, onDownloadModel }: S
                 onTest={handleTest}
               />
             </div>
+            <div className="frow" style={{ marginTop: 14 }}>
+              <button type="button" className="btn primary" onClick={completeOptional}>
+                Continue
+              </button>
+              <button type="button" className="btn" onClick={completeOptional}>
+                Skip
+              </button>
+            </div>
           </div>
         </section>
 
@@ -296,5 +306,7 @@ export default function SetupGate({ onVerifyKey, onSaveKey, onDownloadModel }: S
 export function useSetupNeeded(): boolean {
   const hasKey = useSetupStore((s) => s.hasKey)
   const micPermission = useSetupStore((s) => s.micPermission)
-  return !isReady({ hasKey, micPermission })
+  const wasEverShownThisLaunch = useSetupStore((s) => s.wasEverShownThisLaunch)
+  const optionalSeen = useSetupStore((s) => s.optionalSeen)
+  return shouldShowSetupGate({ hasKey, micPermission, wasEverShownThisLaunch, optionalSeen })
 }
