@@ -1685,7 +1685,12 @@ export class OpencodeBrain {
       if (text === DECLINED || !text.trim()) throw new Error('empty answer from opencode');
       const usage = sessions.map((id) => this.takeUsage([id])).find((u) => u !== null) ?? undefined;
       return { text: text.trim(), ...(usage ? { usage } : {}) };
-    } catch (err) { throw OpencodeBrain.brainError(err, single); }
+    } catch (err) {
+      // A judgment that timed out or came back empty still spent tokens on its session(s): carry them so the router
+      // books them as "Yuri's judgment" instead of losing them.
+      const usage = sessions.map((id) => this.takeUsage([id])).find((u) => u !== null) ?? undefined;
+      throw Object.assign(OpencodeBrain.brainError(err, single), usage ? { usage } : {});
+    }
     finally { for (const session of sessions) this.archive(client, session); }
   }
 

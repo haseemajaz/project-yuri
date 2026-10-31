@@ -881,7 +881,11 @@ export class BrainRouter {
         this.onSpend?.(record);
         const costUsd = usage?.costUsd ?? null;
         return { text: result.text, costUsd };
-      } catch { /* walk to the next configured brain */ }
+      } catch (err) {
+        // A brain that failed after spending (timed out, empty answer) attaches its usage: book it, then walk on.
+        const usage = (err as { usage?: Usage } | null)?.usage;
+        if (usage) this.onSpend?.({ source: 'judge', agent: brain.id, refId: o.runId, label: 'Yuri judgment', specialistId: o.specialistId, usage });
+      }
     }
     return null;
   }

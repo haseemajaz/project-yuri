@@ -703,7 +703,8 @@ export class ClaudeBrain implements Brain {
     await this.assertUsable();
     const o = await this.execute({ kind: 'summary', prompt, cwd: this.thinkDir(), title: 'specialist judgment', profile: 'summary', model: opts.model, workers: [], hardMs: opts.timeoutMs, ...(opts.signal ? { signal: opts.signal } : {}) });
     const text = ClaudeBrain.answer(o);
-    if (!text?.trim()) throw ClaudeBrain.failure(o, false, opts.timeoutMs);
+    // A failed judgment still cost something when Claude got as far as a result: carry it so the router books it.
+    if (!text?.trim()) throw Object.assign(ClaudeBrain.failure(o, false, opts.timeoutMs), o.res.result?.usage ? { usage: o.res.result.usage } : {});
     return { text: text.trim(), ...(o.res.result?.usage ? { usage: o.res.result.usage } : {}) };
   }
 
