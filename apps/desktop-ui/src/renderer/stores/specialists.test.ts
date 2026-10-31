@@ -11,7 +11,6 @@ describe('useSpecialistsStore', () => {
       history: { rows: [], hasMore: false, requestId: '' },
       imports: [],
       seenChangesAt: 0,
-      selectedTaskId: null,
     })
   })
 
@@ -99,13 +98,6 @@ describe('useSpecialistsStore', () => {
     store.setHistory({ rows: [row], hasMore: false, requestId: 'req_hist' })
     expect(useSpecialistsStore.getState().history.rows).toHaveLength(1)
     expect(useSpecialistsStore.getState().history.requestId).toBe('req_hist')
-  })
-
-  it('selectTask updates selectedTaskId', () => {
-    const store = useSpecialistsStore.getState()
-    expect(useSpecialistsStore.getState().selectedTaskId).toBeNull()
-    store.selectTask('task_123')
-    expect(useSpecialistsStore.getState().selectedTaskId).toBe('task_123')
   })
 
   it('stores import offers and removes dismissed paths', () => {
