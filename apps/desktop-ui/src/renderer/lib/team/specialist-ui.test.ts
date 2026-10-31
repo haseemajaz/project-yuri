@@ -1,5 +1,5 @@
 import { describe, expect, it } from 'vitest'
-import { costText, levelLabel, levelSupport, modelDisplayName } from './specialist-ui'
+import { costText, instructionsTooLong, INSTRUCTIONS_MAX, levelLabel, levelSupport, modelDisplayName } from './specialist-ui'
 import type { SpecialistPermissionUI } from '../../stores/specialists'
 import type { AgentInfo } from '../brain-choice'
 
@@ -74,5 +74,22 @@ describe('levelSupport', () => {
     expect(agySupport.ask.ok).toBe(true)
     expect(agySupport.edits.ok).toBe(false)
     expect(agySupport.edits.reason).toMatch(/audit.*edits/i)
+  })
+
+  it('matches the daemon: no approvals means no "Asks first" or edits, and capabilities win over the agent id', () => {
+    const noHook = levelSupport({ ...agyAgent, capabilities: { toolFreeRuns: false, approvals: 'none' } })
+    expect(noHook.ask.ok).toBe(false)
+    expect(noHook.ask.reason).toMatch(/approval hook/i)
+    expect(noHook.edits.ok).toBe(false)
+    const strictClaude = levelSupport({ ...claudeAgent, capabilities: { toolFreeRuns: true, approvals: 'cards', enforcedReadonly: false, auditedEdits: false } })
+    expect(strictClaude.readonly.ok).toBe(false)
+    expect(strictClaude.edits.ok).toBe(false)
+    expect(strictClaude.ask.ok).toBe(true)
+  })
+
+  it('instructionsTooLong flags instructions over INSTRUCTIONS_MAX characters', () => {
+    expect(instructionsTooLong('short text')).toBe(false)
+    expect(instructionsTooLong('a'.repeat(INSTRUCTIONS_MAX))).toBe(false)
+    expect(instructionsTooLong('a'.repeat(INSTRUCTIONS_MAX + 1))).toBe(true)
   })
 })

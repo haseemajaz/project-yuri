@@ -489,7 +489,9 @@ export class ClaudeBrain implements Brain {
       if (spec.specialist && CLAUDE_SHELL_JUDGEABLE) {
         try {
           const saved = JSON.parse(fs.readFileSync(this.deps.dirs.settingsFile, 'utf8')) as Record<string, unknown>;
-          perRunSettings = (runDir) => ({ ...saved, ...specialistSandboxSettings({ writeAllow: spec.specialist!.folders, runDir }) });
+          // A read-only specialist's shell may write nowhere but its run dir, whatever a rule lets through.
+          const writeAllow = spec.specialist.profile === 'readonly' ? [] : spec.specialist.folders;
+          perRunSettings = (runDir) => ({ ...saved, ...specialistSandboxSettings({ writeAllow, runDir }) });
           run.shellJudgeable = true;
         } catch (err) {
           run.shellJudgeable = false;

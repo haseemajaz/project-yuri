@@ -9,6 +9,15 @@ describe('MacPermissionNotices', () => {
     expect(notices.raise(need)).toBe(false);
     expect(send).toHaveBeenCalledTimes(1);
   });
+  it('sends a card nobody dismissed again once the throttle has passed', () => {
+    // Raised while no window was open (or lost in a reload): it must not silence that kind until granted.
+    let now = 0; const send = vi.fn(); const notices = new MacPermissionNotices(send, () => now);
+    const need = { kind: 'full_disk' as const, reason: 'reason', feature: 'chrome-devtools' };
+    expect(notices.raise(need)).toBe(true);
+    now = 300_000; expect(notices.raise(need)).toBe(false);
+    now = 600_000; expect(notices.raise(need)).toBe(true);
+    expect(send).toHaveBeenCalledTimes(2);
+  });
   it('keeps the 10-minute throttle after dismissal', () => {
     let now = 0; const send = vi.fn(); const notices = new MacPermissionNotices(send, () => now);
     const need = { kind: 'screen' as const, reason: 'reason', feature: 'capture_screen' };

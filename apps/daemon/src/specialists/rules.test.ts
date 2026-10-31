@@ -1,5 +1,5 @@
 import { describe, expect, it } from 'vitest';
-import { DEFAULT_RULES, folderGrant, matchRule, projectScriptRules } from './rules';
+import { DEFAULT_RULES, defaultRulesFor, folderGrant, matchRule, projectScriptRules } from './rules';
 import type { JudgeRequest } from './hard-lines';
 
 const base: JudgeRequest = {
@@ -35,6 +35,27 @@ describe('specialist rules', () => {
     const findAllow = rule({ pattern: 'find' });
     expect(matchRule({ ...base, command: 'find . -delete' }, DEFAULT_RULES)).toBeNull();
     expect(matchRule({ ...base, command: 'find . -exec rm {} \\' }, [findAllow])).toBeNull();
+  });
+  it.each([
+    // Shipped read-only commands in forms that write, delete or run something (review 2026-10-31, P0).
+    'rg --pre rm x .', 'rg --pre=rm x', 'grep -r x . > src/a.ts', 'cat a >> b', 'ls 2> log.txt',
+    'git log --output=out.txt', 'git diff --ext-diff', 'find . -fprint f', 'find . -fprintf f %p',
+    'git branch --delete --force main', 'git branch -D main', 'git branch -m a b', 'git branch new-branch',
+  ])('never lets an allow rule cover %s', (command) => {
+    expect(matchRule({ ...base, command, target: command }, DEFAULT_RULES)).toBeNull();
+    const userAllow = rule({ pattern: command.split(' ')[0]!, source: 'user_verdict' });
+    expect(matchRule({ ...base, command, target: command }, [userAllow])).toBeNull();
+  });
+  it.each(['rg foo src', 'grep -rn x . 2>/dev/null', 'git branch -a', 'git branch --show-current', 'git log --oneline -5', 'find . -name "*.ts"'])(
+    'still allows the read-only form %s', (command) => {
+      expect(matchRule({ ...base, command, target: command }, DEFAULT_RULES)?.decision).toBe('allow');
+    },
+  );
+  it('gives a read-only specialist no free project scripts', () => {
+    const ro = defaultRulesFor('readonly');
+    expect(matchRule({ ...base, command: 'pnpm test', target: 'pnpm test' }, ro as any)).toBeNull();
+    expect(matchRule({ ...base, command: 'pnpm test', target: 'pnpm test' }, defaultRulesFor('edits') as any)?.decision).toBe('allow');
+    expect(matchRule(base, ro as any)?.decision).toBe('allow');
   });
   it('prefers user verdicts and deny wins at equal source', () => {
     const rules = [...DEFAULT_RULES, rule({ id: 'verdict', decision: 'deny', source: 'user_verdict', createdAt: 1 })];

@@ -15,6 +15,13 @@ export const SPECIALIST_TIME_LIMITS = [15, 30, 60] as const
 export type SpecialistTimeLimit = (typeof SPECIALIST_TIME_LIMITS)[number]
 export const DEFAULT_TIME_LIMIT: SpecialistTimeLimit = 60
 
+/** Mirrors `SPECIALIST_LIMITS.instructions` in packages/shared-types/src/specialist.ts: change both. */
+export const INSTRUCTIONS_MAX = 8000
+
+export function instructionsTooLong(instructions: string): boolean {
+  return instructions.length > INSTRUCTIONS_MAX
+}
+
 /** The colour the daemon would assign next: least used, ties in palette order (shared-types `pickColor`). */
 export function pickColor(used: readonly string[]): SpecialistColor {
   const counts = new Map<string, number>(SPECIALIST_COLORS.map(({ id }) => [id, 0]))
@@ -98,28 +105,23 @@ export function levelSupport(agent?: AgentInfo | null): LevelSupport {
     }
   }
 
+  // The daemon's own rules (specialists/validate.ts levelSupport), so the form never offers a level the save
+  // then refuses: agy without its approval hook ("approvals: none") once showed "Asks first" and failed to save.
+  const caps = agent.capabilities
   const isAgy = agent.agent === 'agy'
-
-  if (isAgy) {
-    return {
-      readonly: {
-        ok: false,
-        reason: 'Antigravity cannot enforce read-only (no tool-free / enforced read-only mode)',
-      },
-      ask: {
-        ok: true,
-        reason: 'Antigravity asks for shell commands only',
-      },
-      edits: {
-        ok: false,
-        reason: 'Antigravity has no audited edits capability',
-      },
-    }
-  }
-
+  const asks = caps.approvals !== 'none'
+  const enforced = caps.enforcedReadonly ?? !isAgy
+  const audited = caps.auditedEdits ?? !isAgy
+  const label = isAgy ? 'Antigravity' : 'This agent'
   return {
-    readonly: { ok: true },
-    ask: { ok: true },
-    edits: { ok: true },
+    readonly: enforced
+      ? { ok: true }
+      : { ok: false, reason: `${label} cannot enforce read-only (no tool-free / enforced read-only mode)` },
+    ask: asks
+      ? { ok: true, ...(caps.approvals === 'shell-only' ? { reason: `${label} asks for shell commands only` } : {}) }
+      : { ok: false, reason: `${label} can't ask you to approve requests — install its approval hook in Settings` },
+    edits: audited && asks
+      ? { ok: true }
+      : { ok: false, reason: `${label} has no audited edits capability` },
   }
 }

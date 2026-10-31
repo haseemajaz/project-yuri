@@ -94,6 +94,17 @@ export const FINISHED_KEEP_MS = 10 * 60_000;
  *  waiting on the user (an approval card, a question) does not count. */
 export const SPECIALIST_IDLE_MS = 10 * 60_000;
 const IDLE_CHECK_MS = 30_000;
+/** A routine run whose model has neither called a tool nor written a word this long after its session started
+ *  is stuck (on 2026-10-31 a provider took 5.6 min to send one sentence and the brief ran out its 10 min). Nothing
+ *  has happened yet, so it is stopped and run once more on the same model with the time it has left. */
+export const ROUTINE_STALL_MS = 3 * 60_000;
+/** Less time than this left on the run's cap → no retry, the stall is the failure. */
+export const ROUTINE_RETRY_MIN_MS = 2 * 60_000;
+const STALL_CHECK_MS = 15_000;
+/** A judgment's budget on opencode (see `judge`). */
+export const JUDGE_OPENCODE_TIMEOUT_MS = 60_000;
+/** Stages that show a model did something (a stalled run never reaches one). */
+const ACTED: ReadonlySet<BrainStage> = new Set(['using_tool', 'writing', 'waiting_approval', 'waiting_answer']);
 const TERMINAL: ReadonlySet<BrainStage> = new Set(['done', 'failed', 'cancelled', 'blocked']);
 
 /** One line, at most `n` chars (the ellipsis included). */
@@ -857,7 +868,10 @@ export class BrainRouter {
       const tm = this.modelFor(choice, 'fast');
       if (!tm) continue;
       try {
-        const result = await brain.judge(prompt, { timeoutMs, model: tm.model });
+        // opencode v2 is silent for 20–40 s before a model's first chunk, so the CLI brains' budget would
+        // time almost every judgment out and send it to the user's card.
+        const budget = brain.id === 'opencode' ? Math.max(timeoutMs, JUDGE_OPENCODE_TIMEOUT_MS) : timeoutMs;
+        const result = await brain.judge(prompt, { timeoutMs: budget, model: tm.model });
         const usage = result.usage ?? null;
         const record = { source: 'judge' as const, agent: brain.id, refId: o.runId, label: 'Yuri judgment', specialistId: o.specialistId, usage };
         this.onSpend?.(record);
@@ -1052,7 +1066,13 @@ export class BrainRouter {
     let verificationPassed = false;
     let verificationFailed = false;
 
-    const run = (tm: { tier: Tier; model: TierModel }): Promise<string> => {
+    // A routine run is watched for a silent model (ROUTINE_STALL_MS); a resumed one already acted, so is not.
+    const watchStall = kind === 'routine' && !opts.specialist && !opts.resumeSessionId;
+    const deadline = rest.timeoutMs !== undefined ? Date.now() + rest.timeoutMs : null;
+    const stallMin = Math.round(ROUTINE_STALL_MS / 60_000);
+    class Stalled extends Error {}
+
+    const run = (tm: { tier: Tier; model: TierModel }, timeoutMs?: number): Promise<string> => {
       const attemptId = `att_${randomUUID().slice(0, 8)}`;
       if (isHarness && this.deps.harnessStore) {
         this.deps.harnessStore.recordAttempt({
@@ -1071,32 +1091,44 @@ export class BrainRouter {
       this.tasks.stage(taskId, { stage: 'starting', agent: b.id, model: tm.model.model || 'default', tier: tm.tier });
       // A specialist run: its time limit is the hard cap, and a watcher stops it once no step has come for
       // SPECIALIST_IDLE_MS (a busy run on a slow model keeps going; a stuck one ends early).
-      const idle = opts.specialist ? new AbortController() : null;
+      // A routine run: a watcher stops it once ROUTINE_STALL_MS pass after its session started with the model
+      // neither calling a tool nor writing (its own 'thinking' step does not count).
+      const idle = opts.specialist || watchStall ? new AbortController() : null;
       let stalled = false;
+      let silent = false;
+      let sessionAt: number | null = null;
+      let acted = false;
       if (idle && rest.signal) {
         if (rest.signal.aborted) idle.abort();
         else rest.signal.addEventListener('abort', () => idle.abort(), { once: true });
       }
-      const watch = idle ? setInterval(() => {
+      const watch = idle && opts.specialist ? setInterval(() => {
         const t = this.tasks.list().find((x) => x.taskId === taskId);
-        if (!t || t.needs || t.stage === 'waiting_approval' || t.stage === 'waiting_answer') return;
+        // Waiting on the user, or inside one long tool (a test suite can run quietly for many minutes), is not
+        // being stuck: the specialist's time limit still caps both.
+        if (!t || t.needs || t.stage === 'waiting_approval' || t.stage === 'waiting_answer' || t.stage === 'using_tool') return;
         if (Date.now() - t.updatedAt > SPECIALIST_IDLE_MS) { stalled = true; idle.abort(); }
-      }, IDLE_CHECK_MS) : null;
+      }, IDLE_CHECK_MS) : idle ? setInterval(() => {
+        if (!acted && sessionAt !== null && Date.now() - sessionAt > ROUTINE_STALL_MS) { silent = true; idle.abort(); }
+      }, STALL_CHECK_MS) : null;
       watch?.unref?.();
       const jobOpts: RunJobOptions & { model: TierModel } = {
         ...rest,
         ...(opts.specialist && rest.timeoutMs === undefined ? { timeoutMs: opts.specialist.timeLimitMs } : {}),
+        ...(timeoutMs !== undefined ? { timeoutMs } : {}),
         ...(idle ? { signal: idle.signal } : {}),
         ...(kind === 'bootstrap' ? { kind: 'bootstrap' as const } : wanted === 'job' ? { kind: 'job' as const } : {}),
         ...(profile ? { profile } : {}),
         model: tm.model,
         onSession: (sid) => {
           started = true;
+          sessionAt = Date.now();
           const linkedTaskId = this.taskOfJob.get(opts.jobId ?? '') ?? taskId;
           this.tasks.meta(linkedTaskId, { sessionId: sid });
           onSession?.(sid);
         },
         onStage: (s) => {
+          if (ACTED.has(s.stage)) acted = true;
           this.stage(taskId, s);
           try { onStage?.(s); } catch (e) { console.error('[YURI:brain] onStage failed:', e); }
         },
@@ -1106,6 +1138,7 @@ export class BrainRouter {
         .catch((err) => {
           // The brain saw an abort; say why, so the job reads "stopped: no progress", not "cancelled".
           if (stalled) throw new Error(`stopped: no new step for ${Math.round(SPECIALIST_IDLE_MS / 60_000)} min`);
+          if (silent && !rest.signal?.aborted) throw new Stalled(`stopped: the model sent nothing in ${stallMin} min`);
           throw err;
         })
         .then(
@@ -1156,6 +1189,13 @@ export class BrainRouter {
 
     return run(first)
       .catch((err) => {
+        if (err instanceof Stalled) {
+          // Nothing ran (no tool, no text), so a second try cannot repeat a side effect. Once, inside the cap.
+          const left = deadline === null ? undefined : deadline - Date.now();
+          if (left !== undefined && left < ROUTINE_RETRY_MIN_MS) throw new Error(err.message);
+          this.stage(taskId, { stage: 'retrying', detail: `No reply from the model in ${stallMin} min — trying again` });
+          return run(first, left).catch((again) => { throw again instanceof Stalled ? new Error(again.message) : again; });
+        }
         if (!opts.specialist && !started && first.tier === 'max' && err instanceof BrainUnavailable && err.modelUnavailable) {
           const deep = tierModel(choice, 'deep', effort);
           if (deep && deep.tier === 'deep') {

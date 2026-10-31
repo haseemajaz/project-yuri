@@ -404,6 +404,38 @@ export class ToolAgentImpl implements ToolAgent {
   }
 
   /** Never let project bookkeeping fail the tool that triggered it. */
+  /** Continues a past specialist job in its own session, pinned to that specialist as it is now. */
+  private async continueSpecialistJob(past: PastJob & { specialistId: string }, task: string): Promise<ToolResult> {
+    const fail = (error: string): ToolResult => ({ id: crypto.randomUUID(), name: 'dispatch_subagent', success: false, error });
+    const owner = this.specialistService?.get(past.specialistId);
+    if (!owner || !owner.enabled) {
+      return fail(`That job was run by a specialist that has since been ${owner ? 'turned off' : 'removed'}, so I won't continue it without its limits. Start a new job instead.`);
+    }
+    const ranOn = past.brain ?? 'opencode';
+    if (owner.agent !== ranOn || !past.sessionId) {
+      return fail(`The ${owner.name} now runs on another agent, so that job's session can't be picked up. Start a new job for it instead.`);
+    }
+    const refusal = await this.specialistService!.refusal(owner);
+    if (refusal) return fail(refusal);
+    const run = toSpecialistRun(owner);
+    const resolved = resolveSpecialistCwd(run, past.directory, path.join(os.homedir(), '.yuri', 'workspace'));
+    if (!resolved.ok) return fail(resolved.error);
+    const overBudget = await this.spendGate?.(task);
+    if (overBudget) return fail(overBudget);
+    try {
+      const job = jobManager.dispatch(owner.agent as any, task, resolved.cwd, {
+        specialist: run, resume: { sessionId: past.sessionId, fromJob: past.id },
+      });
+      recordDispatchedJob(job, task, { specialist: owner.name, 'continued from': past.id });
+      return {
+        id: crypto.randomUUID(), name: 'dispatch_subagent', success: true,
+        result: `The ${owner.name} is picking up job ${past.id} (new ID: ${job.id}). Tell the user in one short sentence that it has started again.`,
+      };
+    } catch (e: any) {
+      return fail(e.message);
+    }
+  }
+
   private touchProject(dir: unknown): void {
     if (typeof dir !== 'string' || !dir) return;
     try { this.projectHooks?.touch(dir); } catch (e) { console.error('[YURI:tools] project touch failed:', e); }
@@ -586,6 +618,15 @@ export class ToolAgentImpl implements ToolAgent {
               specialist: specialistRun,
               ...(brief ? { brief } : {}),
               ...(check ? { check } : {}),
+              // A cancelled job is never announced (no onComplete), so a group would wait for it forever and
+              // the other members' reports would never be told. Count it as back, with a part that says so.
+              ...(group ? {
+                onSettled: (settled: { id: string; status: string }) => {
+                  if (settled.status !== 'cancelled' || !jobGroups.isMember(settled.id)) return;
+                  const text = jobGroups.finish(settled.id, `The ${specialist.name}'s part was cancelled before it finished.`);
+                  if (text) import('../tasks/task-scheduler').then((m) => m.getTaskScheduler().announce(text)).catch(() => {});
+                },
+              } : {}),
             });
             recordDispatchedJob(job, task, { 'specialist': specialist.name, 'cwd from': 'specialist folders', ...(group ? { group } : {}) });
             const grouped = group ? jobGroups.join(group, job.id) : false;
@@ -612,6 +653,9 @@ export class ToolAgentImpl implements ToolAgent {
           if (past?.status === 'running') {
             return { id: crypto.randomUUID(), name: 'dispatch_subagent', success: false, error: `Job ${past.id} is still running — wait for it to finish (check_agent_status), then continue it.` };
           }
+          // A specialist's job continues under that specialist (its level, folders, connectors, time limit and
+          // Yuri's judgment), never as a plain job on the default profile.
+          if (past?.specialistId) return this.continueSpecialistJob({ ...past, specialistId: past.specialistId }, task);
           const cont = resolveContinuation(args.continueJob, past, args.agent, cfg);
           if (!cont.ok) return { id: crypto.randomUUID(), name: 'dispatch_subagent', success: false, error: cont.error };
           const allowed = checkDispatch(cont.agent, cfg);

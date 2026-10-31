@@ -29,10 +29,12 @@ export default function RunDrawer({ onSend }: { onSend: (msg: Record<string, unk
   useEffect(() => {
     if (!taskId) return
     const onKeyDown = (event: KeyboardEvent) => {
-      if (event.key === 'Escape') {
-        event.stopPropagation()
-        close()
-      }
+      // Every overlay listens on window, so stopPropagation there stops nothing: one Escape closed the drawer
+      // and the modal over it. A modal (or a picker that already took the key) owns Escape; the drawer only
+      // closes when it is the top layer.
+      if (event.key !== 'Escape' || event.defaultPrevented) return
+      if (document.querySelector('[aria-modal="true"]')) return
+      close()
     }
     window.addEventListener('keydown', onKeyDown)
     return () => window.removeEventListener('keydown', onKeyDown)

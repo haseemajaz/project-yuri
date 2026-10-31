@@ -3,7 +3,7 @@ import {
   type SpecialistUI,
   useSpecialistsStore,
 } from '../../../stores/specialists'
-import { levelLabel, modelDisplayName, specialistHex } from '../../../lib/team/specialist-ui'
+import { INSTRUCTIONS_MAX, instructionsTooLong, levelLabel, modelDisplayName, specialistHex } from '../../../lib/team/specialist-ui'
 import { useSettingsStore } from '../../../stores/settings'
 import type { SpecialistImportUI } from '../../../stores/specialists'
 import { Icon, Switch } from '../../ui'
@@ -194,7 +194,10 @@ export default function SpecialistsTab({
 }: SpecialistsTabProps) {
   const specialists = useSpecialistsStore((s) => s.specialists)
   const changedByYuri = useSpecialistsStore((s) => s.changedByYuri)
-  const imports = useSpecialistsStore((s) => s.imports)
+  const allImports = useSpecialistsStore((s) => s.imports)
+  // A file that is already a specialist's source is not "an agent you can add": offering it again invited a
+  // duplicate. It stays in the store for that specialist's "Changed on disk — review update".
+  const imports = allImports.filter((offer) => !specialists.some((s) => s.source?.path === offer.path))
 
   useEffect(() => {
     if (!linkUp) return
@@ -259,6 +262,11 @@ export default function SpecialistsTab({
               <div className="row-main">
                 <span className="row-title">{offer.name}<span className="pill">{offer.kind === 'claude-agent' ? 'Claude Code' : 'opencode'}</span></span>
                 <span className="row-sub">{offer.description || 'No description'}</span>
+                {instructionsTooLong(offer.body) && (
+                  <span className="tm-import-long">
+                    Its instructions are {offer.body.length.toLocaleString()} characters; only {INSTRUCTIONS_MAX.toLocaleString()} fit — you can trim them before adding.
+                  </span>
+                )}
                 {offer.duplicateOf.length > 0 && <span className="tm-import-duplicate">Same name as {offer.duplicateOf.join(', ')}</span>}
               </div>
               <div className="row-actions">

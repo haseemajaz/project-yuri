@@ -5,12 +5,18 @@ import { splitCommand, type JudgeRequest } from './hard-lines';
 
 type NewRule = Omit<PolicyRule, 'id' | 'createdAt' | 'source'>;
 
+/** Shell commands that only read. A default allow still refuses the forms of them that write (`unsafeDefault`). */
+const READ_ONLY_COMMANDS = [
+  'git status', 'git diff', 'git log', 'git show', 'git branch',
+  'ls', 'cat', 'rg', 'grep', 'find',
+];
+
 /** Shipped free rules; hard-line checks still run before these rules. */
 export const DEFAULT_RULES: NewRule[] = [
   { kind: 'read', pattern: '*', decision: 'allow' },
+  ...READ_ONLY_COMMANDS.map((pattern) => ({ kind: 'shell' as DecisionKind, pattern, decision: 'allow' as const })),
+  // Project scripts run whatever the project says; never free for a read-only specialist (`defaultRulesFor`).
   ...[
-    'git status', 'git diff', 'git log', 'git show', 'git branch',
-    'ls', 'cat', 'rg', 'grep', 'find',
     'pnpm test', 'pnpm lint', 'pnpm typecheck', 'pnpm build',
     'pnpm run test', 'pnpm run lint', 'pnpm run typecheck', 'pnpm run build',
     'npm test', 'npm lint', 'npm typecheck', 'npm build',
@@ -25,6 +31,12 @@ export const DEFAULT_RULES: NewRule[] = [
     decision: 'deny' as const,
   })),
 ];
+
+/** The shipped rules that apply to a specialist at this level: a read-only one gets no script allows. */
+export function defaultRulesFor(permission: SpecialistPermission): NewRule[] {
+  if (permission !== 'readonly') return DEFAULT_RULES;
+  return DEFAULT_RULES.filter((rule) => rule.kind !== 'shell' || READ_ONLY_COMMANDS.includes(rule.pattern));
+}
 
 const sourceRank = (source: PolicyRule['source']): number => {
   if (source === 'default') return 0;
@@ -52,14 +64,36 @@ function pathMatches(rule: PolicyRule, request: JudgeRequest): boolean {
   });
 }
 
-function findAction(command: string): boolean {
-  return /(?:^|\s)-(?:delete|exec|execdir|ok|okdir)(?:\s|$)/i.test(command);
+/** `git branch` flags that only list. Anything else (delete, rename, copy, set upstream…) is not free. */
+const BRANCH_LIST_FLAGS = new Set([
+  '-a', '--all', '-r', '--remotes', '-v', '-vv', '--verbose', '-l', '--list', '--show-current',
+  '--merged', '--no-merged', '--contains', '--no-contains', '--sort', '--color', '--no-color', '--column', '--no-column',
+]);
+
+/**
+ * Forms of a read-only command that write, delete or run another program, so no allow rule (shipped or the
+ * user's) covers them; they go on to Yuri's judgment or to the user: any redirection to a file,
+ * `rg --pre`, `find -fprint`/`-delete`/`-exec`, `git … --output`, and `git branch` with anything but listing flags.
+ */
+function unsafeDefault(part: string): boolean {
+  const words = part.trim().split(/\s+/).filter(Boolean);
+  if (words.some((word, i) => /^(?:\d?>>?|&>|>\|)/.test(word)
+    && !['/dev/null', '/dev/stdout', '/dev/stderr'].includes(word.replace(/^(?:\d?>>?|&>|>\|)/, '') || words[i + 1] || ''))) return true;
+  const [head, sub] = words;
+  if (head === 'rg' && words.some((w) => /^--pre(?:-glob)?(?:=|$)/.test(w))) return true;
+  if (head === 'find' && words.some((w) => /^-(?:delete|exec|execdir|ok|okdir|fprint0?|fprintf|fls)$/i.test(w))) return true;
+  if (head === 'git' && words.some((w) => /^--output(?:=|$)|^--ext-diff$/.test(w))) return true;
+  if (head === 'git' && sub === 'branch') {
+    return words.slice(2).some((w) => !BRANCH_LIST_FLAGS.has(w.split('=')[0]!) && !/^--(?:merged|no-merged|contains|no-contains|sort)=/.test(w));
+  }
+  return false;
 }
 
 function ruleMatchesPart(rule: PolicyRule, request: JudgeRequest, part: string): boolean {
   if (rule.kind !== request.kind) return false;
   if (rule.kind === 'shell') {
-    if (rule.pattern === 'find' && findAction(part)) return false;
+    // Also for the user's own allow rules: "Always fine" on `grep x` was never a yes to `grep x > src/a.ts`.
+    if (rule.decision === 'allow' && unsafeDefault(part)) return false;
     return shellPrefixMatches(rule.pattern, part);
   }
   return pathMatches(rule, request);

@@ -107,6 +107,8 @@ export interface PastJob {
   brain?: 'claude' | 'agy';
   sessionId?: string;
   directory?: string;
+  /** The specialist that ran it: continuing it runs under that specialist again, never as a plain job. */
+  specialistId?: string;
 }
 
 /** What the model may call her CLI brain's job when continuing it: the brain's id, its worker alias, or her own. */

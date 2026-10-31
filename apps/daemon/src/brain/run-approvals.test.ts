@@ -100,6 +100,20 @@ describe('RunApprovals', () => {
     expect(t.interrupt).toHaveBeenCalledWith(run.token);
   });
 
+  it("a specialist's card never offers or saves Always, even when the brain can persist it", async () => {
+    const persistAlways = vi.fn();
+    const judge = vi.fn(async () => ({ decision: 'user', reasonType: 'hard_line', reason: 'deletes files', rowId: 'd1' }));
+    const t = setup({ persistAlways, judge, hasWindow: () => true });
+    const run = t.start({ specialistId: 'sp1' });
+    const p = t.ra.ask(run, 'Bash', { command: 'rm -rf build' }, new AbortController().signal);
+    await flush();
+    expect(t.cards[0]?.always).toEqual([]);
+    t.ra.reply(t.cards[0]!.id, 'always');
+    expect((await p).allow).toBe(true);
+    expect(persistAlways).not.toHaveBeenCalled();
+    expect(t.resolved[0]![1]).toBe('once');
+  });
+
   it('always with persistAlways allows and persists; the card offers it', async () => {
     const persistAlways = vi.fn();
     const t = setup({ persistAlways });

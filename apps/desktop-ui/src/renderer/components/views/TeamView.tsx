@@ -40,15 +40,17 @@ export default function TeamView({ onSend, projectDirs }: TeamViewProps) {
   useEffect(() => {
     if (tab === 'specs') {
       markChangesSeen()
+      onSend({ type: 'mark_specialist_changes_seen' })
     }
-  }, [tab, markChangesSeen])
+  }, [tab, markChangesSeen, onSend])
 
   useEffect(() => {
     if (tab !== 'decisions') return
-    const upTo = Math.max(...liveDecisions.map((row) => row.at), decisionsSeenAt)
+    const currentSeenAt = useSpecialistsStore.getState().decisionsSeenAt
+    const upTo = Math.max(...liveDecisions.map((row) => row.at), currentSeenAt)
     markDecisionsSeen(upTo)
     onSend({ type: 'mark_decisions_seen', upTo })
-  }, [tab, liveDecisions, decisionsSeenAt, markDecisionsSeen, onSend])
+  }, [tab, liveDecisions, markDecisionsSeen, onSend])
 
   const handleOpenNew = () => {
     setEditingSpecialist(undefined)
@@ -164,6 +166,7 @@ export default function TeamView({ onSend, projectDirs }: TeamViewProps) {
 
       {formOpen && (
         <SpecialistForm
+          key={editingSpecialist?.id ?? (importSource?.path ?? 'new')}
           editing={editingSpecialist}
           prefill={importPrefill}
           source={importSource}

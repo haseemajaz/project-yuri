@@ -14,6 +14,15 @@ describe('SpecialistStore', () => {
   it('list skips a corrupt row instead of failing the roster', () => { db = openDb(':memory:'); const store = new SpecialistStore(db); store.create(input, 'user', ''); const bad = store.create({ ...input, name: 'Broken' }, 'user', ''); db.prepare('UPDATE specialists SET folders_json = ? WHERE id = ?').run('{not json', bad.id); expect(store.list().map((s) => s.name)).toEqual(['Code reviewer']); });
   it('byName is case-insensitive', () => { db = openDb(':memory:'); const store = new SpecialistStore(db); store.create(input, 'user', ''); expect(store.byName('  code REVIEWER ')?.name).toBe('Code reviewer'); });
   it('refuses a duplicate name', () => { db = openDb(':memory:'); const store = new SpecialistStore(db); store.create(input, 'user', ''); expect(() => store.create(input, 'user', '')).toThrow(/name/i); });
+  it('update keeps the source unless a reviewed one is given', () => {
+    db = openDb(':memory:'); const store = new SpecialistStore(db);
+    const source = { kind: 'claude-agent' as const, path: '/home/a.md', importedAt: 10, sha256: 'abc' };
+    const s = store.create(input, 'user', 'imported', source);
+    store.update(s.id, { goodAt: 'tuned' }, 'user', 'tune');
+    expect(store.get(s.id)?.source).toEqual(source);
+    store.update(s.id, { goodAt: 'from disk' }, 'user', 'reviewed', { ...source, sha256: 'def', importedAt: 20 });
+    expect(store.get(s.id)?.source).toMatchObject({ sha256: 'def', importedAt: 20 });
+  });
   it('update snapshots the previous state', () => { db = openDb(':memory:'); const store = new SpecialistStore(db); const s = store.create(input, 'user', ''); store.update(s.id, { goodAt: 'new' }, 'yuri', 'tune'); const v = store.versions(s.id)[0]; expect(v.snapshot.goodAt).toBe('Reviews a diff'); expect(v.changedBy).toBe('yuri'); });
   it('defaults the time limit to 60, saves a chosen one, and reads a NULL legacy value as 60', () => {
     db = openDb(':memory:'); const store = new SpecialistStore(db);
