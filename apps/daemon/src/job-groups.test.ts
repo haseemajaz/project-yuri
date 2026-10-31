@@ -1,5 +1,5 @@
 import { describe, expect, it } from 'vitest';
-import { JobGroups, groupAnnouncement } from './job-groups';
+import { GROUP_JOIN_WINDOW_MS, JobGroups, groupAnnouncement } from './job-groups';
 
 describe('JobGroups', () => {
   it('holds each member until the last is back, then gives one combined announcement', () => {
@@ -32,6 +32,19 @@ describe('JobGroups', () => {
     const g = new JobGroups();
     for (let i = 0; i < 6; i++) expect(g.join('big', `j${i}`)).toBe(true);
     expect(g.join('big', 'j6')).toBe(false);
+  });
+
+  it('a label reused by a later request starts its own group, never merging two requests', () => {
+    let now = 0; const g = new JobGroups(() => now);
+    g.join('review', 'a1'); g.join('review', 'a2');
+    now = GROUP_JOIN_WINDOW_MS + 1;
+    g.join('review', 'b1'); g.join('review', 'b2');
+    expect(g.finish('a1', 'A1')).toBeNull();
+    expect(g.finish('b1', 'B1')).toBeNull();
+    const a = g.finish('a2', 'A2')!;
+    expect(a).toContain('A1'); expect(a).not.toContain('B1');
+    const b = g.finish('b2', 'B2')!;
+    expect(b).toContain('B1'); expect(b).not.toContain('A2');
   });
 
   it('knows which jobs a group still awaits', () => {

@@ -284,6 +284,22 @@ describe('runJob', () => {
     expect((claude.runJob as any).mock.calls[0][2]).toMatchObject({ timeoutMs: 30 * 60_000 });
   });
 
+  it('does not stop a specialist that is inside one long tool', async () => {
+    vi.useFakeTimers();
+    try {
+      const claude = fakeBrain('claude', { runJob: vi.fn((_t: string, _c: string, o: any) => new Promise<string>((resolve) => {
+        o.onStage?.({ stage: 'using_tool', detail: 'Running: pnpm test' });
+        setTimeout(() => resolve('tests done'), SPECIALIST_IDLE_MS * 2);
+      })) });
+      const { router } = setup([claude], [claudeChoice]);
+      const p = router.runJob('review it', '/w', { specialist });
+      await vi.advanceTimersByTimeAsync(SPECIALIST_IDLE_MS * 2 + 1000);
+      expect(await p).toBe('tests done');
+    } finally {
+      vi.useRealTimers();
+    }
+  });
+
   it('stops a specialist run after 10 minutes with no new step, and says so', async () => {
     vi.useFakeTimers();
     try {

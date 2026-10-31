@@ -3897,7 +3897,10 @@ ${agentsPromptBlock(agents)}` }] }],
         break;
       }
       case 'mac_permission_raise': {
-        if (MAC_PERMISSION_KINDS.includes(payload.kind) && typeof payload.reason === 'string' && typeof payload.feature === 'string') {
+        // Only when that permission is known to be off: a cancelled screen picker rejects with the same
+        // NotAllowedError as a denied permission, and showed "Screen Recording is off" on every cancel.
+        if (MAC_PERMISSION_KINDS.includes(payload.kind) && typeof payload.reason === 'string' && typeof payload.feature === 'string'
+          && this.macPermissionNotices.status(payload.kind) === 'missing') {
           this.macPermissionNotices.raise({ kind: payload.kind, reason: payload.reason.slice(0, 300), feature: payload.feature.slice(0, 300) });
         }
         break;

@@ -1104,7 +1104,9 @@ export class BrainRouter {
       }
       const watch = idle && opts.specialist ? setInterval(() => {
         const t = this.tasks.list().find((x) => x.taskId === taskId);
-        if (!t || t.needs || t.stage === 'waiting_approval' || t.stage === 'waiting_answer') return;
+        // Waiting on the user, or inside one long tool (a test suite can run quietly for many minutes), is not
+        // being stuck: the specialist's time limit still caps both.
+        if (!t || t.needs || t.stage === 'waiting_approval' || t.stage === 'waiting_answer' || t.stage === 'using_tool') return;
         if (Date.now() - t.updatedAt > SPECIALIST_IDLE_MS) { stalled = true; idle.abort(); }
       }, IDLE_CHECK_MS) : idle ? setInterval(() => {
         if (!acted && sessionAt !== null && Date.now() - sessionAt > ROUTINE_STALL_MS) { silent = true; idle.abort(); }

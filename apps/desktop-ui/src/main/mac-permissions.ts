@@ -104,6 +104,26 @@ function runOsaScript(script: string): Promise<{ code: number | null; stderr: st
   })
 }
 
+const RECHECK_MS = 60_000
+let lastRecheck = 0
+
+/**
+ * The Automation row came only from the last Test, so it still read Missing after the user turned it on in
+ * System Settings, and its card never cleared. A target macOS already DENIED answers -1743 at once without a
+ * new prompt, so re-asking it on focus is quiet; only System Events is re-checked (always running — asking
+ * iTerm could launch it) and at most once a minute. Unknown targets are never probed here: that would prompt.
+ */
+async function recheckDeniedSystemEvents(targets: AutomationTargets): Promise<AutomationTargets> {
+  if (targets.systemEvents !== 'missing' || Date.now() - lastRecheck < RECHECK_MS) return targets
+  lastRecheck = Date.now()
+  const res = await runOsaScript('tell application "System Events" to get name of first process whose frontmost is true')
+  const now = automationFromOsa(res.code, res.stderr)
+  if (now === targets.systemEvents || now === 'unknown') return targets
+  const next = { ...targets, systemEvents: now }
+  await saveAutomation(next)
+  return next
+}
+
 export async function readMacPermissions(): Promise<{
   statuses: MacPermissionStatuses
   automation: AutomationTargets
@@ -124,10 +144,11 @@ export async function readMacPermissions(): Promise<{
   }
 
   const itermInstalled = existsSync(ITERM_APP_PATH)
-  const [automationTargets, fdaStatus] = await Promise.all([
+  const [savedTargets, fdaStatus] = await Promise.all([
     loadSavedAutomation(itermInstalled),
     probeFullDiskAccess(),
   ])
+  const automationTargets = await recheckDeniedSystemEvents(savedTargets)
 
   const micStatus = mediaToStatus(systemPreferences.getMediaAccessStatus('microphone'))
   const screenStatus = mediaToStatus(systemPreferences.getMediaAccessStatus('screen'))

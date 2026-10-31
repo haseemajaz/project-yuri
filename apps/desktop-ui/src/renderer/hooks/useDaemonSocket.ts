@@ -516,13 +516,26 @@ export function useDaemonSocket(port = 9600, onProjectDirs?: ProjectDirsCallback
           case 'specialist_imports':
             if (Array.isArray(payload.offers)) useSpecialistsStore.getState().setImports(payload.offers);
             break;
-          case 'specialist_op_result':
-            useSpecialistsStore.getState().setOpResult(String(payload.requestId ?? ''), {
+          case 'specialist_op_result': {
+            const reqId = String(payload.requestId ?? '');
+            useSpecialistsStore.getState().setOpResult(reqId, {
               ok: payload.ok === true,
               ...(typeof payload.id === 'string' ? { id: payload.id } : {}),
               ...(payload.errors && typeof payload.errors === 'object' ? { errors: payload.errors } : {}),
             });
+            // The form shows its own save errors ('spec-' ids); nothing read the others, so a failed undo,
+            // delete, enable or verdict ("That one is always yours to decide") said nothing. Toast them.
+            if (payload.ok !== true && !reqId.startsWith('spec-')) {
+              const why = payload.errors && typeof payload.errors === 'object'
+                ? Object.values(payload.errors as Record<string, unknown>).find((v) => typeof v === 'string') as string | undefined
+                : undefined;
+              useActivityStore.getState().upsertEvent({
+                id: `specialist-op-${reqId || Date.now()}`, ts: Date.now(), kind: 'error', status: 'failed',
+                title: "Specialists · that didn't work", ...(why ? { detail: why } : {}),
+              });
+            }
             break;
+          }
           case 'specialist_history':
             useSpecialistsStore.getState().setHistory({
               requestId: String(payload.requestId ?? ''),

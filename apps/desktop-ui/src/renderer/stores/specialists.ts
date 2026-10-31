@@ -156,12 +156,10 @@ export const useSpecialistsStore = create<SpecialistsStore>((set) => ({
       seenChangesAt: data.seenChangesAt !== undefined ? data.seenChangesAt : state.seenChangesAt,
     })),
 
+  // Only the latest answers matter (the form reads its own save); keep the newest 50, not every one ever.
   setOpResult: (requestId, res) =>
     set((state) => ({
-      opResults: {
-        ...state.opResults,
-        [requestId]: res,
-      },
+      opResults: Object.fromEntries([...Object.entries(state.opResults), [requestId, res]].slice(-50)),
     })),
 
   setHistory: (history) => set({ history }),

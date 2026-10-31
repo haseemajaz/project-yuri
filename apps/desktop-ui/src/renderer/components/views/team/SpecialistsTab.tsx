@@ -194,7 +194,10 @@ export default function SpecialistsTab({
 }: SpecialistsTabProps) {
   const specialists = useSpecialistsStore((s) => s.specialists)
   const changedByYuri = useSpecialistsStore((s) => s.changedByYuri)
-  const imports = useSpecialistsStore((s) => s.imports)
+  const allImports = useSpecialistsStore((s) => s.imports)
+  // A file that is already a specialist's source is not "an agent you can add": offering it again invited a
+  // duplicate. It stays in the store for that specialist's "Changed on disk — review update".
+  const imports = allImports.filter((offer) => !specialists.some((s) => s.source?.path === offer.path))
 
   useEffect(() => {
     if (!linkUp) return

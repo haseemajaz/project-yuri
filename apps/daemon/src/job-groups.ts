@@ -6,18 +6,30 @@
 // parts, so she answers the user once instead of once per specialist.
 
 const MAX_GROUP = 6;
+/**
+ * One request's dispatches arrive within seconds of each other (an over-budget card can hold one for up
+ * to its 2-minute timeout). A label used after this window belongs to a NEW request, so it starts a new
+ * group: labels like "review" repeat, and two requests' reports must never be merged into one answer.
+ */
+export const GROUP_JOIN_WINDOW_MS = 3 * 60_000;
 
-interface Group { pending: Set<string>; parts: string[] }
+interface Group { label: string; startedAt: number; pending: Set<string>; parts: string[] }
 
 export class JobGroups {
-  private readonly groups = new Map<string, Group>();
+  private readonly groups = new Map<number, Group>();
+  private nextKey = 1;
 
-  /** Registers a dispatched job as a member of `group`. False when the group is full (it then runs alone). */
-  join(group: string, jobId: string): boolean {
-    const g = this.groups.get(group) ?? { pending: new Set<string>(), parts: [] };
+  constructor(private readonly now: () => number = Date.now) {}
+
+  /** Registers a dispatched job as a member of `label`'s group. False when the group is full (it then runs alone). */
+  join(label: string, jobId: string): boolean {
+    let g = [...this.groups.values()].find((x) => x.label === label && this.now() - x.startedAt < GROUP_JOIN_WINDOW_MS);
+    if (!g) {
+      g = { label, startedAt: this.now(), pending: new Set<string>(), parts: [] };
+      this.groups.set(this.nextKey++, g);
+    }
     if (g.pending.size + g.parts.length >= MAX_GROUP) return false;
     g.pending.add(jobId);
-    this.groups.set(group, g);
     return true;
   }
 
@@ -33,12 +45,12 @@ export class JobGroups {
    * unchanged.
    */
   finish(jobId: string, announcement: string): string | null {
-    for (const [name, g] of this.groups) {
+    for (const [key, g] of this.groups) {
       if (!g.pending.delete(jobId)) continue;
       g.parts.push(announcement);
       if (g.pending.size > 0) return null;
-      this.groups.delete(name);
-      return groupAnnouncement(name, g.parts);
+      this.groups.delete(key);
+      return groupAnnouncement(g.label, g.parts);
     }
     return announcement;
   }
