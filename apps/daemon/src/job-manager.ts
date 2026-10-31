@@ -488,6 +488,8 @@ export class JobManager {
     let routed = false;
     brain
       .runJob(prompt, cwd, {
+        // The task, not the prompt: the prompt starts with the project brief when there is one.
+        title: task,
         signal: controller.signal,
         onProgress: (t) => this.emit(id, t, 'replace'),
         onSession: (sid) => {
