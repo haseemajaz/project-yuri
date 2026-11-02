@@ -10,7 +10,7 @@ import { GeminiKeyPool } from './providers/gemini-key-pool';
 import type { ProjectHooks, ToolAgent } from './agents/tool-agent';
 import { randomBytes } from 'node:crypto';
 import type { MCPServerManager } from './mcp/server-manager';
-import { persistentMemory, addDays, ConversationStore, MAIN_CONVERSATION_ID, migrateToMainThread, getDb, localDayKey, localDayBounds, PersonStore, ProjectStore, RoutineStore, SpecialistStore, SpecialistDecisionStore, SpendStore, ThreadStore, VaultIndex, UsageStore, WorkLogStore, ActivityStore, PeriodStore, HarnessStore, createGeminiEmbedder, type Embedder, type ProjectRecord, type StoredMessage } from '@yuri/memory-engine';
+import { persistentMemory, addDays, ConversationStore, MAIN_CONVERSATION_ID, migrateToMainThread, getDb, localDayKey, localDayBounds, PersonStore, ProjectStore, RoutineStore, SpecialistStore, SpecialistDecisionStore, SpendStore, ThreadStore, VaultIndex, UsageStore, WorkLogStore, ActivityStore, PeriodStore, AwarenessStore, HarnessStore, createGeminiEmbedder, type Embedder, type ProjectRecord, type StoredMessage } from '@yuri/memory-engine';
 import { findProjectRoot } from './projects/project-context';
 import { VaultService, VaultWriteError } from './vault/vault-service';
 import { obsidianUri, resolveVaultRoots, toWriteRel } from './vault/vault-roots';
@@ -25,6 +25,7 @@ import { ProjectMemory } from './projects/project-memory';
 import { matchProject } from './projects/match-project';
 import { createSpeakerIdentifier, type SpeakerIdentifier } from '@yuri/voice-engine';
 import { activityLog, describeError, activityStoreAdapter } from './activity-log';
+import { startFocusWatch } from './awareness/focus-watcher';
 import { parseActivityPageRequest } from './activity-page';
 import { UsageMeter } from './usage-meter';
 import { SpendLedger } from './spend/ledger';
@@ -246,6 +247,10 @@ export class DaemonServer {
   private vault!: VaultService;
   private backfillTimer: NodeJS.Timeout | null = null;
   private activityPruneTimer: NodeJS.Timeout | null = null;
+  /** Ambient awareness rows (app focus). The focus watcher is its only writer yet, so
+   *  the store is created lazily by startFocusWatch(). */
+  private awarenessStore: AwarenessStore | null = null;
+  private focusWatchStop: (() => void) | null = null;
   private backfillPausedDay = '';
   /** Week / month roll-ups of day summaries (thread/period-roller.ts); started by startPeriodRoller(). */
   private periodStore = new PeriodStore();
@@ -905,6 +910,18 @@ export class DaemonServer {
     } catch (err) {
       console.error('[YURI:daemon] Routines failed to start:', err);
       activityLog.record({ kind: 'error', status: 'failed', title: 'routines · unavailable', detail: describeError(err) });
+    }
+  }
+
+  /** Ambient focus watcher (awareness/focus-watcher.ts): polls the frontmost app, deduped,
+   *  into the awareness store — no Gemini. index.ts calls this once, gated out of e2e. */
+  startFocusWatch(): void {
+    if (this.stopped || this.focusWatchStop) return;
+    try {
+      if (!this.awarenessStore) this.awarenessStore = new AwarenessStore();
+      this.focusWatchStop = startFocusWatch(this.awarenessStore);
+    } catch (err) {
+      console.error('[YURI:daemon] Focus watcher failed to start:', err);
     }
   }
 
@@ -5321,6 +5338,7 @@ ${agentsPromptBlock(agents)}` }] }],
     if (this.specialistsPromptTimer) { clearTimeout(this.specialistsPromptTimer); this.specialistsPromptTimer = null; }
     if (this.backfillTimer) { clearInterval(this.backfillTimer); this.backfillTimer = null; }
     if (this.activityPruneTimer) { clearInterval(this.activityPruneTimer); this.activityPruneTimer = null; }
+    if (this.focusWatchStop) { this.focusWatchStop(); this.focusWatchStop = null; }
     if (this.periodRollerTimer) { clearInterval(this.periodRollerTimer); this.periodRollerTimer = null; }
     if (this.harnessLearnerTimer) { clearInterval(this.harnessLearnerTimer); this.harnessLearnerTimer = null; }
     this.compactor.stop();
