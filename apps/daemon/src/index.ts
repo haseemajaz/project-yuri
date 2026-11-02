@@ -45,6 +45,9 @@ async function main(): Promise<void> {
   if (!e2e) await server.startAgentWatch();
   // Ambient awareness is local-only (an osascript poll, no Gemini); e2e also skips it.
   if (!e2e) server.startFocusWatch();
+  // The screen sampler is metered like day compaction (CLAUDE.md §6) and fail-open;
+  // e2e keeps to its temp HOME and its fake brain, so it skips this too.
+  if (!e2e) server.startScreenSampler();
   // Warm once saved connections are up (bounded), so opencode's first tool list has them.
   // The period roller after it (warm never throws): its first check needs a ready thinker.
   if (!e2e) void server.whenConnectorsSettled().then(() => orchestrator.warmThinker()).then(() => server.startPeriodRoller());

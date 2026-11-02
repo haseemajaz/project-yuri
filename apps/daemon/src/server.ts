@@ -26,6 +26,7 @@ import { matchProject } from './projects/match-project';
 import { createSpeakerIdentifier, type SpeakerIdentifier } from '@yuri/voice-engine';
 import { activityLog, describeError, activityStoreAdapter } from './activity-log';
 import { startFocusWatch } from './awareness/focus-watcher';
+import { ScreenSampler, screenRetryDelayMs } from './awareness/screen-sampler';
 import { parseActivityPageRequest } from './activity-page';
 import { UsageMeter } from './usage-meter';
 import { SpendLedger } from './spend/ledger';
@@ -33,6 +34,7 @@ import { CalendarGlance } from './home/calendar-glance';
 import { runBooked } from './spend/book-run';
 import { OVER_BUDGET_REFUSAL, SpendGuard, overBudgetAction, parseDailyBudget } from './spend/guard';
 import type { TextProvider, StructuredRequest, StructuredResult } from './providers/text-provider';
+import { requestContents } from './providers/text-provider';
 import { findExecutable } from './system-path';
 import { removeTokenFile, verifyUpgrade, writeTokenFile, type SocketAuth } from './socket-auth';
 import { opencodeBrain, type Worker } from './brain/opencode-brain';
@@ -251,6 +253,11 @@ export class DaemonServer {
    *  the store is created lazily by startFocusWatch(). */
   private awarenessStore: AwarenessStore | null = null;
   private focusWatchStop: (() => void) | null = null;
+  /** Ambient screen sampling (awareness/screen-sampler.ts); the frames come from the
+   *  `video` messages, so it is started eagerly with the focus watcher. */
+  private screenSampler: ScreenSampler | null = null;
+  private screenRetryTimer: NodeJS.Timeout | null = null;
+  private screenRetryAttempt = 0;
   private backfillPausedDay = '';
   /** Week / month roll-ups of day summaries (thread/period-roller.ts); started by startPeriodRoller(). */
   private periodStore = new PeriodStore();
@@ -924,6 +931,76 @@ export class DaemonServer {
       console.error('[YURI:daemon] Focus watcher failed to start:', err);
       activityLog.record({ kind: 'error', status: 'failed', title: 'focus watcher · unavailable', detail: describeError(err) });
     }
+  }
+
+  /** Ambient screen sampler (awareness/screen-sampler.ts): one stored line per changed
+   *  frame, at most `awareness.screen.dailyCap` a day, latching off for the rest of the
+   *  local day on a quota 429. Frames arrive with the `video` messages, so this is
+   *  started with the focus watcher — one awareness start, one store. Gated out of e2e. */
+  startScreenSampler(): void {
+    if (this.stopped || this.screenSampler) return;
+    // Opt-out, like the focus watcher's: an env var is the only way to turn this off
+    // short of a code change until the `awareness` config section is wired (later task).
+    if (process.env.YURI_AWARENESS_SCREEN === '0') return;
+    try {
+      if (!this.awarenessStore) this.awarenessStore = new AwarenessStore();
+      this.screenSampler = new ScreenSampler({
+        store: this.awarenessStore,
+        // The quota latch and the day's counter live in the same kv table the
+        // day compactor uses (thread/kv), so a restart that day honours both.
+        kv: this.threadStore,
+        summarize: (frame) => this.summarizeScreenFrame(frame),
+        canCall: () => this.keyPool.keyCount > 0,
+        coolingDown: () => this.keyPool.isExhausted(this.modelGroups().text),
+        scheduleRetry: (rerun) => this.scheduleScreenRetry(rerun),
+        clearRetry: () => this.clearScreenRetry(),
+        record: (a) => activityLog.record(a),
+        now: () => Date.now(),
+      });
+    } catch (err) {
+      console.error('[YURI:daemon] Screen sampler failed to start:', err);
+      activityLog.record({ kind: 'error', status: 'failed', title: 'screen sampler · unavailable', detail: describeError(err) });
+    }
+  }
+
+  /**
+   * ONE call on the memory-model bucket for one captured frame: a single line.
+   * The same pooled text provider memory extraction uses (same bucket, same key
+   * rotation), with the image riding the request — it is discarded with the answer.
+   */
+  private async summarizeScreenFrame(frame: string): Promise<string> {
+    const { provider } = this.resolveTextProvider();
+    const result = await provider.generateStructured({
+      model: '',
+      userText: 'Describe what is on this screen in one short line of at most 12 words. Name the app or the file if you recognise it. Answer only with the JSON.',
+      schema: { type: 'object', properties: { summary: { type: 'string' } }, required: ['summary'] },
+      temperature: 0.1,
+      inlineData: { mimeType: 'image/jpeg', data: frame },
+    });
+    const summary = String(result.data?.summary ?? result.raw ?? '');
+    return summary.replace(/\s+/g, ' ').trim();
+  }
+
+  /** 503 overload: 1, 5 then 15 min — the same ladder memory extraction uses, and
+   *  never for a quota error (a spent daily quota does not come back in minutes). */
+  private scheduleScreenRetry(rerun: () => void): void {
+    if (this.screenRetryTimer) clearTimeout(this.screenRetryTimer);
+    const delay = screenRetryDelayMs(this.screenRetryAttempt);
+    if (delay === null) {
+      this.screenRetryAttempt = 0;
+      return;
+    }
+    const attempt = this.screenRetryAttempt;
+    this.screenRetryAttempt = attempt + 1;
+    if (attempt === 0) {
+      activityLog.record({ kind: 'system', status: 'info', title: 'awareness · screen busy', detail: `Gemini is overloaded — retrying the screen sample in ${Math.round(delay / 60_000)} min.` });
+    }
+    this.screenRetryTimer = setTimeout(() => { this.screenRetryTimer = null; rerun(); }, delay);
+  }
+
+  private clearScreenRetry(): void {
+    if (this.screenRetryTimer) { clearTimeout(this.screenRetryTimer); this.screenRetryTimer = null; }
+    this.screenRetryAttempt = 0;
   }
 
   private routinesStateMessage(): Record<string, unknown> {
@@ -3046,10 +3123,9 @@ ${agentsPromptBlock(agents)}` }] }],
         throw new Error('RESOURCE_EXHAUSTED: Gemini text pool exhausted');
       }
       try {
-        const text = (req.systemPrompt ? `${req.systemPrompt}\n\n` : '') + req.userText;
         const response = await this.clientForKey(choice.keyIndex).models.generateContent({
           model: choice.model,
-          contents: [{ role: 'user', parts: [{ text }] }],
+          contents: [{ role: 'user', parts: requestContents(req) }],
           config: { responseMimeType: 'application/json', responseSchema: req.schema, temperature: req.temperature ?? 0.2 },
         });
         this.usageMeter.record('gemini', choice.model, this.tokensOf(response), 'memory');
@@ -4170,15 +4246,18 @@ ${agentsPromptBlock(agents)}` }] }],
         // flag tracks which window owns AUDIO, and only the dashboard ever
         // captures the screen. Gating on it meant clicking the tray silently
         // stopped Yuri seeing the screen the dashboard was still sharing.
-        if (!session) return;
-        if (payload.data) {
-          // Remember the latest frame so it can be bound to the next addressed
-          // turn (manual activity detection means loose frames aren't tied to a turn).
-          this.lastVideoFrame = payload.data;
-          session.sendRealtimeInput({
-            video: { data: payload.data, mimeType: 'image/jpeg' },
-          });
-        }
+        if (!payload.data) break;
+        // Ambient awareness samples from this frame too, voice session or not:
+        // the sampler holds the frame for the length of its ONE memory-model
+        // call and records nothing but a one-line summary. Never rejects.
+        void this.screenSampler?.offer(payload.data);
+        if (!session) break;
+        // Remember the latest frame so it can be bound to the next addressed
+        // turn (manual activity detection means loose frames aren't tied to a turn).
+        this.lastVideoFrame = payload.data;
+        session.sendRealtimeInput({
+          video: { data: payload.data, mimeType: 'image/jpeg' },
+        });
         break;
 
       case 'tool_response':
@@ -5340,6 +5419,8 @@ ${agentsPromptBlock(agents)}` }] }],
     if (this.backfillTimer) { clearInterval(this.backfillTimer); this.backfillTimer = null; }
     if (this.activityPruneTimer) { clearInterval(this.activityPruneTimer); this.activityPruneTimer = null; }
     if (this.focusWatchStop) { this.focusWatchStop(); this.focusWatchStop = null; }
+    this.screenSampler?.stop();
+    if (this.screenRetryTimer) { clearTimeout(this.screenRetryTimer); this.screenRetryTimer = null; }
     if (this.periodRollerTimer) { clearInterval(this.periodRollerTimer); this.periodRollerTimer = null; }
     if (this.harnessLearnerTimer) { clearInterval(this.harnessLearnerTimer); this.harnessLearnerTimer = null; }
     this.compactor.stop();

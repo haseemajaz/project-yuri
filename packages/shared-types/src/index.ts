@@ -4,5 +4,6 @@ export * from './audio';
 export * from './tools';
 export * from './config';
 export * from './specialist';
+export * from './awareness';
 export * from './mac-permissions';
 export type { AudioFormat } from './audio';
