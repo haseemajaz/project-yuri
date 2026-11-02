@@ -262,6 +262,24 @@ export function migrate(db: DB): void {
     CREATE INDEX IF NOT EXISTS idx_awareness_ts ON awareness_events (ts DESC);
     CREATE INDEX IF NOT EXISTS idx_awareness_ref ON awareness_events (ref_id);
 
+    -- What Yuri learned from feedback (spoken corrections, UI feedback, implicit
+    -- signals), composed into her own prompt. The DB is the source of truth;
+    -- ~/.yuri/lessons.md is regenerable from it, like state.md. superseded_by
+    -- names the active row that took this one's place; idx_lessons_status_ts
+    -- serves list()/topLessons() (active, newest first).
+    CREATE TABLE IF NOT EXISTS lessons (
+      id            INTEGER PRIMARY KEY,
+      text          TEXT NOT NULL,
+      source        TEXT NOT NULL,
+      ts            INTEGER NOT NULL,
+      status        TEXT NOT NULL DEFAULT 'active',
+      helpful       INTEGER NOT NULL DEFAULT 0,
+      not_helpful   INTEGER NOT NULL DEFAULT 0,
+      superseded_by INTEGER,
+      detail_json   TEXT
+    );
+    CREATE INDEX IF NOT EXISTS idx_lessons_status_ts ON lessons (status, ts DESC);
+
     -- Code projects the user works on with her. The prose (stack, rules, open
     -- tasks) lives in ~/.yuri/projects/<slug>.md; this is what finds it — by
     -- folder — and what says which one is current.
