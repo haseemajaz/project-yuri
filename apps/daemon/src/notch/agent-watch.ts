@@ -22,6 +22,8 @@ import type { activityLog } from '../activity-log'
 import type { PermissionReply, PermissionRequest } from '../brain/permissions'
 import { answersFromQuestionReply, formToQuestionRequest, type YuriForm } from '../brain/forms'
 import type { OpencodeWatch, WatchSessionEvent } from './opencode-watch'
+import type { AwarenessEventInput } from '@yuri/memory-engine'
+import { AgentForward } from '../awareness/agent-forward'
 
 export type WatchedPermissionRequest = PermissionRequest & { who: string; watched: true }
 export type WatchedQuestionMessage = WatchedRequest & { who: string }
@@ -82,6 +84,10 @@ export interface DaemonAgentWatchDeps {
   bindRetryMs?: number
   /** Agent detection (`<agent> --version`); tests pass a fake so no real CLI runs. */
   run?: WatchOptions['run']
+  /** Ambient awareness: notable session moments (started / error / stalled / finished / asked)
+   *  are forwarded as `agent` rows through awareness/agent-forward.ts. Optional: without it
+   *  the notch works exactly as before. */
+  awareness?: { record(e: AwarenessEventInput): void }
 }
 
 const SESSIONS_DEBOUNCE_MS = 150
@@ -328,7 +334,21 @@ export class DaemonAgentWatch {
 
   // ---- engine events ----
 
+  /** Awareness forwarding (agent-forward.ts): the last snapshot it saw, and its per-session memory. */
+  private readonly forward = new AgentForward()
+  private lastSessions: NotchSession[] = []
+
+  /** A row the awareness store could not take is dropped — awareness never breaks the notch. */
+  private forwardRows(rows: AwarenessEventInput[]): void {
+    const store = this.deps.awareness
+    if (!store) return
+    for (const row of rows) {
+      try { store.record(row) } catch (err) { this.fail('awareness', err) }
+    }
+  }
+
   private onRequest(r: WatchedRequest): void {
+    this.forwardRows([this.forward.request(r, Date.now())])
     const who = WHO[r.agent]
     if (r.kind === 'approval') this.deps.broadcast({ type: 'permission_request', request: watchedToPermissionRequest(r) })
     else {
@@ -364,7 +384,12 @@ export class DaemonAgentWatch {
     if (this.sessionsTimer) return
     this.sessionsTimer = setTimeout(() => {
       this.sessionsTimer = null
-      if (this.running) this.deps.broadcast({ type: 'agent_sessions_state', sessions: this.engine.sessions() })
+      if (!this.running) return
+      const sessions = this.engine.sessions()
+      this.deps.broadcast({ type: 'agent_sessions_state', sessions })
+      // Same debounce as the broadcast: the diff sees settled snapshots, not every hook event.
+      this.forwardRows(this.forward.diff(this.lastSessions, sessions, Date.now()))
+      this.lastSessions = sessions
     }, SESSIONS_DEBOUNCE_MS)
     this.sessionsTimer.unref?.()
   }

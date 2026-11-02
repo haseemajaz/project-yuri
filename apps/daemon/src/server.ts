@@ -249,9 +249,13 @@ export class DaemonServer {
   private vault!: VaultService;
   private backfillTimer: NodeJS.Timeout | null = null;
   private activityPruneTimer: NodeJS.Timeout | null = null;
-  /** Ambient awareness rows (app focus). The focus watcher is its only writer yet, so
-   *  the store is created lazily by startFocusWatch(). */
+  /** Ambient awareness rows (app focus, screen lines, the user's agent sessions). Created on
+   *  first use — the agent watch's forwarder needs it before the focus watcher starts. */
   private awarenessStore: AwarenessStore | null = null;
+  private awareness(): AwarenessStore {
+    if (!this.awarenessStore) this.awarenessStore = new AwarenessStore();
+    return this.awarenessStore;
+  }
   private focusWatchStop: (() => void) | null = null;
   /** Ambient screen sampling (awareness/screen-sampler.ts); the frames come from the
    *  `video` messages, so it is started eagerly with the focus watcher. */
@@ -424,6 +428,8 @@ export class DaemonServer {
     openDb: openReadonlyDb,
     opencode: this.opencodeWatch,
     onStatusChange: () => { void this.agentPlugins.statusMessage().then((m) => this.broadcast(m)).catch(() => {}); },
+    // The user's agent sessions are the 'agent' producer of ambient awareness (agent-forward.ts).
+    awareness: { record: (e) => this.awareness().record(e) },
   });
   private connectorEndpoint: ConnectorEndpoint | null = null;
   /** Per-agent caps on yuri_ask_user / yuri_notify; one per daemon so a restarted endpoint keeps them. */
@@ -925,8 +931,7 @@ export class DaemonServer {
   startFocusWatch(): void {
     if (this.stopped || this.focusWatchStop) return;
     try {
-      if (!this.awarenessStore) this.awarenessStore = new AwarenessStore();
-      this.focusWatchStop = startFocusWatch(this.awarenessStore);
+      this.focusWatchStop = startFocusWatch(this.awareness());
     } catch (err) {
       console.error('[YURI:daemon] Focus watcher failed to start:', err);
       activityLog.record({ kind: 'error', status: 'failed', title: 'focus watcher · unavailable', detail: describeError(err) });
@@ -943,9 +948,8 @@ export class DaemonServer {
     // short of a code change until the `awareness` config section is wired (later task).
     if (process.env.YURI_AWARENESS_SCREEN === '0') return;
     try {
-      if (!this.awarenessStore) this.awarenessStore = new AwarenessStore();
       this.screenSampler = new ScreenSampler({
-        store: this.awarenessStore,
+        store: this.awareness(),
         // The quota latch and the day's counter live in the same kv table the
         // day compactor uses (thread/kv), so a restart that day honours both.
         kv: this.threadStore,
