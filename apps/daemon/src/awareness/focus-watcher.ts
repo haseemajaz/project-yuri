@@ -1,21 +1,24 @@
-import { AwarenessStore } from '@yuri/memory-engine';
+import { execFile } from 'child_process';
+import type { AwarenessStore } from '@yuri/memory-engine';
 import { activityLog } from '../activity-log';
 import { classifyPermissionError } from '../mac-permissions/permission-errors';
-import { executeAppleScript } from '../tools/applescript';
 import { FocusDedupe } from './focus-dedupe';
 
 /** Poll cadence. A constant until the `awareness` config section exists — nothing
  *  reads config here yet, so there is nothing to plumb it into. */
 const FOCUS_POLL_MS = 10_000;
-/** The AppleScript needs assistive access the user may never grant; saying so once
- *  a day surfaces the real cause (§7) without a toast every 10 s. */
+/** The AppleScript needs assistive/automation access the user may never grant; saying
+ *  so once a day surfaces the real cause (§7) without a toast every 10 s. */
 const FOCUS_ERROR_REPEAT_MS = 24 * 60 * 60 * 1000;
+/** The poll must never block the voice process, so osascript runs asynchronously —
+ *  but a hung osascript would also stall the cadence. Cap it and fail open. */
+const OSASCRIPT_TIMEOUT_MS = 10_000;
 
 // Names fetched separately with a try fallback: the single `get {name …, name …}`
 // list form dies WHOLE on -1728 when the frontmost app has no window the process
 // model can see, losing the app name we could still record. With the try, a missing
 // window just yields an empty title.
-export const FOCUS_SCRIPT = `tell application "System Events"
+const FOCUS_SCRIPT = `tell application "System Events"
 set p to first application process whose frontmost is true
 set n to name of p
 try
@@ -44,10 +47,114 @@ function dequote(s: string): string {
   return s.length >= 2 && s.startsWith('"') && s.endsWith('"') ? s.slice(1, -1).trim() : s;
 }
 
+/** Async osascript. Does NOT throw: every outcome resolves, failures as the same
+ *  `'Error: ' + …` marker the interactive helper produced, so the parse and error
+ *  gates downstream need no exception handling. execFile runs osascript by argv
+ *  (not through a shell), and — unlike the interactive helper's execSync — never
+ *  blocks the event loop.
+ */
+function runOsascript(script: string, timeoutMs: number): Promise<string> {
+  return new Promise((resolve) => {
+    execFile('osascript', ['-e', script], { timeout: timeoutMs, encoding: 'utf-8' }, (err, stdout, stderr) => {
+      if (!err) { resolve(String(stdout).trim()); return; }
+      // stderr carries the osascript error text ('-25211', '-1743', …) that the
+      // permission regexes key on; the message fallback covers spawn/timeout errors.
+      const text = String(stderr || err.message || '').replace(/\s+/g, ' ').trim();
+      resolve(`Error: ${text}`);
+    });
+  });
+}
+
+/** The permission kinds are the ones the user can actually fix; say what to do, not the raw osascript text. */
+export function describeFocusError(out: string): string {
+  const classified = classifyPermissionError(out);
+  if (classified?.kind === 'accessibility') {
+    return 'osascript was refused assistive access. Allow osascript under System Settings → Privacy & Security → Accessibility, or the focus watcher sees nothing.';
+  }
+  if (classified?.kind === 'automation') {
+    return 'osascript was refused Apple events. Allow the Yuri → System Events Apple-events prompt — until then the focus watcher sees nothing.';
+  }
+  return truncate(out.slice('Error: '.length), 200);
+}
+
+function truncate(s: string, n: number): string {
+  return s.length > n ? `${s.slice(0, n)}…` : s;
+}
+
+export interface FocusPollerOptions {
+  /** Anything with record(): an AwarenessStore in production, a collector in tests. */
+  store: Pick<AwarenessStore, 'record'>;
+  now: () => number;
+  /** The query that yields each raw answer: production runs FOCUS_SCRIPT, tests stub it. */
+  query: () => Promise<string>;
+  /** Where failures go. activityLog by default; injection keeps a test out of it. */
+  onError?: (detail: string) => void;
+}
+
+/**
+ * One poll step, async and driver-ready: await poll() manually in tests, or let
+ * startFocusWatch's interval call it. Owns the dedupe and the once-per-24 h error
+ * gate; the interval loop lives in startFocusWatch.
+ */
+export class FocusPoller {
+  private stopped = false;
+  private dedupe = new FocusDedupe();
+  /** -∞ so the FIRST error is never swallowed by its own rate-limit window. */
+  private lastErrorAt = -Infinity;
+
+  constructor(private opts: FocusPollerOptions) {}
+
+  stop(): void { this.stopped = true; }
+
+  /** Never rejects: the query and the store write are both guarded. Checked before
+   *  each step so a stop() lands promptly, even mid-flight. */
+  async poll(): Promise<void> {
+    if (this.stopped) return;
+    const ts = this.opts.now();
+    let out: string;
+    try {
+      out = await this.opts.query();
+    } catch (err) {
+      // The production query already resolves failures as 'Error: …'; this catch
+      // covers an injected one that rejects, so no caller ever sees a rejection.
+      out = `Error: ${err instanceof Error ? err.message : String(err)}`;
+    }
+    if (this.stopped) return;
+    const sample = parseFocusOutput(out);
+    if (!sample) {
+      if (out.startsWith('Error: ')) this.noteError(ts, out);
+      return;
+    }
+    try {
+      if (this.dedupe.next({ ...sample, ts }).record) {
+        this.opts.store.record({ ts, kind: 'focus', app: sample.app, title: sample.title });
+      }
+    } catch (err) {
+      this.noteError(ts, `Error: focus sample could not be recorded: ${err instanceof Error ? err.message : String(err)}`);
+    }
+  }
+
+  /** Surface the cause once per day; repeats inside the window are swallowed (§7). */
+  private noteError(ts: number, out: string): void {
+    if (ts - this.lastErrorAt < FOCUS_ERROR_REPEAT_MS) return;
+    this.lastErrorAt = ts;
+    (this.opts.onError ?? this.defaultOnError())(describeFocusError(out));
+  }
+
+  private defaultOnError(): (detail: string) => void {
+    return (detail) => activityLog.record({
+      kind: 'error', status: 'failed',
+      title: 'ambient awareness · focus unavailable', detail: truncate(detail, 200),
+    });
+  }
+}
+
 export interface FocusWatchOptions {
   /** Overrides the cadence only — tests pass a short one; production stays at 10 s. */
   pollMs?: number;
   now?: () => number;
+  /** Overrides the osascript command — tests only. */
+  query?: () => Promise<string>;
   /** Where failures go. activityLog by default; injection keeps a test out of it. */
   onError?: (detail: string) => void;
 }
@@ -57,48 +164,19 @@ export interface FocusWatchOptions {
  * deduper calls real. Errors never stop the interval: without assistive access the
  * poll fails forever, and that is still just no data, not a dead watcher.
  */
-export function startFocusWatch(store: AwarenessStore, opts: FocusWatchOptions = {}): () => void {
+export function startFocusWatch(store: Pick<AwarenessStore, 'record'>, opts: FocusWatchOptions = {}): () => void {
   // Opt-out: the `awareness` config section does not exist yet, so the env var is the
   // only way to turn this off short of a code change.
   if (process.env.YURI_FOCUS_WATCH === '0') return () => {};
-  const now = opts.now ?? Date.now;
-  const pollMs = opts.pollMs ?? FOCUS_POLL_MS;
-  const onError = opts.onError ?? ((detail) => activityLog.record({
-    kind: 'error', status: 'failed',
-    title: 'ambient awareness · focus unavailable', detail: truncate(detail, 200),
-  }));
-  const dedupe = new FocusDedupe();
-  let lastErrorAt = 0;
-
-  const poll = () => {
-    const ts = now();
-    const out = executeAppleScript(FOCUS_SCRIPT);
-    const sample = parseFocusOutput(out);
-    if (!sample) {
-      if (out.startsWith('Error: ') && ts - lastErrorAt >= FOCUS_ERROR_REPEAT_MS) {
-        lastErrorAt = ts;
-        onError(describeFocusError(out));
-      }
-      return;
-    }
-    if (dedupe.next({ ...sample, ts }).record) {
-      store.record({ ts, kind: 'focus', app: sample.app, title: sample.title });
-    }
-  };
-  poll();
-  const timer = setInterval(poll, pollMs);
-  return () => { clearInterval(timer); };
-}
-
-/** The permission kind is the one the user can actually fix; say what to do, not the raw osascript text. */
-function describeFocusError(out: string): string {
-  const classified = classifyPermissionError(out);
-  if (classified?.kind === 'accessibility') {
-    return 'osascript was refused assistive access. Allow osascript under System Settings → Privacy & Security → Accessibility, or the focus watcher sees nothing.';
-  }
-  return truncate(out.slice('Error: '.length), 200);
-}
-
-function truncate(s: string, n: number): string {
-  return s.length > n ? `${s.slice(0, n)}…` : s;
+  const poller = new FocusPoller({
+    store,
+    now: opts.now ?? Date.now,
+    query: opts.query ?? (() => runOsascript(FOCUS_SCRIPT, OSASCRIPT_TIMEOUT_MS)),
+    onError: opts.onError,
+  });
+  // Fire-and-forget, never awaited on the startup path: poll() cannot reject, so
+  // there is no unhandled-rejection path here.
+  const timer = setInterval(() => { void poller.poll(); }, opts.pollMs ?? FOCUS_POLL_MS);
+  void poller.poll();
+  return () => { clearInterval(timer); poller.stop(); };
 }

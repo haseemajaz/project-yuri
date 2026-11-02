@@ -922,6 +922,7 @@ export class DaemonServer {
       this.focusWatchStop = startFocusWatch(this.awarenessStore);
     } catch (err) {
       console.error('[YURI:daemon] Focus watcher failed to start:', err);
+      activityLog.record({ kind: 'error', status: 'failed', title: 'focus watcher · unavailable', detail: describeError(err) });
     }
   }
 
