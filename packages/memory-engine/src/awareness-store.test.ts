@@ -43,18 +43,39 @@ describe('AwarenessStore', () => {
   it('prunes events older than retention', () => {
     store.record({ ts: Date.now() - 31 * 86_400_000, kind: 'focus', app: 'a', title: 'b' });
     store.record({ ts: Date.now(), kind: 'focus', app: 'c', title: 'd' });
-    store.pruneOlderThan(Date.now() - 30 * 86_400_000);
-    expect(store.page({ limit: 10 }).events).toHaveLength(1);
+    expect(store.pruneOlderThan(Date.now() - 30 * 86_400_000)).toBe(1);
+    const left = store.page({ limit: 10 }).events;
+    expect(left).toHaveLength(1);
+    expect(left[0].app).toBe('c');
   });
 
-  it('rewrites in place by refId like the Activity log and defaults kind', () => {
-    store.record({ ts: 1, kind: 'screen', summary: 'first', refId: 'run1' });
-    store.record({ ts: 2, kind: 'screen', summary: 'second', refId: 'run1' });
-    store.record({ ts: 3, app: 'Xcode', title: 'main.swift' });
+  it('rewrites in place by refId: ts is re-stamped, omitted fields survive, the row keeps its id', () => {
+    store.record({ ts: 1, kind: 'focus', summary: 'first', app: 'Xcode', title: 'main.swift', sessionKey: 'sk-1', refId: 'run1' });
+    const first = store.page({}).events[0];
+    store.record({ ts: 2, summary: 'second', refId: 'run1' });
     const all = store.page({}).events;
-    expect(all).toHaveLength(2);
-    expect(all.find((e) => e.refId === 'run1')).toMatchObject({ ts: 2, summary: 'second' });
-    expect(all.find((e) => e.ts === 3)).toMatchObject({ kind: 'screen', app: 'Xcode', title: 'main.swift' });
+    expect(all).toHaveLength(1);
+    expect(all[0].id).toBe(first.id);
+    expect(all[0]).toMatchObject({
+      ts: 2, kind: 'focus', summary: 'second', app: 'Xcode', title: 'main.swift', sessionKey: 'sk-1',
+    });
+  });
+
+  it('a rewrite touches only the newest row matching the refId', () => {
+    store.record({ ts: 1, kind: 'screen', summary: 'oldest', refId: 'run1' });
+    // A duplicate refId can only exist through a raw write; make one to pin the fence.
+    db.prepare(`INSERT INTO awareness_events (ts, kind, summary, ref_id) VALUES (?, 'screen', 'middle', 'run1')`).run(2);
+    store.record({ ts: 3, kind: 'screen', summary: 'rewritten', refId: 'run1' });
+    const all = store.page({});
+    expect(all.events).toHaveLength(2);
+    expect(all.events[0]).toMatchObject({ ts: 3, summary: 'rewritten' });
+    expect(all.events[0].id).toBe(2); // the rewrite target keeps its own id
+    expect(all.events[1]).toMatchObject({ ts: 1, summary: 'oldest' }); // the older match is untouched
+  });
+
+  it('defaults kind on insert', () => {
+    store.record({ ts: 3, app: 'Xcode', title: 'main.swift' });
+    expect(store.page({}).events[0]).toMatchObject({ kind: 'screen', app: 'Xcode', title: 'main.swift' });
   });
 
   it('caps and round-trips detail, tolerating a corrupt row', () => {
@@ -65,6 +86,17 @@ describe('AwarenessStore', () => {
     db.prepare(`UPDATE awareness_events SET detail_json = '{bad' WHERE id = ?`).run(first.id);
     expect(store.page({}).events).toHaveLength(1);
     expect(store.page({}).events[0].detail).toBeUndefined();
+  });
+
+  it('caps strings nested in detail objects and arrays, keeping the JSON valid', () => {
+    store.record({
+      ts: 1, kind: 'agent', summary: 'obs',
+      detail: { outer: { inner: 'y'.repeat(9_000) }, list: ['z'.repeat(9_000), 1] },
+    });
+    const e = store.page({}).events[0] as StoredAwareness & { detail: { outer: { inner: string }; list: unknown[] } };
+    expect(e.detail.outer.inner.length).toBeLessThanOrEqual(4_001);
+    expect((e.detail.list[0] as string).length).toBeLessThanOrEqual(4_001);
+    expect(e.detail.list[1]).toBe(1);
   });
 
   it('keeps AWARENESS_KEEP_MS at 30 days', () => {

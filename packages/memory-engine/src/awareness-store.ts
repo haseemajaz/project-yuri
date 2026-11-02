@@ -58,22 +58,23 @@ export class AwarenessStore {
     this.db = db;
   }
 
-  /** A record whose refId matches existing rows rewrites them in place, like the
-   *  Activity log's update(refId): new values win, omitted ones survive, and the
-   *  row keeps its id; only an unseen refId inserts. */
+  /** An unseen refId inserts; an existing one re-stamps ts (required input) and
+   *  rewrites only the NEWEST row carrying it, like the Activity log's update(refId). */
   record(e: AwarenessEventInput): void {
-    const rows = e.refId
-      ? (this.db.prepare('SELECT * FROM awareness_events WHERE ref_id = ?').all(e.refId) as any[])
-      : [];
-    if (rows.length) {
-      const merged = { ...toEvent(rows[0]), ...withoutUndefined(e), refId: e.refId };
+    const newest = e.refId
+      ? (this.db.prepare('SELECT * FROM awareness_events WHERE ref_id = ? ORDER BY id DESC LIMIT 1').get(e.refId) as any)
+      : undefined;
+    if (newest) {
+      // Rewrite by id, not by ref_id: new values win, omitted fields survive, and
+      // the row keeps its id — any older row sharing the refId is left as it is.
+      const merged = { ...toEvent(newest), ...withoutUndefined(e), refId: e.refId };
       this.db
         .prepare(
           `UPDATE awareness_events
            SET ts = ?, kind = ?, app = ?, title = ?, summary = ?, session_key = ?, ref_id = ?, detail_json = ?
-           WHERE ref_id = ?`,
+           WHERE id = ?`,
         )
-        .run(...rowArgs(merged), e.refId);
+        .run(...rowArgs(merged), newest.id);
       return;
     }
     this.db

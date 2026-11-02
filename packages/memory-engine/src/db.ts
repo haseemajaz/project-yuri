@@ -247,7 +247,7 @@ export function migrate(db: DB): void {
     -- Ambient awareness events (app focus, screen summaries, agent observations):
     -- context Yuri notices patterns in, not conversation history, so a longer
     -- retention than the Activity log is fine and still cheap. id is the
-    -- auto-router id used for (ts, id) cursor paging.
+    -- autoincrement rowid used for (ts, id) cursor paging.
     CREATE TABLE IF NOT EXISTS awareness_events (
       id          INTEGER PRIMARY KEY,
       ts          INTEGER NOT NULL,
@@ -259,8 +259,8 @@ export function migrate(db: DB): void {
       ref_id      TEXT,
       detail_json TEXT
     );
-    CREATE INDEX IF NOT EXISTS awareness_ts ON awareness_events (ts DESC);
-    CREATE INDEX IF NOT EXISTS awareness_ref ON awareness_events (ref_id);
+    CREATE INDEX IF NOT EXISTS idx_awareness_ts ON awareness_events (ts DESC);
+    CREATE INDEX IF NOT EXISTS idx_awareness_ref ON awareness_events (ref_id);
 
     -- Code projects the user works on with her. The prose (stack, rules, open
     -- tasks) lives in ~/.yuri/projects/<slug>.md; this is what finds it — by
