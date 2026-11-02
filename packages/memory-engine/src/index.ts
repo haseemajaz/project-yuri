@@ -42,6 +42,8 @@ export type {
 export { WorkLogStore, OUTCOME_CAP } from './work-log-store';
 export { ActivityStore } from './activity-store';
 export type { StoredActivity, ActivityPageQuery } from './activity-store';
+export { AwarenessStore, AWARENESS_KEEP_MS } from './awareness-store';
+export type { StoredAwareness, AwarenessEventInput, AwarenessPageQuery } from './awareness-store';
 export { ProjectStore, projectSlug } from './project-store';
 export type { ProjectRecord } from './project-store';
 export type { WorkLogEntry, HistoryQuery, HistoryPage, HistoryRow } from './work-log-store';

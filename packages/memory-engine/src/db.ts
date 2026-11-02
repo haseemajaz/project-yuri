@@ -244,6 +244,24 @@ export function migrate(db: DB): void {
     CREATE INDEX IF NOT EXISTS idx_activity_ts ON activity_events(ts);
     CREATE INDEX IF NOT EXISTS idx_activity_ref ON activity_events(ref_id);
 
+    -- Ambient awareness events (app focus, screen summaries, agent observations):
+    -- context Yuri notices patterns in, not conversation history, so a longer
+    -- retention than the Activity log is fine and still cheap. id is the
+    -- auto-router id used for (ts, id) cursor paging.
+    CREATE TABLE IF NOT EXISTS awareness_events (
+      id          INTEGER PRIMARY KEY,
+      ts          INTEGER NOT NULL,
+      kind        TEXT NOT NULL,
+      app         TEXT,
+      title       TEXT,
+      summary     TEXT,
+      session_key TEXT,
+      ref_id      TEXT,
+      detail_json TEXT
+    );
+    CREATE INDEX IF NOT EXISTS awareness_ts ON awareness_events (ts DESC);
+    CREATE INDEX IF NOT EXISTS awareness_ref ON awareness_events (ref_id);
+
     -- Code projects the user works on with her. The prose (stack, rules, open
     -- tasks) lives in ~/.yuri/projects/<slug>.md; this is what finds it — by
     -- folder — and what says which one is current.
