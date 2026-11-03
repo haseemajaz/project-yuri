@@ -11,7 +11,7 @@ describe('parseAwareness', () => {
 
   it('keeps a valid section verbatim', () => {
     expect(parseAwareness({ enabled: false, screen: { enabled: true, minGapMin: 45, dailyCap: 4 }, proactive: { maxPerDay: 1, quietHours: '22:00-07:30' }, mutedApps: ['1Password'], detectors: { 'focus-churn': true } }))
-      .toEqual({ enabled: false, screen: { enabled: true, minGapMin: 45, dailyCap: 4 }, proactive: { maxPerDay: 1, quietHours: '22:00-07:30' }, mutedApps: ['1Password'], detectors: { 'focus-churn': true } });
+      .toEqual({ enabled: false, urls: false, screen: { enabled: true, minGapMin: 45, dailyCap: 4 }, proactive: { maxPerDay: 1, quietHours: '22:00-07:30' }, mutedApps: ['1Password'], detectors: { 'focus-churn': true } });
   });
 
   it('screen sampling is OFF unless asked for, and capped at 8 a day, 30 min apart', () => {
@@ -38,5 +38,14 @@ describe('parseAwareness', () => {
   it('only turns awareness off for a real boolean', () => {
     expect(parseAwareness({ enabled: 'false' }).enabled).toBe(true);
     expect(parseAwareness({ enabled: false }).enabled).toBe(false);
+  });
+});
+
+describe('awareness.urls', () => {
+  it('browser addresses are opt-in: off by default, on only for a real true', () => {
+    expect(DEFAULT_AWARENESS_CONFIG.urls).toBe(false);
+    expect(parseAwareness({}).urls).toBe(false);
+    expect(parseAwareness({ urls: 'yes' }).urls).toBe(false);
+    expect(parseAwareness({ urls: true }).urls).toBe(true);
   });
 });

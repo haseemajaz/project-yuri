@@ -73,7 +73,7 @@ Yuri is built around a **pluggable brain**: she can think with her own opencode 
 - **Spend / daily budget** — per-model usage tracking, daily budget gate, `over_budget` card that asks once per day.
 
 ### Ambient awareness, proactive help, lessons
-- **Ambient awareness** — a local timeline of what is happening around you, kept 30 days in SQLite: the app and document in focus (an AppleScript poll every 10 s, deduped; browser tab URL for Safari / Chrome / Arc, query stripped), your agent sessions' notable moments (started, error, stopped responding, finished, asked), and — only if you turn it on — a one-line screen note at most 8 times a day. Frames are never stored. Muted apps are never recorded.
+- **Ambient awareness** — a local timeline of what is happening around you, kept 30 days in SQLite: the app and document in focus (an AppleScript poll every 10 s, deduped; browser tab URL for Safari / Chrome / Arc only if you turn on "Include browser page addresses", query stripped), your agent sessions' notable moments (started, error, stopped responding, finished, asked), and — only if you turn it on — a one-line screen note at most 8 times a day. Frames are never stored. Muted apps are never recorded.
 - **Around you** — the last ~90 minutes, condensed, in her voice prompt and every think brief; `yuri_what_happened` answers "what was I doing at 3pm?" from the same local rows (no model call).
 - **Proactive suggestions** — when one of your agent sessions keeps failing or stops responding, Yuri may offer help: at most 3 a day, never mid-turn or while she is busy, nothing spoken in quiet hours. A card with Do it / Show me / Not now; she never acts on her own.
 - **Lessons** — corrections you speak ("deploy with pnpm, not npm") are picked up by the memory pass that already runs, and how her offers land is counted; the best of these go into her prompt as notes. Settings → What I've learned lists them, with Delete. A weekly tidy-up merges duplicates.
@@ -292,7 +292,7 @@ Config is resolved by `apps/daemon/src/config.ts` as: **`DEFAULT_CONFIG` ← `~/
 | `opencode` | Yuri's opencode server port (default 4196) |
 | `memoryVault` | Where markdown memory lives (`app` = `~/.yuri/vault`, or `obsidian`) |
 | `vaultEmbedDailyCap` | Max user-note embeddings backfilled per day |
-| `awareness` | Ambient awareness: `enabled`, `mutedApps`, `screen` (`enabled` — off by default —, `minGapMin` 30, `dailyCap` 8), `proactive` (`maxPerDay` 3, `quietHours` like `"22:00-07:30"`), `detectors` overrides (`repeated-failure`, `long-stall` on; `focus-churn` off) |
+| `awareness` | Ambient awareness (Settings → Awareness has the first two): `enabled`, `urls` (browser page addresses, off by default), `mutedApps`, `screen` (`enabled` — off by default —, `minGapMin` 30, `dailyCap` 8), `proactive` (`maxPerDay` 3, `quietHours` like `"22:00-07:30"`), `detectors` overrides (`repeated-failure`, `long-stall` on; `focus-churn` off) |
 
 ### Settings → Her brain
 

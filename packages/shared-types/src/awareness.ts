@@ -34,6 +34,12 @@ export interface AwarenessConfig {
   enabled: boolean;
   screen: AwarenessScreenConfig;
   proactive: AwarenessProactiveConfig;
+  /**
+   * Browser page addresses (Safari / Chrome / Arc front tab). Off by default: a path can carry an id
+   * or a token, and the first lookup makes macOS ask for Automation access to that browser. Window
+   * titles are recorded either way.
+   */
+  urls: boolean;
   /** Apps whose focus is never recorded (a password manager, a private chat). Matched by
    *  name, case-insensitively, before anything is written. */
   mutedApps: string[];
@@ -43,6 +49,7 @@ export interface AwarenessConfig {
 
 export const DEFAULT_AWARENESS_CONFIG: AwarenessConfig = {
   enabled: true,
+  urls: false,
   screen: { enabled: false, minGapMin: 30, dailyCap: 8 },
   proactive: { maxPerDay: 3 },
   mutedApps: [],
@@ -79,6 +86,7 @@ export function parseAwareness(raw: unknown): AwarenessConfig {
   const detectors = (v.detectors && typeof v.detectors === 'object' && !Array.isArray(v.detectors) ? v.detectors : {}) as Record<string, unknown>;
   return {
     enabled: bool(v.enabled, DEFAULT_AWARENESS_CONFIG.enabled),
+    urls: bool(v.urls, DEFAULT_AWARENESS_CONFIG.urls),
     mutedApps: muted.filter((a): a is string => typeof a === 'string' && a.trim() !== '').map((a) => a.trim()),
     detectors: Object.fromEntries(Object.entries(detectors).filter(([, on]) => typeof on === 'boolean')) as Record<string, boolean>,
     screen: {

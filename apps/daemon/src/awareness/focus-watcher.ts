@@ -196,6 +196,8 @@ export interface FocusWatchOptions {
   query?: () => Promise<string>;
   /** Overrides the browser URL query — tests only. */
   urlQuery?: (app: string) => Promise<string>;
+  /** `awareness.urls`: ask the front browser for its page address. Off = never asked (no Automation prompt). */
+  urls?: boolean;
   /** Where failures go. activityLog by default; injection keeps a test out of it. */
   onError?: (detail: string) => void;
   /** `awareness.mutedApps`. */
@@ -214,10 +216,12 @@ export function startFocusWatch(store: Pick<AwarenessStore, 'record'>, opts: Foc
     store,
     now: opts.now ?? Date.now,
     query: opts.query ?? (() => runOsascript(FOCUS_SCRIPT, OSASCRIPT_TIMEOUT_MS)),
-    urlQuery: opts.urlQuery ?? ((app) => {
-      const script = browserUrlScript(app);
-      return script ? runOsascript(script, OSASCRIPT_TIMEOUT_MS) : Promise.resolve('');
-    }),
+    ...(opts.urls ? {
+      urlQuery: opts.urlQuery ?? ((app: string) => {
+        const script = browserUrlScript(app);
+        return script ? runOsascript(script, OSASCRIPT_TIMEOUT_MS) : Promise.resolve('');
+      }),
+    } : {}),
     onError: opts.onError,
   });
   // Fire-and-forget, never awaited on the startup path: poll() cannot reject, so

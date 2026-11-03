@@ -1041,11 +1041,23 @@ export class DaemonServer {
     if (!awareness.enabled) return;
     try {
       this.pruneAwareness();
-      this.focusWatchStop = startFocusWatch(this.awareness(), { mutedApps: awareness.mutedApps });
+      this.focusWatchStop = startFocusWatch(this.awareness(), { mutedApps: awareness.mutedApps, urls: awareness.urls });
     } catch (err) {
       console.error('[YURI:daemon] Focus watcher failed to start:', err);
       activityLog.record({ kind: 'error', status: 'failed', title: 'focus watcher · unavailable', detail: describeError(err) });
     }
+  }
+
+  /** Settings changed an awareness switch: stop the watcher and suggestions, then start what is on. */
+  private restartAwareness(): void {
+    if (this.focusWatchStop) { this.focusWatchStop(); this.focusWatchStop = null; }
+    if (this.suggestionsTimer) { clearInterval(this.suggestionsTimer); this.suggestionsTimer = null; }
+    this.suggestions?.stop();
+    this.suggestions = null;
+    // index.ts never starts them in test mode; a Settings change must not either.
+    if (isE2E()) return;
+    this.startFocusWatch();
+    this.startSuggestions();
   }
 
   /** Proactive suggestions: the detectors run once a minute over the last 30 min of awareness,
@@ -1817,7 +1829,7 @@ export class DaemonServer {
   private handleUpdateSettings(incoming: unknown): void {
     if (!incoming || typeof incoming !== 'object') return;
     const res = applySettings(this.config, incoming as SettingsUpdate);
-    const changed = res.reconnectVoice || res.thinker || res.brain || res.restart.length > 0;
+    const changed = res.reconnectVoice || res.thinker || res.brain || res.awareness || res.restart.length > 0;
     if (changed) this.saveConfig();
     this.broadcast({ type: 'settings_config', settings: settingsDto(this.config), errors: res.errors, restart: res.restart });
     if (res.errors.length) {
@@ -1832,6 +1844,9 @@ export class DaemonServer {
     if (res.restart.length) {
       activityLog.record({ kind: 'system', status: 'info', title: 'settings · restart needed', detail: `Restart Yuri to apply the new ${res.restart.join(' and ')}.` });
     }
+    // The awareness switches apply at once: the watcher restarts with them (asking a browser for its
+    // address only once URLs are on), and suggestions stop or start with the master switch.
+    if (res.awareness) this.restartAwareness();
     // Language, voice and personality are fixed when the voice session connects.
     if (res.reconnectVoice && this.activeSession) void this.reconnectLiveSession('voice settings changed');
     if (changed) activityLog.record({ kind: 'system', status: 'ok', title: 'settings · saved', detail: [res.reconnectVoice && 'voice', res.thinker && 'thinker', res.brain && 'brain', ...res.restart].filter(Boolean).join(', ') });

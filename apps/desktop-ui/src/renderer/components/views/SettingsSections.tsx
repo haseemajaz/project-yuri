@@ -472,3 +472,26 @@ function PlaybookChanges({ onSend }: { onSend: (msg: Record<string, unknown>) =>
     </ul>
   )
 }
+
+/**
+ * Settings → Awareness. What she notices around you stays on this Mac (30 days, frames never stored).
+ * Browser page addresses are a separate opt-in: an address can carry an id, and the first lookup makes
+ * macOS ask for permission to control that browser — so the prompt only ever follows this switch.
+ */
+export function AwarenessSettings({ settings, onSave }: Props) {
+  const a = settings.awareness ?? { enabled: true, urls: false }
+  return (
+    <>
+      <Switch
+        id="awareness-enabled" title="Notice what I'm working on" checked={a.enabled}
+        sub="The app and window title in front of you, and your agent sessions' notable moments. Kept on this Mac for 30 days; she uses it to answer “what was I doing?” and to offer help."
+        onChange={(v) => onSave({ awareness: { enabled: v } })}
+      />
+      <Switch
+        id="awareness-urls" title="Include browser page addresses" checked={a.enabled && a.urls} disabled={!a.enabled}
+        sub="Safari, Chrome and Arc only, without the part after “?”. macOS will ask once per browser for permission to read its address."
+        onChange={(v) => onSave({ awareness: { urls: v } })}
+      />
+    </>
+  )
+}

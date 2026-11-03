@@ -874,8 +874,10 @@ Spec `docs/superpowers/specs/2026-11-02-agi-loops-design.md`, research `…-agi-
 `docs/superpowers/plans/2026-11-02-agi-loops.md`.
 
 - **Local only, frames never stored.** Rows live in `awareness_events` (30 d). The focus watcher is free (osascript, async, 10 s,
-  deduped; `mutedApps` checked before the dedupe). A browser's tab URL is asked of Safari / Chrome / Arc ONLY, by literal name, only
-  for a row being written, query and fragment stripped. Agent rows are notable transitions only (`agent-forward.ts`), never an
+  deduped; `mutedApps` checked before the dedupe). A browser's tab URL is asked ONLY when `awareness.urls` is on (off by default — an
+  address can carry an id, and the lookup raises macOS's Automation prompt), of Safari / Chrome / Arc only, by literal name, only for a
+  row being written, query and fragment stripped. Settings → Awareness sets `enabled` and `urls` through `update_settings`
+  (`settings_config.awareness`); a change restarts the watcher and suggestions at once. Agent rows are notable transitions only (`agent-forward.ts`), never an
   approval's arguments or a question's text; her own runs (`source: 'yuri'`) are never forwarded.
 - **The screen sampler is OFF by default** (`awareness.screen.enabled`): each sample is one call on the text pool memory extraction
   and compaction need (§6). When on: ≤ 8/day, ≥ 30 min apart, 429 latches until tomorrow (kv `awareness_quota_day`), 503 retries

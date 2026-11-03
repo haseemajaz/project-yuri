@@ -145,3 +145,25 @@ describe('startFocusWatch', () => {
   });
 });
 
+
+describe('browser addresses are opt-in', () => {
+  it('never asks a browser for its URL unless urls is on', async () => {
+    const asked: string[] = [];
+    const records: AwarenessEventInput[] = [];
+    const run = async (urls?: boolean) => {
+      const stop = startFocusWatch({ record: (e) => records.push(e) }, {
+        query: async () => 'Safari, Inbox', pollMs: 10_000, now: () => 1,
+        urlQuery: async (app) => { asked.push(app); return 'https://mail.example.com/u/0/'; },
+        ...(urls === undefined ? {} : { urls }),
+      });
+      await new Promise((r) => setTimeout(r, 20));
+      stop();
+    };
+    await run();
+    await run(false);
+    expect(asked).toEqual([]);
+    await run(true);
+    expect(asked).toEqual(['Safari']);
+    expect(records.at(-1)?.detail).toEqual({ doc: 'Inbox', url: 'https://mail.example.com/u/0/' });
+  });
+});

@@ -435,6 +435,8 @@ export interface SettingsDto {
   /** `ai.harness` as saved; absent when unset. */
   harness?: AiConfig['harness'];
   opencode: OpencodeConfig;
+  /** The two awareness switches Settings shows (the rest of the section stays in config.json). */
+  awareness: { enabled: boolean; urls: boolean };
 }
 
 /** Gemini Live's prebuilt voices. */
