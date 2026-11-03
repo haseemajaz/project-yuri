@@ -3,6 +3,7 @@ import type { AwarenessStore } from '@yuri/memory-engine';
 import { activityLog } from '../activity-log';
 import { classifyPermissionError } from '../mac-permissions/permission-errors';
 import { FocusDedupe } from './focus-dedupe';
+import { focusDetail, isBrowser } from './focus-detail';
 
 /** Poll cadence. A constant until the `awareness` config section exists — nothing
  *  reads config here yet, so there is nothing to plumb it into. */
@@ -40,6 +41,16 @@ export function parseFocusOutput(out: string): { app: string; title: string } | 
   if (!app || app === 'missing value') return null;
   const title = dequote(out.slice(idx + 1).trim());
   return { app, title: title === 'missing value' ? '' : title };
+}
+
+/** The front tab's URL, asked of ONE browser by its literal name: a `tell application <var>`
+ *  cannot load the browser's dictionary, so `active tab` would not even compile. Only run
+ *  for an app focus-detail.ts calls a browser, which is frontmost and so already running —
+ *  the tell never launches anything. Exported for tests. */
+export function browserUrlScript(app: string): string | null {
+  if (app === 'Safari') return 'tell application "Safari" to return URL of front document';
+  if (app === 'Google Chrome' || app === 'Arc') return `tell application "${app}" to return URL of active tab of front window`;
+  return null;
 }
 
 /** AppleScript sometimes leaves quotes in place around specials; drop a matching pair. */
@@ -87,6 +98,9 @@ export interface FocusPollerOptions {
   now: () => number;
   /** The query that yields each raw answer: production runs FOCUS_SCRIPT, tests stub it. */
   query: () => Promise<string>;
+  /** The front tab's URL for a browser app (`browserUrlScript`); '' or an `Error: …` is "no url".
+   *  Absent = never asked, so no browser ever sees an Apple event from us. */
+  urlQuery?: (app: string) => Promise<string>;
   /** Where failures go. activityLog by default; injection keeps a test out of it. */
   onError?: (detail: string) => void;
 }
@@ -126,11 +140,27 @@ export class FocusPoller {
       return;
     }
     try {
-      if (this.dedupe.next({ ...sample, ts }).record) {
-        this.opts.store.record({ ts, kind: 'focus', app: sample.app, title: sample.title });
+      if (this.dedupe.next({ app: sample.app, title: sample.title, ts }).record) {
+        // Asked only for a sample that is being written, so a parked browser costs one
+        // Apple event per recorded row, not one per 10 s poll.
+        const url = isBrowser(sample.app) ? await this.browserUrl(sample.app) : undefined;
+        if (this.stopped) return;
+        const detail = focusDetail(sample.app, sample.title, url);
+        this.opts.store.record({ ts, kind: 'focus', app: sample.app, title: sample.title, ...(detail ? { detail } : {}) });
       }
     } catch (err) {
       this.noteError(ts, `Error: focus sample could not be recorded: ${err instanceof Error ? err.message : String(err)}`);
+    }
+  }
+
+  /** A refused or failed URL query is just a row without a url — never an error toast. */
+  private async browserUrl(app: string): Promise<string | undefined> {
+    if (!this.opts.urlQuery) return undefined;
+    try {
+      const out = (await this.opts.urlQuery(app)).trim();
+      return out && !out.startsWith('Error: ') && out !== 'missing value' ? out : undefined;
+    } catch {
+      return undefined;
     }
   }
 
@@ -155,6 +185,8 @@ export interface FocusWatchOptions {
   now?: () => number;
   /** Overrides the osascript command — tests only. */
   query?: () => Promise<string>;
+  /** Overrides the browser URL query — tests only. */
+  urlQuery?: (app: string) => Promise<string>;
   /** Where failures go. activityLog by default; injection keeps a test out of it. */
   onError?: (detail: string) => void;
 }
@@ -172,6 +204,10 @@ export function startFocusWatch(store: Pick<AwarenessStore, 'record'>, opts: Foc
     store,
     now: opts.now ?? Date.now,
     query: opts.query ?? (() => runOsascript(FOCUS_SCRIPT, OSASCRIPT_TIMEOUT_MS)),
+    urlQuery: opts.urlQuery ?? ((app) => {
+      const script = browserUrlScript(app);
+      return script ? runOsascript(script, OSASCRIPT_TIMEOUT_MS) : Promise.resolve('');
+    }),
     onError: opts.onError,
   });
   // Fire-and-forget, never awaited on the startup path: poll() cannot reject, so

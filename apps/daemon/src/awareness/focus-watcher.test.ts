@@ -1,6 +1,6 @@
 import { describe, it, expect, vi, afterEach } from 'vitest';
 import type { AwarenessEventInput } from '@yuri/memory-engine';
-import { parseFocusOutput, FocusPoller, startFocusWatch, describeFocusError } from './focus-watcher';
+import { parseFocusOutput, FocusPoller, startFocusWatch, describeFocusError, browserUrlScript } from './focus-watcher';
 
 describe('parseFocusOutput', () => {
   it('splits on the FIRST comma only: a window title may contain commas', () => {
@@ -22,6 +22,14 @@ describe('parseFocusOutput', () => {
   });
 });
 
+describe('browserUrlScript', () => {
+  it('names the browser literally (a variable app name cannot load its dictionary) and nothing else', () => {
+    expect(browserUrlScript('Safari')).toBe('tell application "Safari" to return URL of front document');
+    expect(browserUrlScript('Arc')).toBe('tell application "Arc" to return URL of active tab of front window');
+    expect(browserUrlScript('Xcode')).toBeNull();
+  });
+});
+
 describe('FocusPoller', () => {
   function fakeStore() {
     const records: AwarenessEventInput[] = [];
@@ -32,7 +40,35 @@ describe('FocusPoller', () => {
     const store = fakeStore();
     const p = new FocusPoller({ store, now: () => 1_000, query: async () => 'Xcode, main.swift' });
     await p.poll();
-    expect(store.records).toEqual([{ ts: 1_000, kind: 'focus', app: 'Xcode', title: 'main.swift' }]);
+    expect(store.records).toEqual([{ ts: 1_000, kind: 'focus', app: 'Xcode', title: 'main.swift', detail: { doc: 'main.swift' } }]);
+  });
+
+  it('stores the document and a stripped browser url as the row detail, asking only browsers', async () => {
+    const store = fakeStore();
+    const asked: string[] = [];
+    const answers = ['Xcode, main.swift — yuri', 'Safari, Inbox'];
+    const p = new FocusPoller({
+      store, now: () => 0,
+      query: async () => answers.shift() ?? '',
+      urlQuery: async (app) => { asked.push(app); return 'https://mail.example.com/u/0/?token=abc'; },
+    });
+    await p.poll();
+    await p.poll();
+    expect(asked).toEqual(['Safari']);
+    expect(store.records.map((r) => r.detail)).toEqual([{ doc: 'main.swift' }, { doc: 'Inbox', url: 'https://mail.example.com/u/0/' }]);
+  });
+
+  it('a refused url query is a row without a url, not an error', async () => {
+    const store = fakeStore();
+    const errors: string[] = [];
+    const p = new FocusPoller({
+      store, now: () => 0, onError: (d) => errors.push(d),
+      query: async () => 'Google Chrome, Docs',
+      urlQuery: async () => 'Error: Not authorized to send Apple events to Google Chrome. (-1743)',
+    });
+    await p.poll();
+    expect(store.records[0].detail).toEqual({ doc: 'Docs' });
+    expect(errors).toEqual([]);
   });
 
   it('applies the dedupe rules, not just the first sample', async () => {
@@ -103,7 +139,7 @@ describe('startFocusWatch', () => {
     );
     try {
       await new Promise((resolve) => setTimeout(resolve, 20));
-      expect(records).toEqual([{ ts: 2_000, kind: 'focus', app: 'Xcode', title: 'a' }]);
+      expect(records).toEqual([{ ts: 2_000, kind: 'focus', app: 'Xcode', title: 'a', detail: { doc: 'a' } }]);
     } finally {
       stop();
     }
