@@ -16,6 +16,19 @@ describe('AwarenessStore', () => {
     expect(page.events[0]).toMatchObject({ kind: 'screen', summary: 'Terminal showing a failing build' });
   });
 
+  it('between() reads a time range oldest first, inclusive, kind-filtered and capped at 500', () => {
+    store.record({ ts: 100, kind: 'focus', app: 'before' });
+    store.record({ ts: 200, kind: 'focus', app: 'A' });
+    store.record({ ts: 250, kind: 'agent', summary: 'Claude Code finished' });
+    store.record({ ts: 300, kind: 'focus', app: 'B' });
+    store.record({ ts: 400, kind: 'focus', app: 'after' });
+    expect(store.between(200, 300).map((e) => e.ts)).toEqual([200, 250, 300]);
+    expect(store.between(200, 300, { kinds: ['agent'] }).map((e) => e.summary)).toEqual(['Claude Code finished']);
+    for (let i = 0; i < 600; i++) store.record({ ts: 1_000 + i, kind: 'focus', app: 'x' });
+    expect(store.between(1_000, 2_000, { limit: 10_000 })).toHaveLength(500);
+    expect(store.between(1_000, 2_000, { limit: 3 }).map((e) => e.ts)).toEqual([1_000, 1_001, 1_002]);
+  });
+
   it('pages by (ts, id) cursor so equal timestamps never skip or repeat', () => {
     for (let i = 1; i <= 5; i++) store.record({ ts: 3, kind: 'focus', app: `a${i}` });
     const p1 = store.page({ limit: 3 });

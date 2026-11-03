@@ -32,7 +32,8 @@ const MAX_DOCS = 3;
 
 interface Span { app: string; start: number; end: number; docs: string[] }
 
-function clock(ts: number, timeZone?: string): string {
+/** HH:MM on the 24 h clock, in the Mac's zone unless a test pins one. */
+export function clock(ts: number, timeZone?: string): string {
   return new Intl.DateTimeFormat('en-GB', { hour: '2-digit', minute: '2-digit', hourCycle: 'h23', timeZone }).format(ts);
 }
 

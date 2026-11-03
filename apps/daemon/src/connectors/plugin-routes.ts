@@ -19,6 +19,8 @@ import { matchSpecialistName, rosterBlock } from '../specialists/roster';
 export interface PluginRouteDeps {
   brief(sessionID: string): Promise<string>;
   recall(q: string): Promise<string>;
+  /** Awareness rows for a time range (awareness/what-happened.ts); local DB only, no model call. */
+  whatHappened?(sessionID: string, range: { at?: string; from?: string; to?: string; query?: string }): Promise<string>;
   remember(sessionID: string, i: { content: string; type: string }): Promise<string>;
   person(name: string): Promise<string>;
   notesSearch(q: string): Promise<string>;
@@ -66,6 +68,11 @@ export async function handlePluginCall(
     switch (method) {
       case 'brief': return ok(await deps.brief(need('sessionID')));
       case 'recall': return ok(await deps.recall(need('query')));
+      case 'what_happened': {
+        if (!deps.whatHappened) throw new PluginError('Awareness is not available here.');
+        const pick = (k: string) => opt(k) || undefined;
+        return ok(await deps.whatHappened(need('sessionID'), { at: pick('at'), from: pick('from'), to: pick('to'), query: pick('query') }));
+      }
       case 'remember': return ok(await deps.remember(need('sessionID'), { content: need('content'), type: need('type') }));
       case 'person': return ok(await deps.person(need('name')));
       case 'notes.search': return ok(await deps.notesSearch(need('query')));
@@ -146,6 +153,8 @@ export interface PluginSources {
   harnessEnabled?(): boolean;
   /** The "Around you" block (awareness/context-block.ts), fresh per call; think briefs only. */
   aroundYou?(): string;
+  /** yuri_what_happened: the formatted awareness lines for a range, or a refusal for the model. */
+  whatHappened?(range: { at?: string; from?: string; to?: string; query?: string }): Promise<string>;
   /** agents/save-memory.ts saveMemoryFor (schedule guard + embedding). */
   saveMemory(content: string, key: string, type: string): Promise<{ ok: true; memory: unknown } | { ok: false; error: string }>;
   person(name: string): string;
@@ -352,6 +361,12 @@ export function pluginHandlers(src: PluginSources & BrainRunSources, now: () => 
       },
       async recall(q) {
         return (await src.context(q)) || 'Nothing relevant remembered.';
+      },
+      async whatHappened(sessionID, range) {
+        // A roll-up summarises only the day summaries it is given.
+        await refuseSummary(sessionID);
+        if (!src.whatHappened) throw new PluginError('Awareness is not available here.');
+        return src.whatHappened(range);
       },
       async remember(sessionID, { content, type }) {
         await refuseSummary(sessionID);

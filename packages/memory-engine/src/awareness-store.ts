@@ -39,6 +39,8 @@ export const AWARENESS_KEEP_MS = 30 * 86_400_000;
 
 const DEFAULT_LIMIT = 100;
 const MAX_LIMIT = 200;
+/** The most rows one between() returns. */
+const BETWEEN_MAX = 500;
 /** Focus and agent events come from named watchers that always label themselves;
  *  an unlabelled record is an ambient screen observation. */
 const DEFAULT_KIND = 'screen';
@@ -97,6 +99,19 @@ export class AwarenessStore {
     // One extra row tells us whether there is a next page.
     const rows = this.db.prepare(sql).all(...args, limit + 1) as any[];
     return { events: rows.slice(0, limit).map(toEvent), hasMore: rows.length > limit };
+  }
+
+  /** A time range, oldest first and inclusive at both ends — what "what was I doing at 3pm?"
+   *  reads. Capped at BETWEEN_MAX: a whole day of focus rows is a few hundred at most. */
+  between(from: number, to: number, opts: { kinds?: string[]; limit?: number } = {}): StoredAwareness[] {
+    const limit = Math.min(Math.max(Math.floor(opts.limit ?? BETWEEN_MAX), 1), BETWEEN_MAX);
+    const args: unknown[] = [from, to];
+    let kindSql = '';
+    if (opts.kinds?.length) { kindSql = ` AND kind IN (${opts.kinds.map(() => '?').join(',')})`; args.push(...opts.kinds); }
+    const rows = this.db
+      .prepare(`SELECT * FROM awareness_events WHERE ts >= ? AND ts <= ?${kindSql} ORDER BY ts ASC, id ASC LIMIT ?`)
+      .all(...args, limit) as any[];
+    return rows.map(toEvent);
   }
 
   /** Rows deleted. */

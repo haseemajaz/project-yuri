@@ -34,7 +34,7 @@ const run = (o: Partial<BrainRun> = {}): BrainRun => ({
 describe('BRAIN_TOOLS', () => {
   it('lists Yuri\'s own tools with object schemas', () => {
     expect(BRAIN_TOOLS.map((t) => t.name)).toEqual([
-      'yuri_recall', 'yuri_remember', 'yuri_person', 'yuri_notes_search', 'yuri_note_read',
+      'yuri_recall', 'yuri_what_happened', 'yuri_remember', 'yuri_person', 'yuri_notes_search', 'yuri_note_read',
       'yuri_note_update', 'yuri_notify', 'yuri_ask_user', 'yuri_delegate',
       'yuri_specialist_create', 'yuri_specialist_update', 'yuri_specialist_retire',
     ]);

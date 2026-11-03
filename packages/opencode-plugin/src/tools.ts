@@ -32,6 +32,23 @@ export const TOOLS: YuriTool[] = [
     body: (i) => ({ query: s(i.query) }),
   },
   {
+    name: 'what_happened',
+    description:
+      "What the user was doing around a time, from Yuri's local awareness timeline (apps and documents in focus, their agent sessions, screen notes). Local data only. Give `at` for a moment, or `from`/`to` for a range (ISO 8601, local time); neither = the last 90 minutes. `query` filters by app, document or text.",
+    input: {
+      type: 'object',
+      properties: {
+        at: str('A moment, e.g. 2026-11-02T15:00.'),
+        from: str('Range start, ISO 8601.'),
+        to: str('Range end, ISO 8601 (default now).'),
+        query: str('Only rows mentioning this app, document or text.'),
+      },
+      required: [],
+    },
+    method: 'what_happened',
+    body: (i, ctx) => ({ sessionID: ctx.sessionID, at: s(i.at), from: s(i.from), to: s(i.to), query: s(i.query) }),
+  },
+  {
     name: 'remember',
     description:
       "Save one durable thing about the user to Yuri's memory. Not for reminders or scheduled requests (use a routine).",

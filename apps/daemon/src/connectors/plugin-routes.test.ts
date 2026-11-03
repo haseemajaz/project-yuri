@@ -153,6 +153,15 @@ describe('plugin routes', () => {
     expect(await deps.brief('ses_think')).toContain('You work for Yuri');
   });
 
+  it('what_happened passes the range and query through, and is refused for a summary session', async () => {
+    const whatHappened = vi.fn(async () => '15:00 · Xcode');
+    const deps = createPluginDeps(sources({ sessionKind: async (s) => (s === 'sum' ? 'summary' : 'think'), whatHappened }));
+    expect(await handlePluginCall('what_happened', { sessionID: 'ses', at: '2026-11-02T15:00', query: 'xcode', stray: 1 }, deps)).toEqual({ status: 200, json: { value: '15:00 · Xcode' } });
+    expect(whatHappened).toHaveBeenCalledWith({ at: '2026-11-02T15:00', from: undefined, to: undefined, query: 'xcode' });
+    expect((await handlePluginCall('what_happened', { sessionID: 'sum' }, deps)).json).toEqual({ error: expect.any(String) });
+    expect(whatHappened).toHaveBeenCalledTimes(1);
+  });
+
   it('brief carries the around-you block for a think only, never a job, specialist or summary', async () => {
     const deps = createPluginDeps(sources({
       sessionKind: async (s) => (s === 'job' ? 'job' : s === 'summary' ? 'summary' : 'think'),

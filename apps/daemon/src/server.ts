@@ -28,6 +28,7 @@ import { activityLog, describeError, activityStoreAdapter } from './activity-log
 import { startFocusWatch } from './awareness/focus-watcher';
 import { ScreenSampler, screenRetryDelayMs } from './awareness/screen-sampler';
 import { AROUND_YOU_WINDOW_MS, aroundYouBlock } from './awareness/context-block';
+import { formatWhatHappened, whatHappenedRange } from './awareness/what-happened';
 import { AWARENESS_BLOCK_CHARS } from './brain/conversation-budget';
 import { parseActivityPageRequest } from './activity-page';
 import { UsageMeter } from './usage-meter';
@@ -2411,6 +2412,11 @@ export class DaemonServer {
       connectorsContext: () => this.connectorHub ? connectorsThinkerContext(connectorsPromptInput(this.connectorHub.views())) : '',
       harnessEnabled: () => isHarnessEnabled(this.config.ai),
       aroundYou: () => this.aroundYouText(),
+      whatHappened: async (range) => {
+        const r = whatHappenedRange(range, Date.now());
+        if ('error' in r) return r.error;
+        return formatWhatHappened(this.awareness().between(r.from, r.to), { query: range.query }).join('\n');
+      },
       projectBrief: async (dir, task) => this.projectHooks.briefFor?.(dir, task),
       userName: () => this.personStore.getOwner()?.displayName ?? undefined,
       saveMemory: (content, key, type) => saveMemoryFor(content, key, type),
