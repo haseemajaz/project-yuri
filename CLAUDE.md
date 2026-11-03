@@ -893,8 +893,11 @@ Spec `docs/superpowers/specs/2026-11-02-agi-loops-design.md`, research `…-agi-
   new playbook section, always on a card.
 - **Self-edits:** `yuri_self_edit` touches `~/.yuri/playbook.md` only, one `## section` at a time; a new section is written at once
   (versioned in `playbook_versions`, Undo in Settings), a rewrite needs a `self_change` yes; no headings inside content, no whole-file
-  rewrite. Undo restores the whole file only if it still equals that change's result. `yuri_learn` / `yuri_self_edit` are refused from
-  roll-ups and specialist runs.
+  rewrite; the whole file is capped at 8,000 chars. Undo restores the whole file only if it still equals that change's result.
+  `yuri_learn` / `yuri_self_edit` work ONLY from her own thinks (`isThink`): jobs, routines, roll-ups and specialist runs read
+  untrusted content and are refused. `yuri_learn` lessons are source `yuri`, never shown as the user's words. "Do it" reaches her as a
+  `[System]` note through the speech gate, never a typed user turn; agent evidence is one line with no double quotes.
+  `awareness.enabled: false` stops every producer and `yuri_what_happened`; specialist runs never get the timeline.
 
 ## 6. Gemini quota — the dominant operational constraint
 
