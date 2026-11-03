@@ -536,7 +536,7 @@ The brain is **Yuri's own pinned opencode v2 server**, separate from anything th
 own `opencode` is still theirs: Yuri never runs or updates it, and only watches their background service
 for the notch (Agent watch above).
 
-- **One version constant.** `OPENCODE_VERSION` (`brain/opencode-binary.ts`, `2.1.2`) pins the binary, and
+- **One version constant.** `OPENCODE_VERSION` (`brain/opencode-binary.ts`, `2.2.5`; was 2.1.2 until 2026-11-03, bumped because a 2.2.x run migrated the shared DB to `20261030054400_job`) pins the binary, and
   `@opencode/client` / `@opencode/plugin` are pinned to the same exact version (the v2 API is labelled
   experimental, so client and server must match). After a start, `GET /api/info` must report that
   version or it is `version_mismatch`. **To bump:** change `OPENCODE_VERSION`, the two sha256 values in

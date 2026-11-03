@@ -18,7 +18,7 @@ import { userOpencodeDb } from './brain-config';
 export const BRAIN_PORT_DEFAULT = 4196;
 
 /** The newest migration id of the user's opencode DB that 2.1.2 is known to understand (spike S1). */
-export const KNOWN_NEWEST_MIGRATION = '20261010180456_project_time_archived';
+export const KNOWN_NEWEST_MIGRATION = '20261030054400_job';
 
 export interface BrainServerState {
   pid: number;

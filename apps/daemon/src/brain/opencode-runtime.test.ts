@@ -25,7 +25,7 @@ let home: string;
 const stateFile = () => path.join(home, '.yuri', 'opencode-brain.json');
 function writeState(s: Partial<BrainServerState> = {}): BrainServerState {
   const state: BrainServerState = {
-    pid: 111, port: 4196, url: 'http://127.0.0.1:4196', version: '2.1.2', instanceId: 'abc', startedAt: 1, configHash: brainConfigHash(ENV), ...s,
+    pid: 111, port: 4196, url: 'http://127.0.0.1:4196', version: '2.2.5', instanceId: 'abc', startedAt: 1, configHash: brainConfigHash(ENV), ...s,
   };
   fs.mkdirSync(path.join(home, '.yuri'), { recursive: true });
   fs.writeFileSync(stateFile(), JSON.stringify(state));
@@ -46,7 +46,7 @@ function makeDeps(over: Partial<RuntimeDeps> = {}): RuntimeDeps & { spawned: Arr
     ownerMarker: vi.fn(() => null),
     listenerPid: vi.fn(() => null),
     freePort: vi.fn(async () => 5555),
-    info: vi.fn(async () => ({ version: '2.1.2' })),
+    info: vi.fn(async () => ({ version: '2.2.5' })),
     kill: vi.fn(async () => {}),
     readPassword: () => 'pw',
     now: () => (t += 1000),
@@ -107,7 +107,7 @@ describe('ensureBrainServer', () => {
     const deps = makeDeps({
       isAlive: () => true,
       envMarker: () => 'abc',
-      info: vi.fn(async () => ({ version: spawnedYet ? '2.1.2' : '2.1.1' })),
+      info: vi.fn(async () => ({ version: spawnedYet ? '2.2.5' : '2.1.1' })),
     });
     (deps.spawn as ReturnType<typeof vi.fn>).mockImplementation(() => { spawnedYet = true; return { pid: 222, onExit: () => {} }; });
     const r = await ensureBrainServer(deps, BIN, ENV);
@@ -195,12 +195,12 @@ describe('ensureBrainServer', () => {
   it('waits for /api/info then records state 0600, marker on a copied env', async () => {
     const base = { ...ENV };
     let calls = 0;
-    const deps = makeDeps({ info: vi.fn(async () => (++calls < 3 ? null : { version: '2.1.2' })) });
+    const deps = makeDeps({ info: vi.fn(async () => (++calls < 3 ? null : { version: '2.2.5' })) });
     const r = await ensureBrainServer(deps, BIN, base);
     expect(r.reused).toBe(false);
     expect(calls).toBe(3);
     const st = JSON.parse(fs.readFileSync(stateFile(), 'utf8')) as BrainServerState;
-    expect(st).toMatchObject({ pid: 222, port: 4196, url: 'http://127.0.0.1:4196', version: '2.1.2' });
+    expect(st).toMatchObject({ pid: 222, port: 4196, url: 'http://127.0.0.1:4196', version: '2.2.5' });
     expect(fs.statSync(stateFile()).mode & 0o777).toBe(0o600);
     expect(deps.spawned[0].env.YURI_OPENCODE_INSTANCE).toBe(st.instanceId);
     expect(base).toEqual(ENV);
@@ -242,7 +242,7 @@ describe('ensureBrainServer', () => {
     const deps = makeDeps({
       info: vi.fn(async () => {
         if (++calls <= 2) throw Object.assign(new Error('Location plugins did not finish activating'), { status: 503 });
-        return { version: '2.1.2' };
+        return { version: '2.2.5' };
       }),
     });
     await expect(ensureBrainServer(deps, BIN, ENV)).resolves.toMatchObject({ reused: false });

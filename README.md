@@ -207,7 +207,7 @@ scripts/                  version.mjs (app version bumping), build-app.js, add-j
 - **macOS** (Yuri controls the macOS environment; screen capture needs Screen Recording permission; iTerm typing needs Automation permission).
 - **Node 22+** and **pnpm 11** (`packageManager` pins `pnpm@11.5.2`).
 - A **Gemini API key** (`YURI_GEMINI_API_KEY`). See [the quota note](#a-note-on-gemini-free-tier-quota).
-- **opencode** installed by you (for the thinker brain — Yuri downloads and runs her own pinned opencode v2.1.2 into `~/.yuri/opencode/`, sharing your `~/.config/opencode` setup; your installed `opencode` is never run by her).
+- **opencode** installed by you (for the thinker brain — Yuri downloads and runs her own pinned opencode v2.2.5 into `~/.yuri/opencode/`, sharing your `~/.config/opencode` setup; your installed `opencode` is never run by her).
 - **(Optional)** Claude Code and/or Antigravity CLI for alternative brains; MCP servers / platform accounts for Integrations.
 
 ---
