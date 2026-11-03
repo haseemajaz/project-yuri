@@ -25,6 +25,13 @@ export function openDb(dbPath?: string): DB {
 
   const db = new Database(resolved);
   db.pragma('journal_mode = WAL');
+  // WAL's natural pair: fsync at checkpoints, not on every write (the voice path writes per utterance).
+  db.pragma('synchronous = NORMAL');
+  // A second daemon or the user's own sqlite3 session waits up to 5 s instead of failing SQLITE_BUSY.
+  db.pragma('busy_timeout = 5000');
+  db.pragma('temp_store = MEMORY');
+  db.pragma('cache_size = -32000');
+  db.pragma('mmap_size = 134217728');
   db.pragma('foreign_keys = ON');
   migrate(db);
   return db;
@@ -462,6 +469,11 @@ export function migrate(db: DB): void {
     CREATE INDEX IF NOT EXISTS idx_conv_projects_day ON conversation_projects(day);
     -- Every message is in 'main' now, so "newest N of a conversation" must not sort the whole table.
     CREATE INDEX IF NOT EXISTS idx_messages_conv_ts ON messages(conversation_id, ts);
+    -- History joins spend to its run by ref_id and pages a specialist's work by time.
+    CREATE INDEX IF NOT EXISTS idx_spend_ref ON spend_entries(ref_id);
+    CREATE INDEX IF NOT EXISTS idx_work_specialist ON work_log(specialist_id, started_at);
+    -- Awareness pages and the detectors read one kind over a time range.
+    CREATE INDEX IF NOT EXISTS idx_awareness_kind_ts ON awareness_events(kind, ts);
   `);
 }
 

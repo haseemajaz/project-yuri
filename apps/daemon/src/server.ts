@@ -10,7 +10,7 @@ import { GeminiKeyPool } from './providers/gemini-key-pool';
 import type { ProjectHooks, ToolAgent } from './agents/tool-agent';
 import { randomBytes } from 'node:crypto';
 import type { MCPServerManager } from './mcp/server-manager';
-import { persistentMemory, addDays, ConversationStore, MAIN_CONVERSATION_ID, migrateToMainThread, getDb, localDayKey, localDayBounds, PersonStore, ProjectStore, RoutineStore, SpecialistStore, SpecialistDecisionStore, SpendStore, ThreadStore, VaultIndex, UsageStore, WorkLogStore, ActivityStore, PeriodStore, AwarenessStore, AWARENESS_KEEP_MS, LessonStore, lessonScore, PlaybookVersionStore, HarnessStore, createGeminiEmbedder, type Embedder, type ProjectRecord, type StoredMessage } from '@yuri/memory-engine';
+import { persistentMemory, addDays, ConversationStore, MAIN_CONVERSATION_ID, migrateToMainThread, getDb, localDayKey, localDayBounds, PersonStore, ProjectStore, RoutineStore, SpecialistStore, SpecialistDecisionStore, SpendStore, ThreadStore, VaultIndex, UsageStore, WorkLogStore, ActivityStore, PeriodStore, AwarenessStore, AWARENESS_KEEP_MS, pruneRetention, LessonStore, lessonScore, PlaybookVersionStore, HarnessStore, createGeminiEmbedder, type Embedder, type ProjectRecord, type StoredMessage } from '@yuri/memory-engine';
 import { findProjectRoot } from './projects/project-context';
 import { VaultService, VaultWriteError } from './vault/vault-service';
 import { obsidianUri, resolveVaultRoots, toWriteRel } from './vault/vault-roots';
@@ -2010,8 +2010,18 @@ export class DaemonServer {
 
     persistentMemory.onChange = () => this.memoryGraphChanged();
 
+    // Tables nothing else prunes (spend 180 d, work log 365 d, routine runs 90 d keeping the
+    // newest 50 per routine, day-keyed counters 60 d): at start, then with the hourly prune.
+    const pruneOld = () => {
+      try {
+        const r = pruneRetention(getDb());
+        if (r.spend + r.workLog + r.routineRuns + r.kv + r.vaultBudget > 0) console.log('[YURI:daemon] retention prune:', r);
+      } catch (err) { console.error('[YURI:daemon] retention prune failed:', err); }
+    };
+    pruneOld();
     this.activityPruneTimer = setInterval(() => {
       activityLog.prune();
+      pruneOld();
       this.specialistDecisions.prune(90 * 24 * 60 * 60 * 1000);
       this.pruneAwareness();
       try { this.playbookVersions.pruneOlderThan(Date.now() - 30 * 86_400_000); } catch (err) { console.error('[YURI:daemon] playbook versions prune failed:', err); }

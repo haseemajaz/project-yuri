@@ -13,7 +13,9 @@ export {
   blobToVec,
 } from './embeddings';
 export type { Embedder } from './embeddings';
-export { ConversationStore, MAIN_CONVERSATION_ID } from './conversation-store';
+export { ConversationStore, MAIN_CONVERSATION_ID, SEMANTIC_WINDOW_MS } from './conversation-store';
+export { pruneRetention, RETENTION } from './retention';
+export type { RetentionCounts } from './retention';
 export { ThreadStore } from './thread-store';
 export { migrateToMainThread } from './thread-migration';
 export type { DaySummary, SessionSummary, DayStat, ThreadDay, ThreadPage } from './thread-store';
