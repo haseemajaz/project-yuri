@@ -10,7 +10,7 @@ import { GeminiKeyPool } from './providers/gemini-key-pool';
 import type { ProjectHooks, ToolAgent } from './agents/tool-agent';
 import { randomBytes } from 'node:crypto';
 import type { MCPServerManager } from './mcp/server-manager';
-import { persistentMemory, addDays, ConversationStore, MAIN_CONVERSATION_ID, migrateToMainThread, getDb, localDayKey, localDayBounds, PersonStore, ProjectStore, RoutineStore, SpecialistStore, SpecialistDecisionStore, SpendStore, ThreadStore, VaultIndex, UsageStore, WorkLogStore, ActivityStore, PeriodStore, AwarenessStore, AWARENESS_KEEP_MS, HarnessStore, createGeminiEmbedder, type Embedder, type ProjectRecord, type StoredMessage } from '@yuri/memory-engine';
+import { persistentMemory, addDays, ConversationStore, MAIN_CONVERSATION_ID, migrateToMainThread, getDb, localDayKey, localDayBounds, PersonStore, ProjectStore, RoutineStore, SpecialistStore, SpecialistDecisionStore, SpendStore, ThreadStore, VaultIndex, UsageStore, WorkLogStore, ActivityStore, PeriodStore, AwarenessStore, AWARENESS_KEEP_MS, LessonStore, HarnessStore, createGeminiEmbedder, type Embedder, type ProjectRecord, type StoredMessage } from '@yuri/memory-engine';
 import { findProjectRoot } from './projects/project-context';
 import { VaultService, VaultWriteError } from './vault/vault-service';
 import { obsidianUri, resolveVaultRoots, toWriteRel } from './vault/vault-roots';
@@ -29,6 +29,8 @@ import { startFocusWatch } from './awareness/focus-watcher';
 import { ScreenSampler, screenRetryDelayMs } from './awareness/screen-sampler';
 import { AROUND_YOU_WINDOW_MS, aroundYouBlock } from './awareness/context-block';
 import { formatWhatHappened, whatHappenedRange } from './awareness/what-happened';
+import { detectorsOn, runDetectors } from './awareness/detectors';
+import { SuggestionService, type SuggestionAction } from './awareness/suggestion-service';
 import { AWARENESS_BLOCK_CHARS } from './brain/conversation-budget';
 import { parseActivityPageRequest } from './activity-page';
 import { UsageMeter } from './usage-meter';
@@ -279,6 +281,15 @@ export class DaemonServer {
     catch (err) { console.error('[YURI:daemon] awareness prune failed:', err); }
   }
   private focusWatchStop: (() => void) | null = null;
+  /** What Yuri learned from feedback (lessons/*); the suggestion service is its first writer. */
+  private lessonStore: LessonStore | null = null;
+  private lessons(): LessonStore {
+    if (!this.lessonStore) this.lessonStore = new LessonStore();
+    return this.lessonStore;
+  }
+  /** Proactive suggestions over the awareness rows (awareness/suggestion-service.ts). */
+  private suggestions: SuggestionService | null = null;
+  private suggestionsTimer: NodeJS.Timeout | null = null;
   /** Ambient screen sampling (awareness/screen-sampler.ts); the frames come from the
    *  `video` messages, so it is started eagerly with the focus watcher. */
   private screenSampler: ScreenSampler | null = null;
@@ -961,6 +972,40 @@ export class DaemonServer {
       console.error('[YURI:daemon] Focus watcher failed to start:', err);
       activityLog.record({ kind: 'error', status: 'failed', title: 'focus watcher · unavailable', detail: describeError(err) });
     }
+  }
+
+  /** Proactive suggestions: the detectors run once a minute over the last 30 min of awareness,
+   *  and the suggestion service gates what they find (budget, cooldown, mid-turn, busy, quiet
+   *  hours, the detector's lesson). Local only — no model call. Gated out of e2e like the watcher. */
+  startSuggestions(): void {
+    if (this.stopped || this.suggestions) return;
+    const awareness = this.config.awareness ?? DEFAULT_AWARENESS_CONFIG;
+    if (!awareness.enabled) return;
+    this.suggestions = new SuggestionService({
+      candidates: () => {
+        const now = Date.now();
+        const { events } = this.awareness().page({ since: now - 30 * 60_000, limit: 200 });
+        return runDetectors(now, events, detectorsOn((this.config.awareness ?? DEFAULT_AWARENESS_CONFIG).detectors));
+      },
+      kv: this.threadStore,
+      lessons: this.lessons(),
+      broadcast: (m) => this.broadcast(m),
+      speak: (text, claim) => this.speechGate?.submit(text, { claim }),
+      hasVoice: () => !!this.activeSession,
+      midTurn: () => this.speechGate?.isResponding ?? false,
+      busy: () => brain.tasks.list().some((t) => !['done', 'failed', 'cancelled', 'blocked'].includes(t.stage)),
+      config: () => (this.config.awareness ?? DEFAULT_AWARENESS_CONFIG).proactive,
+      // Handed to Yuri as the user's own typed yes: she decides what to do, and every step she
+      // takes asks on screen as it always does. Without a voice session there is no one to hand it to.
+      act: (s) => {
+        const session = this.activeSession;
+        if (!session) return false;
+        this.handleUserText(session, `Yes, please help with what you just offered: ${s.title}. ${s.detail} (What you saw, quoted: "${s.evidence}".)`);
+        return true;
+      },
+    });
+    this.suggestionsTimer = setInterval(() => this.suggestions?.tick(), 60_000);
+    this.suggestionsTimer.unref?.();
   }
 
   /** Ambient screen sampler (awareness/screen-sampler.ts): one stored line per changed
@@ -1932,6 +1977,7 @@ export class DaemonServer {
         this.calendarGlanceMessage(),
         this.tasksStateMessage(),
         { type: 'brain_tasks', tasks: brain.tasks.list() },
+        ...(this.suggestions?.pending() ?? []).map((suggestion) => ({ type: 'suggestion', suggestion })),
         { type: 'mcp_servers_update', servers: this.mcpManager.getStatus() },
         { type: 'project_dirs', dirs: this.config.projectDirs || [] },
         { type: 'engagement_config', config: this.publicEngagementConfig() },
@@ -4174,6 +4220,13 @@ ${agentsPromptBlock(agents)}` }] }],
         break;
       }
 
+      // A suggestion card's buttons (Do it / Show me / Not now / helpful / not helpful).
+      case 'suggestion_feedback':
+        if (typeof payload.id === 'string' && ['do', 'show', 'not_now', 'helpful', 'not_helpful'].includes(payload.action)) {
+          this.suggestions?.feedback(payload.id, payload.action as SuggestionAction);
+        }
+        break;
+
       // The Cancel button on an In-motion row: a running think or job (a roll-up or finished task is not).
       case 'cancel_brain_task':
         if (typeof payload.taskId === 'string') brain.cancelTask(payload.taskId, (id) => jobManager.cancel(id));
@@ -5460,6 +5513,8 @@ ${agentsPromptBlock(agents)}` }] }],
     if (this.activityPruneTimer) { clearInterval(this.activityPruneTimer); this.activityPruneTimer = null; }
     if (this.focusWatchStop) { this.focusWatchStop(); this.focusWatchStop = null; }
     this.screenSampler?.stop();
+    if (this.suggestionsTimer) { clearInterval(this.suggestionsTimer); this.suggestionsTimer = null; }
+    this.suggestions?.stop();
     if (this.screenRetryTimer) { clearTimeout(this.screenRetryTimer); this.screenRetryTimer = null; }
     if (this.periodRollerTimer) { clearInterval(this.periodRollerTimer); this.periodRollerTimer = null; }
     if (this.harnessLearnerTimer) { clearInterval(this.harnessLearnerTimer); this.harnessLearnerTimer = null; }
