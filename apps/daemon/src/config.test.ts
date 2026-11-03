@@ -60,4 +60,13 @@ describe('loadConfig', () => {
     fs.writeFileSync(path.join(home, '.yuri', 'config.json'), JSON.stringify({ envImportedAt: 1, spend: { dailyBudgetUsd: 3 } }));
     expect(loadConfig().spend?.dailyBudgetUsd).toBe(3);
   });
+
+  it('resolves the awareness section: defaults when absent (screen off), saved fields kept', () => {
+    expect(loadConfig().awareness?.screen.enabled).toBe(false);
+    fs.mkdirSync(path.join(home, '.yuri'), { recursive: true });
+    fs.writeFileSync(path.join(home, '.yuri', 'config.json'), JSON.stringify({ envImportedAt: 1, awareness: { mutedApps: ['Messages'], screen: { enabled: true } } }));
+    const a = loadConfig().awareness!;
+    expect(a.mutedApps).toEqual(['Messages']);
+    expect(a.screen).toEqual({ enabled: true, minGapMin: 30, dailyCap: 8 });
+  });
 });

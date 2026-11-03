@@ -1,4 +1,4 @@
-import { describe, it, expect, vi, afterEach } from 'vitest';
+import { describe, it, expect } from 'vitest';
 import type { AwarenessEventInput } from '@yuri/memory-engine';
 import { parseFocusOutput, FocusPoller, startFocusWatch, describeFocusError, browserUrlScript } from './focus-watcher';
 
@@ -117,20 +117,19 @@ describe('FocusPoller', () => {
 });
 
 describe('startFocusWatch', () => {
-  afterEach(() => vi.unstubAllEnvs());
 
-  it('polls nothing and writes nothing when YURI_FOCUS_WATCH=0', async () => {
-    vi.stubEnv('YURI_FOCUS_WATCH', '0');
-    let queries = 0;
+
+  it('never writes a muted app (case-insensitive) and does not let it move the dedupe baseline', async () => {
     const records: AwarenessEventInput[] = [];
-    startFocusWatch({ record: (e) => records.push(e) }, { query: async () => { queries++; return 'Xcode, a'; }, pollMs: 1 });
-    await new Promise((resolve) => setTimeout(resolve, 20));
-    expect(queries).toBe(0);
-    expect(records).toHaveLength(0);
+    const answers = ['Xcode, a', '1password, vault', 'Xcode, a'];
+    const p = new FocusPoller({ store: { record: (e) => records.push(e) }, now: () => 0, query: async () => answers.shift() ?? '', mutedApps: ['1Password'] });
+    await p.poll();
+    await p.poll();
+    await p.poll();
+    expect(records.map((r) => r.app)).toEqual(['Xcode']);
   });
 
   it('records the immediate first poll without a synchronous startup block', async () => {
-    vi.stubEnv('YURI_FOCUS_WATCH', '');
     const records: AwarenessEventInput[] = [];
     let ms = 1_000;
     const stop = startFocusWatch(

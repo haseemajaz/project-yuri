@@ -5,12 +5,12 @@ import * as path from 'path';
 import * as os from 'os';
 import { execFile } from 'child_process';
 import type { MemoryVault, YuriConfig, MCPServerEntry, EngagementConfig, UsageSnapshot, ModelsConfig, GeminiModelGroups, GeminiKeyHealth, MacPermissionStatus, MacPermissionStatuses, ReasoningEffort, Specialist } from '@yuri/shared-types';
-import { DEFAULT_USAGE_CONFIG, DEFAULT_MODELS_CONFIG, DEFAULT_GEMINI_MODEL_GROUPS, isContinuousGate, MAC_PERMISSION_KINDS } from '@yuri/shared-types';
+import { DEFAULT_AWARENESS_CONFIG, DEFAULT_USAGE_CONFIG, DEFAULT_MODELS_CONFIG, DEFAULT_GEMINI_MODEL_GROUPS, isContinuousGate, MAC_PERMISSION_KINDS } from '@yuri/shared-types';
 import { GeminiKeyPool } from './providers/gemini-key-pool';
 import type { ProjectHooks, ToolAgent } from './agents/tool-agent';
 import { randomBytes } from 'node:crypto';
 import type { MCPServerManager } from './mcp/server-manager';
-import { persistentMemory, addDays, ConversationStore, MAIN_CONVERSATION_ID, migrateToMainThread, getDb, localDayKey, localDayBounds, PersonStore, ProjectStore, RoutineStore, SpecialistStore, SpecialistDecisionStore, SpendStore, ThreadStore, VaultIndex, UsageStore, WorkLogStore, ActivityStore, PeriodStore, AwarenessStore, HarnessStore, createGeminiEmbedder, type Embedder, type ProjectRecord, type StoredMessage } from '@yuri/memory-engine';
+import { persistentMemory, addDays, ConversationStore, MAIN_CONVERSATION_ID, migrateToMainThread, getDb, localDayKey, localDayBounds, PersonStore, ProjectStore, RoutineStore, SpecialistStore, SpecialistDecisionStore, SpendStore, ThreadStore, VaultIndex, UsageStore, WorkLogStore, ActivityStore, PeriodStore, AwarenessStore, AWARENESS_KEEP_MS, HarnessStore, createGeminiEmbedder, type Embedder, type ProjectRecord, type StoredMessage } from '@yuri/memory-engine';
 import { findProjectRoot } from './projects/project-context';
 import { VaultService, VaultWriteError } from './vault/vault-service';
 import { obsidianUri, resolveVaultRoots, toWriteRel } from './vault/vault-roots';
@@ -255,6 +255,12 @@ export class DaemonServer {
   private awareness(): AwarenessStore {
     if (!this.awarenessStore) this.awarenessStore = new AwarenessStore();
     return this.awarenessStore;
+  }
+  /** Awareness keeps 30 days (AWARENESS_KEEP_MS): pruned when the watcher starts and hourly
+   *  with the Activity log. Only once a store exists — pruning never creates one. */
+  private pruneAwareness(): void {
+    try { this.awarenessStore?.pruneOlderThan(Date.now() - AWARENESS_KEEP_MS); }
+    catch (err) { console.error('[YURI:daemon] awareness prune failed:', err); }
   }
   private focusWatchStop: (() => void) | null = null;
   /** Ambient screen sampling (awareness/screen-sampler.ts); the frames come from the
@@ -930,8 +936,11 @@ export class DaemonServer {
    *  into the awareness store — no Gemini. index.ts calls this once, gated out of e2e. */
   startFocusWatch(): void {
     if (this.stopped || this.focusWatchStop) return;
+    const awareness = this.config.awareness ?? DEFAULT_AWARENESS_CONFIG;
+    if (!awareness.enabled) return;
     try {
-      this.focusWatchStop = startFocusWatch(this.awareness());
+      this.pruneAwareness();
+      this.focusWatchStop = startFocusWatch(this.awareness(), { mutedApps: awareness.mutedApps });
     } catch (err) {
       console.error('[YURI:daemon] Focus watcher failed to start:', err);
       activityLog.record({ kind: 'error', status: 'failed', title: 'focus watcher · unavailable', detail: describeError(err) });
@@ -944,12 +953,15 @@ export class DaemonServer {
    *  started with the focus watcher — one awareness start, one store. Gated out of e2e. */
   startScreenSampler(): void {
     if (this.stopped || this.screenSampler) return;
-    // Opt-out, like the focus watcher's: an env var is the only way to turn this off
-    // short of a code change until the `awareness` config section is wired (later task).
-    if (process.env.YURI_AWARENESS_SCREEN === '0') return;
+    // Off unless `awareness.screen.enabled`: each sample spends the text pool memory
+    // extraction and day compaction need (CLAUDE.md §6); the focus rows are the free signal.
+    const awareness = this.config.awareness ?? DEFAULT_AWARENESS_CONFIG;
+    if (!awareness.enabled || !awareness.screen.enabled) return;
     try {
       this.screenSampler = new ScreenSampler({
         store: this.awareness(),
+        dailyCap: awareness.screen.dailyCap,
+        minGapMs: awareness.screen.minGapMin * 60_000,
         // The quota latch and the day's counter live in the same kv table the
         // day compactor uses (thread/kv), so a restart that day honours both.
         kv: this.threadStore,
@@ -1869,6 +1881,7 @@ export class DaemonServer {
     this.activityPruneTimer = setInterval(() => {
       activityLog.prune();
       this.specialistDecisions.prune(90 * 24 * 60 * 60 * 1000);
+      this.pruneAwareness();
     }, 60 * 60 * 1000);
 
     activityLog.onChange = (event) => {

@@ -1,6 +1,6 @@
 import { describe, it, expect } from 'vitest';
 import { openDb, AwarenessStore, localDayKey, type AwarenessEventInput } from '@yuri/memory-engine';
-import { ScreenSampler, type ScreenSamplerDeps } from './screen-sampler';
+import { AWARENESS_SCREEN_DAILY_CAP, AWARENESS_SCREEN_MIN_GAP_MS, ScreenSampler, type ScreenSamplerDeps } from './screen-sampler';
 
 /** The thread-store kv pair, faked: the latch and the day's counter live there. */
 function fakeKv() {
@@ -70,9 +70,9 @@ describe('ScreenSampler', () => {
     const fx = harness({ now: () => ms });
     await fx.sampler.offer('frame-a');
     await fx.sampler.offer('frame-a');                                     // identical hash
-    ms = T0 + 14 * 60_000;                                                 // changed, inside the gap
+    ms = T0 + AWARENESS_SCREEN_MIN_GAP_MS - 60_000;                        // changed, inside the gap
     await fx.sampler.offer('frame-b');
-    ms = T0 + 16 * 60_000;                                                 // changed, past the gap
+    ms = T0 + AWARENESS_SCREEN_MIN_GAP_MS + 60_000;                        // changed, past the gap
     await fx.sampler.offer('frame-c');
     expect(fx.frames).toEqual(['frame-a', 'frame-c']);
     expect(fx.rows().map((r) => r.summary)).toEqual(['Terminal, failing build', 'Terminal, failing build']);
@@ -81,7 +81,7 @@ describe('ScreenSampler', () => {
   it('spends nothing once the day\'s cap is reached', async () => {
     const fx = harness();
     const today = localDayKey(T0);
-    fx.kv.setKv(`awareness_samples:${today}`, '48');
+    fx.kv.setKv(`awareness_samples:${today}`, String(AWARENESS_SCREEN_DAILY_CAP));
     await fx.sampler.offer('frame-a');
     expect(fx.frames).toHaveLength(0);
     expect(fx.rows()).toHaveLength(0);

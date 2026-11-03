@@ -4,13 +4,15 @@
 // the caller owns the clock, the frame hash and the day's counter, so the rules
 // are decidable from plain numbers — no model, no store, no timers.
 
-/** Screen samples this Mac may produce per local day. Each one is a Gemini call
- *  on the memory bucket, so the cap is the hard stop; 48 ≈ one every 30 min awake. */
-export const AWARENESS_SCREEN_DAILY_CAP = 48;
+import { DEFAULT_AWARENESS_SCREEN } from '@yuri/shared-types';
 
-/** Default minimum gap between two samples: 15 min. A faster cadence buys nothing
- *  the user would ever be asked about, and every sample spends quota. */
-export const AWARENESS_SCREEN_MIN_GAP_MS = 15 * 60 * 1000;
+/** Screen samples this Mac may produce per local day, by default. Each one is a Gemini call
+ *  on the text pool memory extraction and compaction share, so the cap is the hard stop. */
+export const AWARENESS_SCREEN_DAILY_CAP = DEFAULT_AWARENESS_SCREEN.dailyCap;
+
+/** Default minimum gap between two samples. A faster cadence buys nothing the user would
+ *  ever be asked about, and every sample spends quota. */
+export const AWARENESS_SCREEN_MIN_GAP_MS = DEFAULT_AWARENESS_SCREEN.minGapMin * 60 * 1000;
 
 /** Which rule refused — kept so the sampler can say why it stayed quiet. */
 export type SamplerRefusal = 'unchanged' | 'gap' | 'daily-cap';

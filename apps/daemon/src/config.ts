@@ -2,7 +2,7 @@ import * as fs from 'fs';
 import * as path from 'path';
 import * as os from 'os';
 import type { YuriConfig } from '@yuri/shared-types';
-import { DEFAULT_CONFIG, DEFAULT_ENGAGEMENT_CONFIG, DEFAULT_GEMINI_MODEL_GROUPS, resolveAgents } from '@yuri/shared-types';
+import { DEFAULT_CONFIG, DEFAULT_ENGAGEMENT_CONFIG, DEFAULT_GEMINI_MODEL_GROUPS, parseAwareness, resolveAgents } from '@yuri/shared-types';
 import { importEnvOnce } from './settings';
 
 /** Port the connector endpoint tries first, so agents' installed MCP URL survives a restart. */
@@ -97,6 +97,8 @@ export function loadConfig(): YuriConfig {
     },
     usage: { ...DEFAULT_CONFIG.usage, ...raw.usage },
     spend: { ...DEFAULT_CONFIG.spend, ...raw.spend },
+    // Never throws: a hand-edited section falls back per field (shared-types/awareness.ts).
+    awareness: parseAwareness(raw.awareness),
     mcpServers: raw.mcpServers,
     mcpServersMigratedAt: raw.mcpServersMigratedAt,
     mcpServersSkipped: raw.mcpServersSkipped,

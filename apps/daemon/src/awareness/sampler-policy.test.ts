@@ -55,8 +55,8 @@ describe('shouldSample', () => {
 });
 
 describe('the defaults', () => {
-  it('are 48 samples a day and a 15 minute gap (§6: memory-model calls)', () => {
-    expect(AWARENESS_SCREEN_DAILY_CAP).toBe(48);
-    expect(AWARENESS_SCREEN_MIN_GAP_MS).toBe(15 * 60_000);
+  it('are 8 samples a day and a 30 minute gap, from the shared awareness defaults (§6)', () => {
+    expect(AWARENESS_SCREEN_DAILY_CAP).toBe(8);
+    expect(AWARENESS_SCREEN_MIN_GAP_MS).toBe(30 * 60_000);
   });
 });

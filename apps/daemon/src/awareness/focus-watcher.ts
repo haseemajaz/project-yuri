@@ -103,6 +103,8 @@ export interface FocusPollerOptions {
   urlQuery?: (app: string) => Promise<string>;
   /** Where failures go. activityLog by default; injection keeps a test out of it. */
   onError?: (detail: string) => void;
+  /** `awareness.mutedApps`: apps whose focus is never written (case-insensitive name). */
+  mutedApps?: string[];
 }
 
 /**
@@ -116,7 +118,11 @@ export class FocusPoller {
   /** -∞ so the FIRST error is never swallowed by its own rate-limit window. */
   private lastErrorAt = -Infinity;
 
-  constructor(private opts: FocusPollerOptions) {}
+  private readonly muted: Set<string>;
+
+  constructor(private opts: FocusPollerOptions) {
+    this.muted = new Set((opts.mutedApps ?? []).map((a) => a.toLowerCase()));
+  }
 
   stop(): void { this.stopped = true; }
 
@@ -139,6 +145,9 @@ export class FocusPoller {
       if (out.startsWith('Error: ')) this.noteError(ts, out);
       return;
     }
+    // Before the dedupe: a muted app must not even move the baseline, or switching
+    // back to the app before it would read as "identical" and go unrecorded.
+    if (this.muted.has(sample.app.toLowerCase())) return;
     try {
       if (this.dedupe.next({ app: sample.app, title: sample.title, ts }).record) {
         // Asked only for a sample that is being written, so a parked browser costs one
@@ -189,6 +198,8 @@ export interface FocusWatchOptions {
   urlQuery?: (app: string) => Promise<string>;
   /** Where failures go. activityLog by default; injection keeps a test out of it. */
   onError?: (detail: string) => void;
+  /** `awareness.mutedApps`. */
+  mutedApps?: string[];
 }
 
 /**
@@ -197,10 +208,9 @@ export interface FocusWatchOptions {
  * poll fails forever, and that is still just no data, not a dead watcher.
  */
 export function startFocusWatch(store: Pick<AwarenessStore, 'record'>, opts: FocusWatchOptions = {}): () => void {
-  // Opt-out: the `awareness` config section does not exist yet, so the env var is the
-  // only way to turn this off short of a code change.
-  if (process.env.YURI_FOCUS_WATCH === '0') return () => {};
+  // On/off is `awareness.enabled` in config.json, decided by the caller (server.ts).
   const poller = new FocusPoller({
+    mutedApps: opts.mutedApps,
     store,
     now: opts.now ?? Date.now,
     query: opts.query ?? (() => runOsascript(FOCUS_SCRIPT, OSASCRIPT_TIMEOUT_MS)),
