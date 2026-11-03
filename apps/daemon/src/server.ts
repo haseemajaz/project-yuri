@@ -31,7 +31,8 @@ import { AROUND_YOU_WINDOW_MS, aroundYouBlock } from './awareness/context-block'
 import { formatWhatHappened, whatHappenedRange } from './awareness/what-happened';
 import { detectorsOn, runDetectors } from './awareness/detectors';
 import { SuggestionService, type SuggestionAction } from './awareness/suggestion-service';
-import { AWARENESS_BLOCK_CHARS } from './brain/conversation-budget';
+import { AWARENESS_BLOCK_CHARS, LESSONS_BLOCK_CHARS } from './brain/conversation-budget';
+import { lessonsBlock } from './lessons/lessons-block';
 import { parseActivityPageRequest } from './activity-page';
 import { UsageMeter } from './usage-meter';
 import { SpendLedger } from './spend/ledger';
@@ -286,6 +287,15 @@ export class DaemonServer {
   private lessons(): LessonStore {
     if (!this.lessonStore) this.lessonStore = new LessonStore();
     return this.lessonStore;
+  }
+  /** The "What I've learned" prompt block: the top-scoring lessons, as notes. Local read only. */
+  private lessonsText(): string {
+    try {
+      return lessonsBlock(this.lessons().topLessons(12), LESSONS_BLOCK_CHARS);
+    } catch (err) {
+      console.error('[YURI:daemon] lessons block failed:', err);
+      return '';
+    }
   }
   /** The active lessons with their deterministic score, for the "What I've learned" list. */
   private lessonsStateMessage(): Record<string, unknown> {
@@ -2473,6 +2483,7 @@ export class DaemonServer {
       connectorsContext: () => this.connectorHub ? connectorsThinkerContext(connectorsPromptInput(this.connectorHub.views())) : '',
       harnessEnabled: () => isHarnessEnabled(this.config.ai),
       aroundYou: () => this.aroundYouText(),
+      lessons: () => this.lessonsText(),
       whatHappened: async (range) => {
         const r = whatHappenedRange(range, Date.now());
         if ('error' in r) return r.error;
@@ -3537,6 +3548,7 @@ ${agentsPromptBlock(agents)}` }] }],
       voiceMode: buildVoiceModeBlock(this.publicEngagementConfig()),
       conversationSoFar: soFar.text,
       aroundYou: this.aroundYouText(),
+      lessons: this.lessonsText(),
       activeProject,
       recentWork,
     });

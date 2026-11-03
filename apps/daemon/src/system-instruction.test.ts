@@ -15,6 +15,12 @@ describe('around-you system prompt', () => {
     expect(prompt.indexOf('AROUND')).toBe(prompt.indexOf('SOFAR') + 'SOFAR\n\n'.length);
     expect(prompt.indexOf('PROJECT')).toBeGreaterThan(prompt.indexOf('AROUND'));
   });
+
+  it('places the lessons block right after around-you, never above identity or policy', () => {
+    const prompt = buildSystemInstruction({ basePrompt: 'base', identity: 'IDENTITY', policy: 'POLICY', conversationSoFar: 'SOFAR', aroundYou: 'AROUND', lessons: 'LESSONS' });
+    expect(prompt.indexOf('LESSONS')).toBe(prompt.indexOf('AROUND') + 'AROUND\n\n'.length);
+    expect(prompt.indexOf('LESSONS')).toBeGreaterThan(prompt.indexOf('POLICY'));
+  });
 });
 
 describe('buildModelsBlock', () => {

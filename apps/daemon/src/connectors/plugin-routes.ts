@@ -153,6 +153,8 @@ export interface PluginSources {
   harnessEnabled?(): boolean;
   /** The "Around you" block (awareness/context-block.ts), fresh per call; think briefs only. */
   aroundYou?(): string;
+  /** The "What I've learned" block (lessons/lessons-block.ts); every brief but a roll-up's. */
+  lessons?(): string;
   /** yuri_what_happened: the formatted awareness lines for a range, or a refusal for the model. */
   whatHappened?(range: { at?: string; from?: string; to?: string; query?: string }): Promise<string>;
   /** agents/save-memory.ts saveMemoryFor (schedule guard + embedding). */
@@ -354,6 +356,8 @@ export function pluginHandlers(src: PluginSources & BrainRunSources, now: () => 
           src.harnessEnabled?.() ? (src.connectorsContext?.() ?? '') : '',
           // What the user is doing right now: a think may be about it; a job in a repo is not.
           think ? (src.aroundYou?.() ?? '') : '',
+          // How the user wants things done applies to jobs as much as thinks ("deploy with pnpm").
+          src.lessons?.() ?? '',
         ].filter((s) => s.trim()).join('\n\n');
         if (briefs.size >= BRIEF_CACHE_MAX) briefs.delete(briefs.keys().next().value as string);
         briefs.set(key, { at: now(), text });

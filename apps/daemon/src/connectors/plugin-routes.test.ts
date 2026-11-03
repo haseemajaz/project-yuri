@@ -172,6 +172,16 @@ describe('plugin routes', () => {
     expect(await deps.brief('summary')).toBe('');
   });
 
+  it('brief carries the lessons for thinks and jobs alike, never for a summary', async () => {
+    const deps = createPluginDeps(sources({
+      sessionKind: async (s) => (s === 'job' ? 'job' : s === 'summary' ? 'summary' : 'think'),
+      lessons: () => "## What I've learned — corrected approaches\n- Deploy with pnpm, not npm.",
+    }));
+    expect(await deps.brief('think')).toContain('Deploy with pnpm');
+    expect(await deps.brief('job')).toContain('Deploy with pnpm');
+    expect(await deps.brief('summary')).toBe('');
+  });
+
   it('brief carries the roster for a think session and not for a summary', async () => {
     const deps = createPluginDeps(sources({
       sessionKind: async (session) => session === 'summary' ? 'summary' : 'think',
