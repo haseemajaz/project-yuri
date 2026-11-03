@@ -100,3 +100,30 @@ describe('extractAndStoreMemories active routines', () => {
     expect(upserts.map((u) => u.content)).toContain('Check my mail every morning at 9');
   });
 });
+
+describe('lessons from spoken corrections (same call, no extra request)', () => {
+  const reply = (lessons: unknown) => ({ generateStructured: vi.fn(async () => ({ data: { summary: 's', facts: [], preferences: [], state: '', projectNotes: [], lessons } })) }) as any;
+
+  it('asks for lessons in the one extraction request and returns them cleaned', async () => {
+    const provider = reply(['  Deploy with pnpm, not npm. ', '', 7, 'x'.repeat(2_000)]);
+    const r = await extractAndStoreMemories(provider, 'm', twoMsgs);
+    expect(provider.generateStructured).toHaveBeenCalledTimes(1);
+    const req = provider.generateStructured.mock.calls[0][0];
+    expect(req.userText).toContain('- lessons:');
+    expect(req.schema.properties.lessons).toEqual({ type: 'array', items: { type: 'string' } });
+    expect(req.schema.required).not.toContain('lessons');
+    expect(r.lessons[0]).toBe('Deploy with pnpm, not npm.');
+    expect(r.lessons).toHaveLength(2);
+    expect(r.lessons[1].length).toBeLessThanOrEqual(1_000);
+  });
+
+  it('a reply without lessons (or a junk value) still parses, with none', async () => {
+    expect((await extractAndStoreMemories(okProvider, 'm', twoMsgs)).lessons).toEqual([]);
+    expect((await extractAndStoreMemories(reply('nope'), 'm', twoMsgs)).lessons).toEqual([]);
+  });
+
+  it('keeps at most 5 per run', async () => {
+    const r = await extractAndStoreMemories(reply(['a', 'b', 'c', 'd', 'e', 'f', 'g']), 'm', twoMsgs);
+    expect(r.lessons).toEqual(['a', 'b', 'c', 'd', 'e']);
+  });
+});

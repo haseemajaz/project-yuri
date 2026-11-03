@@ -1,4 +1,4 @@
-import { persistentMemory, type StoredMessage } from '@yuri/memory-engine';
+import { persistentMemory, LESSON_TEXT_CAP, type StoredMessage } from '@yuri/memory-engine';
 import type { TextProvider } from '../providers/text-provider';
 import { embedText } from './recall';
 import { isDailyQuota, isOverloaded } from './transient';
@@ -22,6 +22,9 @@ export interface ExtractionResult {
   parseFailed?: boolean;
   /** New durable notes about the projects that were touched. */
   projectNotes: ProjectNoteUpdate[];
+  /** Corrected approaches for Yuri herself ("Deploy with pnpm, not npm."), from the same call;
+   *  the caller records them as `spoken` lessons. */
+  lessons: string[];
 }
 
 export interface ProjectNoteUpdate { project: string; note: string; bullets: string[] }
@@ -49,6 +52,9 @@ export async function withRetry<T>(fn: () => Promise<T>, attempts = 3): Promise<
   throw new Error('unreachable');
 }
 
+/** At most this many lessons from one extraction run: a correction is rare, a flood is noise. */
+const MAX_LESSONS_PER_RUN = 5;
+
 const MEMORY_SCHEMA = {
   type: 'object',
   properties: {
@@ -64,6 +70,8 @@ const MEMORY_SCHEMA = {
         required: ['project', 'note', 'bullets'],
       },
     },
+    // Not required: a reply without it (an older model, a provider that drops it) still parses.
+    lessons: { type: 'array', items: { type: 'string' } },
   },
   required: ['summary', 'facts', 'preferences', 'state', 'projectNotes'],
 };
@@ -94,7 +102,7 @@ export async function extractAndStoreMemories(
   transcript: StoredMessage[],
   ctx: ExtractionContext = {},
 ): Promise<ExtractionResult> {
-  const empty: ExtractionResult = { ok: true, summary: '', factsAdded: 0, preferencesAdded: 0, state: '', projectNotes: [] };
+  const empty: ExtractionResult = { ok: true, summary: '', factsAdded: 0, preferencesAdded: 0, state: '', projectNotes: [], lessons: [] };
   const dialogue = transcript
     .filter((m) => m.role === 'user' || m.role === 'assistant')
     .map((m) => `${m.role === 'user' ? 'User' : 'Yuri'}: ${m.content}`)
@@ -126,7 +134,8 @@ export async function extractAndStoreMemories(
         'Quality gate: if a bullet could apply to any project or any user, it is too vague — rewrite it with specific names, file paths, branch names, and concrete actions. ' +
         'Under 250 words. If there is nothing worth carrying over, return the previous note unchanged.\n' +
         '- projectNotes: NEW durable knowledge about the code projects listed under PROJECTS TOUCHED — how the code is built (note "architecture"), rules and style (note "conventions"), choices made and why (note "decisions"), traps and their fixes (note "gotchas"), or a short topic name for anything else. Each bullet one self-contained line naming files or commands. Skip anything already listed under KNOWN for that project, anything transient, and any project not listed. Empty array if none.\n' +
-        'Respond ONLY with a JSON object of shape {"summary": string, "facts": string[], "preferences": string[], "state": string, "projectNotes": {"project": string, "note": string, "bullets": string[]}[]}.\n\n' +
+        '- lessons: ONLY when the user corrected HOW Yuri should do something ("no, deploy with pnpm not npm", "don\'t read me the whole diff"), one imperative line per correction, written as advice to Yuri herself ("Deploy with pnpm, not npm."). Not facts about the user (those are facts), not one-off requests. Empty array if none — most conversations have none.\n' +
+        'Respond ONLY with a JSON object of shape {"summary": string, "facts": string[], "preferences": string[], "state": string, "projectNotes": {"project": string, "note": string, "bullets": string[]}[], "lessons": string[]}.\n\n' +
         `PREVIOUS NOTE:\n${ctx.previousState?.trim() || '(none yet)'}\n\n` +
         `RECENT AGENT WORK:\n${ctx.recentWork?.trim() || '(none)'}\n\n` +
         (ctx.activeRoutines?.length
@@ -138,7 +147,7 @@ export async function extractAndStoreMemories(
       temperature: 0.2,
     }));
 
-    const parsed = result.data as { summary?: string; facts?: string[]; preferences?: string[]; state?: string; projectNotes?: ProjectNoteUpdate[] } | null;
+    const parsed = result.data as { summary?: string; facts?: string[]; preferences?: string[]; state?: string; projectNotes?: ProjectNoteUpdate[]; lessons?: unknown } | null;
     if (!parsed) return { ...empty, ok: false, parseFailed: true, busy: false, quota: false };
 
     let factsAdded = 0;
@@ -166,7 +175,13 @@ export async function extractAndStoreMemories(
       // log.md is written by the daemon when jobs finish; bullets merged into it would corrupt its entries.
       .filter((u) => u.note && u.note.toLowerCase() !== 'log' && u.bullets.length);
 
-    return { ok: true, summary: (parsed.summary ?? '').trim(), factsAdded, preferencesAdded, state: (parsed.state ?? '').trim(), projectNotes };
+    // A bad row drops silently: lessons are a bonus on this call, never a reason to fail it.
+    const lessons = (Array.isArray(parsed.lessons) ? parsed.lessons : [])
+      .filter((l): l is string => typeof l === 'string' && !!l.trim())
+      .map((l) => l.trim().slice(0, LESSON_TEXT_CAP))
+      .slice(0, MAX_LESSONS_PER_RUN);
+
+    return { ok: true, summary: (parsed.summary ?? '').trim(), factsAdded, preferencesAdded, state: (parsed.state ?? '').trim(), projectNotes, lessons };
   } catch (err) {
     const busy = isOverloaded(err);
     const quota = isDailyQuota(err);

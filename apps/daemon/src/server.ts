@@ -5306,6 +5306,16 @@ ${agentsPromptBlock(agents)}` }] }],
           } catch (err) { this.reportVaultError(err); }
         }
         if (result.state) this.writeYuriFile(WORKING_STATE_FILE, `${result.state.trim()}\n`);
+        if (result.lessons.length) {
+          // Corrections the user spoke, from the same extraction call (no extra request). An exact
+          // repeat of an active lesson is the same row (lesson-store dedupes by text).
+          try {
+            const at = window[window.length - 1]?.ts ?? Date.now();
+            for (const text of result.lessons) this.lessons().record({ text, source: 'spoken', ts: at });
+            activityLog.record({ kind: 'system', status: 'ok', title: 'memory · lessons', detail: `Learned from what you said: ${result.lessons.join(' · ').slice(0, 200)}` });
+            this.broadcast(this.lessonsStateMessage());
+          } catch (err) { console.error('[YURI:daemon] lessons not saved:', err); }
+        }
         const row = sessionSummaryRow(window, result.summary);
         if (row) { this.threadStore.addSessionSummary(row); wroteSummary = true; }
 
