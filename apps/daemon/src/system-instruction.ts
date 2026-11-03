@@ -317,6 +317,8 @@ export interface SystemInstructionParts {
   modelsContext?: string;
   /** conversation-so-far buildConversationSoFar — older days summarized, yesterday/today verbatim, the working note. */
   conversationSoFar?: string;
+  /** awareness/context-block aroundYouBlock — the last ~90 min of apps, screen lines and agent sessions. */
+  aroundYou?: string;
   /** projects/project-context buildProjectBlock — the code project in play. */
   activeProject?: string;
   /** buildRecentWorkBlock — what background agents did. */
@@ -342,6 +344,7 @@ export function buildSystemInstruction(parts: SystemInstructionParts): string {
   if (parts.playbook) sections.push(parts.playbook);
   if (parts.userProfile) sections.push(`--- USER PROFILE (user.md) ---\n${parts.userProfile}`);
   if (parts.conversationSoFar) sections.push(parts.conversationSoFar);
+  if (parts.aroundYou) sections.push(parts.aroundYou);
   if (parts.activeProject) sections.push(parts.activeProject);
   if (parts.currentPerson) sections.push(parts.currentPerson);
   if (parts.activeMemory) sections.push(parts.activeMemory);

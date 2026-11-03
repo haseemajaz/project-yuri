@@ -27,6 +27,8 @@ import { createSpeakerIdentifier, type SpeakerIdentifier } from '@yuri/voice-eng
 import { activityLog, describeError, activityStoreAdapter } from './activity-log';
 import { startFocusWatch } from './awareness/focus-watcher';
 import { ScreenSampler, screenRetryDelayMs } from './awareness/screen-sampler';
+import { AROUND_YOU_WINDOW_MS, aroundYouBlock } from './awareness/context-block';
+import { AWARENESS_BLOCK_CHARS } from './brain/conversation-budget';
 import { parseActivityPageRequest } from './activity-page';
 import { UsageMeter } from './usage-meter';
 import { SpendLedger } from './spend/ledger';
@@ -255,6 +257,19 @@ export class DaemonServer {
   private awareness(): AwarenessStore {
     if (!this.awarenessStore) this.awarenessStore = new AwarenessStore();
     return this.awarenessStore;
+  }
+  /** The "Around you" prompt block from the last ~90 min of awareness rows; '' when awareness
+   *  is off or nothing happened. Local reads only, no model call. */
+  private aroundYouText(): string {
+    if (!(this.config.awareness ?? DEFAULT_AWARENESS_CONFIG).enabled) return '';
+    try {
+      const now = Date.now();
+      const { events } = this.awareness().page({ since: now - AROUND_YOU_WINDOW_MS, limit: 200 });
+      return aroundYouBlock({ events, now, budget: AWARENESS_BLOCK_CHARS });
+    } catch (err) {
+      console.error('[YURI:daemon] around-you block failed:', err);
+      return '';
+    }
   }
   /** Awareness keeps 30 days (AWARENESS_KEEP_MS): pruned when the watcher starts and hourly
    *  with the Activity log. Only once a store exists — pruning never creates one. */
@@ -2395,6 +2410,7 @@ export class DaemonServer {
       sessionInfo: (sid) => brain.sessionInfo(sid),
       connectorsContext: () => this.connectorHub ? connectorsThinkerContext(connectorsPromptInput(this.connectorHub.views())) : '',
       harnessEnabled: () => isHarnessEnabled(this.config.ai),
+      aroundYou: () => this.aroundYouText(),
       projectBrief: async (dir, task) => this.projectHooks.briefFor?.(dir, task),
       userName: () => this.personStore.getOwner()?.displayName ?? undefined,
       saveMemory: (content, key, type) => saveMemoryFor(content, key, type),
@@ -3453,6 +3469,7 @@ ${agentsPromptBlock(agents)}` }] }],
       connectorsContext: connectorsPromptBlock(connectorsInput),
       voiceMode: buildVoiceModeBlock(this.publicEngagementConfig()),
       conversationSoFar: soFar.text,
+      aroundYou: this.aroundYouText(),
       activeProject,
       recentWork,
     });

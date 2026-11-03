@@ -144,6 +144,8 @@ export interface PluginSources {
   /** Connected platform context; included in the plugin brief only with harness enabled. */
   connectorsContext?(): string;
   harnessEnabled?(): boolean;
+  /** The "Around you" block (awareness/context-block.ts), fresh per call; think briefs only. */
+  aroundYou?(): string;
   /** agents/save-memory.ts saveMemoryFor (schedule guard + embedding). */
   saveMemory(content: string, key: string, type: string): Promise<{ ok: true; memory: unknown } | { ok: false; error: string }>;
   person(name: string): string;
@@ -227,6 +229,8 @@ interface Caller {
   reachAs: string;
   info(sessionID: string): Promise<{ directory?: string; title?: string } | null>;
   isSummary(sessionID: string): Promise<boolean>;
+  /** A think (not a job, routine, study or roll-up): only a think gets the around-you block. */
+  isThink(sessionID: string): Promise<boolean>;
   isSpecialistRun(sessionID: string): Promise<boolean>;
   workers(sessionID: string): Promise<Worker[]>;
   ask(sessionID: string, q: string, options: string[] | undefined, signal?: AbortSignal): Promise<string>;
@@ -261,6 +265,7 @@ export function pluginHandlers(src: PluginSources & BrainRunSources, now: () => 
     // tool through its deny-only permissions. Her summary sessions are always in the brain's
     // in-memory set, so a failed lookup is not one of them.
     isSummary: async (sid) => (await src.sessionKind(sid).catch(() => undefined)) === 'summary',
+    isThink: async (sid) => (await src.sessionKind(sid).catch(() => undefined)) === 'think',
     isSpecialistRun: async (sid) => !!(await src.sessionSpecialistId?.(sid).catch(() => undefined)),
     // Only a worker the user named for this task (tagged on the session when it was made).
     workers: (sid) => src.sessionWorkers(sid),
@@ -284,6 +289,7 @@ export function pluginHandlers(src: PluginSources & BrainRunSources, now: () => 
     reachAs: brainConsumerFor(run),
     info: async () => ({ directory: run.cwd, title: run.title }),
     isSummary: async () => run.kind === 'summary',
+    isThink: async () => run.kind === 'think' && !run.specialistId,
     isSpecialistRun: async () => !!run.specialistId,
     workers: async () => run.workers,
     ask: async (_sid, q, options, signal) => {
@@ -327,15 +333,18 @@ export function pluginHandlers(src: PluginSources & BrainRunSources, now: () => 
         if (await c.isSummary(sessionID)) return '';
         const info = await c.info(sessionID).catch(() => null);
         const task = (info?.title ?? '').replace(/^Yuri · /, '');
-        const [context, project, workers] = await Promise.all([
+        const [context, project, workers, think] = await Promise.all([
           task ? src.context(task).catch(() => '') : Promise.resolve(''),
           src.projectBrief(info?.directory, task).catch(() => undefined),
           c.workers(sessionID).catch(() => [] as Worker[]),
+          c.isThink(sessionID).catch(() => false),
         ]);
         const text = [
           `You work for Yuri on behalf of ${src.userName() || 'the user'}. Report results plainly so she can say them.`,
           workersLine(workers), context, project ?? '', rosterBlock(src.specialists?.() ?? []),
           src.harnessEnabled?.() ? (src.connectorsContext?.() ?? '') : '',
+          // What the user is doing right now: a think may be about it; a job in a repo is not.
+          think ? (src.aroundYou?.() ?? '') : '',
         ].filter((s) => s.trim()).join('\n\n');
         if (briefs.size >= BRIEF_CACHE_MAX) briefs.delete(briefs.keys().next().value as string);
         briefs.set(key, { at: now(), text });

@@ -153,6 +153,16 @@ describe('plugin routes', () => {
     expect(await deps.brief('ses_think')).toContain('You work for Yuri');
   });
 
+  it('brief carries the around-you block for a think only, never a job, specialist or summary', async () => {
+    const deps = createPluginDeps(sources({
+      sessionKind: async (s) => (s === 'job' ? 'job' : s === 'summary' ? 'summary' : 'think'),
+      aroundYou: () => '## Around you (last ~90 min)\n- 14:00– · Xcode · 5 min',
+    }));
+    expect(await deps.brief('think')).toContain('## Around you');
+    expect(await deps.brief('job')).not.toContain('## Around you');
+    expect(await deps.brief('summary')).toBe('');
+  });
+
   it('brief carries the roster for a think session and not for a summary', async () => {
     const deps = createPluginDeps(sources({
       sessionKind: async (session) => session === 'summary' ? 'summary' : 'think',

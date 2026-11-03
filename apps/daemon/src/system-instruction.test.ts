@@ -9,6 +9,14 @@ describe('specialist system prompt', () => {
   });
 });
 
+describe('around-you system prompt', () => {
+  it('places the around-you block directly after the conversation so far', () => {
+    const prompt = buildSystemInstruction({ basePrompt: 'base', conversationSoFar: 'SOFAR', aroundYou: 'AROUND', activeProject: 'PROJECT' });
+    expect(prompt.indexOf('AROUND')).toBe(prompt.indexOf('SOFAR') + 'SOFAR\n\n'.length);
+    expect(prompt.indexOf('PROJECT')).toBeGreaterThan(prompt.indexOf('AROUND'));
+  });
+});
+
 describe('buildModelsBlock', () => {
   it('states the active Gemini model and that voice/embeddings have their own models', () => {
     const out = buildModelsBlock('gemini-3.1-flash-lite');
