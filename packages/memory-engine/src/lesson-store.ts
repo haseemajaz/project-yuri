@@ -1,6 +1,8 @@
 import { getDb, type DB } from './db';
 
-export type LessonSource = 'spoken' | 'ui' | 'implicit';
+/** spoken = the user said it; ui = the user's feedback; implicit = how her offers landed;
+ *  yuri = she noted it herself (yuri_learn) — never shown as the user's words. */
+export type LessonSource = 'spoken' | 'ui' | 'implicit' | 'yuri';
 export type LessonStatus = 'active' | 'superseded';
 
 /** One lesson, as persisted. */

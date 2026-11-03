@@ -4,7 +4,7 @@ import { create } from 'zustand'
 export interface LessonUI {
   id: number
   text: string
-  source: 'spoken' | 'ui' | 'implicit'
+  source: 'spoken' | 'ui' | 'implicit' | 'yuri'
   ts: number
   helpful: number
   not_helpful: number

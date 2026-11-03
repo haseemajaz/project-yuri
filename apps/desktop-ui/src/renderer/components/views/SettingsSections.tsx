@@ -409,7 +409,7 @@ export function NotchSettingsSection() {
   )
 }
 
-const LESSON_SOURCE: Record<string, string> = { spoken: 'you said so', ui: 'your feedback', implicit: 'how her offers landed' }
+const LESSON_SOURCE: Record<string, string> = { spoken: 'you said so', ui: 'your feedback', implicit: 'how her offers landed', yuri: 'she noted it herself' }
 
 /**
  * What Yuri learned from feedback (daemon lesson store). Shown so it is never a hidden

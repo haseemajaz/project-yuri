@@ -18,7 +18,9 @@ const ACTIVITY_CAP = 120
 const sessionKey = (s: { id: string }): string => s.id
 const who = (agent: string): string => WHO[agent] ?? agent
 
-function cap(s: string): string {
+/** An agent's own text goes into prompts quoted: one line, and no double quote to break out of it. */
+function cap(raw: string): string {
+  const s = raw.replace(/\s+/g, ' ').replace(/"/g, "'").trim()
   return s.length > ACTIVITY_CAP ? `${s.slice(0, ACTIVITY_CAP)}…` : s
 }
 

@@ -5,10 +5,14 @@
 // any other file — identity, policy, people and the vault are the user's. Pure except for
 // the injected deps.
 import type { ApprovalNeed } from '../approvals';
+import { LESSON_TEXT_CAP, type LessonStore } from '@yuri/memory-engine';
 
 const SECTION_MAX = 80;
 const CONTENT_MAX = 2_000;
 const PREVIEW_MAX = 800;
+/** The whole playbook rides in every voice prompt: it may not grow without bound. */
+export const PLAYBOOK_MAX_CHARS = 8_000;
+const TOO_LONG = `The playbook would be too long (over ${PLAYBOOK_MAX_CHARS} characters). Tighten or rewrite a section instead of adding one.`;
 /** A top- or second-level heading inside the content would smuggle in a section of its own. */
 const SMUGGLED_HEADING = /^\s*#{1,2}\s/m;
 const HEADING = /^##\s+(.+?)\s*$/;
@@ -30,15 +34,18 @@ export function planSelfEdit(current: string, sectionRaw: string, contentRaw: st
   const at = lines.findIndex((l) => HEADING.exec(l)?.[1]?.toLowerCase() === section.toLowerCase());
   if (at === -1) {
     const block = `## ${section}\n${content}\n`;
-    if (!current.trim()) return { kind: 'append', next: block };
-    return { kind: 'append', next: `${current}${current.endsWith('\n') ? '' : '\n'}\n${block}` };
+    const next = !current.trim() ? block : `${current}${current.endsWith('\n') ? '' : '\n'}\n${block}`;
+    if (next.length > PLAYBOOK_MAX_CHARS) return { error: TOO_LONG };
+    return { kind: 'append', next };
   }
   let end = lines.findIndex((l, i) => i > at && HEADING.test(l));
   if (end === -1) end = lines.length;
   const before = lines.slice(at + 1, end).join('\n').trim();
   if (before === content) return { kind: 'unchanged' };
   const next = [...lines.slice(0, at + 1), ...content.split('\n'), '', ...lines.slice(end)].join('\n');
-  return { kind: 'rewrite', next: end === lines.length ? next.replace(/\n*$/, '\n') : next, before, after: content };
+  const rewritten = end === lines.length ? next.replace(/\n*$/, '\n') : next;
+  if (rewritten.length > PLAYBOOK_MAX_CHARS) return { error: TOO_LONG };
+  return { kind: 'rewrite', next: rewritten, before, after: content };
 }
 
 export interface SelfEditDeps {
@@ -118,4 +125,13 @@ export function undoPlaybookChange(id: number, d: Pick<SelfEditDeps, 'read' | 'w
   d.versions.markReverted(id, d.now());
   d.onChange?.();
   return { ok: true };
+}
+
+/** yuri_learn: a lesson she noted herself. Recorded as source 'yuri' so the user's list never
+ *  shows it as something they said. */
+export function learnLesson(lessons: Pick<LessonStore, 'record'>, text: string, now: number): string {
+  const lesson = text.replace(/\s+/g, ' ').trim().slice(0, LESSON_TEXT_CAP);
+  if (!lesson) return 'Nothing to learn: the text was empty.';
+  lessons.record({ text: lesson, source: 'yuri', ts: now });
+  return 'Learned. It is in your notes from now on, and the user can see or delete it in Settings.';
 }

@@ -30,10 +30,10 @@ import { ScreenSampler, screenRetryDelayMs } from './awareness/screen-sampler';
 import { AROUND_YOU_WINDOW_MS, aroundYouBlock } from './awareness/context-block';
 import { formatWhatHappened, whatHappenedRange } from './awareness/what-happened';
 import { detectorsOn, runDetectors } from './awareness/detectors';
-import { SuggestionService, type SuggestionAction } from './awareness/suggestion-service';
+import { doItPrompt, SuggestionService, type SuggestionAction } from './awareness/suggestion-service';
 import { AWARENESS_BLOCK_CHARS, LESSONS_BLOCK_CHARS } from './brain/conversation-budget';
 import { lessonsBlock } from './lessons/lessons-block';
-import { applySelfEdit, proposeSection, undoPlaybookChange, type SelfEditDeps } from './lessons/self-edit';
+import { applySelfEdit, learnLesson, proposeSection, undoPlaybookChange, type SelfEditDeps } from './lessons/self-edit';
 import { CONSOLIDATE_TIMEOUT_MS, LessonConsolidator } from './lessons/consolidator';
 import { parseActivityPageRequest } from './activity-page';
 import { UsageMeter } from './usage-meter';
@@ -260,6 +260,10 @@ export class DaemonServer {
   /** Ambient awareness rows (app focus, screen lines, the user's agent sessions). Created on
    *  first use — the agent watch's forwarder needs it before the focus watcher starts. */
   private awarenessStore: AwarenessStore | null = null;
+  /** `awareness.enabled` (config.json): false stops every producer and every read of the timeline. */
+  private awarenessOn(): boolean {
+    return (this.config.awareness ?? DEFAULT_AWARENESS_CONFIG).enabled;
+  }
   private awareness(): AwarenessStore {
     if (!this.awarenessStore) this.awarenessStore = new AwarenessStore();
     return this.awarenessStore;
@@ -267,7 +271,7 @@ export class DaemonServer {
   /** The "Around you" prompt block from the last ~90 min of awareness rows; '' when awareness
    *  is off or nothing happened. Local reads only, no model call. */
   private aroundYouText(): string {
-    if (!(this.config.awareness ?? DEFAULT_AWARENESS_CONFIG).enabled) return '';
+    if (!this.awarenessOn()) return '';
     try {
       const now = Date.now();
       const { events } = this.awareness().page({ since: now - AROUND_YOU_WINDOW_MS, limit: 200 });
@@ -530,7 +534,7 @@ export class DaemonServer {
     opencode: this.opencodeWatch,
     onStatusChange: () => { void this.agentPlugins.statusMessage().then((m) => this.broadcast(m)).catch(() => {}); },
     // The user's agent sessions are the 'agent' producer of ambient awareness (agent-forward.ts).
-    awareness: { record: (e) => this.awareness().record(e) },
+    awareness: { record: (e) => { if (this.awarenessOn()) this.awareness().record(e); } },
   });
   private connectorEndpoint: ConnectorEndpoint | null = null;
   /** Per-agent caps on yuri_ask_user / yuri_notify; one per daemon so a restarted endpoint keeps them. */
@@ -1065,13 +1069,13 @@ export class DaemonServer {
       midTurn: () => this.speechGate?.isResponding ?? false,
       busy: () => brain.tasks.list().some((t) => !['done', 'failed', 'cancelled', 'blocked'].includes(t.stage)),
       config: () => (this.config.awareness ?? DEFAULT_AWARENESS_CONFIG).proactive,
-      // Handed to Yuri as the user's own typed yes: she decides what to do, and every step she
-      // takes asks on screen as it always does. Without a voice session there is no one to hand it to.
       onLessonsChange: () => this.broadcast(this.lessonsStateMessage()),
+      // Handed to Yuri as a [System] note through the speech gate — never as a typed user turn, so the
+      // agent text in it is not stored as the user's words, replayed, or extracted into a lesson.
+      // Every step she then takes asks on screen as usual. No voice session: no one to hand it to.
       act: (s) => {
-        const session = this.activeSession;
-        if (!session) return false;
-        this.handleUserText(session, `Yes, please help with what you just offered: ${s.title}. ${s.detail} (What you saw, quoted: "${s.evidence}".)`);
+        if (!this.activeSession || !this.speechGate) return false;
+        this.speechGate.submit(doItPrompt(s));
         return true;
       },
     });
@@ -2543,15 +2547,15 @@ export class DaemonServer {
       harnessEnabled: () => isHarnessEnabled(this.config.ai),
       aroundYou: () => this.aroundYouText(),
       learn: async (text) => {
-        const lesson = text.replace(/\s+/g, ' ').trim();
-        if (!lesson) return 'Nothing to learn: the text was empty.';
-        this.lessons().record({ text: lesson, source: 'spoken', ts: Date.now() });
+        const answer = learnLesson(this.lessons(), text, Date.now());
         this.broadcast(this.lessonsStateMessage());
-        return 'Learned. It is in your notes from now on, and the user can see or delete it in Settings.';
+        return answer;
       },
       selfEdit: (edit) => applySelfEdit(edit, this.selfEditDeps()),
       lessons: () => this.lessonsText(),
       whatHappened: async (range) => {
+        // Off means off: the timeline is not read either, including rows from before it was turned off.
+        if (!this.awarenessOn()) return 'Ambient awareness is turned off, so there is no timeline to read.';
         const r = whatHappenedRange(range, Date.now());
         if ('error' in r) return r.error;
         return formatWhatHappened(this.awareness().between(r.from, r.to), { query: range.query }).join('\n');

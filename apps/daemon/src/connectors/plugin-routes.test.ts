@@ -162,6 +162,25 @@ describe('plugin routes', () => {
     expect(whatHappened).toHaveBeenCalledTimes(1);
   });
 
+  it('learn and self_edit are refused from jobs and routines (they read untrusted content); only her thinks may', async () => {
+    const learn = vi.fn(async () => 'Learned.');
+    const selfEdit = vi.fn(async () => 'Added.');
+    const deps = createPluginDeps(sources({ sessionKind: async (s) => (s === 'job' ? 'job' : s === 'routine' ? 'routine' : 'think'), learn, selfEdit }));
+    for (const sid of ['job', 'routine']) {
+      expect((await handlePluginCall('learn', { sessionID: sid, text: 'x' }, deps)).json).toEqual({ error: expect.stringMatching(/only/i) });
+      expect((await handlePluginCall('self_edit', { sessionID: sid, file: 'playbook', section: 'a', content: 'b' }, deps)).json).toEqual({ error: expect.stringMatching(/only/i) });
+    }
+    expect(learn).not.toHaveBeenCalled();
+    expect(selfEdit).not.toHaveBeenCalled();
+  });
+
+  it('what_happened is refused from a specialist run (the user\'s timeline is not its business)', async () => {
+    const whatHappened = vi.fn(async () => 'x');
+    const deps = createPluginDeps(sources({ sessionKind: async () => 'job', sessionSpecialistId: async (s) => (s === 'spec' ? 'sp1' : undefined), whatHappened }));
+    expect((await handlePluginCall('what_happened', { sessionID: 'spec' }, deps)).json).toEqual({ error: expect.any(String) });
+    expect(whatHappened).not.toHaveBeenCalled();
+  });
+
   it('learn and self_edit pass through for her own sessions and are refused for roll-ups and specialist runs', async () => {
     const learn = vi.fn(async () => 'Learned.');
     const selfEdit = vi.fn(async () => 'Added.');

@@ -1,5 +1,6 @@
 import { describe, expect, it } from 'vitest';
-import { applySelfEdit, planSelfEdit, proposeSection, undoPlaybookChange, type SelfEditDeps } from './self-edit';
+import { applySelfEdit, learnLesson, planSelfEdit, PLAYBOOK_MAX_CHARS, proposeSection, undoPlaybookChange, type SelfEditDeps } from './self-edit';
+import { LessonStore, openDb } from '@yuri/memory-engine';
 
 const PB = '## Deploys\nuse npm\n\n## Tone\nshort answers\n';
 
@@ -124,5 +125,22 @@ describe('proposeSection (the weekly consolidator\'s offer)', () => {
     expect(await proposeSection('Deploys', 'use pnpm', h.d)).toMatch(/already/i);
     expect(h.asked).toEqual([]);
     expect(h.file()).toBe(PB);
+  });
+});
+
+describe('playbook size cap', () => {
+  it('refuses an edit that would grow the playbook past PLAYBOOK_MAX_CHARS', () => {
+    const big = `## A\n${'x'.repeat(PLAYBOOK_MAX_CHARS - 20)}\n`;
+    expect(planSelfEdit(big, 'B', 'y'.repeat(100))).toEqual({ error: expect.stringMatching(/too long/i) });
+    expect(PLAYBOOK_MAX_CHARS).toBe(8_000);
+  });
+});
+
+describe('learnLesson', () => {
+  it('records her own note as source "yuri" (never as something the user said), one line', () => {
+    const lessons = new LessonStore(openDb(':memory:'));
+    expect(learnLesson(lessons, '  Deploy\nwith   pnpm. ', 5)).toMatch(/learned/i);
+    expect(lessons.list('active')).toEqual([expect.objectContaining({ text: 'Deploy with pnpm.', source: 'yuri', ts: 5 })]);
+    expect(learnLesson(lessons, '   ', 5)).toMatch(/empty/i);
   });
 });

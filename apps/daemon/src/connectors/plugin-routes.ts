@@ -50,6 +50,8 @@ export function delegateOutcome(r: { ok: boolean; running?: boolean; text: strin
   return r.text;
 }
 
+const ONLY_THINKS = 'Only Yuri\'s own thinking can change her lessons or playbook — not a job, routine, roll-up or specialist run.';
+
 /** A refusal or failure meant for the model: its message is returned as `{error}` unchanged. */
 export class PluginError extends Error {}
 
@@ -292,7 +294,9 @@ export function pluginHandlers(src: PluginSources & BrainRunSources, now: () => 
     // tool through its deny-only permissions. Her summary sessions are always in the brain's
     // in-memory set, so a failed lookup is not one of them.
     isSummary: async (sid) => (await src.sessionKind(sid).catch(() => undefined)) === 'summary',
-    isThink: async (sid) => (await src.sessionKind(sid).catch(() => undefined)) === 'think',
+    // A specialist session is never her own thinking, whatever kind it carries.
+    isThink: async (sid) => (await src.sessionKind(sid).catch(() => undefined)) === 'think'
+      && !(await src.sessionSpecialistId?.(sid).catch(() => undefined)),
     isSpecialistRun: async (sid) => !!(await src.sessionSpecialistId?.(sid).catch(() => undefined)),
     // Only a worker the user named for this task (tagged on the session when it was made).
     workers: (sid) => src.sessionWorkers(sid),
@@ -382,20 +386,23 @@ export function pluginHandlers(src: PluginSources & BrainRunSources, now: () => 
       async recall(q) {
         return (await src.context(q)) || 'Nothing relevant remembered.';
       },
-      // Self-management is Yuri's: a roll-up never writes, and a specialist never manages her.
+      // Self-management is Yuri's own THINKING only: a job or routine reads untrusted content (an
+      // email, a page) that must not become a standing note or playbook section; a roll-up and a
+      // specialist never manage her.
       async learn(sessionID, text) {
-        await refuseSpecialistOrSummary(sessionID, 'A specialist run cannot change what Yuri has learned.');
+        if (!(await c.isThink(sessionID).catch(() => false))) throw new PluginError(ONLY_THINKS);
         if (!src.learn) throw new PluginError('Learning is not available here.');
         return src.learn(text);
       },
       async selfEdit(sessionID, edit) {
-        await refuseSpecialistOrSummary(sessionID, 'A specialist run cannot edit Yuri\'s playbook.');
+        if (!(await c.isThink(sessionID).catch(() => false))) throw new PluginError(ONLY_THINKS);
         if (!src.selfEdit) throw new PluginError('Editing the playbook is not available here.');
         return src.selfEdit(edit);
       },
       async whatHappened(sessionID, range) {
-        // A roll-up summarises only the day summaries it is given.
-        await refuseSummary(sessionID);
+        // A roll-up summarises only the day summaries it is given; a specialist's work is not about
+        // what the user had open (the same reason around-you stays out of its brief).
+        await refuseSpecialistOrSummary(sessionID, "A specialist run can't read the user's activity timeline.");
         if (!src.whatHappened) throw new PluginError('Awareness is not available here.');
         return src.whatHappened(range);
       },
