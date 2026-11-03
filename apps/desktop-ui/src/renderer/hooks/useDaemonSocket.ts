@@ -609,6 +609,10 @@ export function useDaemonSocket(port = 9600, onProjectDirs?: ProjectDirsCallback
           case 'lessons_state':
             useLessonsStore.getState().set(payload.lessons);
             break;
+          // Yuri's own playbook edits (yuri_self_edit): join snapshot + every change.
+          case 'playbook_changes':
+            useLessonsStore.getState().setChanges(payload.rows);
+            break;
           // Broadcast to every window; only the dashboard mounts RoutineResultCard, so it opens once.
           case 'routine_result':
             if (Array.isArray(payload.cards) && payload.cards.length > 0) useRoutinesStore.getState().showCards(payload.cards);

@@ -10,7 +10,7 @@ import { GeminiKeyPool } from './providers/gemini-key-pool';
 import type { ProjectHooks, ToolAgent } from './agents/tool-agent';
 import { randomBytes } from 'node:crypto';
 import type { MCPServerManager } from './mcp/server-manager';
-import { persistentMemory, addDays, ConversationStore, MAIN_CONVERSATION_ID, migrateToMainThread, getDb, localDayKey, localDayBounds, PersonStore, ProjectStore, RoutineStore, SpecialistStore, SpecialistDecisionStore, SpendStore, ThreadStore, VaultIndex, UsageStore, WorkLogStore, ActivityStore, PeriodStore, AwarenessStore, AWARENESS_KEEP_MS, LessonStore, lessonScore, HarnessStore, createGeminiEmbedder, type Embedder, type ProjectRecord, type StoredMessage } from '@yuri/memory-engine';
+import { persistentMemory, addDays, ConversationStore, MAIN_CONVERSATION_ID, migrateToMainThread, getDb, localDayKey, localDayBounds, PersonStore, ProjectStore, RoutineStore, SpecialistStore, SpecialistDecisionStore, SpendStore, ThreadStore, VaultIndex, UsageStore, WorkLogStore, ActivityStore, PeriodStore, AwarenessStore, AWARENESS_KEEP_MS, LessonStore, lessonScore, PlaybookVersionStore, HarnessStore, createGeminiEmbedder, type Embedder, type ProjectRecord, type StoredMessage } from '@yuri/memory-engine';
 import { findProjectRoot } from './projects/project-context';
 import { VaultService, VaultWriteError } from './vault/vault-service';
 import { obsidianUri, resolveVaultRoots, toWriteRel } from './vault/vault-roots';
@@ -33,6 +33,7 @@ import { detectorsOn, runDetectors } from './awareness/detectors';
 import { SuggestionService, type SuggestionAction } from './awareness/suggestion-service';
 import { AWARENESS_BLOCK_CHARS, LESSONS_BLOCK_CHARS } from './brain/conversation-budget';
 import { lessonsBlock } from './lessons/lessons-block';
+import { applySelfEdit, undoPlaybookChange, type SelfEditDeps } from './lessons/self-edit';
 import { parseActivityPageRequest } from './activity-page';
 import { UsageMeter } from './usage-meter';
 import { SpendLedger } from './spend/ledger';
@@ -287,6 +288,34 @@ export class DaemonServer {
   private lessons(): LessonStore {
     if (!this.lessonStore) this.lessonStore = new LessonStore();
     return this.lessonStore;
+  }
+  /** Changes Yuri made to her own playbook (yuri_self_edit), whole-file snapshots for Undo. */
+  private readonly playbookVersions = new PlaybookVersionStore();
+  /** What yuri_self_edit and Undo read and write: ~/.yuri/playbook.md and nothing else. */
+  private selfEditDeps(): SelfEditDeps {
+    return {
+      read: () => this.readYuriFile('playbook.md') ?? '',
+      write: (text) => this.writeYuriFileOrThrow('playbook.md', text),
+      versions: this.playbookVersions,
+      // A deliberate yes on screen (a self_change card, never grouped, never "Always"); no window → no.
+      ask: async (need) => ['once', 'always'].includes(await this.askBackgroundCard(need)),
+      now: () => Date.now(),
+      onChange: () => {
+        this.broadcast(this.playbookChangesMessage());
+        activityLog.record({ kind: 'system', status: 'ok', title: 'playbook · changed by Yuri', detail: 'She edited her playbook. It applies from her next session; Undo is in Settings.' });
+      },
+    };
+  }
+  /** The last 7 days of her playbook changes, for the "Changed by Yuri · Undo" lines. */
+  private playbookChangesMessage(): Record<string, unknown> {
+    try {
+      const rows = this.playbookVersions.since(Date.now() - 7 * 86_400_000)
+        .map((v) => ({ id: v.id, ts: v.ts, section: v.section, kind: v.kind, revertedAt: v.revertedAt }));
+      return { type: 'playbook_changes', rows };
+    } catch (err) {
+      console.error('[YURI:daemon] playbook changes failed:', err);
+      return { type: 'playbook_changes', rows: [] };
+    }
   }
   /** The "What I've learned" prompt block: the top-scoring lessons, as notes. Local read only. */
   private lessonsText(): string {
@@ -1967,6 +1996,7 @@ export class DaemonServer {
       activityLog.prune();
       this.specialistDecisions.prune(90 * 24 * 60 * 60 * 1000);
       this.pruneAwareness();
+      try { this.playbookVersions.pruneOlderThan(Date.now() - 30 * 86_400_000); } catch (err) { console.error('[YURI:daemon] playbook versions prune failed:', err); }
     }, 60 * 60 * 1000);
 
     activityLog.onChange = (event) => {
@@ -2003,6 +2033,7 @@ export class DaemonServer {
         { type: 'brain_tasks', tasks: brain.tasks.list() },
         ...(this.suggestions?.pending() ?? []).map((suggestion) => ({ type: 'suggestion', suggestion })),
         this.lessonsStateMessage(),
+        this.playbookChangesMessage(),
         { type: 'mcp_servers_update', servers: this.mcpManager.getStatus() },
         { type: 'project_dirs', dirs: this.config.projectDirs || [] },
         { type: 'engagement_config', config: this.publicEngagementConfig() },
@@ -2483,6 +2514,14 @@ export class DaemonServer {
       connectorsContext: () => this.connectorHub ? connectorsThinkerContext(connectorsPromptInput(this.connectorHub.views())) : '',
       harnessEnabled: () => isHarnessEnabled(this.config.ai),
       aroundYou: () => this.aroundYouText(),
+      learn: async (text) => {
+        const lesson = text.replace(/\s+/g, ' ').trim();
+        if (!lesson) return 'Nothing to learn: the text was empty.';
+        this.lessons().record({ text: lesson, source: 'spoken', ts: Date.now() });
+        this.broadcast(this.lessonsStateMessage());
+        return 'Learned. It is in your notes from now on, and the user can see or delete it in Settings.';
+      },
+      selfEdit: (edit) => applySelfEdit(edit, this.selfEditDeps()),
       lessons: () => this.lessonsText(),
       whatHappened: async (range) => {
         const r = whatHappenedRange(range, Date.now());
@@ -4246,6 +4285,14 @@ ${agentsPromptBlock(agents)}` }] }],
         }
         break;
       }
+
+      // "Changed by Yuri · Undo" on a playbook change: restores the exact file, only if nothing changed since.
+      case 'undo_playbook_change':
+        if (typeof payload.versionId === 'number') {
+          const r = undoPlaybookChange(payload.versionId, this.selfEditDeps());
+          if (!r.ok) this.send(ws, { type: 'error', message: r.error });
+        }
+        break;
 
       // The "What I've learned" list: Delete removes a lesson for good; there is no editing.
       case 'delete_lesson':

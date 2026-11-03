@@ -419,7 +419,17 @@ const LESSON_SOURCE: Record<string, string> = { spoken: 'you said so', ui: 'your
 export function LessonsSettings({ onSend }: { onSend: (msg: Record<string, unknown>) => void }) {
   const lessons = useLessonsStore((st) => st.lessons)
   if (lessons === null) return null
-  if (lessons.length === 0) return <p className="fhint" style={{ marginTop: 0 }}>Nothing yet. Corrections you give her, and how her offers land, show up here.</p>
+  return (
+    <>
+      <PlaybookChanges onSend={onSend} />
+      {lessons.length === 0
+        ? <p className="fhint" style={{ marginTop: 0 }}>Nothing yet. Corrections you give her, and how her offers land, show up here.</p>
+        : <LessonList lessons={lessons} onSend={onSend} />}
+    </>
+  )
+}
+
+function LessonList({ lessons, onSend }: { lessons: NonNullable<ReturnType<typeof useLessonsStore.getState>['lessons']>; onSend: (msg: Record<string, unknown>) => void }) {
   return (
     <ul className="lessons">
       {lessons.map((l) => (
@@ -432,6 +442,31 @@ export function LessonsSettings({ onSend }: { onSend: (msg: Record<string, unkno
           <button type="button" className="btn danger" onClick={() => onSend({ type: 'delete_lesson', id: l.id })} aria-label={`Delete lesson: ${l.text}`}>
             Delete
           </button>
+        </li>
+      ))}
+    </ul>
+  )
+}
+
+/** "Changed by Yuri · Undo": her own playbook edits from the last 7 days. Undo restores the file
+ *  exactly as it was, and the daemon refuses it (with a message) if the playbook changed since. */
+function PlaybookChanges({ onSend }: { onSend: (msg: Record<string, unknown>) => void }) {
+  const changes = useLessonsStore((st) => st.changes)
+  if (changes.length === 0) return null
+  return (
+    <ul className="lessons playbook-changes">
+      {changes.map((c) => (
+        <li key={c.id} className="lesson">
+          <div className="lesson-text">
+            Changed by Yuri · {c.kind === 'append' ? 'added' : 'rewrote'} the “{c.section}” section of her playbook
+          </div>
+          <div className="lesson-meta">
+            {new Date(c.ts).toLocaleString([], { weekday: 'short', hour: '2-digit', minute: '2-digit' })}
+            {c.revertedAt !== undefined && ' · undone'}
+          </div>
+          {c.revertedAt === undefined && (
+            <button type="button" className="btn" onClick={() => onSend({ type: 'undo_playbook_change', versionId: c.id })}>Undo</button>
+          )}
         </li>
       ))}
     </ul>

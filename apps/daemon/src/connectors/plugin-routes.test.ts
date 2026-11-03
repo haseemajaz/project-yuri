@@ -162,6 +162,26 @@ describe('plugin routes', () => {
     expect(whatHappened).toHaveBeenCalledTimes(1);
   });
 
+  it('learn and self_edit pass through for her own sessions and are refused for roll-ups and specialist runs', async () => {
+    const learn = vi.fn(async () => 'Learned.');
+    const selfEdit = vi.fn(async () => 'Added.');
+    const deps = createPluginDeps(sources({
+      sessionKind: async (s) => (s === 'sum' ? 'summary' : 'think'),
+      sessionSpecialistId: async (s) => (s === 'spec' ? 'sp1' : undefined),
+      learn, selfEdit,
+    }));
+    expect((await handlePluginCall('learn', { sessionID: 'ses', text: 'Deploy with pnpm.' }, deps)).json).toEqual({ value: 'Learned.' });
+    expect(learn).toHaveBeenCalledWith('Deploy with pnpm.');
+    expect((await handlePluginCall('self_edit', { sessionID: 'ses', file: 'playbook', section: 'Deploys', content: 'use pnpm' }, deps)).json).toEqual({ value: 'Added.' });
+    expect(selfEdit).toHaveBeenCalledWith({ file: 'playbook', section: 'Deploys', content: 'use pnpm' });
+    for (const sid of ['sum', 'spec']) {
+      expect((await handlePluginCall('learn', { sessionID: sid, text: 'x' }, deps)).json).toEqual({ error: expect.any(String) });
+      expect((await handlePluginCall('self_edit', { sessionID: sid, file: 'playbook', section: 'a', content: 'b' }, deps)).json).toEqual({ error: expect.any(String) });
+    }
+    expect(learn).toHaveBeenCalledTimes(1);
+    expect(selfEdit).toHaveBeenCalledTimes(1);
+  });
+
   it('brief carries the around-you block for a think only, never a job, specialist or summary', async () => {
     const deps = createPluginDeps(sources({
       sessionKind: async (s) => (s === 'job' ? 'job' : s === 'summary' ? 'summary' : 'think'),

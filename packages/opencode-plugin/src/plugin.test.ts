@@ -59,11 +59,11 @@ describe('yuri opencode plugin', () => {
     expect(plugin.id).toBe('yuri');
   });
 
-  it('registers the nine yuri tools with JSON Schema inputs', async () => {
+  it('registers every yuri tool with JSON Schema inputs', async () => {
     const { tools, namespaces } = await setup();
     expect(namespaces).toEqual([expect.objectContaining({ name: 'yuri' })]);
     expect(tools.map((t) => t.name).sort()).toEqual(
-      ['ask_user', 'delegate', 'note_read', 'note_update', 'notes_search', 'notify', 'person', 'recall', 'remember', 'what_happened'],
+      ['ask_user', 'delegate', 'learn', 'note_read', 'note_update', 'notes_search', 'notify', 'person', 'recall', 'remember', 'self_edit', 'what_happened'],
     );
     for (const t of tools) {
       expect(t.options?.namespace).toBe('yuri');

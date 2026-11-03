@@ -50,6 +50,8 @@ export {
 export type {
   StoredLesson, LessonInput, LessonSource, LessonStatus, ScoreableLesson,
 } from './lesson-store';
+export { PlaybookVersionStore } from './playbook-version-store';
+export type { PlaybookVersion, PlaybookVersionInput } from './playbook-version-store';
 export { ProjectStore, projectSlug } from './project-store';
 export type { ProjectRecord } from './project-store';
 export type { WorkLogEntry, HistoryQuery, HistoryPage, HistoryRow } from './work-log-store';

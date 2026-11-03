@@ -1,7 +1,7 @@
 import { approvalWho, type ApprovalReply, type ApprovalRequest } from '../stores/permissions'
 
 /** Kinds the codebase treats as needing a deliberate yes: never answered in bulk, always a card of their own. */
-const SOLO_KINDS: ReadonlySet<string> = new Set(['routine_allow_changes', 'specialist_rights', 'destructive_shell', 'over_budget', 'harness_proposal'])
+const SOLO_KINDS: ReadonlySet<string> = new Set(['routine_allow_changes', 'specialist_rights', 'destructive_shell', 'over_budget', 'harness_proposal', 'self_change'])
 export const isSoloApproval = (r: { kind?: string }): boolean => !!r.kind && SOLO_KINDS.has(r.kind)
 
 /**

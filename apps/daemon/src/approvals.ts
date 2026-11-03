@@ -23,7 +23,7 @@ import type { PermissionReply, PermissionRequest } from './brain/permissions';
 
 export interface ApprovalNeed {
   /** Groups "Always": approving one force-push does not approve a file write. */
-  kind: 'write_outside_projects' | 'destructive_shell' | 'connector_write' | 'routine_allow_changes' | 'specialist_rights' | 'agent_shell' | 'agent_write' | 'agent_tool' | 'over_budget' | 'harness_proposal';
+  kind: 'write_outside_projects' | 'destructive_shell' | 'connector_write' | 'routine_allow_changes' | 'specialist_rights' | 'agent_shell' | 'agent_write' | 'agent_tool' | 'over_budget' | 'harness_proposal' | 'self_change';
   action: string;
   target: string;
   /** What "Always" will allow, when that is not just `target` (shown on the button). */

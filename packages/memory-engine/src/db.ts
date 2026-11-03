@@ -280,6 +280,19 @@ export function migrate(db: DB): void {
     );
     CREATE INDEX IF NOT EXISTS idx_lessons_status_ts ON lessons (status, ts DESC);
 
+    -- Changes Yuri made to her own ~/.yuri/playbook.md (yuri_self_edit), with whole-file
+    -- before/after snapshots: Undo restores the exact file, and only while nothing changed since.
+    CREATE TABLE IF NOT EXISTS playbook_versions (
+      id          INTEGER PRIMARY KEY,
+      ts          INTEGER NOT NULL,
+      section     TEXT NOT NULL,
+      kind        TEXT NOT NULL,
+      before_md   TEXT NOT NULL,
+      after_md    TEXT NOT NULL,
+      reverted_at INTEGER
+    );
+    CREATE INDEX IF NOT EXISTS idx_playbook_versions_ts ON playbook_versions (ts DESC);
+
     -- Code projects the user works on with her. The prose (stack, rules, open
     -- tasks) lives in ~/.yuri/projects/<slug>.md; this is what finds it — by
     -- folder — and what says which one is current.

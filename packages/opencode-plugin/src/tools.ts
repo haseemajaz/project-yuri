@@ -64,6 +64,30 @@ export const TOOLS: YuriTool[] = [
     body: (i, ctx) => ({ sessionID: ctx.sessionID, content: s(i.content), type: s(i.type) }),
   },
   {
+    name: 'learn',
+    description:
+      "Record one lesson for yourself: a corrected way of doing something the user wants (\"Deploy with pnpm, not npm.\"). One imperative sentence. It joins your What I've learned notes; the user can see and delete it.",
+    input: { type: 'object', properties: { text: str('The lesson, one imperative sentence.') }, required: ['text'] },
+    method: 'learn',
+    body: (i, ctx) => ({ sessionID: ctx.sessionID, text: s(i.text) }),
+  },
+  {
+    name: 'self_edit',
+    description:
+      "Edit your own playbook (playbook.md), one '## section' at a time. A new section is added at once (the user can undo it); rewriting an existing section asks the user on screen first. Only the playbook — never identity, policy, people or the vault.",
+    input: {
+      type: 'object',
+      properties: {
+        file: { type: 'string', enum: ['playbook'], description: 'Always "playbook".' },
+        section: str('The section heading, without ##.'),
+        content: str('The whole body of that section (no # or ## headings).'),
+      },
+      required: ['file', 'section', 'content'],
+    },
+    method: 'self_edit',
+    body: (i, ctx) => ({ sessionID: ctx.sessionID, file: s(i.file), section: s(i.section), content: s(i.content) }),
+  },
+  {
     name: 'person',
     description: 'Look up what Yuri knows about a person by name.',
     input: { type: 'object', properties: { name: str("The person's name.") }, required: ['name'] },

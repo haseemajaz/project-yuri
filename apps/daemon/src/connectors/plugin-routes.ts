@@ -21,6 +21,10 @@ export interface PluginRouteDeps {
   recall(q: string): Promise<string>;
   /** Awareness rows for a time range (awareness/what-happened.ts); local DB only, no model call. */
   whatHappened?(sessionID: string, range: { at?: string; from?: string; to?: string; query?: string }): Promise<string>;
+  /** yuri_learn: one lesson in her own words (lessons/*). */
+  learn?(sessionID: string, text: string): Promise<string>;
+  /** yuri_self_edit: a section of her own playbook.md (lessons/self-edit.ts). */
+  selfEdit?(sessionID: string, edit: { file: string; section: string; content: string }): Promise<string>;
   remember(sessionID: string, i: { content: string; type: string }): Promise<string>;
   person(name: string): Promise<string>;
   notesSearch(q: string): Promise<string>;
@@ -68,6 +72,14 @@ export async function handlePluginCall(
     switch (method) {
       case 'brief': return ok(await deps.brief(need('sessionID')));
       case 'recall': return ok(await deps.recall(need('query')));
+      case 'learn': {
+        if (!deps.learn) throw new PluginError('Learning is not available here.');
+        return ok(await deps.learn(need('sessionID'), need('text')));
+      }
+      case 'self_edit': {
+        if (!deps.selfEdit) throw new PluginError('Editing the playbook is not available here.');
+        return ok(await deps.selfEdit(need('sessionID'), { file: need('file'), section: need('section'), content: need('content') }));
+      }
       case 'what_happened': {
         if (!deps.whatHappened) throw new PluginError('Awareness is not available here.');
         const pick = (k: string) => opt(k) || undefined;
@@ -157,6 +169,10 @@ export interface PluginSources {
   lessons?(): string;
   /** yuri_what_happened: the formatted awareness lines for a range, or a refusal for the model. */
   whatHappened?(range: { at?: string; from?: string; to?: string; query?: string }): Promise<string>;
+  /** yuri_learn: record one lesson (source 'spoken'); the answer is for the model. */
+  learn?(text: string): Promise<string>;
+  /** yuri_self_edit: applySelfEdit over her playbook; the answer is for the model. */
+  selfEdit?(edit: { file: string; section: string; content: string }): Promise<string>;
   /** agents/save-memory.ts saveMemoryFor (schedule guard + embedding). */
   saveMemory(content: string, key: string, type: string): Promise<{ ok: true; memory: unknown } | { ok: false; error: string }>;
   person(name: string): string;
@@ -365,6 +381,17 @@ export function pluginHandlers(src: PluginSources & BrainRunSources, now: () => 
       },
       async recall(q) {
         return (await src.context(q)) || 'Nothing relevant remembered.';
+      },
+      // Self-management is Yuri's: a roll-up never writes, and a specialist never manages her.
+      async learn(sessionID, text) {
+        await refuseSpecialistOrSummary(sessionID, 'A specialist run cannot change what Yuri has learned.');
+        if (!src.learn) throw new PluginError('Learning is not available here.');
+        return src.learn(text);
+      },
+      async selfEdit(sessionID, edit) {
+        await refuseSpecialistOrSummary(sessionID, 'A specialist run cannot edit Yuri\'s playbook.');
+        if (!src.selfEdit) throw new PluginError('Editing the playbook is not available here.');
+        return src.selfEdit(edit);
       },
       async whatHappened(sessionID, range) {
         // A roll-up summarises only the day summaries it is given.

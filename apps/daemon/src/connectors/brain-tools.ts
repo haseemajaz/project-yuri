@@ -66,6 +66,30 @@ const DEFS: BrainToolDef[] = [
     body: (a) => ({ content: a.content, type: a.type }),
   },
   {
+    name: 'yuri_learn',
+    description: "Record one lesson for yourself: a corrected way of doing something the user wants (\"Deploy with pnpm, not npm.\"). One imperative sentence. It joins your What I've learned notes; the user can see and delete it.",
+    inputSchema: { type: 'object', properties: { text: str('The lesson, one imperative sentence.') }, required: ['text'] },
+    annotations: { readOnlyHint: false },
+    method: 'learn',
+    body: (a) => ({ text: a.text }),
+  },
+  {
+    name: 'yuri_self_edit',
+    description: "Edit your own playbook (playbook.md), one '## section' at a time. A new section is added at once (the user can undo it); rewriting an existing section asks the user on screen first. Only the playbook — never identity, policy, people or the vault.",
+    inputSchema: {
+      type: 'object',
+      properties: {
+        file: { type: 'string', enum: ['playbook'], description: 'Always "playbook".' },
+        section: str('The section heading, without ##.'),
+        content: str('The whole body of that section (no # or ## headings).'),
+      },
+      required: ['file', 'section', 'content'],
+    },
+    annotations: { readOnlyHint: false },
+    method: 'self_edit',
+    body: (a) => ({ file: a.file, section: a.section, content: a.content }),
+  },
+  {
     name: 'yuri_person',
     description: 'Look up what Yuri knows about a person by name.',
     inputSchema: { type: 'object', properties: { name: str("The person's name.") }, required: ['name'] },
