@@ -26,6 +26,9 @@ import { useUsageStore } from '../stores/usage'
 import { useSpendStore } from '../stores/spend'
 import { useBrainTasksStore } from '../stores/brainTasks'
 import { useCalendarStore } from '../stores/calendar'
+import { useSuggestionsStore } from '../stores/suggestions'
+import { useLessonsStore } from '../stores/lessons'
+import { parseSuggestion } from '../lib/suggestions'
 import { useModelsStore } from '../stores/models'
 import { useThinkerStore } from '../stores/thinker'
 import { lostPrimary } from '../lib/session-role'
@@ -592,6 +595,19 @@ export function useDaemonSocket(port = 9600, onProjectDirs?: ProjectDirsCallback
             if (typeof payload.routineId === 'string' && Array.isArray(payload.runs)) {
               useRoutinesStore.getState().setRuns(payload.routineId, payload.runs);
             }
+            break;
+          // Yuri's proactive offers (daemon awareness/suggestion-service.ts): broadcast, replayed on join.
+          case 'suggestion': {
+            const sug = parseSuggestion(payload.suggestion);
+            if (sug) useSuggestionsStore.getState().add(sug);
+            break;
+          }
+          case 'suggestion_resolved':
+            if (typeof payload.id === 'string') useSuggestionsStore.getState().resolve(payload.id);
+            break;
+          // What she learned from feedback: join snapshot + every change.
+          case 'lessons_state':
+            useLessonsStore.getState().set(payload.lessons);
             break;
           // Broadcast to every window; only the dashboard mounts RoutineResultCard, so it opens once.
           case 'routine_result':

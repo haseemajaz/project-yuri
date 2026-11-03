@@ -23,6 +23,14 @@ describe('LessonStore', () => {
     expect(rows[1].supersededBy).toBeUndefined();
   });
 
+  it('delete() removes one lesson for good and reports whether it existed', () => {
+    const a = store.record({ text: 'a', source: 'ui', ts: 1 });
+    const b = store.record({ text: 'b', source: 'ui', ts: 2 });
+    expect(store.delete(a)).toBe(true);
+    expect(store.delete(a)).toBe(false);
+    expect(store.list('all').map((l) => l.id)).toEqual([b]);
+  });
+
   it('dedupes an EXACT duplicate among active rows: existing id, nothing bumped', () => {
     const first = store.record({ text: 'same text', source: 'spoken', ts: 1_000, detail: { from: 'window-1' } });
     const again = store.record({ text: 'same text', source: 'ui', ts: 2_000, detail: { from: 'window-2' } });

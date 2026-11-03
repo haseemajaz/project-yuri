@@ -134,6 +134,11 @@ export class LessonStore {
     return positive.slice(0, cap).map(({ lesson }) => lesson);
   }
 
+  /** The user's Delete in the lessons list: gone for good, not superseded. True if it existed. */
+  delete(id: number): boolean {
+    return this.db.prepare('DELETE FROM lessons WHERE id = ?').run(id).changes > 0;
+  }
+
   /** Rows deleted. */
   pruneOlderThan(ts: number): number {
     return this.db.prepare('DELETE FROM lessons WHERE ts < ?').run(ts).changes;

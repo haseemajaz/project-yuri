@@ -145,6 +145,16 @@ describe('SuggestionService', () => {
     expect(h.of('suggestion_resolved')).toEqual([]);
   });
 
+  it('every rating tells the daemon the lessons changed (so the lessons list refreshes)', () => {
+    const changed: number[] = [];
+    const h = harness();
+    const svc = new SuggestionService({ ...(h.svc as any).deps, onLessonsChange: () => changed.push(1) });
+    svc.tick();
+    const id = svc.pending()[0].id;
+    svc.feedback(id, 'helpful');
+    expect(changed).toEqual([1]);
+  });
+
   it('the daily budget persists in kv', () => {
     const cands = [1, 2, 3, 4].map((i) => cand({ key: `repeated-failure:s${i}`, sessionKey: `s${i}` }));
     const h = harness({ candidates: cands });

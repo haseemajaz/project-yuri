@@ -3,6 +3,7 @@ import { useSettingsStore, type SettingsConfig, type SettingsUpdate } from '../.
 import { useVaultStore } from '../../stores/vault'
 import { useConnectionStore } from '../../stores/connection'
 import { useThinkerStore } from '../../stores/thinker'
+import { useLessonsStore } from '../../stores/lessons'
 import {
   addFallback, agentOptions, capabilityNotes, draftForAgent, effortOptions, fallbackCandidates, fromSetting, MAX_FALLBACKS,
   opencodeOnly, setTierModel, toUpdate, withLiveStatus,
@@ -405,5 +406,34 @@ export function NotchSettingsSection() {
         onChange={set}
       />
     </Section>
+  )
+}
+
+const LESSON_SOURCE: Record<string, string> = { spoken: 'you said so', ui: 'your feedback', implicit: 'how her offers landed' }
+
+/**
+ * What Yuri learned from feedback (daemon lesson store). Shown so it is never a hidden
+ * profile: each one says where it came from and how it scores, and Delete removes it for
+ * good. Only lessons that score above zero reach her prompt.
+ */
+export function LessonsSettings({ onSend }: { onSend: (msg: Record<string, unknown>) => void }) {
+  const lessons = useLessonsStore((st) => st.lessons)
+  if (lessons === null) return null
+  if (lessons.length === 0) return <p className="fhint" style={{ marginTop: 0 }}>Nothing yet. Corrections you give her, and how her offers land, show up here.</p>
+  return (
+    <ul className="lessons">
+      {lessons.map((l) => (
+        <li key={l.id} className="lesson">
+          <div className="lesson-text selectable">{l.text}</div>
+          <div className="lesson-meta">
+            {LESSON_SOURCE[l.source] ?? l.source} · {l.score > 0 ? `score ${l.score}` : 'not used'}
+            {l.helpful + l.not_helpful > 0 && ` · ${l.helpful} helpful, ${l.not_helpful} not`}
+          </div>
+          <button type="button" className="btn danger" onClick={() => onSend({ type: 'delete_lesson', id: l.id })} aria-label={`Delete lesson: ${l.text}`}>
+            Delete
+          </button>
+        </li>
+      ))}
+    </ul>
   )
 }

@@ -86,6 +86,8 @@ export interface SuggestionServiceDeps {
   act(s: Suggestion): boolean;
   /** "Show me": focus what the suggestion is about. Optional. */
   show?(s: Suggestion): void;
+  /** A lesson's counters moved (the daemon re-broadcasts the lessons list). */
+  onLessonsChange?(): void;
   now?: () => number;
   timeZone?: string;
   setTimer?: (fn: () => void, ms: number) => () => void;
@@ -187,6 +189,7 @@ export class SuggestionService {
     if (p.rated) return;
     p.rated = true;
     this.deps.lessons.feedback(p.lessonId, kind);
+    this.deps.onLessonsChange?.();
   }
 
   private resolve(id: string, action: string): void {

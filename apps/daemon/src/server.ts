@@ -10,7 +10,7 @@ import { GeminiKeyPool } from './providers/gemini-key-pool';
 import type { ProjectHooks, ToolAgent } from './agents/tool-agent';
 import { randomBytes } from 'node:crypto';
 import type { MCPServerManager } from './mcp/server-manager';
-import { persistentMemory, addDays, ConversationStore, MAIN_CONVERSATION_ID, migrateToMainThread, getDb, localDayKey, localDayBounds, PersonStore, ProjectStore, RoutineStore, SpecialistStore, SpecialistDecisionStore, SpendStore, ThreadStore, VaultIndex, UsageStore, WorkLogStore, ActivityStore, PeriodStore, AwarenessStore, AWARENESS_KEEP_MS, LessonStore, HarnessStore, createGeminiEmbedder, type Embedder, type ProjectRecord, type StoredMessage } from '@yuri/memory-engine';
+import { persistentMemory, addDays, ConversationStore, MAIN_CONVERSATION_ID, migrateToMainThread, getDb, localDayKey, localDayBounds, PersonStore, ProjectStore, RoutineStore, SpecialistStore, SpecialistDecisionStore, SpendStore, ThreadStore, VaultIndex, UsageStore, WorkLogStore, ActivityStore, PeriodStore, AwarenessStore, AWARENESS_KEEP_MS, LessonStore, lessonScore, HarnessStore, createGeminiEmbedder, type Embedder, type ProjectRecord, type StoredMessage } from '@yuri/memory-engine';
 import { findProjectRoot } from './projects/project-context';
 import { VaultService, VaultWriteError } from './vault/vault-service';
 import { obsidianUri, resolveVaultRoots, toWriteRel } from './vault/vault-roots';
@@ -286,6 +286,19 @@ export class DaemonServer {
   private lessons(): LessonStore {
     if (!this.lessonStore) this.lessonStore = new LessonStore();
     return this.lessonStore;
+  }
+  /** The active lessons with their deterministic score, for the "What I've learned" list. */
+  private lessonsStateMessage(): Record<string, unknown> {
+    try {
+      const now = Date.now();
+      const lessons = this.lessons().list('active').map((l) => ({
+        id: l.id, text: l.text, source: l.source, ts: l.ts, helpful: l.helpful, not_helpful: l.not_helpful, score: lessonScore(l, now),
+      }));
+      return { type: 'lessons_state', lessons };
+    } catch (err) {
+      console.error('[YURI:daemon] lessons state failed:', err);
+      return { type: 'lessons_state', lessons: [] };
+    }
   }
   /** Proactive suggestions over the awareness rows (awareness/suggestion-service.ts). */
   private suggestions: SuggestionService | null = null;
@@ -997,6 +1010,7 @@ export class DaemonServer {
       config: () => (this.config.awareness ?? DEFAULT_AWARENESS_CONFIG).proactive,
       // Handed to Yuri as the user's own typed yes: she decides what to do, and every step she
       // takes asks on screen as it always does. Without a voice session there is no one to hand it to.
+      onLessonsChange: () => this.broadcast(this.lessonsStateMessage()),
       act: (s) => {
         const session = this.activeSession;
         if (!session) return false;
@@ -1978,6 +1992,7 @@ export class DaemonServer {
         this.tasksStateMessage(),
         { type: 'brain_tasks', tasks: brain.tasks.list() },
         ...(this.suggestions?.pending() ?? []).map((suggestion) => ({ type: 'suggestion', suggestion })),
+        this.lessonsStateMessage(),
         { type: 'mcp_servers_update', servers: this.mcpManager.getStatus() },
         { type: 'project_dirs', dirs: this.config.projectDirs || [] },
         { type: 'engagement_config', config: this.publicEngagementConfig() },
@@ -4219,6 +4234,11 @@ ${agentsPromptBlock(agents)}` }] }],
         }
         break;
       }
+
+      // The "What I've learned" list: Delete removes a lesson for good; there is no editing.
+      case 'delete_lesson':
+        if (typeof payload.id === 'number' && this.lessons().delete(payload.id)) this.broadcast(this.lessonsStateMessage());
+        break;
 
       // A suggestion card's buttons (Do it / Show me / Not now / helpful / not helpful).
       case 'suggestion_feedback':

@@ -6,7 +6,7 @@ import { useEngagementStore, type EngagementConfig } from '../../stores/engageme
 import { useSettingsStore, type SettingsUpdate } from '../../stores/settings'
 import { loadArea, saveArea, type SettingsArea } from '../../lib/settings-areas'
 import { Icon, Section, Switch } from '../ui'
-import { AdvancedSettings, MemoryVaultSettings, NotchSettingsSection, BrainSettings, VoiceSettings } from './SettingsSections'
+import { AdvancedSettings, LessonsSettings, MemoryVaultSettings, NotchSettingsSection, BrainSettings, VoiceSettings } from './SettingsSections'
 import { PermissionsSettings } from './PermissionsSettings'
 import { SettingsNav } from './SettingsNav'
 
@@ -292,6 +292,12 @@ export default function SettingsView({
               <div id="settings-memory-vault">
                 <Section title="Memory vault">
                   <MemoryVaultSettings onSend={onSend} />
+                </Section>
+              </div>
+
+              <div id="settings-lessons">
+                <Section title="What I've learned" note="From your corrections and how her offers landed. The best of these go into her prompt.">
+                  <LessonsSettings onSend={onSend} />
                 </Section>
               </div>
             </>
