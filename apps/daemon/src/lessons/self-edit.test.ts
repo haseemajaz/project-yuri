@@ -1,5 +1,5 @@
 import { describe, expect, it } from 'vitest';
-import { applySelfEdit, planSelfEdit, undoPlaybookChange, type SelfEditDeps } from './self-edit';
+import { applySelfEdit, planSelfEdit, proposeSection, undoPlaybookChange, type SelfEditDeps } from './self-edit';
 
 const PB = '## Deploys\nuse npm\n\n## Tone\nshort answers\n';
 
@@ -101,5 +101,28 @@ describe('undoPlaybookChange', () => {
     await applySelfEdit({ file: 'playbook', section: 'Reviews', content: 'x' }, h.d);
     h.d.write(`${h.file()}\n## Later\nmore\n`);
     expect(undoPlaybookChange(1, h.d)).toEqual({ ok: false, error: expect.stringMatching(/changed since/i) });
+  });
+});
+
+describe('proposeSection (the weekly consolidator\'s offer)', () => {
+  it('always asks, even for a new section — no one in the conversation asked for it', async () => {
+    const h = deps({ yes: false });
+    expect(await proposeSection('Reviews', 'read the diff first', h.d)).toMatch(/declined|no/i);
+    expect(h.asked).toEqual([expect.objectContaining({ kind: 'self_change' })]);
+    expect(h.file()).toBe(PB);
+  });
+
+  it('a yes writes the new section, versioned', async () => {
+    const h = deps({ yes: true });
+    await proposeSection('Reviews', 'read the diff first', h.d);
+    expect(h.file()).toContain('## Reviews\nread the diff first');
+    expect(h.versions).toHaveLength(1);
+  });
+
+  it('never offers to rewrite an existing section', async () => {
+    const h = deps({ yes: true });
+    expect(await proposeSection('Deploys', 'use pnpm', h.d)).toMatch(/already/i);
+    expect(h.asked).toEqual([]);
+    expect(h.file()).toBe(PB);
   });
 });

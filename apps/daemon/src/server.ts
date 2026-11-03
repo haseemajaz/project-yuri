@@ -33,7 +33,8 @@ import { detectorsOn, runDetectors } from './awareness/detectors';
 import { SuggestionService, type SuggestionAction } from './awareness/suggestion-service';
 import { AWARENESS_BLOCK_CHARS, LESSONS_BLOCK_CHARS } from './brain/conversation-budget';
 import { lessonsBlock } from './lessons/lessons-block';
-import { applySelfEdit, undoPlaybookChange, type SelfEditDeps } from './lessons/self-edit';
+import { applySelfEdit, proposeSection, undoPlaybookChange, type SelfEditDeps } from './lessons/self-edit';
+import { CONSOLIDATE_TIMEOUT_MS, LessonConsolidator } from './lessons/consolidator';
 import { parseActivityPageRequest } from './activity-page';
 import { UsageMeter } from './usage-meter';
 import { SpendLedger } from './spend/ledger';
@@ -364,6 +365,21 @@ export class DaemonServer {
       : activityLog.update(a.refId, { status: a.status, detail: a.detail })),
   });
   private periodRollerTimer: NodeJS.Timeout | null = null;
+  /** Weekly lesson tidy-up (lessons/consolidator.ts): same readiness as the roller, ≤ 1 run a week. */
+  private lessonConsolidator = new LessonConsolidator({
+    now: () => Date.now(),
+    kv: this.threadStore,
+    lessons: { list: (s) => this.lessons().list(s), supersede: (id, by) => this.lessons().supersede(id, by), topLessons: (n, now) => this.lessons().topLessons(n, now) },
+    judge: async (prompt) => (await brain.judge(prompt, { runId: `lessons-${localDayKey(Date.now())}`, timeoutMs: CONSOLIDATE_TIMEOUT_MS, label: 'Yuri tidying lessons' }))?.text ?? '',
+    thinkerReady: () => brain.statusFor('summary').state === 'ready',
+    brainBusy: () => this.brainBusy(),
+    proposeSection: (section, content) => proposeSection(section, content, this.selfEditDeps()),
+    record: (a) => {
+      if (a.status === 'running') activityLog.record({ kind: 'think', status: 'running', title: a.title, detail: a.detail, refId: a.refId });
+      else activityLog.update(a.refId, { status: a.status, detail: a.detail });
+      if (a.status === 'ok') this.broadcast(this.lessonsStateMessage());
+    },
+  });
   /** Set by stop(): a thinker warm that finishes during shutdown must not start the roller. */
   private stopped = false;
   /** Project studies run on her opencode outside the job manager; a roll-up waits for them too. */
@@ -992,8 +1008,10 @@ export class DaemonServer {
   /** Check for ready roll-ups now, then hourly. index.ts calls this once the thinker has warmed. */
   startPeriodRoller(): void {
     if (this.stopped || this.periodRollerTimer) return;
-    void this.periodRoller.tick();
-    this.periodRollerTimer = setInterval(() => { void this.periodRoller.tick(); }, 60 * 60 * 1000);
+    // The lesson tidy-up goes after the roll-up, never alongside it: one tool-free run at a time.
+    const rollThenTidy = () => { void this.periodRoller.tick().then(() => this.lessonConsolidator.tick()); };
+    rollThenTidy();
+    this.periodRollerTimer = setInterval(rollThenTidy, 60 * 60 * 1000);
     if ((this as any).harnessLearner) {
       void (this as any).harnessLearner.tick();
       (this as any).harnessLearnerTimer = setInterval(() => { void (this as any).harnessLearner.tick(); }, 60 * 60 * 1000);

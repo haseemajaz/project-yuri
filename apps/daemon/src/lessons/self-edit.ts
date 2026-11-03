@@ -87,6 +87,28 @@ export async function applySelfEdit(args: { file: string; section: string; conte
     : `Rewrote the "${section}" section of my playbook.`;
 }
 
+/** The weekly consolidator's offer of a NEW section for a lesson that keeps proving useful.
+ *  Nobody in a conversation asked for it, so it always asks — and it never rewrites. */
+export async function proposeSection(section: string, content: string, d: SelfEditDeps): Promise<string> {
+  const current = d.read();
+  const plan = planSelfEdit(current, section, content);
+  if ('error' in plan) return `Playbook offer dropped: ${plan.error}`;
+  if (plan.kind !== 'append') return `Playbook offer dropped: a "${section.trim()}" section is already there.`;
+  const yes = await d.ask({
+    kind: 'self_change',
+    action: `wants to add a "${section.trim()}" section to her playbook, from a lesson that kept helping`,
+    target: `New section "${section.trim()}"\n${cap(content.trim())}`,
+    once: true,
+    canAlways: false,
+  });
+  if (!yes) return 'Playbook offer declined.';
+  if (d.read() !== current) return 'Playbook offer dropped: the playbook changed while the user was asked.';
+  d.write(plan.next);
+  d.versions.add({ ts: d.now(), section: section.trim(), kind: 'append', before: current, after: plan.next });
+  d.onChange?.();
+  return `Added the "${section.trim()}" section to her playbook.`;
+}
+
 export function undoPlaybookChange(id: number, d: Pick<SelfEditDeps, 'read' | 'write' | 'versions' | 'now' | 'onChange'>): { ok: true } | { ok: false; error: string } {
   const v = d.versions.get(id);
   if (!v) return { ok: false, error: 'There is no such change.' };
