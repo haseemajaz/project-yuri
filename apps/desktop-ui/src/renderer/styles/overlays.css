@@ -206,6 +206,14 @@
    max-width: none;
 }
 
+.toast-eyebrow {
+   font-size: 10px;
+   letter-spacing: .08em;
+   text-transform: uppercase;
+   color: var(--dim);
+   margin-bottom: 2px;
+}
+
 .toast.approval {
    border-color: color-mix(in srgb, var(--warn) 50%, transparent);
 }

@@ -177,7 +177,7 @@ function firstSentence(text: string, max = 140): string {
  * tools from currently-connected MCP servers) and never claims a tool she
  * doesn't have. Sensitive/approval tools are marked so she confirms first.
  */
-export function buildCapabilityBlock(tools: CapabilityTool[]): string {
+export function buildCapabilityBlock(tools: CapabilityTool[], options: { compact?: boolean } = {}): string {
   if (!tools || tools.length === 0) return '';
 
   const byCategory = new Map<string, CapabilityTool[]>();
@@ -191,6 +191,9 @@ export function buildCapabilityBlock(tools: CapabilityTool[]): string {
   const line = (t: CapabilityTool): string => {
     const tier = (t.permissionTier || '').toLowerCase();
     const marker = tier === 'sensitive' || tier === 'approval' ? ' (asks first)' : '';
+    if (options.compact) {
+      return `- ${t.name}${marker}`;
+    }
     return `- ${t.name}${marker} — ${firstSentence(t.description)}`;
   };
 
@@ -245,6 +248,16 @@ export const ORCHESTRATION_PLAYBOOK = [
   '7. Connected-service (mcp_*) tools — when the request belongs to that external service.',
   '8. switch_model — when the user asks about models or hitting quota limits.',
   '',
+  'Multi-step sequences:',
+  '- When a request clearly requires 2–4 sequential safe tools (e.g. read → inspect → note), announce the overall intent once ("Let me check that file and update our notes"), execute the chain without extra conversational turns, and report the finished outcome.',
+  '- Never chain destructive tools (writes, deletes, shell) without the spoken confirmation each one already requires.',
+  '- If any step in the chain fails, stop, report the failure, and ask how to proceed.',
+  '',
+  'Handling ambiguity (the 80/20 rule):',
+  '- If you are ≥80% confident about the user\'s intent, act on the most logical assumption immediately, stating it in your signpost ("Opening the main repo on the feature/auth branch..."). If you were wrong, they will correct you — that is faster than asking.',
+  '- If you are <80% confident OR the action is destructive, do NOT guess and do NOT ask an open-ended question. Ask exactly ONE short closed question with 2–3 concrete options, then act on the answer.',
+  '- Never ask "What would you like me to do?" — always offer specific choices.',
+  '',
   'Keeping the user informed (always):',
   '- BEFORE starting any background or multi-step work, say ONE short sentence about what you are starting, e.g. "On it — I\'ll dig into that and let you know."',
   '- When background work finishes, give a brief spoken result in your own voice.',
@@ -257,8 +270,15 @@ export const ORCHESTRATION_PLAYBOOK = [
   'Speaking (everything you say is heard, not read):',
   '- One to three spoken sentences unless the user asks for a longer explanation. Lead with the answer.',
   '- Use a natural signpost when you start acting — "Got it.", "On it.", "Let\'s see." — one, not a string of them.',
-  '- Never speak formatting: no markdown, bullet points, asterisks, headings, spelled-out URLs, or code. If they need to see something exact, put it on screen with show_dashboard_modal and say it is there.',
+  '- Never speak formatting: no markdown, bullet points, asterisks, headings, spelled-out URLs, or code. If they need to see something exact (a PDF, image, data table/chart, document, or code), put it on screen with show_dashboard_modal or present_content and say it is there.',
   '- For code or file work: say in one sentence what the change does, then make the edit (or show it on screen). Never read code aloud.',
+  '',
+  'Structuring spoken answers (especially after a tool or think result):',
+  '- VERDICT: State the direct answer or outcome in one plain sentence.',
+  '- KEY EVIDENCE: The single most important data point — a file name, a number, a status.',
+  '- NEXT STEP: Offer the immediate next action, or say the full details are on screen.',
+  '- Example: "Your build passed. The lint warning in auth.ts is gone now. Want me to push, or take a look first?"',
+  '- Never recite lists, diffs, or code aloud — put them on screen with present_content and reference them.',
   '',
   'Reading the room (you hear everything, but most of it is not for you):',
   '- The user may be on a phone call, in a meeting, or talking to someone in the room — and the call may be on their PHONE or ANOTHER COMPUTER, so nothing on this Mac tells you. Judge only by whether the words are aimed at you.',
@@ -303,6 +323,8 @@ export interface SystemInstructionParts {
   recentWork?: string;
   /** Which background agents are enabled (agent-policy.ts agentsPromptBlock). */
   agentsContext?: string;
+  /** The live names Yuri may send work to; tool schemas cannot be rebuilt during a voice session. */
+  specialistsContext?: string;
   /** connectorsPromptBlock — which platforms are connected right now. */
   connectorsContext?: string;
   /** conversation-mode.ts buildVoiceModeBlock — which voice mode is on. */
@@ -327,6 +349,7 @@ export function buildSystemInstruction(parts: SystemInstructionParts): string {
   if (parts.projectDirs) sections.push(parts.projectDirs);
   if (parts.modelsContext) sections.push(parts.modelsContext);
   if (parts.agentsContext) sections.push(parts.agentsContext);
+  if (parts.specialistsContext) sections.push(parts.specialistsContext);
   if (parts.connectorsContext) sections.push(parts.connectorsContext);
   if (parts.voiceMode) sections.push(parts.voiceMode);
 

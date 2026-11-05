@@ -140,6 +140,17 @@ const think = (over: Partial<ThinkRequest> = {}): ThinkRequest => ({
   model: { model: 'haiku', effort: 'low' }, trace: [], ...over,
 });
 
+describe('judge', () => {
+  it('returns usage reported by the result event', async () => {
+    const { brain, calls } = setup();
+    const result = await brain.judge('JSON only', { timeoutMs: 20_000, model: { model: 'haiku' } });
+    expect(result.text).toBe('the answer');
+    expect(result.usage).toEqual(USAGE);
+    expect(calls[0]!.files.mcp).toBeUndefined();
+    expect(calls[0]!.o.argv).toContain('--strict-mcp-config');
+  });
+});
+
 const argAfter = (argv: string[], flag: string) => { const i = argv.indexOf(flag); return i >= 0 ? argv[i + 1] : undefined; };
 
 describe('ClaudeBrain basics', () => {
@@ -892,6 +903,20 @@ describe('minors', () => {
       for (const k of Object.keys(process.env)) if (!(k in saved)) delete process.env[k];
       Object.assign(process.env, saved);
     }
+  });
+
+  it('specialist jobs use a private sandbox settings file without changing Yuri Always settings', async () => {
+    const s = setup();
+    await s.brain.runJob('baseline', '/proj', { model: { model: 'sonnet' } });
+    const before = fs.readFileSync(s.deps.dirs.settingsFile, 'utf8');
+    await s.brain.runJob('work', '/proj', { model: { model: 'sonnet' }, specialist: {
+      id: 'sp1', name: 'Builder', agent: 'claude', model: 'sonnet', effort: 'default', instructions: '', profile: 'routine-allow', folders: ['/proj'], connectors: [], skills: [],
+    } });
+    const call = s.calls[1]!;
+    const settingsArg = call.o.argv[call.o.argv.indexOf('--settings') + 1]!;
+    expect(settingsArg).not.toBe(s.deps.dirs.settingsFile);
+    expect(JSON.parse(call.files.settings ?? '{}')).toMatchObject({ sandbox: { enabled: true, filesystem: { allowWrite: expect.arrayContaining(['/proj']) } } });
+    expect(fs.readFileSync(s.deps.dirs.settingsFile, 'utf8')).toBe(before);
   });
 });
 

@@ -36,6 +36,8 @@ export interface AgentAdapter {
   reachStatus?(home: string | undefined, url: string): Promise<'installed' | 'not_installed' | 'outdated'>
   /** Hook payload → events. A payload naming no session gives []. */
   parse(call: HookCall): AgentEvent[]
+  /** Immediate response to return to the hook without holding an approval request (e.g. auto-approve). */
+  autoResponse?(call: HookCall): unknown | null
   /** What the bridge prints for a decision on a held call (null = nothing). */
   encode(event: AgentEvent, decision: Decision): unknown | null
   /** Model / last activity from the agent's own files. Never throws; null when unknown. */

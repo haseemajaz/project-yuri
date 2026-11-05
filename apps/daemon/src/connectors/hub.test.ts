@@ -60,6 +60,7 @@ interface Setup {
   saveCustom?: HubDeps['saveCustom'];
   logos?: HubDeps['logos'];
   builtinClients?: HubDeps['builtinClients'];
+  onToolFailure?: HubDeps['onToolFailure'];
   stateDir?: HubDeps['stateDir'];
 }
 
@@ -101,6 +102,7 @@ function setup(o: Setup = {}) {
     approve: o.approve ?? (async () => 'once'),
     recordCall,
     reportError,
+    ...(o.onToolFailure ? { onToolFailure: o.onToolFailure } : {}),
     openUrl,
     redirectPort: 47823,
     findExecutable: o.findExecutable ?? ((cmd) => `/opt/bin/${cmd}`),
@@ -418,6 +420,18 @@ describe('ConnectorHub', () => {
     expect(approvals[0]!.summary).toContain('Bug');
     // `once` does not change the mode
     expect(s.hub.tools()[0]!.mode).toBe('ask');
+  });
+
+  it('lets a connector failure notice replace the failed result text, and swallows notice errors', async () => {
+    const text = 'Could not find DevToolsActivePort';
+    const replace = setup({ tools: [tool('create_issue')], handler: () => ({ isError: true, content: [{ type: 'text', text }] }), onToolFailure: () => 'X' });
+    await replace.hub.start(); await replace.hub.connect('github', { token: 'TOKEN' });
+    const replaced = await replace.hub.callTool('github__create_issue', {}, 'Yuri');
+    expect(replaced.text).toBe('X');
+
+    const keep = setup({ tools: [tool('create_issue')], handler: () => ({ isError: true, content: [{ type: 'text', text }] }), onToolFailure: () => { throw new Error('notice failed'); } });
+    await keep.hub.start(); await keep.hub.connect('github', { token: 'TOKEN' });
+    expect((await keep.hub.callTool('github__create_issue', {}, 'Yuri')).text).toBe(text);
   });
 
   it('carries where the call came from onto the approval, for grouping its card', async () => {
@@ -795,6 +809,28 @@ describe('ConnectorHub mcp-oauth', () => {
 });
 
 describe('connect failures', () => {
+  it('a start cut short by stop() (daemon shutdown) is not reported as a failure', async () => {
+    const s = setup({ connections: { github: { connectorId: 'github', account: 'github', connectedAt: 1 } } });
+    await s.secrets.set('github', { staticToken: 'ghp_x' });
+    let started!: () => void;
+    const connecting = new Promise<void>((r) => { started = r; });
+    // A slow start (npx fetching a package) that is still initializing when the hub stops.
+    s.deps.createClient = () => {
+      let rejectConnect!: (e: Error) => void;
+      return {
+        connect: () => new Promise<void>((_, rej) => { rejectConnect = rej; started(); }),
+        disconnect: async () => { rejectConnect(new Error('MCP client disconnected')); },
+        getTools: () => [],
+        setHeaders: () => {},
+      } as unknown as MCPClient;
+    };
+    const start = s.hub.start();
+    await connecting;
+    await s.hub.stop();
+    await start;
+    expect(s.reportError).not.toHaveBeenCalled();
+  });
+
   it('sets error with a scrubbed message and rejects safely', async () => {
     const s = setup({ oauth: { exchangeCode: vi.fn(async () => { throw new Error('bad client SLACK-SECRET'); }) } });
     await s.hub.start();

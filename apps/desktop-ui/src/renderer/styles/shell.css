@@ -443,6 +443,9 @@
    above the stage (z-index 7) and would otherwise cover the note reader. */
 .vpanel[data-view="memory"] { width: max(min(620px, calc(100% - 52px)), calc(100% - 500px)); }
 .vpanel[data-view="memory"] .vpanel-body { padding: 0; overflow: hidden; }
+/* Settings has a sidebar and a content column, so it takes the free stage up to the
+   dock too — capped, so a big screen doesn't stretch its text lines past reading width. */
+.vpanel[data-view="settings"] { width: max(min(620px, calc(100% - 52px)), min(calc(100% - 500px), 1100px)); }
 
 .vpanel-body {
    flex: 1;
@@ -601,5 +604,10 @@
 
    .vpanel[aria-hidden="true"] {
       display: none;
+   }
+
+   /* Beats the wide desktop rule above, whose selector is more specific. */
+   .vpanel[data-view="settings"] {
+      width: auto;
    }
 }

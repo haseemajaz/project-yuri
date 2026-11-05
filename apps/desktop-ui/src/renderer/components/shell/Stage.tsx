@@ -1,13 +1,17 @@
+import { useEffect } from 'react'
 import { useUIStore } from '../../stores/ui'
+import { useShowcaseStore } from '../../stores/showcase'
 import type { DisplayState } from '../../stores/connection'
 import Avatar from './Avatar'
+import Satellites from './Satellites'
 import TopBar from './TopBar'
 import Home from './Home'
 import Dock from './Dock'
 import Doing from './Doing'
 import SpendPanel from '../home/SpendPanel'
+import RunDrawer from './RunDrawer'
 import {
-  ActivityView, ChatView, IntegrationsView, MemoryView, ModelsView, RoutinesView, SettingsView, ToolsView, UsageView,
+  ActivityView, ChatView, HarnessView, IntegrationsView, MemoryView, ModelsView, RoutinesView, SettingsView, TeamView, ToolsView, UsageView,
 } from '../views'
 
 /**
@@ -53,8 +57,16 @@ export default function Stage(props: StageProps) {
   const view = useUIStore((s) => s.view)
   const goHome = useUIStore((s) => s.goHome)
 
-  const panelOpen = view !== 'home'
+  const isShowcaseDocked = useShowcaseStore((s) => s.isOpen && s.displayMode === 'docked')
+  const panelOpen = view !== 'home' || isShowcaseDocked
   const engaged = panelOpen
+
+  // If a rail view opens while showcase is docked, minimize showcase so they don't collide
+  useEffect(() => {
+    if (view !== 'home' && isShowcaseDocked) {
+      useShowcaseStore.getState().minimize()
+    }
+  }, [view, isShowcaseDocked])
 
   const toggleScreenShare = () =>
     props.screenSharingActive ? props.onStopScreenShare() : props.onStartScreenShare()
@@ -62,6 +74,7 @@ export default function Stage(props: StageProps) {
   return (
     <main className="stage">
       <Avatar engaged={engaged} />
+      <Satellites />
 
       <TopBar
         displayState={props.displayState}
@@ -99,6 +112,7 @@ export default function Stage(props: StageProps) {
           )}
           {view === 'integrations' && <IntegrationsView onSend={props.onSend} />}
           {view === 'routines' && <RoutinesView onSend={props.onSend} />}
+          {view === 'team' && <TeamView onSend={props.onSend} projectDirs={props.projectDirs} />}
           {view === 'activity' && <ActivityView onSend={props.onSend} />}
           {view === 'usage' && <UsageView />}
           {view === 'models' && (
@@ -118,6 +132,7 @@ export default function Stage(props: StageProps) {
               onSend={props.onSend}
             />
           )}
+          {view === 'harness' && <HarnessView onSend={props.onSend} />}
         </div>
       </section>
 
@@ -144,6 +159,7 @@ export default function Stage(props: StageProps) {
       </button>
 
       <SpendPanel onSend={props.onSend} />
+      <RunDrawer onSend={props.onSend} />
 
       <Dock displayState={props.displayState} onSendText={props.onSendText} onCancelJob={props.onCancelJob} onOpenOpencode={props.onOpenOpencode} onOpenTerminal={props.onOpenTerminal} />
     </main>

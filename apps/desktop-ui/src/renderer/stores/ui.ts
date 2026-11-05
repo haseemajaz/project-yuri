@@ -3,8 +3,8 @@ import { create } from 'zustand'
 /** The rail's views. `home` is not a view — it is the absence of one: the stage
  *  is Yuri's, and nothing has taken it. */
 export type ViewId =
-  | 'home' | 'chat' | 'memory' | 'tools' | 'integrations' | 'routines' | 'activity'
-  | 'usage' | 'models' | 'settings'
+  | 'home' | 'chat' | 'memory' | 'tools' | 'integrations' | 'routines' | 'team' | 'activity'
+  | 'usage' | 'models' | 'settings' | 'harness'
 
 export interface ModalState {
   isOpen: boolean;

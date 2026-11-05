@@ -1,5 +1,7 @@
 node_modules/
 dist/
+# The daemon's e2e build (apps/daemon build:e2e): test mode compiled in, never packaged.
+dist-e2e/
 out/
 .env
 .env.local
@@ -14,3 +16,4 @@ apps/desktop-ui/resources/
 .DS_Store
 **/.DS_Store
 .devboard
+.worktrees/

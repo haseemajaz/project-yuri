@@ -4,13 +4,13 @@ import * as fs from 'fs';
 import * as path from 'path';
 import * as os from 'os';
 import { execFile } from 'child_process';
-import type { MemoryVault, YuriConfig, MCPServerEntry, EngagementConfig, UsageSnapshot, ModelsConfig, GeminiModelGroups, GeminiKeyHealth } from '@yuri/shared-types';
-import { DEFAULT_USAGE_CONFIG, DEFAULT_MODELS_CONFIG, DEFAULT_GEMINI_MODEL_GROUPS, isContinuousGate } from '@yuri/shared-types';
+import type { MemoryVault, YuriConfig, MCPServerEntry, EngagementConfig, UsageSnapshot, ModelsConfig, GeminiModelGroups, GeminiKeyHealth, MacPermissionStatus, MacPermissionStatuses, ReasoningEffort, Specialist } from '@yuri/shared-types';
+import { DEFAULT_USAGE_CONFIG, DEFAULT_MODELS_CONFIG, DEFAULT_GEMINI_MODEL_GROUPS, isContinuousGate, MAC_PERMISSION_KINDS } from '@yuri/shared-types';
 import { GeminiKeyPool } from './providers/gemini-key-pool';
 import type { ProjectHooks, ToolAgent } from './agents/tool-agent';
 import { randomBytes } from 'node:crypto';
 import type { MCPServerManager } from './mcp/server-manager';
-import { persistentMemory, addDays, ConversationStore, MAIN_CONVERSATION_ID, migrateToMainThread, getDb, localDayKey, localDayBounds, PersonStore, ProjectStore, RoutineStore, SpendStore, ThreadStore, VaultIndex, UsageStore, WorkLogStore, ActivityStore, PeriodStore, createGeminiEmbedder, type Embedder, type ProjectRecord, type StoredMessage } from '@yuri/memory-engine';
+import { persistentMemory, addDays, ConversationStore, MAIN_CONVERSATION_ID, migrateToMainThread, getDb, localDayKey, localDayBounds, PersonStore, ProjectStore, RoutineStore, SpecialistStore, SpecialistDecisionStore, SpendStore, ThreadStore, VaultIndex, UsageStore, WorkLogStore, ActivityStore, PeriodStore, HarnessStore, createGeminiEmbedder, type Embedder, type ProjectRecord, type StoredMessage } from '@yuri/memory-engine';
 import { findProjectRoot } from './projects/project-context';
 import { VaultService, VaultWriteError } from './vault/vault-service';
 import { obsidianUri, resolveVaultRoots, toWriteRel } from './vault/vault-roots';
@@ -50,6 +50,8 @@ import { duplicateThink } from './brain/think-guard';
 import { jobManager, routineJobOutcome, type Job } from './job-manager';
 import { agentsPromptBlock, applyAgentsUpdate, checkDispatch } from './agents/agent-policy';
 import { jobAnnouncement, opencodeWebPath } from './job-progress';
+import { jobGroups } from './job-groups';
+import { isE2E } from './e2e-mode';
 import { echoTailMs, isSelfEcho } from './barge-in';
 import { APPROVAL_TIMEOUT_MS, ApprovalBroker, type ApprovalNeed, approvalNeeded, connectorApprovalNeed, noWindowReply, withCallerSession, type YuriApprovalRequest } from './approvals';
 import { ConnectorHub, type ConnectorApproval } from './connectors/hub';
@@ -86,6 +88,7 @@ import { connectorsPromptInput, connectorsSignature, connectorsThinkerContext, s
 import { buildActiveMemoryBlock, buildRecentWorkBlock, buildProjectDirsBlock, buildSystemInstruction, buildPersonBlock, buildModelsBlock, buildCapabilityBlock, connectorsPromptBlock, ORCHESTRATION_PLAYBOOK, type CurrentPerson } from './system-instruction';
 import { answerApproval, ownerChoice, ownerUtteranceAt, speakerIsFresh } from './notch/voice-approval';
 import { configureRecall, embedText, gatherContext } from './brain/recall';
+import { MacPermissionNotices, chromeFailureText } from './mac-permissions/notices';
 import { delegateOutcome, pluginHandlers, PluginError, type BrainRunSources, type NoteResult, type PluginHandlers, type PluginSources } from './connectors/plugin-routes';
 import { delegateCwd, isDirectory } from './agents/job-cwd';
 import { recordDispatchedJob } from './agents/job-record';
@@ -103,6 +106,19 @@ import { RoutineGrants } from './routines/grants';
 import { RoutineService, type PendingGreeting } from './routines/service';
 import { ContinuousGreetingHandoff } from './routines/greeting-handoff';
 import { handleRoutineMessage } from './routines/ws-contract';
+import { SpecialistService } from './specialists/service';
+import { rosterBlock } from './specialists/roster';
+import { resolveSpecialistCwd, toSpecialistRun } from './specialists/run';
+import { handleSpecialistMessage, SPECIALIST_TYPES, specialistsStateMessage, specialistPolicyMessage } from './specialists/ws-contract';
+import { scanImports, changedOnDisk } from './specialists/import';
+import { reviewHandback } from './specialists/handback';
+import type { AgentFacts } from './specialists/validate';
+import { SpecialistJudge } from './specialists/judge';
+import { CLAUDE_SHELL_JUDGEABLE } from './brain/claude/sandbox';
+import { isHarnessEnabled } from './harness/harness-flag';
+import { HarnessLearner } from './harness/learner';
+import { buildHarnessStateUI } from './harness/harness-state';
+import { rollbackActiveVersion, getHarnessDir, loadActiveHarness } from './harness/harness-files';
 import { approveConnectorWrite } from './routines/auto-approve';
 import { routineJobOptions, type RoutineJobRequest } from './routines/runner';
 import { getTaskScheduler } from './tasks/task-scheduler';
@@ -121,7 +137,7 @@ import { MAX_HOLDS as MEMORY_HOLD_LIMIT, formatHoldCount, holdDecision, nextWate
  */
 const MODEL_CACHE_DIR = path.join(os.homedir(), '.yuri', 'models');
 
-const BROWSER_TOOLS = new Set(['openWebsite', 'setReminder', 'getTime', 'searchWeb', 'show_dashboard_modal', 'set_mute']);
+const BROWSER_TOOLS = new Set(['openWebsite', 'setReminder', 'getTime', 'searchWeb', 'show_dashboard_modal', 'present_content', 'set_mute']);
 
 /**
  * How many `think` calls may reason in parallel. Each runs in its own opencode
@@ -169,6 +185,7 @@ const CONNECTORS_NOTICE_DEBOUNCE_MS = 2000;
 const CONNECTORS_STATE_DEBOUNCE_MS = 100;
 /** A run's end touches routines_state twice (the service and the runner) — one broadcast for both. */
 const ROUTINES_STATE_DEBOUNCE_MS = 100;
+const SPECIALISTS_STATE_DEBOUNCE_MS = 250;
 /** Startup waits this long for saved connections before the thinker starts without them. */
 const CONNECTORS_SETTLE_MS = 10_000;
 const DEFAULT_CONNECTOR_REDIRECT_PORT = 47823;
@@ -334,6 +351,8 @@ export class DaemonServer {
   private readonly thinking = new ThinkingState((state) => this.broadcast({ type: 'status', state }));
   /** What background agents did, across restarts (RECENT AGENT WORK in her prompt). */
   private readonly workLog = new WorkLogStore();
+  /** Durable run ledger for harness runs, attempts, and feedback (H2). */
+  private readonly harnessStore = new HarnessStore();
   /** Code projects (per-project context in ~/.yuri/projects/<slug>.md). */
   private readonly projectStore = new ProjectStore();
   /** On-screen approvals for her own risky tool calls (approvals.ts). */
@@ -363,6 +382,22 @@ export class DaemonServer {
   });
   /** The connector hub (Integrations). Null until startConnectors() succeeds, or when it failed. */
   private connectorHub: ConnectorHub | null = null;
+  private readonly macPermissionNotices = new MacPermissionNotices((m) => this.broadcast(m));
+  /** Offline learner that drafts proposals for approval cards at idle (H6). */
+  private readonly harnessLearner = new HarnessLearner({
+    now: () => Date.now(),
+    today: () => localDayKey(Date.now()),
+    isHarnessEnabled: () => isHarnessEnabled(this.config.ai),
+    thinkerReady: () => brain.statusFor('summary').state === 'ready' || brain.statusFor('think').state === 'ready',
+    brainBusy: () => this.brainBusy(),
+    harnessStore: this.harnessStore,
+    consultFast: async (prompt) => brain.summarise(prompt, 2000, { timeoutMs: 90_000 }),
+    requestApproval: (need, onOpen) => this.askBackgroundCard(need, onOpen),
+    recordActivity: (a) => (a.status === 'running'
+      ? activityLog.record({ kind: 'think', status: 'running', title: a.title, detail: a.detail, refId: a.refId })
+      : activityLog.update(a.refId, { status: a.status, detail: a.detail })),
+  });
+  private harnessLearnerTimer: NodeJS.Timeout | null = null;
   /** The notch on the user's OWN opencode v2 background service (discovered, never started):
    *  their sessions, approvals and forms, sends, Recent and transcripts. Yuri's server never sees
    *  those (events are per process), and her own sessions are filtered out of it. */
@@ -439,6 +474,9 @@ export class DaemonServer {
   private pluginHandlerTable: PluginHandlers | null = null;
   /** Scheduled routines: CRUD, the runner, and what is delivered when. Started by startRoutines(). */
   private readonly routines: RoutineService;
+  private readonly specialists: SpecialistService;
+  private specialistJudge: SpecialistJudge | null = null;
+  private readonly specialistDecisions = new SpecialistDecisionStore();
   /** Continuous mode: routine results go out through the speech gate after her answer, never
    *  injected on the utterance (it would race Gemini's own turn detection). */
   private readonly routineHandoff = new ContinuousGreetingHandoff({
@@ -447,6 +485,8 @@ export class DaemonServer {
     deliver: () => this.deliverRoutineNoteProactively(),
   });
   private routinesStateTimer: ReturnType<typeof setTimeout> | null = null;
+  private specialistsStateTimer: ReturnType<typeof setTimeout> | null = null;
+  private specialistsPromptTimer: ReturnType<typeof setTimeout> | null = null;
   /** Past messages already volunteered this session (proactive recall never repeats one). */
   private sharedRecallIds = new Set<string>();
   /** The project in her context right now — so a switch is announced once, not per call. */
@@ -518,6 +558,12 @@ export class DaemonServer {
     brain.onSpend = jobManager.onSpend = (r) => this.spendLedger.record(r);
     // Live progress ("Yuri is cooking"): already throttled to 4/s by BrainTasks.
     brain.onTasksChange = (tasks) => this.broadcast({ type: 'brain_tasks', tasks });
+    brain.setHarnessStore(this.harnessStore);
+    // A job's check runs a project script only after a yes on screen (shell always asks).
+    brain.setCheckApprover(async (command, cwd) => (await this.askBackgroundCard({
+      kind: 'agent_shell', action: 'wants to run a check after a job', target: `${command} (in ${cwd})`, once: true,
+    })) !== 'reject');
+    this.harnessStore.onChange(() => this.broadcast(this.harnessStateMessage()));
     this.spendLedger.onChange(() => this.spendChanged());
 
     // Her CLI brains, registered with the router, which only uses one that `ai.brain` names (no
@@ -534,6 +580,14 @@ export class DaemonServer {
         return ep ? { url: ep.url, token: ep.token, baseUrl: ep.baseUrl } : null;
       },
       briefFor: (run) => this.brainHandlers().forRun(run).brief(run.sessionId || `brain_${run.id}`),
+      // Only asked for a specialist's run, so a specialist that is gone (deleted, undone) gets none, never all.
+      specialistConnectors: async (id) => this.specialists.get(id)?.connectors ?? [],
+      judge: (run, toolName, input) => this.judgeRunApproval(run, toolName, input),
+      hasWindow: () => this.clients.size > 0,
+      speakDeny: (run, _toolName, input) => {
+        const target = typeof (input as any)?.command === 'string' ? (input as any).command : run.title;
+        this.speechGate?.submit(`I stopped ${this.specialists.get(run.specialistId ?? '')?.name ?? 'the specialist'} from ${String(target).slice(0, 120)}.`);
+      },
       claudeModels: () => resolveBrainChoices(this.config).choices
         .filter((c) => c.agent === 'claude')
         .flatMap((c) => Object.values(c.tiers).map((t) => t?.model ?? ''))
@@ -559,6 +613,8 @@ export class DaemonServer {
         return "Sorry, I couldn't save that just now.";
       }
     });
+    this.toolAgent.setMacPermissions(this.macPermissionNotices);
+    this.agentPlugins.broker.setAutomationDeniedHandler(() => this.macPermissionNotices.raise({ kind: 'automation', reason: "Yuri isn't allowed to control iTerm.", feature: 'iterm' }));
 
     // Owner-voice approval of the user's own coding agent (notch). No model call.
     // Voice side of acting on those sessions: propose / confirm / answer an agent's question.
@@ -608,6 +664,7 @@ export class DaemonServer {
     // Let Yuri switch her own provider/model by voice (persists + broadcasts to UI).
     // Settings → Background agents decides which agents dispatch_subagent may use.
     this.toolAgent.setAgentSettings(() => this.config.agents);
+    this.toolAgent.setHarnessEnabledFn(() => isHarnessEnabled(this.config.ai));
     // continueJob: this run's jobs first (so a still-running one is caught),
     // then the work log, which survives restarts.
     this.toolAgent.setApprovalGate((name, args) => this.approveToolCall(name, args));
@@ -657,9 +714,9 @@ export class DaemonServer {
     };
     this.toolAgent.setPastJobLookup((id) => {
       const live = jobManager.list().find((j) => j.id === id);
-      if (live) return { id: live.id, ...ownJob(live.agent, !!live.viaBrain, live.sessionId), sessionId: live.sessionId, directory: live.cwd, status: live.status };
+      if (live) return { id: live.id, ...ownJob(live.agent, !!live.viaBrain, live.sessionId), sessionId: live.sessionId, directory: live.cwd, status: live.status, ...(live.specialistId ? { specialistId: live.specialistId } : {}) };
       const past = this.workLog.get(id);
-      return past ? { id: past.id, ...ownJob(past.agent, false, past.sessionId), sessionId: past.sessionId, directory: past.directory, status: past.status } : undefined;
+      return past ? { id: past.id, ...ownJob(past.agent, false, past.sessionId), sessionId: past.sessionId, directory: past.directory, status: past.status, ...(past.specialistId ? { specialistId: past.specialistId } : {}) } : undefined;
     });
     this.toolAgent.setSwitchModel((model) => {
       const current = this.currentModelsConfig();
@@ -725,6 +782,34 @@ export class DaemonServer {
       activityLog,
       grants: this.routineGrants,
     });
+    this.specialists = new SpecialistService({
+      store: new SpecialistStore(),
+      agents: async () => (await brain.agentsInfo()).map((agent) => ({
+        agent: agent.agent,
+        state: agent.status.state,
+        ...(agent.status.detail ? { detail: agent.status.detail } : {}),
+        capabilities: agent.capabilities,
+        models: agent.models.map((model) => ({ id: model.model, efforts: model.efforts as ReasoningEffort[] })),
+      } as AgentFacts)),
+      projectDirs: () => this.config.projectDirs ?? [],
+      connected: () => this.connectorHub?.views().filter((view) => view.status === 'connected').map((view) => view.manifest.id) ?? [],
+      activity: (event) => activityLog.record(event),
+      onChange: () => {
+        this.scheduleSpecialistsState();
+        this.scheduleSpecialistsPrompt();
+      },
+    });
+    this.specialistJudge = new SpecialistJudge({
+      store: this.specialistDecisions, brain,
+      specialists: this.specialists, home: os.homedir(),
+      realpath: (value) => fs.realpathSync.native(value),
+      readJson: (value) => JSON.parse(fs.readFileSync(value, 'utf8')),
+      shellJudgeable: (agent) => agent === 'claude' && CLAUDE_SHELL_JUDGEABLE,
+      defaultsOff: () => this.specialistDefaultsOff(),
+      // `row`, as CLAUDE.md §4 names it and the renderer reads it.
+      broadcast: (row) => this.broadcast({ type: 'specialist_decision', row }),
+    });
+    this.toolAgent.setSpecialistService(this.specialists);
     this.routines.setBridges({
       isVoiceLive: () => !!this.activeSession && !!this.speechGate,
       // Through the one live session's gate, so a result waits for her current turn to end.
@@ -806,6 +891,10 @@ export class DaemonServer {
     if (this.stopped || this.periodRollerTimer) return;
     void this.periodRoller.tick();
     this.periodRollerTimer = setInterval(() => { void this.periodRoller.tick(); }, 60 * 60 * 1000);
+    if ((this as any).harnessLearner) {
+      void (this as any).harnessLearner.tick();
+      (this as any).harnessLearnerTimer = setInterval(() => { void (this as any).harnessLearner.tick(); }, 60 * 60 * 1000);
+    }
   }
 
   /** Start the routine runner (catch-up included). index.ts calls this after connectors settle,
@@ -828,6 +917,73 @@ export class DaemonServer {
     }
   }
 
+  private specialistsStateMessage(): Record<string, unknown> {
+    try {
+      return specialistsStateMessage(
+        this.specialists,
+        (file) => { try { return fs.readFileSync(file, 'utf8'); } catch { return null; } },
+        this.specialistChangesSeenAt(),
+      );
+    } catch (err) {
+      console.error('[YURI:daemon] specialists_state failed:', err);
+      return { type: 'specialists_state', specialists: [], changedByYuri: [] };
+    }
+  }
+
+  private markSpecialistChangesSeen(): number {
+    const at = Date.now();
+    getDb().prepare('INSERT INTO kv (key, value) VALUES (?, ?) ON CONFLICT(key) DO UPDATE SET value = excluded.value')
+      .run('specialist_changes_seen_at', String(at));
+    return at;
+  }
+
+  private specialistChangesSeenAt(): number {
+    const row = getDb().prepare('SELECT value FROM kv WHERE key = ?').get('specialist_changes_seen_at') as { value?: string } | undefined;
+    const at = Number(row?.value);
+    return Number.isFinite(at) ? at : 0;
+  }
+
+  private markDecisionsSeen(): number {
+    const at = Date.now();
+    getDb().prepare('INSERT INTO kv (key, value) VALUES (?, ?) ON CONFLICT(key) DO UPDATE SET value = excluded.value')
+      .run('decisions_seen_at', String(at));
+    return at;
+  }
+
+  private dismissedSpecialistImports(): Set<string> {
+    const row = getDb().prepare('SELECT value FROM kv WHERE key = ?').get('specialist_import_dismissed') as { value?: string } | undefined;
+    try { const value = JSON.parse(row?.value ?? '[]'); return new Set(Array.isArray(value) ? value.filter((x): x is string => typeof x === 'string') : []); } catch { return new Set(); }
+  }
+
+  private dismissSpecialistImport(file: string): void {
+    const paths = this.dismissedSpecialistImports(); paths.add(file);
+    getDb().prepare('INSERT INTO kv (key, value) VALUES (?, ?) ON CONFLICT(key) DO UPDATE SET value = excluded.value')
+      .run('specialist_import_dismissed', JSON.stringify([...paths]));
+  }
+
+  private decisionsSeenAt(): number {
+    const row = getDb().prepare('SELECT value FROM kv WHERE key = ?').get('decisions_seen_at') as { value?: string } | undefined;
+    const at = Number(row?.value);
+    return Number.isFinite(at) ? at : 0;
+  }
+
+  private specialistPolicySnapshot(): Record<string, unknown> {
+    return specialistPolicyMessage(this.specialistDecisions, this.decisionsSeenAt(), this.specialistDefaultsOff());
+  }
+
+  /** The shipped default rules the user switched off in Team → Rules (keys from `defaultRuleKey`). */
+  private specialistDefaultsOff(): Set<string> {
+    const row = getDb().prepare('SELECT value FROM kv WHERE key = ?').get('specialist_defaults_off') as { value?: string } | undefined;
+    try { const value = JSON.parse(row?.value ?? '[]'); return new Set(Array.isArray(value) ? value.filter((x): x is string => typeof x === 'string') : []); } catch { return new Set(); }
+  }
+
+  private setSpecialistDefaultEnabled(key: string, enabled: boolean): void {
+    const off = this.specialistDefaultsOff();
+    if (enabled) off.delete(key); else off.add(key);
+    getDb().prepare('INSERT INTO kv (key, value) VALUES (?, ?) ON CONFLICT(key) DO UPDATE SET value = excluded.value')
+      .run('specialist_defaults_off', JSON.stringify([...off]));
+  }
+
   private tasksStateMessage(): Record<string, unknown> {
     try {
       return { type: 'tasks_state', tasks: getTaskScheduler().list().map(taskView) };
@@ -842,6 +998,35 @@ export class DaemonServer {
       this.routinesStateTimer = null;
       this.broadcast(this.routinesStateMessage());
     }, ROUTINES_STATE_DEBOUNCE_MS);
+  }
+
+  private scheduleSpecialistsState(): void {
+    if (this.specialistsStateTimer) return;
+    this.specialistsStateTimer = setTimeout(() => {
+      this.specialistsStateTimer = null;
+      this.broadcast(this.specialistsStateMessage());
+    }, SPECIALISTS_STATE_DEBOUNCE_MS);
+  }
+
+  /** Replaces the roster already given to the live session when Yuri or the user changes it. */
+  private scheduleSpecialistsPrompt(): void {
+    if (this.specialistsPromptTimer) return;
+    this.specialistsPromptTimer = setTimeout(() => {
+      this.specialistsPromptTimer = null;
+      const session = this.activeSession;
+      if (!session) return;
+      const block = rosterBlock(this.specialists.enabled());
+      const update = block || 'There are no enabled specialists right now.';
+      try {
+        session.sendClientContent({
+          turns: [{ role: 'user', parts: [{ text: `[System] The specialist roster changed. This replaces what you were told before:\n${update}` }] }],
+          turnComplete: false,
+        });
+      } catch (e) {
+        console.error('[YURI:daemon] Failed to tell the live session about specialists:', e);
+      }
+    }, SPECIALISTS_STATE_DEBOUNCE_MS);
+    this.specialistsPromptTimer.unref?.();
   }
 
   /**
@@ -911,6 +1096,7 @@ export class DaemonServer {
    *  the session's own digest (its compacted summary when it made one). */
   private async recordWork(job: Job, tail: string, changed: string[] | null): Promise<void> {
     let outcome = (tail || '').trim();
+    let flagged = false;
     // The git view first (any agent); opencode's own digest refines it below.
     let files: string[] | undefined = changed?.length ? changed : undefined;
     if ((job.viaBrain || job.agent === 'opencode') && job.sessionId && job.cwd) {
@@ -921,9 +1107,19 @@ export class DaemonServer {
       }
     }
     if (job.error && job.status !== 'completed') outcome = `${job.error}${outcome ? ` — ${outcome}` : ''}`;
+    if (job.specialistId) {
+      const reviewed = reviewHandback(outcome); outcome = reviewed.text; flagged = reviewed.flagged;
+      const hardLines = job.id ? getDb().prepare("SELECT run_id FROM specialist_decisions WHERE reason_type = 'hard_line' AND decision = 'user' AND (run_id = ? OR run_id = ?) ").all(job.id, job.sessionId ?? '') as Array<{ run_id: string }> : [];
+      const pendingSessions = new Set(brain.listPermissions().map((request) => request.sessionId));
+      const pending = hardLines.some((row) => pendingSessions.has(row.run_id) || row.run_id === job.sessionId && pendingSessions.has(job.sessionId!));
+      brain.tasks.reviewJob(job.id, pending ? 'blocked' : 'done', flagged);
+    }
     this.workLog.record({
       id: job.id, agent: job.agent, task: job.task, status: job.status, outcome: outcome || undefined, files,
       sessionId: job.sessionId, directory: job.cwd, startedAt: job.startTime, endedAt: job.endTime,
+      ...(job.viaBrain ? { brain: job.agent, model: job.model || 'default' } : job.model ? { model: job.model } : {}),
+      ...(job.specialistId ? { specialistId: job.specialistId } : {}),
+      ...(job.specialistId ? { flagged } : {}),
     });
     const project = job.cwd ? this.projectStore.findByPath(job.cwd) : undefined;
     if (project) {
@@ -944,7 +1140,8 @@ export class DaemonServer {
     const changed = await jobManager.changedFiles(job).catch(() => null);
     void this.recordWork(job, tail, changed).catch((e) => console.error('[YURI:daemon] Failed to record work:', e));
     const verb = job.status === 'completed' ? 'finished' : job.status;
-    const summary = (tail || '').trim().slice(-500) || '(no output captured)';
+    const rawSummary = (tail || '').trim().slice(-500) || '(no output captured)';
+    const summary = (job.specialistId ? reviewHandback(rawSummary).text : rawSummary);
     // The whole log tail, not the 800-char excerpt Yuri is told about: when a job
     // fails, the reason is almost always in its last lines (stderr, a stack trace).
     let output = tail;
@@ -976,7 +1173,11 @@ export class DaemonServer {
     // Queue-or-speak: delivered immediately if streaming, else when the user re-streams.
     import('./tasks/task-scheduler').then((m) => {
       try {
-        m.getTaskScheduler().announce(jobAnnouncement(job, verb, summary, changed));
+        const specialistName = job.specialistName
+          ?? (job.specialistId ? this.specialists.get(job.specialistId)?.name : undefined);
+        // A member of a group Yuri dispatched together waits for the rest: she is told once, with every part.
+        const text = jobGroups.finish(job.id, jobAnnouncement(job, verb, summary, changed, specialistName));
+        if (text) m.getTaskScheduler().announce(text);
       } catch (e) { console.error('[YURI:daemon] job announce failed:', e); }
     }).catch(() => {});
     // Desktop notification to the focused window only (avoids a duplicate from each window).
@@ -1008,6 +1209,29 @@ export class DaemonServer {
     const summarized = this.threadStore.listDaySummaries().filter((d) => d.summary.trim());
     const recentDays = this.recentGraphDays(today, new Set(summarized.map((d) => d.day)));
     const recentMessages = this.recentGraphMessages(recentDays);
+    let harnessSkills: Array<{ id: string; name: string; project?: string; updatedAt?: number }> = [];
+    let harnessTips: Array<{ id: string; title: string; updatedAt?: number }> = [];
+    try {
+      const bundle = loadActiveHarness(getHarnessDir());
+      harnessSkills = bundle.skills.map((s) => ({
+        id: s.name,
+        name: `skill:${s.name}`,
+        updatedAt: Date.now(),
+      }));
+      const tipLines = bundle.tipsMd.split('\n').filter((l) => l.trim().startsWith('- ['));
+      harnessTips = tipLines.map((line, idx) => {
+        const match = line.match(/^-\s*\[([^\]]+)\]\s*(.*)$/);
+        const id = match ? match[1] : `tip-${idx + 1}`;
+        const title = match ? match[2].split('(')[0].trim() : line.replace(/^-\s*/, '');
+        return {
+          id,
+          title: title.slice(0, 48),
+          updatedAt: Date.now(),
+        };
+      });
+    } catch {
+      // Harness uninitialized or directory unreadable; skip gracefully
+    }
     return buildMemoryGraph({
       projects: this.projectStore.list(200),
       notes: this.vaultIndex.list(),
@@ -1023,6 +1247,8 @@ export class DaemonServer {
       noteVectors: this.vaultIndex.embeddings({ owner: 'yuri' }),
       includeWholeVault,
       now: Date.now(),
+      skills: harnessSkills,
+      tips: harnessTips,
     });
   }
 
@@ -1087,6 +1313,47 @@ export class DaemonServer {
     if (p.kind === 'mem') {
       const m = persistentMemory.getMemories().find((x) => x.id === p.ref);
       return { ...base, title: m ? m.content.slice(0, 60) : 'Memory', markdown: m ? memoryMarkdown(m) : '', meta: { type: m?.type ?? 'fact', updated: m ? Date.parse(m.timestamp) : undefined, editable: !!m, links: {} } };
+    }
+    if (p.kind === 'skill') {
+      try {
+        const bundle = loadActiveHarness(getHarnessDir());
+        const skill = bundle.skills.find((s) => s.name === p.ref);
+        if (skill) {
+          return {
+            ...base,
+            title: `skill:${skill.name}`,
+            markdown: skill.raw,
+            meta: {
+              type: 'skill',
+              editable: false,
+              links: { Yuri: 'yuri' },
+              harness: { version: bundle.version },
+            },
+          };
+        }
+      } catch {}
+      return { ...base, title: `skill:${p.ref}`, markdown: '_Skill not found._', meta: { type: 'skill', editable: false, links: {} } };
+    }
+    if (p.kind === 'tip') {
+      try {
+        const bundle = loadActiveHarness(getHarnessDir());
+        const tipLines = bundle.tipsMd.split('\n').filter((l) => l.trim().startsWith('- ['));
+        const line = tipLines.find((l) => l.includes(`[${p.ref}]`));
+        if (line) {
+          return {
+            ...base,
+            title: `tip:${p.ref}`,
+            markdown: `### Harness Learned Tip\n\n${line}\n\n*Active in Harness ${bundle.version}*`,
+            meta: {
+              type: 'tip',
+              editable: false,
+              links: { Yuri: 'yuri' },
+              harness: { version: bundle.version },
+            },
+          };
+        }
+      } catch {}
+      return { ...base, title: `tip:${p.ref}`, markdown: '_Tip not found._', meta: { type: 'tip', editable: false, links: {} } };
     }
     return { ...base, title: 'Yuri', markdown: this.readYuriFile('identity.md') ?? 'This is me.', meta: { type: 'yuri', editable: false, links: {} } };
   }
@@ -1430,6 +1697,17 @@ export class DaemonServer {
       activityLog.attachStore(activityStoreAdapter(this.activityStore));
     } catch (err) { console.error('[YURI:daemon] Activity history unavailable:', err); }
 
+    // Harness run ledger (H2): sweep interrupted runs from a prior crash or restart, and prune older than 90 days.
+    try {
+      const interrupted = this.harnessStore.sweepInterrupted();
+      if (interrupted.length > 0) {
+        console.log(`[YURI:harness] Swept ${interrupted.length} interrupted run(s) from previous daemon session`);
+      }
+      this.harnessStore.prune(90);
+    } catch (err) {
+      console.error('[YURI:harness] Failed to sweep/prune harness runs:', err);
+    }
+
     // Vault: move pre-vault project files in, then index what is on disk — BEFORE any
     // client can connect. A noteProject arriving first would create a fresh hub, and
     // migrateLegacy skips any project that already has one, stranding its legacy file.
@@ -1472,6 +1750,8 @@ export class DaemonServer {
       console.log(`[YURI:daemon] WebSocket server listening on ${host}:${p}`);
       // How a window finds the token when main did not fork this daemon (dev: turbo starts it).
       try { writeTokenFile(auth.token); } catch (err) { console.error('[YURI:daemon] Could not write the socket token:', err); }
+      // Test mode: no Gemini-backed background work (embeddings, extraction, compaction) — e2e-mode.ts.
+      if (isE2E()) return;
       // After startup settles: embed the user's notes in the background.
       setTimeout(() => {
         try { this.scheduleEmbedBackfill(); } catch (err) { this.reportVaultError(err); }
@@ -1487,7 +1767,10 @@ export class DaemonServer {
 
     persistentMemory.onChange = () => this.memoryGraphChanged();
 
-    this.activityPruneTimer = setInterval(() => activityLog.prune(), 60 * 60 * 1000);
+    this.activityPruneTimer = setInterval(() => {
+      activityLog.prune();
+      this.specialistDecisions.prune(90 * 24 * 60 * 60 * 1000);
+    }, 60 * 60 * 1000);
 
     activityLog.onChange = (event) => {
       this.broadcast({ type: 'activity', event });
@@ -1516,6 +1799,8 @@ export class DaemonServer {
         { type: 'permission_snapshot', requests: [...brain.listPermissions().map((r) => this.withJob(r)), ...this.approvals.list(), ...this.agentWatch.current().requests, ...this.connectorApprovals.list().map((r) => this.connectorCard(r))] },
         this.connectorsStateMessage(),
         this.routinesStateMessage(),
+        this.specialistsStateMessage(),
+        this.specialistPolicySnapshot(),
         this.calendarGlanceMessage(),
         this.tasksStateMessage(),
         { type: 'brain_tasks', tasks: brain.tasks.list() },
@@ -1530,6 +1815,7 @@ export class DaemonServer {
         this.agentsConfigMessage(),
         agyHookStatusMessage(os.homedir()),
         this.thinkerStatusMsg(),
+        this.harnessStateMessage(),
         { type: 'setup_status', status: this.setupStatus() },
         // Deliberately no `session` state here: a window that pressed Connect
         // while its link was opening sends start_session from onopen, and a
@@ -1899,6 +2185,7 @@ export class DaemonServer {
         activityLog.record(connectorCallActivity(c, name));
       },
       reportError: (id, title, detail) => this.reportConnectorError(id, title, detail),
+      onToolFailure: (_id, text) => chromeFailureText(text, this.macPermissionNotices),
       openUrl: (url) => this.openExternalUrl(url),
       redirectPort: this.config.connectorRedirectPort ?? DEFAULT_CONNECTOR_REDIRECT_PORT,
       findExecutable,
@@ -1943,6 +2230,11 @@ export class DaemonServer {
         // Her CLI-brain runs: each known by its own bearer, served her `yuri_*` tools by the same
         // handlers, and Claude Code's permission prompts answered with that brain's cards.
         brainRun: (t) => this.cliBrains.runs.byToken(t),
+        specialistConnectors: async (sessionId, run) => {
+          if (run) return this.cliBrains.specialistConnectors(run);
+          const specialistId = sessionId ? await opencodeBrain.sessionSpecialistId(sessionId) : undefined;
+          return specialistId ? this.specialists.get(specialistId)?.connectors ?? [] : null;
+        },
         brainTools: handlers,
         approveBrainTool: (run, toolName, input, signal) => this.cliBrains.approveTool(run, toolName, input, signal),
         // A roll-up (summary) session's connector calls are refused (connectors/endpoint.ts).
@@ -1989,6 +2281,8 @@ export class DaemonServer {
     return {
       context: (q) => gatherContext(q),
       sessionInfo: (sid) => brain.sessionInfo(sid),
+      connectorsContext: () => this.connectorHub ? connectorsThinkerContext(connectorsPromptInput(this.connectorHub.views())) : '',
+      harnessEnabled: () => isHarnessEnabled(this.config.ai),
       projectBrief: async (dir, task) => this.projectHooks.briefFor?.(dir, task),
       userName: () => this.personStore.getOwner()?.displayName ?? undefined,
       saveMemory: (content, key, type) => saveMemoryFor(content, key, type),
@@ -2011,12 +2305,39 @@ export class DaemonServer {
       },
       sessionWorkers: (sid) => brain.sessionWorkers(sid),
       sessionKind: (sid) => brain.sessionKind(sid),
+      sessionSpecialistId: (sid) => opencodeBrain.sessionSpecialistId(sid),
+      judge: async (sessionID, action, resources) => {
+        const specialistId = await opencodeBrain.sessionSpecialistId(sessionID);
+        const specialist = specialistId ? this.specialists.get(specialistId) : null;
+        if (!specialist || !this.specialistJudge) return null;
+        const info = await brain.sessionInfo(sessionID).catch(() => null);
+        const toolName = action === 'shell' ? 'Bash' : action === 'subagent' ? 'subagent' : action === 'edit' ? 'Edit' : action;
+        const input = action === 'shell' ? { command: resources.join(' ') } : { file_path: resources[0] ?? '', resources };
+        return this.specialistJudge.decide({
+          runId: sessionID, specialistId: specialist.id, agent: 'opencode', task: String(info?.title ?? specialist.name ?? 'Specialist task'),
+          cwd: info?.directory ?? '', recentLog: [], headless: this.clients.size === 0, shellJudgeable: false,
+        }, toolName, input);
+      },
+      specialists: () => this.specialists.enabled(),
+      runSpecialist: (sessionID, specialist, task, directory, signal) =>
+        this.dispatchSpecialist(sessionID, specialist, task, directory, signal),
       runDelegate: (sid, worker, task, directory, signal) => this.delegateToWorker(sid, worker, task, directory, signal),
       grants: this.routineGrants,
       record: (e) => activityLog.record(e),
       askUser: (run, question, options, signal) => this.cliBrains.askUser(run, question, options, signal),
       delegateForRun: (run, worker, task, directory, signal) => this.delegateForRun(run, worker, task, directory, signal),
     };
+  }
+
+  private async judgeRunApproval(run: BrainRun, toolName: string, input: unknown) {
+    const judge = this.specialistJudge;
+    if (!judge || !run.specialistId) return null;
+    const task = brain.tasks.list().find((row) => row.jobId === run.jobId || row.jobId === run.id);
+    return judge.decide({
+      runId: run.id, specialistId: run.specialistId, agent: run.agent, task: run.title, cwd: run.cwd,
+      recentLog: task?.log.slice(-10).map((entry) => entry.text) ?? [],
+      headless: this.clients.size === 0, shellJudgeable: run.shellJudgeable ?? (run.agent === 'claude' && CLAUDE_SHELL_JUDGEABLE),
+    }, toolName, input);
   }
 
   /** A worker the user named, run as a real job for an opencode session; resolves with its final text. */
@@ -2030,6 +2351,36 @@ export class DaemonServer {
     // An agy think's folder is its temp workspace (gone after the run): never a place to work in.
     const sessionDir = run.agent === 'agy' && run.kind === 'think' ? undefined : run.cwd;
     return this.runDelegation(run.sessionId || `brain_${run.id}`, sessionDir, worker, task, directory, signal);
+  }
+
+  /** A thinker hands the work off; the job has its own session and survives that think. */
+  private async dispatchSpecialist(
+    sessionID: string,
+    specialist: Specialist,
+    task: string,
+    directory?: string,
+    _signal?: AbortSignal,
+  ): Promise<{ jobId: string; text: string }> {
+    const refusal = await this.specialists.refusal(specialist);
+    if (refusal) throw new PluginError(refusal);
+    const specialistRun = toSpecialistRun(specialist);
+    const resolved = resolveSpecialistCwd(
+      specialistRun,
+      directory,
+      path.join(os.homedir(), '.yuri', 'workspace'),
+    );
+    if (!resolved.ok) throw new PluginError(resolved.error);
+    const overBudget = await this.overBudgetGate(task);
+    if (overBudget) throw new PluginError(overBudget);
+    const cwd = resolved.cwd;
+    try { this.projectHooks.touch(cwd); } catch { /* project bookkeeping must not block delegation */ }
+    const brief = await this.projectHooks.briefFor?.(cwd, task).catch(() => undefined);
+    const job = jobManager.dispatch(specialist.agent as any, task, cwd, {
+      specialist: specialistRun,
+      ...(brief ? { brief } : {}),
+    });
+    recordDispatchedJob(job, task, { 'delegated from': sessionID, specialist: specialist.name });
+    return { jobId: job.id, text: `The ${specialist.name} is on it; I'll hear when it's done.` };
   }
 
   private async runDelegation(sessionID: string, sessionDir: string | undefined, worker: Worker, task: string, directory?: string, signal?: AbortSignal): Promise<string> {
@@ -2219,6 +2570,17 @@ export class DaemonServer {
     return { type: 'connectors_state', connectors: this.connectorHub?.views() ?? [] };
   }
 
+  private harnessStateMessage(): Record<string, unknown> {
+    return {
+      type: 'harness_state',
+      state: buildHarnessStateUI({
+        enabled: isHarnessEnabled(this.config.ai),
+        harnessStore: this.harnessStore,
+        learner: this.harnessLearner,
+      }),
+    };
+  }
+
   /**
    * Tells the live voice session when its connected platforms changed, once per burst (a Google
    * sign-in flips six cards). Debounced 2 s; skipped when nothing she was told has changed.
@@ -2332,6 +2694,24 @@ export class DaemonServer {
    * `approvals`. The broker cannot say why it rejected, so a reject that arrives after the full wait is
    * reported as a timeout. "Always" is per job (AgyAlways), never the broker's global set (need.once).
    */
+  /**
+   * A Yuri card for background harness work (a job's check, a learner proposal). On the connector
+   * broker, which closeSession() does not reset: this work outlives the voice session. Published to
+   * every window and cleared when answered; no window open ⇒ reject.
+   */
+  private async askBackgroundCard(need: ApprovalNeed, onOpen?: (req: YuriApprovalRequest) => void): Promise<PermissionReply> {
+    if (noWindowReply(this.clients.size)) return 'reject';
+    let requestId = '';
+    const reply = await this.connectorApprovals.request(need, (req) => {
+      requestId = req.id;
+      this.broadcast({ type: 'permission_request', request: req });
+      this.announceApproval(req, { who: 'Yuri', action: need.action, target: need.target });
+      onOpen?.(req);
+    }, 'Yuri');
+    this.broadcast({ type: 'permission_resolved', id: requestId, reply });
+    return reply;
+  }
+
   private async askAgyApproval(job: string, commandLine: string): Promise<AgyReply> {
     if (noWindowReply(this.clients.size)) return 'no_window';
     const need: ApprovalNeed = { kind: 'agent_shell', action: 'wants to run a command', target: commandLine, always: 'this exact command, for this task', once: true };
@@ -2924,7 +3304,10 @@ ${agentsPromptBlock(agents)}` }] }],
 
     // Live capability map from the ACTUAL registry (incl. MCP tools registered as
     // 'mcp:<server>'), so Yuri knows exactly what she can do this session.
-    const capabilityMap = buildCapabilityBlock(this.toolAgent.getRegistry().list());
+    // In harness mode (H1b), omit descriptions to reduce prompt size (they ride declarations).
+    const capabilityMap = buildCapabilityBlock(this.toolAgent.getRegistry().list(), {
+      compact: isHarnessEnabled(this.config.ai),
+    });
 
     const projectDirs = buildProjectDirsBlock(this.config.projectDirs || []);
     // The project worked in most recently (if lately) rides along in her prompt.
@@ -2955,6 +3338,7 @@ ${agentsPromptBlock(agents)}` }] }],
       projectDirs,
       modelsContext,
       agentsContext: agentsPromptBlock(this.config.agents),
+      specialistsContext: rosterBlock(this.specialists.enabled()),
       connectorsContext: connectorsPromptBlock(connectorsInput),
       voiceMode: buildVoiceModeBlock(this.publicEngagementConfig()),
       conversationSoFar: soFar.text,
@@ -3415,21 +3799,26 @@ ${agentsPromptBlock(agents)}` }] }],
           this.inflightThinks.delete(taskKey);
           this.broadcastThoughts();
           const text = result.success && result.result ? String(result.result) : (result.error || 'No answer');
-          // A timeout/failure must NOT be framed as a finished answer, or Yuri relays
-          // it and immediately re-dispatches the task.
-          const failed = !result.success ||
-            /taking me longer than expected|took too long|temporarily unavailable|couldn't reach my reasoning|exited with an error|didn't get a clear answer/i.test(text);
+          const r = result as unknown as Record<string, unknown>;
+          // Typed status from consultResult (H1); fallback to regex if absent (legacy)
+          // Only a real failure is one: a think the user cancelled or declined is relayed quietly,
+          // as before the typed status (its text says so), never an error toast or a retry offer.
+          const failed = typeof r.status === 'string'
+            ? r.status === 'failed' || r.status === 'unavailable'
+            : (!result.success ||
+              /taking me longer than expected|took too long|temporarily unavailable|couldn't reach my reasoning|exited with an error|didn't get a clear answer/i.test(text));
           // The entry said "thinking in background" since dispatch; settle it now,
           // or a think that timed out stays green forever. The model-by-model
           // trace of WHY is recorded by the brain itself ("think · …" entry).
           // A think the over-budget gate declined is the user's choice, not a failure (no error toast).
           const declined = !result.success && result.error === OVER_BUDGET_REFUSAL;
+          const briefBytes = typeof r.briefBytes === 'number' ? r.briefBytes : undefined;
           activityLog.update(id, {
             status: failed && !declined ? 'failed' : 'ok',
             detail: declined ? 'Not started (over budget)' : failed ? `Did not finish: ${text.slice(0, 120)}` : `Finished thinking about "${topic}"`,
             debug: {
               ...(declined ? {} : failed ? { error: text } : { output: text }),
-              facts: { duration: `${((Date.now() - toolStart) / 1000).toFixed(1)}s` },
+              facts: { duration: `${((Date.now() - toolStart) / 1000).toFixed(1)}s`, ...(briefBytes ? { 'brief bytes': briefBytes } : {}) },
             },
           });
           if (!result.success && result.error === OVER_BUDGET_REFUSAL) {
@@ -3512,9 +3901,49 @@ ${agentsPromptBlock(agents)}` }] }],
     // The Routines page (create / update / pause / resume / delete / run now / preview / runs,
     // and stopping a running task). Answers go to the asking window only.
     const replyTo = (m: object) => { if (ws.readyState === WebSocket.OPEN) ws.send(JSON.stringify(m)); };
+    if (SPECIALIST_TYPES.has(payload?.type)) {
+      void handleSpecialistMessage(this.specialists, (query) => this.workLog.historyPage(query), payload, replyTo, {
+        decisions: this.specialistDecisions,
+        markSeen: () => this.markDecisionsSeen(),
+        broadcastPolicy: () => this.broadcast(this.specialistPolicySnapshot()),
+        broadcastDecision: (row) => this.broadcast({ type: 'specialist_decision', row }),
+        setDefaultEnabled: (key, enabled) => this.setSpecialistDefaultEnabled(key, enabled),
+        markChangesSeen: () => {
+          this.markSpecialistChangesSeen();
+          this.broadcast(this.specialistsStateMessage());
+        },
+      }, {
+        offers: () => scanImports({ home: os.homedir(), projectDirs: this.config.projectDirs ?? [], read: (file) => { try { return fs.readFileSync(file, 'utf8'); } catch { return null; } }, list: (dir) => { try { return fs.readdirSync(dir); } catch { return []; } }, realpath: (value) => fs.realpathSync.native(value), dismissed: this.dismissedSpecialistImports() }),
+        dismiss: (file) => this.dismissSpecialistImport(file),
+      })
+        .catch((e) => console.error('[YURI:daemon] specialist message failed:', e));
+      return;
+    }
     if (handleRoutineMessage(this.routines, payload, replyTo, (id) => getTaskScheduler().stop(id))) return;
 
     switch (payload.type) {
+      case 'mac_permissions_state': {
+        const raw = payload.statuses;
+        if (!raw || typeof raw !== 'object' || Array.isArray(raw)) break;
+        const values: MacPermissionStatus[] = ['granted', 'missing', 'unknown', 'not_needed'];
+        const statuses: Partial<MacPermissionStatuses> = {};
+        for (const kind of MAC_PERMISSION_KINDS) if (values.includes(raw[kind])) statuses[kind] = raw[kind];
+        this.macPermissionNotices.setStatuses(statuses);
+        break;
+      }
+      case 'mac_permission_dismiss': {
+        if (MAC_PERMISSION_KINDS.includes(payload.kind)) this.macPermissionNotices.dismiss(payload.kind);
+        break;
+      }
+      case 'mac_permission_raise': {
+        // Only when that permission is known to be off: a cancelled screen picker rejects with the same
+        // NotAllowedError as a denied permission, and showed "Screen Recording is off" on every cancel.
+        if (MAC_PERMISSION_KINDS.includes(payload.kind) && typeof payload.reason === 'string' && typeof payload.feature === 'string'
+          && this.macPermissionNotices.status(payload.kind) === 'missing') {
+          this.macPermissionNotices.raise({ kind: payload.kind, reason: payload.reason.slice(0, 300), feature: payload.feature.slice(0, 300) });
+        }
+        break;
+      }
       // Setup: prove a pasted key works before it is committed to config.
       case 'verify_gemini_key':
         void this.verifyGeminiKey(ws, String(payload.key ?? ''));
@@ -3696,6 +4125,20 @@ ${agentsPromptBlock(agents)}` }] }],
         this.headphones = payload.headphones === true;
         break;
 
+      // Test mode only (e2e-mode.ts): plays the part of Gemini choosing a tool, so the e2e suite can drive the
+      // real tool path without a Live session. Absent from the switch outside test mode, like any unknown type.
+      case 'e2e_tool_call': {
+        // Compiled out of the shipped daemon (e2e-build.d.ts); refused at runtime outside test mode as well.
+        if (typeof __YURI_E2E_BUILD__ !== 'undefined' && __YURI_E2E_BUILD__ && isE2E()) {
+          const requestId = payload.requestId;
+          const name = typeof payload.name === 'string' ? payload.name : '';
+          void this.toolAgent.handleToolCall(name, payload.args && typeof payload.args === 'object' ? payload.args : {})
+            .then((result) => replyTo({ type: 'e2e_tool_result', requestId, result }))
+            .catch((err) => replyTo({ type: 'e2e_tool_result', requestId, result: { success: false, error: String(err?.message ?? err) } }));
+        }
+        break;
+      }
+
       // A message TYPED in the app's composer (task / requirement / info / link).
       case 'user_text':
         if (!session) return;
@@ -3757,6 +4200,19 @@ ${agentsPromptBlock(agents)}` }] }],
 
       case 'get_spend':
         this.send(ws, { type: 'spend_state', state: this.spendLedger.state() });
+        break;
+
+      case 'get_harness_state':
+        this.send(ws, this.harnessStateMessage());
+        break;
+
+      case 'harness_rollback':
+        if (typeof payload.version === 'string') {
+          const ok = rollbackActiveVersion(getHarnessDir(), payload.version);
+          if (ok) {
+            this.broadcast(this.harnessStateMessage());
+          }
+        }
         break;
 
       case 'update_spend':
@@ -3953,7 +4409,9 @@ ${agentsPromptBlock(agents)}` }] }],
    * for models; a never-checked one only runs its cached `--version` check (`warm`).
    */
   private async handleGetThinkerModels(ws: WebSocket, force = false): Promise<void> {
-    const providers = await opencodeBrain.listModels();
+    // Test mode: the real opencode never starts (the e2e fake brain stands in for it, e2e-mode.ts), so asking it for
+    // providers would wait forever; its models come through the router's agents like every other brain's.
+    const providers = isE2E() ? null : await opencodeBrain.listModels();
     const agents = await brain.agentsInfo({ force });
     this.send(ws, { type: 'thinker_models', providers: providers ?? [], available: providers !== null, agents });
   }
@@ -4859,9 +5317,12 @@ ${agentsPromptBlock(agents)}` }] }],
     // Running routine jobs are not cancelled here; a run still `running` is failed as interrupted on next start.
     this.routines.stop();
     if (this.routinesStateTimer) { clearTimeout(this.routinesStateTimer); this.routinesStateTimer = null; }
+    if (this.specialistsStateTimer) { clearTimeout(this.specialistsStateTimer); this.specialistsStateTimer = null; }
+    if (this.specialistsPromptTimer) { clearTimeout(this.specialistsPromptTimer); this.specialistsPromptTimer = null; }
     if (this.backfillTimer) { clearInterval(this.backfillTimer); this.backfillTimer = null; }
     if (this.activityPruneTimer) { clearInterval(this.activityPruneTimer); this.activityPruneTimer = null; }
     if (this.periodRollerTimer) { clearInterval(this.periodRollerTimer); this.periodRollerTimer = null; }
+    if (this.harnessLearnerTimer) { clearInterval(this.harnessLearnerTimer); this.harnessLearnerTimer = null; }
     this.compactor.stop();
     this.spendLedger.dispose();
     this.calendarGlance?.stop();

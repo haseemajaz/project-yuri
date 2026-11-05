@@ -111,6 +111,8 @@ export interface HubDeps {
   autoApprove?: (grant: string, a: ConnectorApproval) => boolean;
   /** Every callTool, whatever its outcome (spec §4). */
   recordCall(c: ConnectorCall): void;
+  /** Called on failed tools; a returned string replaces the text sent back to the caller. */
+  onToolFailure?(connectorId: string, text: string): string | void;
   /** The server de-dupes and logs. */
   reportError(connectorId: string, title: string, detail: string): void;
   openUrl(url: string): void;
@@ -741,6 +743,9 @@ export class ConnectorHub {
       rt.up = true;
       this.setAccountStatus(account, 'connected');
     } catch (e) {
+      // stop()/disconnect landed mid-start (daemon shutdown, a reconnect): the connect was cut
+      // short on purpose ("MCP client disconnected"), so it is not a failure to report.
+      if (rt.stopping) return;
       if (this.runtimes.get(account) === rt) await this.stopAccount(account);
       throw e;
     } finally {
@@ -890,7 +895,11 @@ export class ConnectorHub {
     let r: CallResult = { ok: false, text: '', outcome: 'failed' };
     try {
       r = await this.runTool(name, args, who, grant, origin);
-      return { ok: r.ok, text: r.text };
+      let text = r.text;
+      if (!r.ok && this.deps.onToolFailure) {
+        try { text = this.deps.onToolFailure(call.connectorId, text) ?? text; } catch { /* failure notices must not break connector calls */ }
+      }
+      return { ok: r.ok, text };
     } finally {
       try {
         if (!opts.quiet) this.deps.recordCall({ ...call, ok: r.ok, outcome: r.ok ? 'ok' : r.outcome });

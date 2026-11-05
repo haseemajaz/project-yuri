@@ -1,4 +1,5 @@
 import { contextBridge, ipcRenderer } from 'electron'
+import type { AutomationTargets, MacPermissionKind, MacPermissionStatuses } from '../main/mac-permissions-logic'
 
 contextBridge.exposeInMainWorld('yuri', {
   /** From ~/.yuri/config.json via main (Settings → Advanced), not an env var. */
@@ -27,8 +28,14 @@ contextBridge.exposeInMainWorld('yuri', {
   requestMicrophone: (): Promise<boolean> => ipcRenderer.invoke('request-microphone'),
   /** Open System Settings at the relevant privacy pane — the only route left
    *  once macOS has already asked and been told no. */
-  openPrivacySettings: (kind: 'microphone' | 'screen'): Promise<boolean> =>
+  openPrivacySettings: (kind: MacPermissionKind): Promise<boolean> =>
     ipcRenderer.invoke('open-privacy-settings', kind),
+  /** Read status of all five macOS permissions */
+  getMacPermissions: (): Promise<{ statuses: MacPermissionStatuses; automation: AutomationTargets }> =>
+    ipcRenderer.invoke('mac-permissions'),
+  /** Run harmless AppleScripts to test System Events and iTerm automation */
+  testAutomation: (): Promise<AutomationTargets> =>
+    ipcRenderer.invoke('mac-permissions-test-automation'),
   /** Whether THIS window is on screen, pushed by main. `document.hidden` cannot
    *  answer it: a BrowserWindow created with `show: false` and never shown
    *  reports visibilityState 'visible', so every animation in it runs at full
@@ -89,5 +96,18 @@ contextBridge.exposeInMainWorld('yuri', {
     const handler = (_e: unknown, visible: boolean) => cb(visible)
     ipcRenderer.on('window-visibility', handler)
     return () => { ipcRenderer.off('window-visibility', handler) }
+  },
+  /** Read a local file (e.g. CSV, JSON, markdown, code) for the showcase viewer */
+  readLocalFile: (path: string): Promise<{ ok: boolean; content?: string; path?: string; error?: string }> =>
+    ipcRenderer.invoke('read-local-file', path),
+  /** Open a file or document in macOS default application (e.g. Preview) */
+  openPath: (path: string): Promise<boolean> =>
+    ipcRenderer.invoke('open-file-path', path),
+  /** Convert a local path to a yuri-file:// URL for embedding */
+  toYuriFileUrl: (path: string): string => {
+    let clean = (path || '').trim()
+    if (clean.startsWith('~/')) return `yuri-file://~/${clean.slice(2)}`
+    if (!clean.startsWith('/')) clean = '/' + clean
+    return `yuri-file://${encodeURI(clean)}`
   },
 })

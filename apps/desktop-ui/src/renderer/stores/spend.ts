@@ -1,7 +1,7 @@
 import { create } from 'zustand'
 
 /** Mirrors apps/daemon/src/spend/ledger.ts — the renderer never imports daemon code. */
-export type SpendSource = 'think' | 'job' | 'routine' | 'delegated' | 'brain-job'
+export type SpendSource = 'think' | 'job' | 'routine' | 'delegated' | 'brain-job' | 'judge'
 
 export interface SpendSourceRow {
   source: SpendSource

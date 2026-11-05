@@ -8,7 +8,7 @@ import { readFileSync } from 'node:fs';
 import * as fs from 'fs';
 import * as os from 'os';
 import * as path from 'path';
-import { OpencodeBrain, isOwnPermission, resolvePluginPath, type BrainDeps, type BrainServerOps } from './opencode-brain';
+import { MCP_SETTLE_MS, OpencodeBrain, isOwnPermission, resolvePluginPath, stageMapper, type BrainDeps, type BrainServerOps } from './opencode-brain';
 import { BrainVersionMismatch } from './opencode-runtime';
 import { profileRules } from './permission-profiles';
 import { userOpencodeDb } from './brain-config';
@@ -723,7 +723,7 @@ describe('summarise', () => {
     expect(created[0].location.directory).toBe(root.location.directory);
     const prompt = (client.session.prompt.mock.calls[0][0] as any).text as string;
     expect(prompt).toBe(
-      'Summarise these day summaries into one paragraph of at most 600 characters. Keep names, decisions, open threads and dates. Use only what is written here.\n\nOct 12: talked about the trip.',
+      'CRITICAL: You are in strict text-only summary mode. Do NOT use, call, or attempt any tools, commands, functions, or skills. You have NO tools available. Do not try to perform or research the tasks mentioned in the day summaries — they are completed past logs. Output ONLY the final summary paragraph directly based solely on the text provided below, and nothing else.\n\nSummarise these day summaries into one paragraph of at most 600 characters. Keep names, decisions, open threads and dates. Use only what is written here.\n\nOct 12: talked about the trip.',
     );
     await waitFor(() => client.session.update.mock.calls.length > 0);
     expect(client.session.update).toHaveBeenCalledWith({ sessionID: 'ses_1', archived: true });
@@ -775,6 +775,23 @@ describe('summarise', () => {
     client.session.get.mockResolvedValueOnce({ id: 'ses_other', metadata: { yuri: { owner: 'yuri', kind: 'think' } } });
     expect(await b.sessionKind('ses_other')).toBe('think');
     expect(await b.sessionKind('ses_theirs')).toBeUndefined();
+  });
+});
+
+describe('judge', () => {
+  it('sends exactly the judgment prompt in a summary session and archives it', async () => {
+    const client = fakeClient();
+    const { brain: b } = makeBrain(client); brain = b;
+    client.session.prompt.mockImplementation(async (i: any) => {
+      setTimeout(() => { b.dispatchEvent(ev('session.step.started', i.sessionID)); b.dispatchEvent(forSession('session-execution-succeeded', i.sessionID)); }, 0);
+      return {};
+    });
+    const prompt = 'Return JSON verdict only.';
+    await b.judge(prompt, { timeoutMs: 15_000, model: { model: '' } });
+    expect((client.session.prompt.mock.calls[0]![0] as any).text).toBe(prompt);
+    const created = client.session.create.mock.calls.map((c) => c[0] as any).filter((i) => i.metadata.yuri.kind !== 'root');
+    expect(created[0]).toMatchObject({ metadata: { yuri: { kind: 'summary' } }, permissions: profileRules('summary') });
+    expect(client.session.update).toHaveBeenCalledWith({ sessionID: 'ses_1', archived: true });
   });
 });
 
@@ -1138,7 +1155,8 @@ describe('connecting', () => {
       const { brain: b } = makeBrain(client);
       brain = b;
       await b.ensureServer();
-      await vi.advanceTimersByTimeAsync(10_000);
+      // A missing yuri MCP is only reported once opencode has had MCP_SETTLE_MS to load it.
+      await vi.advanceTimersByTimeAsync(MCP_SETTLE_MS + 5_000);
       const errors = () => record.mock.calls.map((c) => c[0]).filter((e) => e.kind === 'error');
       expect(errors().map((e) => e.title)).toEqual([
         "Yuri's opencode plugin didn't load: Plugin must export a default definition",
@@ -1158,6 +1176,44 @@ describe('connecting', () => {
     }
   });
 
+  it('does not report a yuri MCP that is still loading (absent for a while after a start)', async () => {
+    vi.useFakeTimers();
+    const client = fakeClient();
+    const t0 = Date.now();
+    // opencode lists the location's MCPs only after the user's own (npx) ones load: ~20 s here.
+    client.mcp.list.mockImplementation(async () => (Date.now() - t0 < 20_000
+      ? fx('mcp-list')
+      : { location: {}, data: [{ name: 'yuri', status: { status: 'connected' } }] }));
+    const record = vi.spyOn(activityLog, 'record').mockImplementation(() => {});
+    try {
+      ({ brain } = makeBrain(client));
+      await brain.ensureServer();
+      await vi.advanceTimersByTimeAsync(MCP_SETTLE_MS + 5_000);
+      expect(record.mock.calls.filter((c) => c[0].kind === 'error')).toHaveLength(0);
+    } finally {
+      record.mockRestore();
+    }
+  });
+
+  it('reports a yuri MCP that opencode says failed at once, without waiting out the window', async () => {
+    vi.useFakeTimers();
+    const client = fakeClient();
+    client.mcp.list.mockResolvedValue({ location: {}, data: [{ name: 'yuri', status: { status: 'failed' } }] });
+    const record = vi.spyOn(activityLog, 'record').mockImplementation(() => {});
+    try {
+      ({ brain } = makeBrain(client));
+      await brain.ensureServer();
+      await vi.advanceTimersByTimeAsync(3_000);
+      const errors = record.mock.calls.map((c) => c[0]).filter((e) => e.kind === 'error');
+      expect(errors).toEqual([expect.objectContaining({
+        title: "opencode can't reach Yuri's connectors",
+        detail: expect.stringContaining('is failed'),
+      })]);
+    } finally {
+      record.mockRestore();
+    }
+  });
+
   it('is quiet when the plugin is active and the yuri MCP is connected', async () => {
     const client = fakeClient();
     const record = vi.spyOn(activityLog, 'record').mockImplementation(() => {});
@@ -1166,6 +1222,29 @@ describe('connecting', () => {
       await brain.ensureServer();
       await waitFor(() => client.mcp.list.mock.calls.length > 0);
       await tick();
+      expect(record.mock.calls.filter((c) => c[0].kind === 'error')).toHaveLength(0);
+    } finally {
+      record.mockRestore();
+    }
+  });
+
+  it('waits for location plugins to activate before checking yuri MCP, without reporting a false error', async () => {
+    vi.useFakeTimers();
+    const client = fakeClient();
+    let mcpCalls = 0;
+    client.mcp.list.mockImplementation(async () => {
+      mcpCalls++;
+      if (mcpCalls < 3) {
+        throw new Error('Location plugins did not finish activating');
+      }
+      return { location: {}, data: [{ name: 'yuri', status: { status: 'connected' } }] };
+    });
+    const record = vi.spyOn(activityLog, 'record').mockImplementation(() => {});
+    try {
+      ({ brain } = makeBrain(client));
+      await brain.ensureServer();
+      await vi.advanceTimersByTimeAsync(8000);
+      expect(mcpCalls).toBeGreaterThanOrEqual(3);
       expect(record.mock.calls.filter((c) => c[0].kind === 'error')).toHaveLength(0);
     } finally {
       record.mockRestore();
@@ -1201,6 +1280,28 @@ describe('connecting', () => {
       { id: 'opencode', name: 'opencode', models: [{ id: 'a-model', name: 'A model' }, { id: 'b-model', name: 'B model' }] },
     ]);
     expect(client.model.list).toHaveBeenCalledWith({ location: { directory: expect.any(String) } });
+  });
+
+  it('retries model.list when location plugins are still activating', async () => {
+    vi.useFakeTimers();
+    const client = fakeClient();
+    let calls = 0;
+    client.model.list.mockImplementation(async () => {
+      calls++;
+      if (calls < 2) {
+        throw new Error('Location plugins did not finish activating');
+      }
+      return {
+        location: {},
+        data: [{ id: 'g', modelID: 'g', providerID: 'google', name: 'Gemini', enabled: true, status: 'active' }],
+      };
+    });
+    ({ brain } = makeBrain(client));
+    const promise = brain.listModels();
+    await vi.advanceTimersByTimeAsync(3000);
+    const result = await promise;
+    expect(calls).toBe(2);
+    expect(result).toEqual([{ id: 'google', name: 'google', models: [{ id: 'g', name: 'Gemini' }] }]);
   });
 
   it('shutdown stops watching and stops the brain server', async () => {
@@ -1719,5 +1820,126 @@ describe('runJob on v2', () => {
     const err = await job;
     expect((err as Error).name).toBe('AbortError');
     expect(client.session.interrupt).toHaveBeenCalledWith({ sessionID: 'ses_1' });
+  });
+});
+
+describe('stageMapper', () => {
+  it('maps session.step.started to thinking with "Thinking…" log line', () => {
+    const events: any[] = [];
+    const map = stageMapper((s) => events.push(s));
+    map({ type: 'session.step.started' });
+    expect(events).toEqual([{ stage: 'thinking', logLine: 'Thinking…' }]);
+  });
+
+  it('drops repeated stages for thinking but allows after another stage', () => {
+    const events: any[] = [];
+    const map = stageMapper((s) => events.push(s));
+    map({ type: 'session.step.started' });
+    expect(events).toEqual([{ stage: 'thinking', logLine: 'Thinking…' }]);
+    // Repeat step.started without state change is dropped
+    map({ type: 'session.step.started' });
+    expect(events).toHaveLength(1);
+  });
+
+  it('yields one "Writing the reply…" line across multiple text deltas', () => {
+    const events: any[] = [];
+    const map = stageMapper((s) => events.push(s));
+    // First delta yields writing stage with log line
+    map({ type: 'session.text.delta' });
+    expect(events).toEqual([{ stage: 'writing', logLine: 'Writing the reply…' }]);
+
+    // Subsequent deltas are dropped by repeat check
+    map({ type: 'session.text.delta' });
+    map({ type: 'session.text.delta' });
+    expect(events).toHaveLength(1);
+  });
+
+  it('resets stage so next step start after a tool call yields "Thinking…" again', () => {
+    const events: any[] = [];
+    const map = stageMapper((s) => events.push(s));
+    // Step 1: Thinking
+    map({ type: 'session.step.started' });
+    expect(events).toEqual([{ stage: 'thinking', logLine: 'Thinking…' }]);
+
+    // Tool call in between
+    map({
+      type: 'session.tool.called',
+      data: { name: 'read_file' },
+    });
+    expect(events).toHaveLength(2);
+    expect(events[1]).toEqual({ stage: 'using_tool', detail: 'Using read_file', logLine: 'read_file' });
+
+    // Step 2: Next step after tool call emits thinking again
+    map({ type: 'session.step.started' });
+    expect(events).toHaveLength(3);
+    expect(events[2]).toEqual({ stage: 'thinking', logLine: 'Thinking…' });
+  });
+
+  it('asked → replied "once" gives waiting_approval then thinking with "Approved — carrying on"', () => {
+    const events: any[] = [];
+    const map = stageMapper((s) => events.push(s));
+    map({ type: 'permission.asked' });
+    map({ type: 'permission.replied', data: { reply: 'once' } });
+    expect(events).toEqual([
+      { stage: 'waiting_approval', detail: 'Waiting for your OK' },
+      { stage: 'thinking', detail: 'Carrying on', logLine: 'Approved — carrying on' },
+    ]);
+  });
+
+  it('a later session.step.started after the reply does NOT add a second "Thinking…"', () => {
+    const events: any[] = [];
+    const map = stageMapper((s) => events.push(s));
+    map({ type: 'permission.asked' });
+    map({ type: 'permission.replied', data: { reply: 'once' } });
+    expect(events).toHaveLength(2);
+    // Stage is already 'thinking', so subsequent step.started is dropped as a repeat
+    map({ type: 'session.step.started' });
+    expect(events).toHaveLength(2);
+  });
+
+  it('reject gives "You declined"', () => {
+    const events: any[] = [];
+    const map = stageMapper((s) => events.push(s));
+    map({ type: 'permission.asked' });
+    map({ type: 'permission.replied', data: { reply: 'reject' } });
+    expect(events).toEqual([
+      { stage: 'waiting_approval', detail: 'Waiting for your OK' },
+      { stage: 'thinking', detail: 'Declined', logLine: 'You declined' },
+    ]);
+  });
+
+  it('form.created → form.replied gives "Answered — carrying on"', () => {
+    const events: any[] = [];
+    const map = stageMapper((s) => events.push(s));
+    map({ type: 'form.created' });
+    map({ type: 'form.replied' });
+    expect(events).toEqual([
+      { stage: 'waiting_answer', detail: 'Waiting for your answer' },
+      { stage: 'thinking', detail: 'Carrying on', logLine: 'Answered — carrying on' },
+    ]);
+  });
+
+  it('form.created → form.cancelled gives "Question cancelled"', () => {
+    const events: any[] = [];
+    const map = stageMapper((s) => events.push(s));
+    map({ type: 'form.created' });
+    map({ type: 'form.cancelled' });
+    expect(events).toEqual([
+      { stage: 'waiting_answer', detail: 'Waiting for your answer' },
+      { stage: 'thinking', detail: 'Carrying on', logLine: 'Question cancelled' },
+    ]);
+  });
+
+  it('a permission.replied with no prior permission.asked emits nothing', () => {
+    const events: any[] = [];
+    const map = stageMapper((s) => events.push(s));
+    map({ type: 'permission.replied', data: { reply: 'once' } });
+    expect(events).toHaveLength(0);
+
+    // Also verify when in another stage (e.g. thinking)
+    map({ type: 'session.step.started' });
+    expect(events).toHaveLength(1);
+    map({ type: 'permission.replied', data: { reply: 'once' } });
+    expect(events).toHaveLength(1);
   });
 });

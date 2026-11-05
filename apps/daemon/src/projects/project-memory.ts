@@ -56,6 +56,8 @@ export class ProjectMemory {
       await this.applyNoteUpdates([
         { project: record.slug, note: 'architecture', bullets: parsed.architecture },
         { project: record.slug, note: 'conventions', bullets: parsed.conventions },
+        { project: record.slug, note: 'gotchas', bullets: parsed.gotchas },
+        { project: record.slug, note: 'invariants', bullets: parsed.keyinvariants },
       ].filter((u) => u.bullets.length), 'bootstrap');
       for (const b of parsed.overview) this.editNote(record, 'overview', b, 'add');
       return parsed.architecture.length ? 'done' : 'failed';

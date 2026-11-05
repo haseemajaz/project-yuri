@@ -49,6 +49,18 @@ describe('inMotion', () => {
       expect(rows[0]).toMatchObject({ tag: 'waiting', sub: 'Claude Code · think' })
       expect(rows[1].tag).toBe('running')
     })
+    it('a specialist run shows its name and initials', () => {
+      const rows = inMotion({
+        jobs: [], sessions: [], now: 1000,
+        brain: [task({ specialistId: 'sp_1' })],
+        specialists: [{
+          id: 'sp_1', name: 'Code reviewer', initials: 'CR', goodAt: 'Reviewing', instructions: '',
+          agent: 'claude', model: 'sonnet', effort: 'default', permission: 'readonly', folders: [], connectors: [],
+          skills: [], enabled: true, source: null, createdAt: 0, updatedAt: 0, changedBy: 'user', color: 'teal', timeLimitMin: 60,
+        }],
+      })
+      expect(rows[0]).toMatchObject({ name: 'Code reviewer', initials: 'CR' })
+    })
     it('keeps finished tasks after the running ones, and drops them after 10 minutes', () => {
       const brain = [
         task({ taskId: 'done', stage: 'done', startedAt: 500, updatedAt: 600 }),

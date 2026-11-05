@@ -38,6 +38,9 @@ export interface OrbFrame {
   /** Time in 60Hz frame units, and the frames elapsed since the last draw. */
   t: number; dtFrames: number
   muted: boolean
+  /** Draw in this colour instead of the state's own (a specialist's orb): the shape and motion still say
+   *  what it is doing, the colour says who it is. */
+  hue?: string
 }
 
 export function createOrbRenderer(n: number) {
@@ -76,7 +79,7 @@ export function createOrbRenderer(n: number) {
 
     // Muted drains her toward grey rather than dimming her: at full strength
     // she would be a grey ball, and she is still Yuri while muted.
-    const [hr, hg, hb] = rgb(l.hue)
+    const [hr, hg, hb] = rgb(f.hue ?? l.hue)
     const [mr, mg, mb] = rgb(ORB_HUE_MUTED)
     const k = f.muted ? 0.72 : 0
     col[0] += (hr + (mr - hr) * k - col[0]) * e

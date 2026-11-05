@@ -1,6 +1,6 @@
 import { describe, it, expect } from 'vitest';
 import { DEFAULT_CONFIG, DEFAULT_SYSTEM_PROMPT, type YuriConfig } from '@yuri/shared-types';
-import { applySettings, importEnvOnce, settingsDto } from './settings';
+import { applySettings, importEnvOnce, parseHarnessSetting, settingsDto } from './settings';
 
 const fresh = (): YuriConfig => structuredClone({ ...DEFAULT_CONFIG, ai: { ...DEFAULT_CONFIG.ai } });
 
@@ -38,6 +38,24 @@ describe('importEnvOnce', () => {
 });
 
 describe('applySettings', () => {
+  it('validates harness settings and clears them', () => {
+    expect(parseHarnessSetting(true)).toEqual({ ok: true, harness: true });
+    expect(parseHarnessSetting({ enabled: false, budget: { maxCostUsd: 12, thinkMaxCostUsd: 1, jobMaxCostUsd: 2, timeoutMs: 10_000 } })).toEqual({ ok: true, harness: { enabled: false, budget: { maxCostUsd: 12, thinkMaxCostUsd: 1, jobMaxCostUsd: 2, timeoutMs: 10_000 } } });
+    for (const invalid of [
+      { extra: true }, { budget: { other: 1 } }, { enabled: 'yes' }, { budget: { maxCostUsd: NaN } },
+      { budget: { maxCostUsd: -1 } }, { budget: { maxCostUsd: '2' } }, { budget: { timeoutMs: 9999 } },
+    ]) expect(parseHarnessSetting(invalid).ok).toBe(false);
+    expect(parseHarnessSetting(null)).toEqual({ ok: true, harness: null });
+    expect(parseHarnessSetting(false)).toEqual({ ok: true, harness: null });
+    const c = fresh();
+    expect(applySettings(c, { harness: { budget: { maxCostUsd: NaN } } }).errors).toHaveLength(1);
+    expect(c.ai.harness).toBeUndefined();
+    expect(applySettings(c, { harness: { budget: { maxCostUsd: 10 } } }).errors).toEqual([]);
+    expect(c.ai.harness).toEqual({ budget: { maxCostUsd: 10 } });
+    applySettings(c, { harness: null });
+    expect(c.ai.harness).toBeUndefined();
+  });
+
   it('applies voice changes and asks for a voice reconnect', () => {
     const c = fresh();
     const r = applySettings(c, { voice: { language: 'gu-IN', voiceName: 'Aoede' } });

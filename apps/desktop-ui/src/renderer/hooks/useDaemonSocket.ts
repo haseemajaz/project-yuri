@@ -1,4 +1,5 @@
 import { useUIStore } from '../stores/ui'
+import { useShowcaseStore } from '../stores/showcase'
 import { useMemoryGraphStore } from '../stores/memoryGraph'
 import { useEffect, useRef, useCallback } from 'react'
 import { PlaybackQueue, AudioStreamer, UtteranceSegmenter, detectHeadphones } from '../lib/audio'
@@ -13,6 +14,7 @@ import { useAudioStore } from '../stores/audio'
 import { useMCPServersStore } from '../stores/mcp-servers'
 import { useIntegrationsStore } from '../stores/integrations'
 import { useRoutinesStore } from '../stores/routines'
+import { useSpecialistsStore } from '../stores/specialists'
 import { useActivityStore } from '../stores/activity'
 import { useJobsStore } from '../stores/jobs'
 import { useAgentsStore } from '../stores/agents'
@@ -30,11 +32,14 @@ import { lostPrimary } from '../lib/session-role'
 import { useSetupStore } from '../stores/setup'
 import { useSettingsStore } from '../stores/settings'
 import { useVaultStore } from '../stores/vault'
+import { useHarnessStore } from '../stores/harness'
+import { useMacPermissionsStore } from '../stores/macPermissions'
+import { MAC_PERMISSION_KINDS, type MacPermissionKind } from '../lib/mac-permissions'
 
 type ProjectDirsCallback = (dirs: string[]) => void;
 
 /** Browser tools whose whole effect is putting something on screen. */
-const DISPLAY_ONLY_TOOLS = new Set(['show_dashboard_modal'])
+const DISPLAY_ONLY_TOOLS = new Set(['show_dashboard_modal', 'present_content'])
 
 /**
  * Apply a tool's on-screen effect without performing an action or answering it.
@@ -46,8 +51,9 @@ const DISPLAY_ONLY_TOOLS = new Set(['show_dashboard_modal'])
  * in two windows is the point, where opening the same URL twice is a bug.
  */
 function applyDisplayOnlyTool(call: { name: string; args: Record<string, any> }): void {
-  if (call.name !== 'show_dashboard_modal') return
+  if (call.name !== 'show_dashboard_modal' && call.name !== 'present_content') return
   const { title, content, type } = call.args
+  useShowcaseStore.getState().openShowcase(title, content, type || 'auto')
   useUIStore.getState().openModal(title, content, type || 'text')
 }
 
@@ -325,6 +331,7 @@ export function useDaemonSocket(port = 9600, onProjectDirs?: ProjectDirsCallback
       ws.send(JSON.stringify({ type: 'mcp_get_servers' }))
       // The join snapshot has it too; asking also refreshes a glance that went stale while the link was down.
       ws.send(JSON.stringify({ type: 'get_calendar_glance' }))
+      ws.send(JSON.stringify({ type: 'get_harness_state' }))
       // Claim audio ownership for this window (one shared session; focused window owns mic+voice).
       ws.send(JSON.stringify({ type: 'claim_session' }))
       window.addEventListener('focus', claimSession)
@@ -498,6 +505,68 @@ export function useDaemonSocket(port = 9600, onProjectDirs?: ProjectDirsCallback
           case 'routines_state':
             if (Array.isArray(payload.routines)) useRoutinesStore.getState().setRoutines(payload.routines);
             break;
+          case 'specialists_state':
+            if (Array.isArray(payload.specialists)) {
+              useSpecialistsStore.getState().setState({
+                specialists: payload.specialists,
+                changedByYuri: Array.isArray(payload.changedByYuri) ? payload.changedByYuri : undefined,
+              });
+            }
+            break;
+          case 'specialist_imports':
+            if (Array.isArray(payload.offers)) useSpecialistsStore.getState().setImports(payload.offers);
+            break;
+          case 'specialist_op_result': {
+            const reqId = String(payload.requestId ?? '');
+            useSpecialistsStore.getState().setOpResult(reqId, {
+              ok: payload.ok === true,
+              ...(typeof payload.id === 'string' ? { id: payload.id } : {}),
+              ...(payload.errors && typeof payload.errors === 'object' ? { errors: payload.errors } : {}),
+            });
+            // The form shows its own save errors ('spec-' ids); nothing read the others, so a failed undo,
+            // delete, enable or verdict ("That one is always yours to decide") said nothing. Toast them.
+            if (payload.ok !== true && !reqId.startsWith('spec-')) {
+              const why = payload.errors && typeof payload.errors === 'object'
+                ? Object.values(payload.errors as Record<string, unknown>).find((v) => typeof v === 'string') as string | undefined
+                : undefined;
+              useActivityStore.getState().upsertEvent({
+                id: `specialist-op-${reqId || Date.now()}`, ts: Date.now(), kind: 'error', status: 'failed',
+                title: "Specialists · that didn't work", ...(why ? { detail: why } : {}),
+              });
+            }
+            break;
+          }
+          case 'specialist_history':
+            useSpecialistsStore.getState().setHistory({
+              requestId: String(payload.requestId ?? ''),
+              rows: Array.isArray(payload.rows) ? payload.rows : [],
+              hasMore: payload.hasMore === true,
+            });
+            break;
+          case 'specialist_decisions':
+            useSpecialistsStore.getState().setDecisions({
+              requestId: String(payload.requestId ?? ''),
+              rows: Array.isArray(payload.rows) ? payload.rows : [],
+              hasMore: payload.hasMore === true,
+            });
+            break;
+          case 'specialist_decision':
+            if (payload.row && typeof payload.row === 'object') {
+              useSpecialistsStore.getState().addLiveDecision(payload.row);
+            }
+            break;
+          case 'specialist_policy':
+            if (Array.isArray(payload.rules)) useSpecialistsStore.getState().setPolicy(payload.rules);
+            if (payload.builtins && typeof payload.builtins === 'object') {
+              useSpecialistsStore.getState().setBuiltins({
+                hardLines: Array.isArray(payload.builtins.hardLines) ? payload.builtins.hardLines : [],
+                defaults: Array.isArray(payload.builtins.defaults) ? payload.builtins.defaults : [],
+              });
+            }
+            if (typeof payload.decisionsSeenAt === 'number') {
+              useSpecialistsStore.getState().markDecisionsSeen(payload.decisionsSeenAt);
+            }
+            break;
           case 'tasks_state':
             if (Array.isArray(payload.tasks)) useRoutinesStore.getState().setTasks(payload.tasks);
             break;
@@ -546,6 +615,24 @@ export function useDaemonSocket(port = 9600, onProjectDirs?: ProjectDirsCallback
             break;
           case 'permission_resolved':
             if (typeof payload.id === 'string') usePermissionsStore.getState().resolve(payload.id);
+            break;
+          case 'mac_permission_needed':
+            if (
+              payload.kind &&
+              MAC_PERMISSION_KINDS.includes(payload.kind as MacPermissionKind) &&
+              typeof payload.reason === 'string'
+            ) {
+              useMacPermissionsStore.getState().open({
+                kind: payload.kind as MacPermissionKind,
+                reason: payload.reason,
+                feature: typeof payload.feature === 'string' ? payload.feature : '',
+              });
+            }
+            break;
+          case 'mac_permission_resolved':
+            if (payload.kind && MAC_PERMISSION_KINDS.includes(payload.kind as MacPermissionKind)) {
+              useMacPermissionsStore.getState().close(payload.kind as MacPermissionKind);
+            }
             break;
           // The notch's watching of the user's own agent sessions (daemon notch/agent-watch.ts).
           case 'agent_sessions_state':
@@ -624,6 +711,9 @@ export function useDaemonSocket(port = 9600, onProjectDirs?: ProjectDirsCallback
             break;
           case 'spend_state':
             if (payload.state) useSpendStore.getState().setState(payload.state);
+            break;
+          case 'harness_state':
+            if (payload.state) useHarnessStore.getState().setState(payload.state);
             break;
           case 'setup_status':
             if (payload.status) useSetupStore.getState().setDaemonStatus(payload.status);
@@ -838,10 +928,11 @@ export function useDaemonSocket(port = 9600, onProjectDirs?: ProjectDirsCallback
           result = { success: true, query, summary: `Search results for "${query}": This is a simulated search response.` }
           break
         }
-        case 'show_dashboard_modal': {
+        case 'show_dashboard_modal':
+        case 'present_content': {
           // Display-only: every window already applied this above. The primary
           // just owns the answer.
-          result = { success: true, message: 'Modal displayed to user' }
+          result = { success: true, message: 'Content displayed to user on dashboard' }
           break
         }
         case 'set_mute': {

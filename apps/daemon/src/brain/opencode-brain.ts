@@ -27,6 +27,7 @@ import { fromOpencodeStep, type Usage } from '../spend/usage';
 import type { SpendRecord } from '../spend/ledger';
 import { redactGrants } from '../job-progress';
 import { REASONING_EFFORTS, type ReasoningEffort, type TierModel } from './brain-choice';
+import { buildBrief, parseSpokenReply } from '../harness/brief';
 import {
   BrainTimeout,
   BrainUnavailable,
@@ -63,6 +64,8 @@ export interface ConsultOptions {
   profile?: ProfileName;
   /** Background CLIs the think may hand work to (tagged in its metadata). */
   workers?: Worker[];
+  /** Optional harness brief format. */
+  harness?: boolean;
 }
 
 export interface BrainModel {
@@ -123,7 +126,7 @@ function toolStage(name: string, input: unknown): StageEvent {
 }
 
 /** Maps one run's opencode events to live stages (spec "Live progress"); repeats are dropped. */
-function stageMapper(onStage: (s: StageEvent) => void): (ev: any) => void {
+export function stageMapper(onStage: (s: StageEvent) => void): (ev: any) => void {
   const names = new Map<string, string>();
   let last: StageEvent['stage'] | null = null;
   const emit = (s: StageEvent) => {
@@ -134,12 +137,21 @@ function stageMapper(onStage: (s: StageEvent) => void): (ev: any) => void {
   return (ev) => {
     const type = typeof ev?.type === 'string' ? ev.type : '';
     const d = ev?.data ?? {};
-    if (type === 'session.step.started') emit({ stage: 'thinking' });
+    if (type === 'session.step.started') emit({ stage: 'thinking', logLine: 'Thinking…' });
     else if (type === 'session.tool.input.started' && typeof d.id === 'string') names.set(d.id, typeof d.name === 'string' ? d.name : '');
     else if (type === 'session.tool.called') emit(toolStage((typeof d.name === 'string' && d.name) || names.get(d.id) || '', d.input));
     else if (type === 'permission.asked') emit({ stage: 'waiting_approval', detail: 'Waiting for your OK' });
     else if (type === 'form.created') emit({ stage: 'waiting_answer', detail: 'Waiting for your answer' });
-    else if (type === 'session.text.delta') emit({ stage: 'writing' });
+    else if (type === 'permission.replied' && last === 'waiting_approval') {
+      const reply = d.reply;
+      if (reply === 'once' || reply === 'always') emit({ stage: 'thinking', detail: 'Carrying on', logLine: 'Approved — carrying on' });
+      else if (reply === 'reject') emit({ stage: 'thinking', detail: 'Declined', logLine: 'You declined' });
+    } else if (type === 'form.replied' && last === 'waiting_answer') {
+      emit({ stage: 'thinking', detail: 'Carrying on', logLine: 'Answered — carrying on' });
+    } else if (type === 'form.cancelled' && last === 'waiting_answer') {
+      emit({ stage: 'thinking', detail: 'Carrying on', logLine: 'Question cancelled' });
+    }
+    else if (type === 'session.text.delta') emit({ stage: 'writing', logLine: 'Writing the reply…' });
   };
 }
 
@@ -164,6 +176,7 @@ export interface CreateSessionOptions {
   workers?: Worker[];
   jobId?: string;
   routineRunId?: string;
+  specialistId?: string;
 }
 
 /** Whether a permission/session event belongs to a session Yuri created. */
@@ -257,6 +270,9 @@ const ENDPOINT_WAIT_MS = 10_000;
  * retry it). A newer DB schema stays refused by the runtime's own 10-minute latch.
  */
 export const BROKEN_RETRY_MS = 60_000;
+/** How long after a start the `yuri` MCP may stay absent/connecting before it is reported (opencode loads MCPs lazily). */
+export const MCP_SETTLE_MS = 60_000;
+const MCP_POLL_MS = 2_000;
 /** startOwnServer after shutdown(): nothing may be spawned once she is stopping. */
 const SHUT_DOWN = "Yuri's opencode server is shutting down";
 
@@ -348,7 +364,7 @@ export class OpencodeBrain {
   /** session → its parent, from session.created / session.get, for the "a parent is hers" rule. */
   private parents = new Map<string, string>();
   /** Sessions whose metadata says they are Yuri's, with that metadata. */
-  private ownMeta = new Map<string, { kind?: string; workers?: Worker[] }>();
+  private ownMeta = new Map<string, { kind?: string; workers?: Worker[]; specialistId?: string }>();
   /** Looked up and not hers: no second session.get for each of their events. */
   private notOwn = new Set<string>();
   /** Directory and title of sessions she created or looked up (the plugin's brief reads them). */
@@ -420,6 +436,7 @@ export class OpencodeBrain {
   private expectMcp = true;
   private pluginReported = false;
   private mcpReported = false;
+  private checkingExtensions = false;
 
   /**
    * Set the model candidates. The first is the primary; the rest are fallbacks
@@ -462,6 +479,21 @@ export class OpencodeBrain {
     return { providers: [...byProvider].map(([id, models]) => ({ id, name: id, models })) };
   }
 
+  /** Fetches client.model.list for the think directory, retrying briefly if plugins are still activating. */
+  private async fetchModelList(client: OpenCodeClient): Promise<any> {
+    for (let attempt = 0; attempt < 3; attempt++) {
+      try {
+        return await client.model.list({ location: { directory: this.thinkDir() } });
+      } catch (err) {
+        if (/activating/i.test(errText(err)) && attempt < 2 && !this.stopped && this.client === client) {
+          await new Promise((r) => setTimeout(r, 1500));
+          continue;
+        }
+        throw err;
+      }
+    }
+  }
+
   /**
    * The configured candidates opencode can actually run. Checked against its model list
    * once per configure(), so a pin to a model it doesn't have is skipped instead of
@@ -473,7 +505,7 @@ export class OpencodeBrain {
     if (this.models.length === 0) return (this.usable = []);
     let res: any = null;
     try {
-      res = await client.model.list({ location: { directory: this.thinkDir() } });
+      res = await this.fetchModelList(client);
     } catch (err) {
       // Unknown is not "unusable": keep the pin and let the fallback chain cope.
       console.warn('[YURI:brain] could not read opencode models; using pin as-is:', errText(err));
@@ -497,7 +529,7 @@ export class OpencodeBrain {
     const client = await this.ensureServer();
     if (!client) return null;
     try {
-      return listProviderModels(OpencodeBrain.providersOf(await client.model.list({ location: { directory: this.thinkDir() } })));
+      return listProviderModels(OpencodeBrain.providersOf(await this.fetchModelList(client)));
     } catch (err) {
       console.warn('[YURI:brain] could not list opencode models:', errText(err));
       return null;
@@ -507,7 +539,7 @@ export class OpencodeBrain {
   /** v2 `model.list()` entries; null when unreadable. */
   private async modelEntries(client: OpenCodeClient): Promise<any[] | null> {
     try {
-      const res: any = await client.model.list({ location: { directory: this.thinkDir() } });
+      const res: any = await this.fetchModelList(client);
       return Array.isArray(res?.data) ? res.data : Array.isArray(res) ? res : null;
     } catch (err) {
       console.warn('[YURI:brain] could not read opencode models:', errText(err));
@@ -677,7 +709,12 @@ export class OpencodeBrain {
     if (this.stopped) return null;
     // A failed start is retried once the latch expires (see BROKEN_RETRY_MS), not on every call.
     if (this.sdkBroken && Date.now() - this.brokenAt < BROKEN_RETRY_MS) return null;
-    if (this.client) return this.client;
+    if (this.client) {
+      if ((this.mcpReported || this.pluginReported) && !this.checkingExtensions && !this.stopped) {
+        void this.checkExtensions(this.client);
+      }
+      return this.client;
+    }
 
     // Memoized so concurrent callers share one start (never a double spawn); a failure
     // clears it so the next call retries.
@@ -780,36 +817,70 @@ export class OpencodeBrain {
    * After a start: a failed `yuri` plugin means no memory tools and no approval policy; a
    * `yuri` MCP that is not connected means no connectors. Think and jobs keep working
    * either way, so these are reported (once per outage), never thrown. The MCP may still
-   * be connecting right after a start (S2), so a pending one is re-read a few times.
+   * be connecting right after a start (S2), and location plugins/MCP servers (like npx)
+   * can take several seconds to activate.
    */
   private async checkExtensions(client: OpenCodeClient): Promise<void> {
-    const location = { directory: this.thinkDir() };
-    if (this.expectPlugin) {
-      const res: any = await client.plugin.list({ location }).catch(() => null);
-      const yuri = Array.isArray(res?.data) ? res.data.find((p: any) => p?.id === 'yuri') : undefined;
-      if (yuri?.state?.status === 'failed') {
-        if (!this.pluginReported) {
-          this.pluginReported = true;
-          activityLog.record({ kind: 'error', status: 'failed', title: `Yuri's opencode plugin didn't load: ${yuri.state.error ?? 'unknown error'}` });
+    if (this.checkingExtensions) return;
+    this.checkingExtensions = true;
+    try {
+      const location = { directory: this.thinkDir() };
+      let state: string | undefined;
+      // opencode loads a location's MCP servers lazily, after the user's own (often `npx …@latest`)
+      // ones, so `yuri` can be absent for tens of seconds after a start. Absent or still connecting
+      // is "not yet": keep polling until MCP_SETTLE_MS. Any other state is final and reported at once.
+      const deadline = Date.now() + MCP_SETTLE_MS;
+
+      for (;;) {
+        if (this.client !== client || this.stopped) return;
+
+        if (this.expectPlugin) {
+          const res: any = await client.plugin.list({ location }).catch(() => null);
+          const yuri = Array.isArray(res?.data) ? res.data.find((p: any) => p?.id === 'yuri') : undefined;
+          if (yuri?.state?.status === 'failed') {
+            if (!this.pluginReported) {
+              this.pluginReported = true;
+              activityLog.record({ kind: 'error', status: 'failed', title: `Yuri's opencode plugin didn't load: ${yuri.state.error ?? 'unknown error'}` });
+            }
+          } else if (res) {
+            if (this.pluginReported) {
+              this.pluginReported = false;
+              activityLog.record({ kind: 'system', status: 'ok', title: 'opencode · plugin loaded' });
+            }
+          }
         }
-      } else if (res) this.pluginReported = false;
-    }
-    if (!this.expectMcp) return;
-    let state: string | undefined;
-    for (let attempt = 0; attempt < 3; attempt++) {
-      const res: any = await client.mcp.list({ location }).catch(() => null);
-      state = Array.isArray(res?.data) ? res.data.find((m: any) => m?.name === 'yuri')?.status?.status : undefined;
-      if (state === 'connected' || (state !== undefined && state !== 'pending')) break;
-      if (attempt < 2) await new Promise((r) => setTimeout(r, 2000));
-      if (this.client !== client) return;
-    }
-    if (state === 'connected') { this.mcpReported = false; return; }
-    if (!this.mcpReported) {
-      this.mcpReported = true;
-      activityLog.record({
-        kind: 'error', status: 'failed', title: "opencode can't reach Yuri's connectors",
-        detail: `The yuri MCP on her opencode server is ${state ?? 'missing'}, so thinks and jobs run without connectors.`,
-      });
+
+        if (!this.expectMcp) return;
+
+        const res: any = await client.mcp.list({ location }).catch(() => null);
+        if (Array.isArray(res?.data)) {
+          const yuriMcp = res.data.find((m: any) => m?.name === 'yuri');
+          state = yuriMcp?.status?.status;
+          if (state === 'connected') break;
+          if (state !== undefined && state !== 'connecting' && state !== 'pending') break;
+        }
+
+        if (Date.now() >= deadline) break;
+        await new Promise((r) => setTimeout(r, MCP_POLL_MS));
+      }
+
+      if (state === 'connected') {
+        if (this.mcpReported) {
+          this.mcpReported = false;
+          activityLog.record({ kind: 'system', status: 'ok', title: "opencode · connectors connected" });
+        }
+        return;
+      }
+
+      if (!this.mcpReported) {
+        this.mcpReported = true;
+        activityLog.record({
+          kind: 'error', status: 'failed', title: "opencode can't reach Yuri's connectors",
+          detail: `The yuri MCP on her opencode server is ${state ?? 'missing'}, so thinks and jobs run without connectors.`,
+        });
+      }
+    } finally {
+      this.checkingExtensions = false;
     }
   }
 
@@ -830,10 +901,14 @@ export class OpencodeBrain {
   private learnSession(id: unknown, parentID: unknown, metadata: unknown): void {
     if (typeof id !== 'string' || !id) return;
     if (typeof parentID === 'string' && parentID) this.parents.set(id, parentID);
-    const y = (metadata as { yuri?: { owner?: unknown; kind?: unknown; workers?: unknown } } | null)?.yuri;
+    const y = (metadata as { yuri?: { owner?: unknown; kind?: unknown; workers?: unknown; specialistId?: unknown } } | null)?.yuri;
     if (y?.owner === 'yuri') {
       const workers = Array.isArray(y.workers) ? y.workers.filter(isWorker) : undefined;
-      this.ownMeta.set(id, { ...(typeof y.kind === 'string' ? { kind: y.kind } : {}), ...(workers ? { workers } : {}) });
+      this.ownMeta.set(id, {
+        ...(typeof y.kind === 'string' ? { kind: y.kind } : {}),
+        ...(workers ? { workers } : {}),
+        ...(typeof y.specialistId === 'string' ? { specialistId: y.specialistId } : {}),
+      });
       this.notOwn.delete(id);
     }
   }
@@ -980,6 +1055,7 @@ export class OpencodeBrain {
     if (o.workers) yuri.workers = o.workers;
     if (o.jobId) yuri.jobId = o.jobId;
     if (o.routineRunId) yuri.routineRunId = o.routineRunId;
+    if (o.specialistId) yuri.specialistId = o.specialistId;
     const info = await client.session.create({
       parentID: root,
       title: `Yuri · ${o.title}`,
@@ -1041,6 +1117,21 @@ export class OpencodeBrain {
       const info: any = await client.session.get({ sessionID: sessionId });
       this.learnSession(info?.id ?? sessionId, info?.parentID, info?.metadata);
       return this.ownMeta.get(sessionId)?.kind;
+    } catch {
+      return undefined;
+    }
+  }
+
+  /** A session's trusted specialist tag, read from the metadata Yuri wrote when creating it. */
+  async sessionSpecialistId(sessionId: string): Promise<string | undefined> {
+    const known = this.ownMeta.get(sessionId);
+    if (known?.specialistId) return known.specialistId;
+    const client = this.client ?? (await this.ensureServer());
+    if (!client) return undefined;
+    try {
+      const info: any = await client.session.get({ sessionID: sessionId });
+      this.learnSession(info?.id ?? sessionId, info?.parentID, info?.metadata);
+      return this.ownMeta.get(sessionId)?.specialistId;
     } catch {
       return undefined;
     }
@@ -1417,9 +1508,11 @@ export class OpencodeBrain {
   async consult(task: string, context = '', options: ConsultOptions = {}): Promise<string> {
     const cwd = options.cwd || this.thinkDir();
     const timeoutMs = options.timeoutMs ?? 90_000;
-    const prompt = context.trim()
-      ? `${context.trim()}\n\n---\n\nUser request: ${task}\n\nAnswer directly and concisely. If this needs multi-step work, do the reasoning and give the final answer/result.`
-      : task;
+    const prompt = options.harness
+      ? buildBrief({ kind: 'think', task, workspace: cwd, profile: options.profile ?? 'readonly', budget: { timeoutMs } })
+      : (context.trim()
+          ? `${context.trim()}\n\n---\n\nUser request: ${task}\n\nAnswer directly and concisely. If this needs multi-step work, do the reasoning and give the final answer/result.`
+          : task);
 
     // "(opencode default)" means NO pin reached opencode — it decides the model itself.
     // ~tokens is chars/4; if it keeps climbing across thinks, gatherContext is growing.
@@ -1459,7 +1552,7 @@ export class OpencodeBrain {
           debug: { trace, facts: facts() },
         });
       }
-      return answer;
+      return options.harness ? parseSpokenReply(answer).spoken : answer;
     } catch (err: any) {
       const msg = errText(err);
       trace.push(`gave up: ${msg}`);
@@ -1549,7 +1642,7 @@ export class OpencodeBrain {
     opts: { timeoutMs?: number; model?: TierModel; onStage?: (s: StageEvent) => void } = {},
   ): Promise<string> {
     const timeoutMs = opts.timeoutMs ?? 90_000;
-    const prompt = `Summarise these day summaries into one paragraph of at most ${maxChars} characters. Keep names, decisions, open threads and dates. Use only what is written here.\n\n${text}`;
+    const prompt = `CRITICAL: You are in strict text-only summary mode. Do NOT use, call, or attempt any tools, commands, functions, or skills. You have NO tools available. Do not try to perform or research the tasks mentioned in the day summaries — they are completed past logs. Output ONLY the final summary paragraph directly based solely on the text provided below, and nothing else.\n\nSummarise these day summaries into one paragraph of at most ${maxChars} characters. Keep names, decisions, open threads and dates. Use only what is written here.\n\n${text}`;
     // As the Brain contract's errors (same messages), so the router can hand an unreachable or
     // out-of-models roll-up to the next brain.
     let client: OpenCodeClient | null;
@@ -1576,6 +1669,29 @@ export class OpencodeBrain {
     } finally {
       for (const s of sessions) this.archive(client, s);
     }
+  }
+
+  async judge(prompt: string, opts: { timeoutMs: number; model: TierModel; signal?: AbortSignal }): Promise<{ text: string; usage?: Usage }> {
+    let client: OpenCodeClient | null;
+    try { client = await this.ensureServer(); } catch (err) { throw new BrainUnavailable(errText(err)); }
+    if (!client) throw new BrainUnavailable(this.failureDetail || "Yuri's opencode server is not running");
+    const sessions: string[] = [];
+    let single = false;
+    try {
+      const plan = await this.planTier(client, opts.model);
+      single = !!plan.only;
+      const text = await this.think(client, 'specialist judgment', prompt, this.thinkDir(), opts.timeoutMs,
+        { kind: 'summary', profile: 'summary', capMs: opts.timeoutMs }, [], sessions, { plan, signal: opts.signal });
+      if (text === DECLINED || !text.trim()) throw new Error('empty answer from opencode');
+      const usage = sessions.map((id) => this.takeUsage([id])).find((u) => u !== null) ?? undefined;
+      return { text: text.trim(), ...(usage ? { usage } : {}) };
+    } catch (err) {
+      // A judgment that timed out or came back empty still spent tokens on its session(s): carry them so the router
+      // books them as "Yuri's judgment" instead of losing them.
+      const usage = sessions.map((id) => this.takeUsage([id])).find((u) => u !== null) ?? undefined;
+      throw Object.assign(OpencodeBrain.brainError(err, single), usage ? { usage } : {});
+    }
+    finally { for (const session of sessions) this.archive(client, session); }
   }
 
   /**
@@ -1838,6 +1954,7 @@ export class OpencodeBrain {
         ...(opts.workers?.length ? { workers: opts.workers } : {}),
         ...(opts.jobId ? { jobId: opts.jobId } : {}),
         ...(opts.routineRunId ? { routineRunId: opts.routineRunId } : {}),
+        ...(opts.specialist ? { specialistId: opts.specialist.id } : {}),
       });
       console.log(`[YURI:brain] job session created: ${sessionId} (cwd=${cwd})`);
     }

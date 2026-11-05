@@ -12,6 +12,9 @@ import { callReachTool, type ReachDeps } from './reach-tools';
 import type { ActivityLog } from '../activity-log';
 import type { BrainRun } from '../brain/runs';
 import type { BrainConsumer } from './hub';
+import type { Specialist } from '@yuri/shared-types';
+import type { JudgeOutcome } from '../specialists/judge';
+import { matchSpecialistName, rosterBlock } from '../specialists/roster';
 
 export interface PluginRouteDeps {
   brief(sessionID: string): Promise<string>;
@@ -24,8 +27,11 @@ export interface PluginRouteDeps {
   notify(sessionID: string, m: string): Promise<string>;
   /** `signal` aborts when the plugin hangs up (its turn was cancelled). */
   ask(sessionID: string, q: string, signal?: AbortSignal, options?: string[]): Promise<string>;
-  delegate(sessionID: string, worker: Worker, task: string, directory?: string, signal?: AbortSignal): Promise<string>;
+  delegate(sessionID: string, worker: Worker | undefined, task: string, directory?: string, signal?: AbortSignal, specialist?: string): Promise<string | { jobId: string; text: string }>;
   grantCheck(sessionID: string, action: string, resources: string[]): Promise<{ allow: boolean }>;
+  specialistCreate?(sessionID: string, input: unknown, reason: string): Promise<string>;
+  specialistUpdate?(sessionID: string, id: string | undefined, name: string | undefined, patch: unknown, reason: string): Promise<string>;
+  specialistRetire?(sessionID: string, idOrName: string, reason: string): Promise<string>;
 }
 
 /** What a delegated job's end becomes for the model. A job still running at the wait cap is a normal
@@ -77,14 +83,40 @@ export async function handlePluginCall(
         return ok(await (options.length ? deps.ask(sessionID, question, signal, options) : deps.ask(sessionID, question, signal)));
       }
       case 'delegate': {
-        const worker = need('worker');
-        if (!isWorker(worker)) throw new BadRequest('"worker" must be claude or antigravity.');
+        const specialist = opt('specialist') || undefined;
+        const rawWorker = opt('worker');
+        const worker = rawWorker && isWorker(rawWorker) ? rawWorker : undefined;
+        if (!specialist && !worker) {
+          if (rawWorker) throw new BadRequest('"worker" must be claude or antigravity.');
+          throw new BadRequest('Either "worker" or "specialist" is required.');
+        }
         const directory = opt('directory');
-        return ok(await deps.delegate(need('sessionID'), worker, need('task'), directory || undefined, signal));
+        return ok(await deps.delegate(need('sessionID'), worker, need('task'), directory || undefined, signal, specialist));
       }
       case 'grant.check': {
         const resources = Array.isArray(b.resources) ? b.resources.filter((x): x is string => typeof x === 'string') : [];
         return ok(await deps.grantCheck(need('sessionID'), need('action'), resources));
+      }
+      case 'specialist.create': {
+        if (!deps.specialistCreate) throw new PluginError('Specialist management is not available here.');
+        const sid = need('sessionID');
+        const reason = opt('reason') || 'created by thinker';
+        return ok(await deps.specialistCreate(sid, b, reason));
+      }
+      case 'specialist.update': {
+        if (!deps.specialistUpdate) throw new PluginError('Specialist management is not available here.');
+        const sid = need('sessionID');
+        const id = opt('id') || undefined;
+        const name = opt('name') || undefined;
+        const reason = opt('reason') || 'updated by thinker';
+        return ok(await deps.specialistUpdate(sid, id, name, b, reason));
+      }
+      case 'specialist.retire': {
+        if (!deps.specialistRetire) throw new PluginError('Specialist management is not available here.');
+        const sid = need('sessionID');
+        const id = need('id');
+        const reason = opt('reason') || 'retired by thinker';
+        return ok(await deps.specialistRetire(sid, id, reason));
       }
       default:
         return { status: 404, json: { error: `Unknown Yuri method "${method}".` } };
@@ -109,6 +141,9 @@ export interface PluginSources {
   /** ProjectHooks.briefFor: the project memory of the folder (the active project when undefined). */
   projectBrief(dir: string | undefined, task: string): Promise<string | undefined>;
   userName(): string | undefined;
+  /** Connected platform context; included in the plugin brief only with harness enabled. */
+  connectorsContext?(): string;
+  harnessEnabled?(): boolean;
   /** agents/save-memory.ts saveMemoryFor (schedule guard + embedding). */
   saveMemory(content: string, key: string, type: string): Promise<{ ok: true; memory: unknown } | { ok: false; error: string }>;
   person(name: string): string;
@@ -120,8 +155,21 @@ export interface PluginSources {
   sessionWorkers(sessionID: string): Promise<Worker[]>;
   /** The session's metadata.yuri.kind ('think', 'job', 'summary', …), or undefined when not hers / unknown. */
   sessionKind(sessionID: string): Promise<string | undefined>;
+  /** Whether the session is itself a specialist run (metadata.yuri.specialistId). */
+  sessionSpecialistId?(sessionID: string): Promise<string | undefined>;
+  judge?(sessionID: string, action: string, resources: string[]): Promise<JudgeOutcome | null>;
+  /** Enabled roster for Yuri's think brief and delegated specialists. */
+  specialists?(): Specialist[];
+  runSpecialist?(
+    sessionID: string, specialist: Specialist, task: string, directory?: string, signal?: AbortSignal,
+  ): Promise<{ jobId: string; text: string }>;
   /** Runs an allowed delegation and resolves with the worker's result. */
   runDelegate(sessionID: string, worker: Worker, task: string, directory?: string, signal?: AbortSignal): Promise<string>;
+  specialistTools?: {
+    create(input: unknown, reason: string): Promise<{ success: boolean; result?: unknown; error?: string }>;
+    update(id: string | undefined, name: string | undefined, patch: unknown, reason: string): Promise<{ success: boolean; result?: unknown; error?: string }>;
+    retire(idOrName: string, reason: string): Promise<{ success: boolean; result?: unknown; error?: string }>;
+  };
   grants: Pick<RoutineGrants, 'forSession'>;
   record: ActivityLog['record'];
 }
@@ -179,9 +227,10 @@ interface Caller {
   reachAs: string;
   info(sessionID: string): Promise<{ directory?: string; title?: string } | null>;
   isSummary(sessionID: string): Promise<boolean>;
+  isSpecialistRun(sessionID: string): Promise<boolean>;
   workers(sessionID: string): Promise<Worker[]>;
   ask(sessionID: string, q: string, options: string[] | undefined, signal?: AbortSignal): Promise<string>;
-  delegate(sessionID: string, worker: Worker, task: string, directory?: string, signal?: AbortSignal): Promise<string>;
+  delegate(sessionID: string, worker: Worker | undefined, task: string, directory?: string, signal?: AbortSignal, specialist?: string): Promise<string | { jobId: string; text: string }>;
   /** The session a routine grant is looked up by. */
   grantSession(sessionID: string): string;
 }
@@ -212,10 +261,20 @@ export function pluginHandlers(src: PluginSources & BrainRunSources, now: () => 
     // tool through its deny-only permissions. Her summary sessions are always in the brain's
     // in-memory set, so a failed lookup is not one of them.
     isSummary: async (sid) => (await src.sessionKind(sid).catch(() => undefined)) === 'summary',
+    isSpecialistRun: async (sid) => !!(await src.sessionSpecialistId?.(sid).catch(() => undefined)),
     // Only a worker the user named for this task (tagged on the session when it was made).
     workers: (sid) => src.sessionWorkers(sid),
     ask: (_sid, q, _options, signal) => reach(CONSUMER, 'yuri_ask_user', { question: q }, signal),
-    delegate: (sid, worker, task, directory, signal) => src.runDelegate(sid, worker, task, directory, signal),
+    delegate: (sid, worker, task, directory, signal, specialist) => {
+      if (specialist) {
+        if (!src.specialists || !src.runSpecialist) throw new PluginError('Specialist delegation is not available here.');
+        const selected = matchSpecialistName(specialist, src.specialists().filter((item) => item.enabled));
+        if (!selected) throw new PluginError(`I don't have a specialist called ${specialist.replace(/^the\s+/i, '').trim()}.`);
+        return src.runSpecialist(sid, selected, task, directory, signal);
+      }
+      if (!worker) throw new PluginError('A worker or specialist is required.');
+      return src.runDelegate(sid, worker, task, directory, signal);
+    },
     grantSession: (sid) => sid,
   };
 
@@ -225,12 +284,20 @@ export function pluginHandlers(src: PluginSources & BrainRunSources, now: () => 
     reachAs: brainConsumerFor(run),
     info: async () => ({ directory: run.cwd, title: run.title }),
     isSummary: async () => run.kind === 'summary',
+    isSpecialistRun: async () => !!run.specialistId,
     workers: async () => run.workers,
     ask: async (_sid, q, options, signal) => {
       if (!src.askUser) throw new PluginError('Questions to the user are not available here; carry on without asking.');
       return src.askUser(run, q, options, signal);
     },
-    delegate: async (_sid, worker, task, directory, signal) => {
+    delegate: async (_sid, worker, task, directory, signal, specialist) => {
+      if (specialist) {
+        if (!src.specialists || !src.runSpecialist) throw new PluginError('Specialist delegation is not available here.');
+        const selected = matchSpecialistName(specialist, src.specialists().filter((item) => item.enabled));
+        if (!selected) throw new PluginError(`I don't have a specialist called ${specialist.replace(/^the\s+/i, '').trim()}.`);
+        return src.runSpecialist(run.sessionId || `brain_${run.id}`, selected, task, directory, signal);
+      }
+      if (!worker) throw new PluginError('A worker or specialist is required.');
       if (!src.delegateForRun) throw new PluginError('Delegation is not available here; do the work yourself.');
       return src.delegateForRun(run, worker, task, directory, signal);
     },
@@ -241,6 +308,15 @@ export function pluginHandlers(src: PluginSources & BrainRunSources, now: () => 
   const methods = (c: Caller): PluginRouteDeps => {
     const refuseSummary = async (sessionID: string) => {
       if (await c.isSummary(sessionID)) throw new PluginError(SUMMARY_REFUSAL);
+    };
+    const refuseSpecialistOrSummary = async (
+      sessionID: string,
+      message = 'A specialist run cannot manage the specialist roster.',
+    ) => {
+      if (await c.isSummary(sessionID)) throw new PluginError(SUMMARY_REFUSAL);
+      if (await c.isSpecialistRun(sessionID)) {
+        throw new PluginError(message);
+      }
     };
     return {
       async brief(sessionID) {
@@ -258,7 +334,8 @@ export function pluginHandlers(src: PluginSources & BrainRunSources, now: () => 
         ]);
         const text = [
           `You work for Yuri on behalf of ${src.userName() || 'the user'}. Report results plainly so she can say them.`,
-          workersLine(workers), context, project ?? '',
+          workersLine(workers), context, project ?? '', rosterBlock(src.specialists?.() ?? []),
+          src.harnessEnabled?.() ? (src.connectorsContext?.() ?? '') : '',
         ].filter((s) => s.trim()).join('\n\n');
         if (briefs.size >= BRIEF_CACHE_MAX) briefs.delete(briefs.keys().next().value as string);
         briefs.set(key, { at: now(), text });
@@ -292,13 +369,27 @@ export function pluginHandlers(src: PluginSources & BrainRunSources, now: () => 
         await refuseSummary(sessionID);
         return c.ask(sessionID, q, options, signal);
       },
-      async delegate(sessionID, worker, task, directory, signal) {
+      async delegate(sessionID, worker, task, directory, signal, specialist) {
         await refuseSummary(sessionID);
+        if (specialist) {
+          await refuseSpecialistOrSummary(sessionID, "A specialist can't hand work to another specialist.");
+          if (!src.specialists || !src.runSpecialist) throw new PluginError('Specialist delegation is not available here.');
+          const selected = matchSpecialistName(specialist, src.specialists().filter((item) => item.enabled));
+          if (!selected) throw new PluginError(`I don't have a specialist called ${specialist.replace(/^the\s+/i, '').trim()}.`);
+          return src.runSpecialist(sessionID, selected, task, directory, signal);
+        }
+        if (!worker) throw new PluginError('A worker or specialist is required.');
         const allowed = await c.workers(sessionID).catch(() => [] as Worker[]);
         if (!allowed.includes(worker)) throw new PluginError(`The user didn't ask for ${WORKER_NAMES[worker]} on this task.`);
         return c.delegate(sessionID, worker, task, directory, signal);
       },
       async grantCheck(sessionID, action, resources) {
+        if (src.judge && await src.sessionSpecialistId?.(sessionID)) {
+          const judged = await src.judge(sessionID, action, resources);
+          // Shell and sub-agent permissions on opencode always stay in the user's hands.
+          if (action === 'subagent' || action === 'shell') return { allow: false };
+          return { allow: judged?.decision === 'allow' };
+        }
         // Every other permission of the grant's own session is lifted (as v1 auto-approved them), but
         // not these two. A subagent waits for an approval nobody will give. A shell command inherits
         // her server's env, which holds its password and the endpoint tokens, so an unattended one
@@ -319,6 +410,27 @@ export function pluginHandlers(src: PluginSources & BrainRunSources, now: () => 
           recentGrants.set(key, t);
         }
         return { allow: true };
+      },
+      async specialistCreate(sessionID, input, reason) {
+        await refuseSpecialistOrSummary(sessionID);
+        if (!src.specialistTools) throw new PluginError('Specialist management is not available.');
+        const res = await src.specialistTools.create(input, reason);
+        if (!res.success) throw new PluginError(res.error ?? 'Could not create specialist.');
+        return typeof res.result === 'string' ? res.result : 'Done.';
+      },
+      async specialistUpdate(sessionID, id, name, patch, reason) {
+        await refuseSpecialistOrSummary(sessionID);
+        if (!src.specialistTools) throw new PluginError('Specialist management is not available.');
+        const res = await src.specialistTools.update(id, name, patch, reason);
+        if (!res.success) throw new PluginError(res.error ?? 'Could not update specialist.');
+        return typeof res.result === 'string' ? res.result : 'Done.';
+      },
+      async specialistRetire(sessionID, idOrName, reason) {
+        await refuseSpecialistOrSummary(sessionID);
+        if (!src.specialistTools) throw new PluginError('Specialist management is not available.');
+        const res = await src.specialistTools.retire(idOrName, reason);
+        if (!res.success) throw new PluginError(res.error ?? 'Could not retire specialist.');
+        return typeof res.result === 'string' ? res.result : 'Done.';
       },
     };
   };

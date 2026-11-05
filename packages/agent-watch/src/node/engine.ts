@@ -345,7 +345,8 @@ export class WatchEngine {
       }
       const first = events.find((e): e is Exclude<AgentEvent, { kind: 'resolved' }> => e.kind !== 'resolved')
       if (first) this.refreshInfo(agent, first.sessionId, first.cwd, adapter)
-      if (!ask || signal.aborted) return null
+      if (signal.aborted) return null
+      if (!ask) return adapter.autoResponse ? adapter.autoResponse(call) : null
 
       return await new Promise<unknown | null>((resolve) => {
         this.createPending(agent, ask, {}, (p) => {

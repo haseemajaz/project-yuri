@@ -1,11 +1,13 @@
 import { PermissionTier } from '@yuri/shared-types';
-import type { ToolResult, AgentsConfig } from '@yuri/shared-types';
+import type { ToolResult, AgentsConfig, MacPermissionNeed } from '@yuri/shared-types';
 import fs from 'fs';
 import os from 'os';
+import path from 'path';
 import { isDirectory, resolveJobCwd } from './job-cwd';
 import { checkDispatch, dispatchToolText, resolveContinuation, type PastJob } from './agent-policy';
 
 import { jobManager } from '../job-manager';
+import { jobGroups } from '../job-groups';
 import { persistentMemory, type TaskAction } from '@yuri/memory-engine';
 import { activityLog } from '../activity-log';
 import { brain } from '../brain/brain-router';
@@ -34,9 +36,31 @@ import { webSearchTool } from '../tools/web-search';
 import { findConnectedTools, isConnectorToolName, useConnectedTool, type VoiceHub } from '../connectors/voice-tools';
 import { gitDiff, runProjectTests } from '../tools/git-tools';
 import type { RoutineService } from '../routines/service';
+import type { SpecialistService } from '../specialists/service';
+import { makeYuriSpecialistTools } from '../specialists/yuri-tools';
+import { matchSpecialistName, namedInTask } from '../specialists/roster';
+import { resolveSpecialistCwd, toSpecialistRun } from '../specialists/run';
 import { describeDelivery } from '../routines/schedule';
 import { saveMemoryFor } from './save-memory';
 import { recordDispatchedJob } from './job-record';
+import { MacPermissionNotices } from '../mac-permissions/notices';
+import { classifyPermissionError } from '../mac-permissions/permission-errors';
+
+function permissionNeed(classified: NonNullable<ReturnType<typeof classifyPermissionError>>, feature: string): MacPermissionNeed {
+  return {
+    kind: classified.kind,
+    reason: classified.kind === 'accessibility' ? 'Click, type and press keys for you.' : `Yuri isn't allowed to control ${classified.app ?? 'that app'}.`,
+    feature,
+  };
+}
+
+function macControlError(output: string, notices: MacPermissionNotices | null, feature: string, action: string): string {
+  const classified = classifyPermissionError(output);
+  if (!classified) return output;
+  notices?.raise(permissionNeed(classified, feature));
+  if (classified.kind === 'automation') return `Mac Automation permission is off for Yuri, so I couldn't ${action}. I've put a button on screen to fix it.`;
+  return `Mac Accessibility permission is off for Yuri, so I couldn't ${action}. I've put a button on screen to fix it.`;
+}
 
 export interface ToolAgent {
   readonly name: string;
@@ -65,6 +89,8 @@ export interface ToolAgent {
   setAgentSettings(fn: () => AgentsConfig | undefined): void;
   /** The connected-platforms section handed to the thinker ('' when none). */
   setConnectorsContextFn(fn: (() => string) | null): void;
+  /** Controls harness-only Live tool parameters. Defaults to off. */
+  setHarnessEnabledFn(fn: (() => boolean) | null): void;
   /** Re-derive dispatch_subagent's description from the current agent settings. */
   refreshAgentTool(): void;
   /** Wire how a past job is found by id (the work log), for continueJob. */
@@ -83,8 +109,11 @@ export interface ToolAgent {
   setSpendGate(fn: (label: string) => Promise<string | null>): void;
   /** Wire the connector hub behind find_connected_tools / use_connected_tool. */
   setConnectorHub(hub: VoiceHub | null): void;
+  setMacPermissions(n: MacPermissionNotices | null): void;
   /** Wire the routine service behind create_routine & co. (null: they refuse honestly). */
   setRoutineService(svc: RoutineService | null): void;
+  /** Wire the live specialist roster used by dispatch_subagent. */
+  setSpecialistService(svc: SpecialistService | null): void;
   runTaskAction(action: TaskAction): Promise<{ text: string; exitZero?: boolean }>;
 }
 
@@ -109,6 +138,10 @@ function param(type: ToolParameter['type'], description: string, required = fals
   if (items) p.items = items
   return p
 }
+
+/** dispatch_subagent: Yuri is the orchestrator — specialists cannot call each other, so splitting is hers. */
+const SPECIALIST_GROUPS =
+  ' When one request needs several specialists (e.g. a frontend and a backend review), you are the orchestrator: call this once per specialist, each with only its own part and the same group label, and answer the user once when the combined result arrives. Specialists cannot call each other.';
 
 /** think / dispatch_subagent: which model tier the run uses (the router decides when omitted). */
 function depthParam(): ToolParameter {
@@ -180,6 +213,10 @@ const TOOL_CATEGORIES: Record<string, string> = {
   resume_routine: 'automation',
   delete_routine: 'automation',
   run_routine_now: 'automation',
+  // Specialists — team management
+  create_specialist: 'automation',
+  update_specialist: 'automation',
+  retire_specialist: 'automation',
   // Memory — durable recall about the user & people
   save_memory: 'memory',
   get_memories: 'memory',
@@ -226,6 +263,7 @@ const TOOL_CATEGORIES: Record<string, string> = {
   web_search: 'web',
   // UI & system
   show_dashboard_modal: 'ui',
+  present_content: 'ui',
   set_mute: 'ui',
   set_conversation_mode: 'ui',
   switch_model: 'system',
@@ -238,6 +276,7 @@ export class ToolAgentImpl implements ToolAgent {
   readonly name = 'tool-agent';
   private registry: ToolRegistry;
   private connectorHub: VoiceHub | null = null;
+  private macPermissions: MacPermissionNotices | null = null;
   private rememberSpeakerFn: ((name: string) => string) | null = null;
   private answerApprovalFn: ((decision: string) => string) | null = null;
   private agentActionFn: ((args: Record<string, unknown>) => string | Promise<string>) | null = null;
@@ -248,6 +287,7 @@ export class ToolAgentImpl implements ToolAgent {
   private switchModelFn: ((model: string | undefined) => string) | null = null;
   private agentSettingsFn: (() => AgentsConfig | undefined) | null = null;
   private connectorsContextFn: (() => string) | null = null;
+  private harnessEnabledFn: (() => boolean) | null = null;
   private pastJobFn: ((id: string) => (PastJob & { status?: string }) | undefined) | null = null;
   private projectHooks: ProjectHooks | null = null;
   private projectDirsFn: (() => string[]) | null = null;
@@ -255,6 +295,8 @@ export class ToolAgentImpl implements ToolAgent {
   private spendGate: ((label: string) => Promise<string | null>) | null = null;
   private conversationModeFn: ((mode: string, bargeIn: string | undefined) => string) | null = null;
   private routineService: RoutineService | null = null;
+  private specialistTools: ReturnType<typeof makeYuriSpecialistTools> | null = null;
+  private specialistService: SpecialistService | null = null;
 
   constructor() {
     this.registry = new ToolRegistry();
@@ -290,6 +332,10 @@ export class ToolAgentImpl implements ToolAgent {
     this.connectorHub = hub;
   }
 
+  setMacPermissions(n: MacPermissionNotices | null): void {
+    this.macPermissions = n;
+  }
+
   setAvailability(fn: (busy: boolean, minutes: number | undefined) => string): void {
     this.availabilityFn = fn;
   }
@@ -309,6 +355,10 @@ export class ToolAgentImpl implements ToolAgent {
 
   setConnectorsContextFn(fn: (() => string) | null): void {
     this.connectorsContextFn = fn;
+  }
+
+  setHarnessEnabledFn(fn: (() => boolean) | null): void {
+    this.harnessEnabledFn = fn;
   }
 
   /**
@@ -345,7 +395,47 @@ export class ToolAgentImpl implements ToolAgent {
     this.routineService = svc;
   }
 
+  setSpecialistTools(tools: ReturnType<typeof makeYuriSpecialistTools> | null): void {
+    this.specialistTools = tools;
+  }
+
+  setSpecialistService(service: SpecialistService | null): void {
+    this.specialistService = service;
+  }
+
   /** Never let project bookkeeping fail the tool that triggered it. */
+  /** Continues a past specialist job in its own session, pinned to that specialist as it is now. */
+  private async continueSpecialistJob(past: PastJob & { specialistId: string }, task: string): Promise<ToolResult> {
+    const fail = (error: string): ToolResult => ({ id: crypto.randomUUID(), name: 'dispatch_subagent', success: false, error });
+    const owner = this.specialistService?.get(past.specialistId);
+    if (!owner || !owner.enabled) {
+      return fail(`That job was run by a specialist that has since been ${owner ? 'turned off' : 'removed'}, so I won't continue it without its limits. Start a new job instead.`);
+    }
+    const ranOn = past.brain ?? 'opencode';
+    if (owner.agent !== ranOn || !past.sessionId) {
+      return fail(`The ${owner.name} now runs on another agent, so that job's session can't be picked up. Start a new job for it instead.`);
+    }
+    const refusal = await this.specialistService!.refusal(owner);
+    if (refusal) return fail(refusal);
+    const run = toSpecialistRun(owner);
+    const resolved = resolveSpecialistCwd(run, past.directory, path.join(os.homedir(), '.yuri', 'workspace'));
+    if (!resolved.ok) return fail(resolved.error);
+    const overBudget = await this.spendGate?.(task);
+    if (overBudget) return fail(overBudget);
+    try {
+      const job = jobManager.dispatch(owner.agent as any, task, resolved.cwd, {
+        specialist: run, resume: { sessionId: past.sessionId, fromJob: past.id },
+      });
+      recordDispatchedJob(job, task, { specialist: owner.name, 'continued from': past.id });
+      return {
+        id: crypto.randomUUID(), name: 'dispatch_subagent', success: true,
+        result: `The ${owner.name} is picking up job ${past.id} (new ID: ${job.id}). Tell the user in one short sentence that it has started again.`,
+      };
+    } catch (e: any) {
+      return fail(e.message);
+    }
+  }
+
   private touchProject(dir: unknown): void {
     if (typeof dir !== 'string' || !dir) return;
     try { this.projectHooks?.touch(dir); } catch (e) { console.error('[YURI:tools] project touch failed:', e); }
@@ -355,7 +445,7 @@ export class ToolAgentImpl implements ToolAgent {
     const tool = this.registry.get('dispatch_subagent');
     if (!tool) return;
     const text = dispatchToolText(this.agentSettingsFn?.());
-    tool.description = text.description;
+    tool.description = `${text.description} For work covered by a specialist in the SPECIALISTS roster, pass its name as specialist; the specialist's pinned agent is used. Leave it out when no specialist fits.${SPECIALIST_GROUPS}`;
     if (tool.parameters.agent) tool.parameters.agent.description = text.agentParam;
   }
 
@@ -363,16 +453,31 @@ export class ToolAgentImpl implements ToolAgent {
 
     this.registry.register({
       name: 'show_dashboard_modal',
-      description: 'Show a popup modal on the user\'s UI dashboard to present information, text, code snippets, or markdown visually.',
+      description: 'Show a popup modal or docked side-panel on the user\'s UI dashboard to present information, files (PDFs, images), data tables, charts, text, or markdown visually.',
       parameters: {
-        title: param('string', 'The title of the modal window'),
-        content: param('string', 'The content to display (text, code, markdown, or a URL for PDF/iframe)'),
-        type: param('string', 'The type of content: "text", "code", or "markdown"'),
+        title: param('string', 'The title of the modal or viewer window', false),
+        content: param('string', 'The content to display: a local file path (e.g. /path/to/file.pdf, chart.png, data.csv), web URL, raw CSV/JSON data, markdown, code, or text'),
+        type: param('string', 'Optional type of content: "auto" (default: auto-detected), "pdf", "image", "data", "markdown", "code", or "text"', false),
       },
       permissionTier: PermissionTier.Safe,
-      handler: async (args) => {
+      handler: async () => {
         // This is a BROWSER_TOOL, so it's forwarded to the UI. The handler here is a fallback.
         return { id: crypto.randomUUID(), name: 'show_dashboard_modal', success: true, result: 'Dispatched to UI' };
+      },
+    });
+
+    this.registry.register({
+      name: 'present_content',
+      description: 'Present rich visual content (PDF documents, images, data tables/charts, markdown, code, or local files) to the user directly on the desktop app. Content can be an absolute or relative file path (e.g. /path/to/report.pdf, ~/Downloads/data.csv, screenshot.png), a web URL, raw CSV/JSON data, or formatted markdown/code.',
+      parameters: {
+        title: param('string', 'Descriptive title for what is being shown', false),
+        content: param('string', 'The file path, URL, data table (CSV/JSON), markdown, or text to display', true),
+        type: param('string', 'Optional content hint: "auto" (auto-detected), "pdf", "image", "data", "markdown", "code", or "text"', false),
+      },
+      permissionTier: PermissionTier.Safe,
+      handler: async () => {
+        // This is a BROWSER_TOOL, so it's forwarded to the UI. The handler here is a fallback.
+        return { id: crypto.randomUUID(), name: 'present_content', success: true, result: 'Dispatched to UI' };
       },
     });
 
@@ -440,8 +545,22 @@ export class ToolAgentImpl implements ToolAgent {
           const workers = taskWorkers(args.workers, String(task ?? ''));
           // A think only reads; anything it would change is a job (dispatch_subagent).
           // After the over-budget gate above: no brain is tried (a max think included) before it.
-          const answer = await brain.consult(task, full, { profile: 'readonly', ...(workers.length ? { workers } : {}), ...tierArgs(args) });
-          return { id: crypto.randomUUID(), name: 'think', success: true, result: answer };
+          const res = typeof brain.consultResult === 'function'
+            ? await brain.consultResult(task, full, { profile: 'readonly', ...(workers.length ? { workers } : {}), ...tierArgs(args) })
+            : { status: 'ok' as const, text: await brain.consult(task, full, { profile: 'readonly', ...(workers.length ? { workers } : {}), ...tierArgs(args) }), spoken: '', runId: '', briefBytes: 0 };
+          const spoken = res.spoken || res.text;
+          return {
+            id: crypto.randomUUID(),
+            name: 'think',
+            // A cancel or a decline is the user's choice, not a failure (as before the typed status).
+            success: res.status === 'ok' || res.status === 'cancelled' || res.status === 'declined',
+            result: spoken,
+            error: res.status === 'failed' || res.status === 'unavailable' ? spoken : undefined,
+            status: res.status,
+            fullText: res.text,
+            runId: res.runId,
+            briefBytes: res.briefBytes,
+          };
         } catch (e: any) {
           return { id: crypto.randomUUID(), name: 'think', success: false, error: e.message };
         }
@@ -450,18 +569,77 @@ export class ToolAgentImpl implements ToolAgent {
 
     this.registry.register({
       name: 'dispatch_subagent',
-      description: 'Dispatch a LARGE, long-running coding/build task to a background sub-agent (opencode, claude or antigravity) that runs asynchronously while you keep talking. Use ONLY for heavy multi-file builds or jobs that take minutes. For quick reasoning/answers, use the `think` tool instead (it returns immediately).',
+      description: 'Dispatch a LARGE, long-running coding/build task to a background sub-agent (opencode, claude or antigravity) that runs asynchronously while you keep talking. Use ONLY for heavy multi-file builds or jobs that take minutes. For quick reasoning/answers, use the `think` tool instead (it returns immediately). For work covered by a specialist in the SPECIALISTS roster, pass its name as specialist; the specialist’s pinned agent is used. Leave specialist out when none fits.' + SPECIALIST_GROUPS,
       parameters: {
         agent: param('string', 'The agent to use: "opencode", "claude" or "antigravity"'),
         task: param('string', 'The detailed prompt/task for the agent to execute'),
         workingDir: param('string', 'Optional absolute path to the directory where the agent should run', false),
         continueJob: param('string', 'Optional: the id of a PAST job (from RECENT AGENT WORK) to continue in that job\'s own session, so the agent keeps everything it already knew and did. Use when the user says "continue/pick up/finish that job", and it is also the way to answer a question a finished job asked: put the user\'s answer in task as an instruction (a finished job is never "closed"). Its agent and folder are reused; workingDir is ignored.', false),
         workers: workersParam(),
+        specialist: param('string', 'The specialist from the SPECIALISTS roster whose good-at line fits, or whose name the user asked for. Leave out if none fits.', false),
+        group: param('string', 'Only when one request needs SEVERAL specialists at once (e.g. "review it with the frontend and backend reviewers"): the same short label (e.g. "review auth change") on each of those dispatches, one call per specialist, each with only its own part. Their results are then reported to you together, once all are back, so you answer once. Leave out for a single job.', false),
         depth: depthParam(),
         effort: effortParam(),
+        check: param('string', 'Optional check after the job, ONLY one of: "test", "typecheck", "build", "lint" (the project\'s own script; the user is asked first), "file_exists: <path inside the folder>", or "diff_non_empty". Anything else is ignored.', false),
       },
       permissionTier: PermissionTier.Safe,
       handler: async (args) => {
+        const specialistService = this.specialistService;
+        const task = String(args.task ?? '');
+        const enabledSpecialists = specialistService?.enabled() ?? [];
+        const explicitSpecialist = typeof args.specialist === 'string' ? args.specialist.trim() : '';
+        const group = typeof args.group === 'string' && args.group.trim() ? args.group.trim().slice(0, 80) : undefined;
+        // A name in the task wins (the user named one), except in a group: there one part's task can mention the
+        // other specialist ("…while the backend reviewer checks the API"), and the explicit name is the part's owner.
+        const namedSpecialist = group && explicitSpecialist ? null : namedInTask(task, enabledSpecialists);
+        const specialist = namedSpecialist ?? (explicitSpecialist ? matchSpecialistName(explicitSpecialist, enabledSpecialists) : null);
+        if (namedSpecialist || explicitSpecialist) {
+          if (!specialist) {
+            const name = namedSpecialist?.name ?? explicitSpecialist.replace(/^the\s+/i, '').trim();
+            return { id: crypto.randomUUID(), name: 'dispatch_subagent', success: false, error: `I don't have a specialist called ${name}.` };
+          }
+          const refusal = await specialistService!.refusal(specialist);
+          if (refusal) return { id: crypto.randomUUID(), name: 'dispatch_subagent', success: false, error: refusal };
+          const specialistRun = toSpecialistRun(specialist);
+          const resolved = resolveSpecialistCwd(
+            specialistRun,
+            typeof args.workingDir === 'string' ? args.workingDir : undefined,
+            path.join(os.homedir(), '.yuri', 'workspace'),
+          );
+          if (!resolved.ok) return { id: crypto.randomUUID(), name: 'dispatch_subagent', success: false, error: resolved.error };
+          const overBudget = await this.spendGate?.(task);
+          if (overBudget) return { id: crypto.randomUUID(), name: 'dispatch_subagent', success: false, error: overBudget };
+          try {
+            const cwd = resolved.cwd;
+            this.touchProject(cwd);
+            const brief = await this.projectHooks?.briefFor?.(cwd, task).catch(() => undefined);
+            const check = typeof args.check === 'string' ? args.check : undefined;
+            const job = jobManager.dispatch(specialist.agent as any, task, cwd, {
+              specialist: specialistRun,
+              ...(brief ? { brief } : {}),
+              ...(check ? { check } : {}),
+              // A cancelled job is never announced (no onComplete), so a group would wait for it forever and
+              // the other members' reports would never be told. Count it as back, with a part that says so.
+              ...(group ? {
+                onSettled: (settled: { id: string; status: string }) => {
+                  if (settled.status !== 'cancelled' || !jobGroups.isMember(settled.id)) return;
+                  const text = jobGroups.finish(settled.id, `The ${specialist.name}'s part was cancelled before it finished.`);
+                  if (text) import('../tasks/task-scheduler').then((m) => m.getTaskScheduler().announce(text)).catch(() => {});
+                },
+              } : {}),
+            });
+            recordDispatchedJob(job, task, { 'specialist': specialist.name, 'cwd from': 'specialist folders', ...(group ? { group } : {}) });
+            const grouped = group ? jobGroups.join(group, job.id) : false;
+            return {
+              id: crypto.randomUUID(), name: 'dispatch_subagent', success: true,
+              result: grouped
+                ? `Handing that part to the ${specialist.name}. Job dispatched (ID: ${job.id}) in group "${group}"; when every job in the group is back you get all their results together. Tell the user once (not per job) who is working on what.`
+                : `Handing that to the ${specialist.name}. Job dispatched (ID: ${job.id}); tell the user that it has started and will report back when it finishes.`,
+            };
+          } catch (e: any) {
+            return { id: crypto.randomUUID(), name: 'dispatch_subagent', success: false, error: e.message };
+          }
+        }
         // The guard: a disabled agent is refused here even if she asks for it —
         // the description and her prompt tell her, this makes it true.
         const cfg = this.agentSettingsFn?.();
@@ -475,6 +653,9 @@ export class ToolAgentImpl implements ToolAgent {
           if (past?.status === 'running') {
             return { id: crypto.randomUUID(), name: 'dispatch_subagent', success: false, error: `Job ${past.id} is still running — wait for it to finish (check_agent_status), then continue it.` };
           }
+          // A specialist's job continues under that specialist (its level, folders, connectors, time limit and
+          // Yuri's judgment), never as a plain job on the default profile.
+          if (past?.specialistId) return this.continueSpecialistJob({ ...past, specialistId: past.specialistId }, task);
           const cont = resolveContinuation(args.continueJob, past, args.agent, cfg);
           if (!cont.ok) return { id: crypto.randomUUID(), name: 'dispatch_subagent', success: false, error: cont.error };
           const allowed = checkDispatch(cont.agent, cfg);
@@ -509,7 +690,8 @@ export class ToolAgentImpl implements ToolAgent {
           // project, and another repo's rules would mislead it (briefFor(undefined) means "active").
           const brief = resume || !cwd ? undefined : await this.projectHooks?.briefFor?.(cwd, String(args.task)).catch(() => undefined);
           const workers = taskWorkers(args.workers, String(args.task ?? ''));
-          const job = jobManager.dispatch(agent as any, args.task as string, cwd, { model, resume, brief, ...(workers.length ? { workers } : {}), ...tierArgs(args) });
+          const checkCmd = args.check ? String(args.check) : undefined;
+          const job = jobManager.dispatch(agent as any, task, cwd, { model, resume, brief, ...(workers.length ? { workers } : {}), ...tierArgs(args), ...(checkCmd ? { check: checkCmd } : {}) });
           recordDispatchedJob(job, String(args.task), { 'cwd from': cwdReason });
           return {
             id: crypto.randomUUID(), name: 'dispatch_subagent', success: true,
@@ -793,12 +975,15 @@ export class ToolAgentImpl implements ToolAgent {
         script: param('string', 'Complete AppleScript source code. Example: tell application "System Events" to keystroke "hello"'),
       },
       permissionTier: PermissionTier.Sensitive,
-      handler: async (args) => ({
-        id: crypto.randomUUID(),
-        name: 'execute_applescript',
-        success: true,
-        result: executeAppleScript(args.script as string),
-      }),
+      handler: async (args) => {
+        const output = executeAppleScript(args.script as string);
+        if (output.startsWith('Error:')) {
+          const classified = classifyPermissionError(output);
+          if (classified) this.macPermissions?.raise(permissionNeed(classified, 'execute_applescript'));
+          return { id: crypto.randomUUID(), name: 'execute_applescript', success: false, error: output + (classified ? " I've put a button on screen to fix it." : '') };
+        }
+        return { id: crypto.randomUUID(), name: 'execute_applescript', success: true, result: output };
+      },
     });
 
     this.registry.register({
@@ -836,7 +1021,8 @@ export class ToolAgentImpl implements ToolAgent {
       },
       permissionTier: PermissionTier.Approval,
       handler: async (args) => {
-        typeText(args.text as string);
+        const output = typeText(args.text as string);
+        if (output.startsWith('Error:')) return { id: crypto.randomUUID(), name: 'type_text', success: false, error: macControlError(output, this.macPermissions, 'type_text', 'type') };
         return { id: crypto.randomUUID(), name: 'type_text', success: true, result: 'Typed successfully' };
       },
     });
@@ -850,7 +1036,8 @@ export class ToolAgentImpl implements ToolAgent {
       },
       permissionTier: PermissionTier.Approval,
       handler: async (args) => {
-        pressKey(args.keyCode as number, args.modifiers as string[] | undefined);
+        const output = pressKey(args.keyCode as number, args.modifiers as string[] | undefined);
+        if (output.startsWith('Error:')) return { id: crypto.randomUUID(), name: 'press_key', success: false, error: macControlError(output, this.macPermissions, 'press_key', 'press that key') };
         return { id: crypto.randomUUID(), name: 'press_key', success: true, result: 'Key pressed' };
       },
     });
@@ -864,7 +1051,8 @@ export class ToolAgentImpl implements ToolAgent {
       },
       permissionTier: PermissionTier.Approval,
       handler: async (args) => {
-        clickAt(args.x as number, args.y as number);
+        const output = clickAt(args.x as number, args.y as number);
+        if (output.startsWith('Error:')) return { id: crypto.randomUUID(), name: 'click_at', success: false, error: macControlError(output, this.macPermissions, 'click_at', 'click') };
         return { id: crypto.randomUUID(), name: 'click_at', success: true, result: `Clicked at (${args.x}, ${args.y})` };
       },
     });
@@ -889,7 +1077,13 @@ export class ToolAgentImpl implements ToolAgent {
       },
       permissionTier: PermissionTier.Approval,
       handler: async (args) => {
-        moveTo(args.x as number, args.y as number);
+        if (this.macPermissions?.status('accessibility') === 'missing' && process.versions.electron !== undefined) {
+          this.macPermissions.raise({ kind: 'accessibility', reason: 'Click, type and press keys for you.', feature: 'move_mouse_to' });
+          const error = "Mac Accessibility permission is off for Yuri, so I couldn't move the mouse. I've put a button on screen to fix it.";
+          return { id: crypto.randomUUID(), name: 'move_mouse_to', success: false, error };
+        }
+        const output = moveTo(args.x as number, args.y as number);
+        if (output.startsWith('Error:')) return { id: crypto.randomUUID(), name: 'move_mouse_to', success: false, error: macControlError(output, this.macPermissions, 'move_mouse_to', 'move the mouse') };
         return { id: crypto.randomUUID(), name: 'move_mouse_to', success: true, result: `Moved to (${args.x}, ${args.y})` };
       },
     });
@@ -902,6 +1096,10 @@ export class ToolAgentImpl implements ToolAgent {
       handler: async () => {
         const image = captureScreen();
         if (image.startsWith('Error:')) {
+          if (this.macPermissions?.status('screen') === 'missing') {
+            this.macPermissions?.raise({ kind: 'screen', reason: 'So she can see what\'s on your screen.', feature: 'capture_screen' });
+            return { id: crypto.randomUUID(), name: 'capture_screen', success: false, error: "Mac Screen Recording permission is off for Yuri, so I couldn't capture your screen. I've put a button on screen to fix it." };
+          }
           return { id: crypto.randomUUID(), name: 'capture_screen', success: false, error: image };
         }
         return { id: crypto.randomUUID(), name: 'capture_screen', success: true, result: image };
@@ -1451,6 +1649,89 @@ export class ToolAgentImpl implements ToolAgent {
           : err('run_routine_now', out.error);
       }),
     });
+
+    // Yuri manages the specialist roster (spec §6.2a, Task 8)
+    const withSpecialistTools = (name: string, fn: (tools: NonNullable<ToolAgentImpl['specialistTools']>, args: Record<string, unknown>) => Promise<ToolResult>) =>
+      async (args: Record<string, unknown>): Promise<ToolResult> => {
+        const tools = this.specialistTools;
+        if (!tools) return err(name, 'Specialist management is unavailable right now.');
+        try {
+          return await fn(tools, args ?? {});
+        } catch (e: any) {
+          return err(name, String(e?.message ?? e));
+        }
+      };
+
+    this.registry.register({
+      name: 'create_specialist',
+      description:
+        'Create a new specialist role for Yuri\'s team: e.g. "Code reviewer", "Researcher", "Release-notes writer". ' +
+        'By default, permission is read-only (or ask first). Raising or creating with "edits" (allowed edits in its folders) asks the user on screen first. ' +
+        'Tell the user in one sentence what you changed or created.',
+      parameters: {
+        name: param('string', 'Specialist name (e.g. "Code reviewer")', true),
+        goodAt: param('string', 'One line: what it is good at, which Yuri reads to pick it', true),
+        instructions: param('string', 'Instructions / role prompt for how it works', true),
+        agent: param('string', 'Brain CLI: "claude", "opencode", or "agy"', false),
+        model: param('string', 'Model ID to pin for this specialist', false),
+        effort: param('string', 'Reasoning effort: "default", "low", "medium", "high", "max"', false),
+        permission: param('string', '"readonly" (default), "ask", or "edits" (needs user confirmation)', false),
+        folders: param('array', 'Allowed absolute project folder paths', false, param('string', 'path')),
+        connectors: param('array', 'Allowed connected integration IDs', false, param('string', 'id')),
+        skills: param('array', 'Skills or MCP tools to use', false, param('string', 'skill')),
+        reason: param('string', 'Why this specialist was created', false),
+      },
+      permissionTier: PermissionTier.Safe,
+      handler: withSpecialistTools('create_specialist', async (tools, args) => {
+        const reason = typeof args.reason === 'string' && args.reason.trim() ? args.reason.trim() : 'created by voice';
+        return await tools.create(args, reason);
+      }),
+    });
+
+    this.registry.register({
+      name: 'update_specialist',
+      description:
+        'Update an existing specialist\'s details (goodAt, instructions, model, effort, permission, folders, connectors, skills). ' +
+        'Pass only what changes; null, "" and {} are ignored. Raising permission to "edits" asks the user on screen first. ' +
+        'Tell the user in one sentence what was updated.',
+      parameters: {
+        id: param('string', 'Specialist ID or exact name', false),
+        name: param('string', 'Specialist name (or new name)', false),
+        goodAt: param('string', 'Updated what it is good at line', false),
+        instructions: param('string', 'Updated instructions / role prompt', false),
+        agent: param('string', 'Updated brain CLI', false),
+        model: param('string', 'Updated model ID', false),
+        effort: param('string', 'Updated reasoning effort', false),
+        permission: param('string', 'Updated permission level', false),
+        folders: param('array', 'Updated allowed folders', false, param('string', 'path')),
+        connectors: param('array', 'Updated allowed connectors', false, param('string', 'id')),
+        skills: param('array', 'Updated skills', false, param('string', 'skill')),
+        reason: param('string', 'Reason for updating the specialist', false),
+      },
+      permissionTier: PermissionTier.Safe,
+      handler: withSpecialistTools('update_specialist', async (tools, args) => {
+        const id = typeof args.id === 'string' ? args.id : undefined;
+        const name = typeof args.name === 'string' ? args.name : undefined;
+        const reason = typeof args.reason === 'string' && args.reason.trim() ? args.reason.trim() : 'updated by voice';
+        return await tools.update(id, name, args, reason);
+      }),
+    });
+
+    this.registry.register({
+      name: 'retire_specialist',
+      description:
+        'Retire (disable) a specialist from Yuri\'s team so it is no longer picked. Tell the user in one sentence that it was retired.',
+      parameters: {
+        id: param('string', 'Specialist ID or exact name to retire', true),
+        reason: param('string', 'Reason for retiring the specialist', false),
+      },
+      permissionTier: PermissionTier.Safe,
+      handler: withSpecialistTools('retire_specialist', async (tools, args) => {
+        const idOrName = String(args.id ?? '').trim();
+        const reason = typeof args.reason === 'string' && args.reason.trim() ? args.reason.trim() : 'retired by voice';
+        return await tools.retire(idOrName, reason);
+      }),
+    });
   }
 
   async runTaskAction(action: TaskAction): Promise<{ text: string; exitZero?: boolean }> {
@@ -1519,19 +1800,24 @@ export class ToolAgentImpl implements ToolAgent {
   }
 
   getToolDeclarations(): Array<Record<string, unknown>> {
-    return this.registry.list().map((tool) => ({
-      name: tool.name,
-      description: tool.description,
-      parameters: {
-        type: 'object',
-        properties: Object.fromEntries(
-          Object.entries(tool.parameters).map(([key, p]) => [key, this.toGeminiParam(p)])
-        ),
-        required: Object.entries(tool.parameters)
-          .filter(([, p]) => p.required)
-          .map(([key]) => key),
-      },
-    }));
+    const harnessEnabled = this.harnessEnabledFn?.() ?? false;
+    return this.registry.list().map((tool) => {
+      const parameters = { ...tool.parameters };
+      if (tool.name === 'dispatch_subagent' && !harnessEnabled) delete parameters.check;
+      return {
+        name: tool.name,
+        description: tool.description,
+        parameters: {
+          type: 'object',
+          properties: Object.fromEntries(
+            Object.entries(parameters).map(([key, p]) => [key, this.toGeminiParam(p)])
+          ),
+          required: Object.entries(parameters)
+            .filter(([, p]) => p.required)
+            .map(([key]) => key),
+        },
+      };
+    });
   }
 
   getRegistry(): ToolRegistry {

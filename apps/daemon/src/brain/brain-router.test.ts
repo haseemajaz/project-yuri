@@ -4,7 +4,7 @@
 // router.consult against OpencodeBrain.consult on the same fake opencode failures (R14).
 import { describe, it, expect, afterEach, beforeEach, vi } from 'vitest';
 import { readFileSync } from 'node:fs';
-import { BrainRouter, BrainTasks, canRun, opencodeChain, type BrainProgress } from './brain-router';
+import { BrainRouter, BrainTasks, canRun, opencodeChain, JUDGE_OPENCODE_TIMEOUT_MS, ROUTINE_RETRY_MIN_MS, ROUTINE_STALL_MS, SPECIALIST_IDLE_MS, type BrainProgress } from './brain-router';
 import {
   BrainTimeout, BrainUnavailable, UNREACHABLE_MSG, UNREACHABLE_TEXT,
   type Brain, type BrainCapabilities, type BrainStage, type ThinkRequest,
@@ -194,6 +194,34 @@ describe('consult', () => {
   });
 });
 
+describe('judge', () => {
+  it('books the usage of a judgment that failed, then asks the next brain', async () => {
+    const oc = fakeBrain('opencode', { judge: vi.fn(async () => { throw Object.assign(new Error('timeout'), { usage: u(0.01) }); }) });
+    const claude = fakeBrain('claude', { judge: vi.fn(async () => ({ text: 'claude', usage: u(0.02) })) });
+    const { router, spend } = setup([oc, claude], [ocChoice, claudeChoice]);
+    expect(await router.judge('p', { specialistId: 'sp-1', runId: 'run-1' })).toEqual({ text: 'claude', costUsd: 0.02 });
+    expect(spend).toHaveBeenCalledWith(expect.objectContaining({ source: 'judge', agent: 'opencode', usage: u(0.01) }));
+    expect(spend).toHaveBeenCalledWith(expect.objectContaining({ source: 'judge', agent: 'claude', usage: u(0.02) }));
+  });
+  it('gives opencode time for its slow first chunk, the CLI brains the asked budget', async () => {
+    const oc = fakeBrain('opencode', { judge: vi.fn(async () => ({ text: 'oc' })) });
+    const claude = fakeBrain('claude', { judge: vi.fn(async () => ({ text: 'claude' })) });
+    await setup([oc], [ocChoice]).router.judge('p', { specialistId: 's', runId: 'r', timeoutMs: 30_000 });
+    expect((oc.judge as any).mock.calls[0][1].timeoutMs).toBe(JUDGE_OPENCODE_TIMEOUT_MS);
+    await setup([claude], [claudeChoice]).router.judge('p', { specialistId: 's', runId: 'r', timeoutMs: 30_000 });
+    expect((claude.judge as any).mock.calls[0][1].timeoutMs).toBe(30_000);
+  });
+  it('skips agy and books judge spend with the specialist id', async () => {
+    const agy = fakeBrain('agy', { judge: vi.fn(async () => ({ text: 'agy' })) });
+    const claude = fakeBrain('claude', { judge: vi.fn(async () => ({ text: 'claude', usage: u(0.02) })) });
+    const { router, spend } = setup([agy, claude], [agyChoice, claudeChoice]);
+    expect(await router.judge('prompt', { specialistId: 'sp-1', runId: 'run-1' })).toEqual({ text: 'claude', costUsd: 0.02 });
+    expect(agy.judge).not.toHaveBeenCalled();
+    expect(claude.judge).toHaveBeenCalled();
+    expect(spend).toHaveBeenCalledWith(expect.objectContaining({ source: 'judge', specialistId: 'sp-1', refId: 'run-1', usage: u(0.02) }));
+  });
+});
+
 describe('capabilities', () => {
   it('canRun: approvals none → skipped for job and routine-allow, allowed for think', () => {
     const b = fakeBrain('agy', { caps: { approvals: 'none', toolFreeRuns: false } });
@@ -227,6 +255,25 @@ describe('capabilities', () => {
     await expect(router.summarise('x', 10)).rejects.toThrow('empty answer from opencode');
   });
 
+  it('summarise: fast fails or provider-unavailable → steps down to deep on same brain', async () => {
+    const summariseMock = vi.fn()
+      .mockRejectedValueOnce(new Error('provider-unavailable'))
+      .mockResolvedValueOnce('deep summary');
+    const oc = fakeBrain('opencode', { summarise: summariseMock });
+    const ocWithTiers: BrainChoice = {
+      agent: 'opencode',
+      tiers: {
+        fast: { model: 'nemotron-fast' },
+        deep: { model: 'deepseek-deep' },
+      },
+    };
+    const { router } = setup([oc], [ocWithTiers], true);
+    expect(await router.summarise('x', 10)).toBe('deep summary');
+    expect(summariseMock).toHaveBeenCalledTimes(2);
+    expect(summariseMock.mock.calls[0][2].model).toEqual({ model: 'nemotron-fast' });
+    expect(summariseMock.mock.calls[1][2].model).toEqual({ model: 'deepseek-deep' });
+  });
+
   it('default config summarises on opencode at its own model, with the timeout', async () => {
     const oc = fakeBrain('opencode');
     const { router } = setup([oc], [ocChoice], false);
@@ -236,6 +283,208 @@ describe('capabilities', () => {
 });
 
 describe('runJob', () => {
+  const specialist = { id: 'sp_1', name: 'Code reviewer', agent: 'claude', model: 'sonnet', effort: 'high', instructions: 'Review carefully.', profile: 'readonly', folders: ['/w'], connectors: [], skills: [], timeLimitMs: 30 * 60_000 } as const;
+
+  it("caps a specialist run at its time limit", async () => {
+    const claude = fakeBrain('claude');
+    const { router } = setup([claude], [claudeChoice]);
+    await router.runJob('review it', '/w', { specialist });
+    expect((claude.runJob as any).mock.calls[0][2]).toMatchObject({ timeoutMs: 30 * 60_000 });
+  });
+
+  it('does not stop a specialist that is inside one long tool', async () => {
+    vi.useFakeTimers();
+    try {
+      const claude = fakeBrain('claude', { runJob: vi.fn((_t: string, _c: string, o: any) => new Promise<string>((resolve) => {
+        o.onStage?.({ stage: 'using_tool', detail: 'Running: pnpm test' });
+        setTimeout(() => resolve('tests done'), SPECIALIST_IDLE_MS * 2);
+      })) });
+      const { router } = setup([claude], [claudeChoice]);
+      const p = router.runJob('review it', '/w', { specialist });
+      await vi.advanceTimersByTimeAsync(SPECIALIST_IDLE_MS * 2 + 1000);
+      expect(await p).toBe('tests done');
+    } finally {
+      vi.useRealTimers();
+    }
+  });
+
+  it('stops a specialist run after 10 minutes with no new step, and says so', async () => {
+    vi.useFakeTimers();
+    try {
+      // A brain that never reports a step and only ends when its signal aborts.
+      const claude = fakeBrain('claude', { runJob: vi.fn((_t: string, _c: string, o: any) => new Promise<string>((_r, reject) => {
+        o.signal.addEventListener('abort', () => { const e = new Error('cancelled'); e.name = 'AbortError'; reject(e); });
+      })) });
+      const { router } = setup([claude], [claudeChoice]);
+      const p = router.runJob('review it', '/w', { specialist });
+      const settled = expect(p).rejects.toThrow('stopped: no new step for 10 min');
+      await vi.advanceTimersByTimeAsync(SPECIALIST_IDLE_MS + 60_000);
+      await settled;
+    } finally {
+      vi.useRealTimers();
+    }
+  });
+
+  describe('specialist stall', () => {
+    afterEach(() => { vi.useRealTimers(); });
+
+    it('retries a specialist whose model sends nothing, once, inside its time limit', async () => {
+      vi.useFakeTimers();
+      const silent = (_t: string, _c: string, o: any) => new Promise<string>((_r, reject) => {
+        o.onSession?.('ses_silent');
+        o.signal.addEventListener('abort', () => { const e = new Error('cancelled'); e.name = 'AbortError'; reject(e); });
+      });
+      const runJob = vi.fn(silent).mockImplementationOnce(silent).mockImplementationOnce(async () => 'review done');
+      const claude = fakeBrain('claude', { runJob });
+      const { router } = setup([claude], [claudeChoice]);
+      const p = router.runJob('review it', '/w', { specialist });
+      await vi.advanceTimersByTimeAsync(ROUTINE_STALL_MS + 30_000);
+      expect(await p).toBe('review done');
+      expect(runJob).toHaveBeenCalledTimes(2);
+      const second = runJob.mock.calls[1]![2] as any;
+      expect(second.timeoutMs).toBeLessThan(specialist.timeLimitMs - ROUTINE_STALL_MS);
+    });
+
+    it('leaves a specialist alone once its model has started a step', async () => {
+      vi.useFakeTimers();
+      const thinking = vi.fn((_t: string, _c: string, o: any) => new Promise<string>((resolve) => {
+        o.onSession?.('ses_think');
+        o.onStage?.({ stage: 'thinking' });
+        setTimeout(() => resolve('deep answer'), ROUTINE_STALL_MS * 2);
+      }));
+      const claude = fakeBrain('claude', { runJob: thinking });
+      const { router } = setup([claude], [claudeChoice]);
+      const p = router.runJob('review it', '/w', { specialist });
+      await vi.advanceTimersByTimeAsync(ROUTINE_STALL_MS * 2 + 1000);
+      expect(await p).toBe('deep answer');
+      expect(thinking).toHaveBeenCalledTimes(1);
+    });
+
+    it('titles the run by the task, not the brief the prompt starts with', async () => {
+      const claude = fakeBrain('claude');
+      const { router } = setup([claude], [claudeChoice]);
+      await router.runJob('## Project context (from memory)\n\nReview the diff', '/w', { specialist, title: 'Review the diff' });
+      expect(router.tasks.list()[0]?.title).toBe('Review the diff');
+    });
+  });
+
+  describe('routine stall', () => {
+    const routine = { routineRunId: 'run_1', timeoutMs: 10 * 60_000 };
+    // A session that starts, then sends nothing until its signal aborts.
+    const silent = (_t: string, _c: string, o: any) => new Promise<string>((_r, reject) => {
+      o.onSession?.('ses_silent');
+      o.onStage?.({ stage: 'thinking' });
+      o.signal.addEventListener('abort', () => { const e = new Error('cancelled'); e.name = 'AbortError'; reject(e); });
+    });
+
+    afterEach(() => { vi.useRealTimers(); });
+
+    it('retries once on the same model with the time left when the model sends nothing', async () => {
+      vi.useFakeTimers();
+      const runJob = vi.fn(silent).mockImplementationOnce(silent).mockImplementationOnce(async () => 'brief');
+      const oc = fakeBrain('opencode', { runJob });
+      const { router } = setup([oc], [ocChoice]);
+      const p = router.runJob('morning brief', '/w', routine);
+      await vi.advanceTimersByTimeAsync(ROUTINE_STALL_MS + 30_000);
+      expect(await p).toBe('brief');
+      expect(runJob).toHaveBeenCalledTimes(2);
+      const [first, second] = runJob.mock.calls.map((c) => c[2] as any);
+      expect(second.model).toEqual(first.model);
+      expect(second.timeoutMs).toBeLessThan(10 * 60_000 - ROUTINE_STALL_MS);
+      expect(second.timeoutMs).toBeGreaterThan(ROUTINE_RETRY_MIN_MS);
+    });
+
+    it('fails with a plain reason when the retry is silent too', async () => {
+      vi.useFakeTimers();
+      const oc = fakeBrain('opencode', { runJob: vi.fn(silent) });
+      const { router } = setup([oc], [ocChoice]);
+      const p = router.runJob('morning brief', '/w', routine);
+      const settled = expect(p).rejects.toThrow('stopped: the model sent nothing in 3 min');
+      await vi.advanceTimersByTimeAsync(2 * (ROUTINE_STALL_MS + 30_000));
+      await settled;
+      expect(oc.runJob).toHaveBeenCalledTimes(2);
+    });
+
+    it('does not retry when too little of the cap is left', async () => {
+      vi.useFakeTimers();
+      const oc = fakeBrain('opencode', { runJob: vi.fn(silent) });
+      const { router } = setup([oc], [ocChoice]);
+      const p = router.runJob('morning brief', '/w', { routineRunId: 'run_1', timeoutMs: ROUTINE_STALL_MS + 60_000 });
+      const settled = expect(p).rejects.toThrow('stopped: the model sent nothing in 3 min');
+      await vi.advanceTimersByTimeAsync(ROUTINE_STALL_MS + 30_000);
+      await settled;
+      expect(oc.runJob).toHaveBeenCalledTimes(1);
+    });
+
+    it('leaves a run alone once the model has called a tool, and never watches a plain job', async () => {
+      vi.useFakeTimers();
+      const busy = vi.fn((_t: string, _c: string, o: any) => new Promise<string>((resolve) => {
+        o.onSession?.('ses_busy');
+        o.onStage?.({ stage: 'using_tool', detail: 'Using get_events' });
+        setTimeout(() => resolve('done'), ROUTINE_STALL_MS * 2);
+      }));
+      const oc = fakeBrain('opencode', { runJob: busy });
+      const { router } = setup([oc], [ocChoice]);
+      const p = router.runJob('morning brief', '/w', routine);
+      await vi.advanceTimersByTimeAsync(ROUTINE_STALL_MS * 2 + 1000);
+      expect(await p).toBe('done');
+
+      const quiet = vi.fn((_t: string, _c: string, o: any) => new Promise<string>((resolve) => {
+        o.onSession?.('ses_job');
+        setTimeout(() => resolve('job done'), ROUTINE_STALL_MS * 2);
+      }));
+      const oc2 = fakeBrain('opencode', { runJob: quiet });
+      const { router: r2 } = setup([oc2], [ocChoice]);
+      const j = r2.runJob('a plain job', '/w', { timeoutMs: 10 * 60_000 });
+      await vi.advanceTimersByTimeAsync(ROUTINE_STALL_MS * 2 + 1000);
+      expect(await j).toBe('job done');
+      expect(busy).toHaveBeenCalledTimes(1);
+      expect(quiet).toHaveBeenCalledTimes(1);
+    });
+  });
+
+  it('specialist run on a failed brain fails before start', async () => {
+    const claude = fakeBrain('claude', { state: 'failed' });
+    const oc = fakeBrain('opencode');
+    const { router } = setup([oc, claude], [ocChoice, claudeChoice]);
+    await expect(router.runJob('review it', '/w', { specialist })).rejects.toThrow(/Code reviewer runs on Claude/);
+    expect(router.tasks.list()).toHaveLength(0);
+    expect(oc.runJob).not.toHaveBeenCalled();
+  });
+
+  it('specialist run refuses an unsafe permission level before start', async () => {
+    const claude = fakeBrain('claude', { caps: { enforcedReadonly: false } });
+    const { router } = setup([claude], [claudeChoice]);
+    await expect(router.runJob('review it', '/w', { specialist })).rejects.toThrow(/read-only/i);
+    expect(router.tasks.list()).toHaveLength(0);
+    expect(claude.runJob).not.toHaveBeenCalled();
+  });
+
+  it('a specialist model error does not step down or fall back', async () => {
+    const claude = fakeBrain('claude', { runJob: vi.fn(async () => { throw new BrainUnavailable('missing model', true); }) });
+    const oc = fakeBrain('opencode');
+    const { router } = setup([oc, claude], [ocChoice, claudeChoice]);
+    await expect(router.runJob('review it', '/w', { specialist })).rejects.toThrow('missing model');
+    expect(claude.runJob).toHaveBeenCalledTimes(1);
+    expect(oc.runJob).not.toHaveBeenCalled();
+  });
+
+  it('specialist run pins brain, model and effort and skips tiers', async () => {
+    const claude = fakeBrain('claude');
+    const oc = fakeBrain('opencode');
+    const { router } = setup([oc, claude], [ocChoice, claudeChoice]);
+    await router.runJob('review it', '/w', { specialist });
+    expect((claude.runJob as any).mock.calls[0][2]).toMatchObject({ model: { model: 'sonnet', effort: 'high' }, specialist });
+    expect(oc.runJob).not.toHaveBeenCalled();
+  });
+
+  it('specialist run prepends the role block to the prompt', async () => {
+    const claude = fakeBrain('claude');
+    const { router } = setup([claude], [claudeChoice]);
+    await router.runJob('review it', '/w', { specialist: { ...specialist, instructions: 'Review carefully.' } });
+    expect((claude.runJob as any).mock.calls[0][0]).toContain('## Your role: Code reviewer\nReview carefully.\n\nreview it');
+  });
+
   it('calls the brain synchronously, with no fallback after start', async () => {
     const claude = fakeBrain('claude', { runJob: vi.fn((_t: string, _c: string, o: any) => { o.onSession('claude_1'); return Promise.reject(new BrainUnavailable('limit')); }) });
     const oc = fakeBrain('opencode');
@@ -387,6 +636,24 @@ describe('ids and handlers', () => {
 });
 
 describe('BrainTasks', () => {
+  it('keeps blocked as a finished, flagged hand-back after the job ends', () => {
+    const tasks = new BrainTasks({ onChange: () => {} });
+    const id = tasks.begin({ kind: 'job', title: 'j', agent: 'claude', model: 'sonnet', tier: 'deep', jobId: 'job_1' });
+    tasks.end(id, 'done');
+    tasks.reviewJob('job_1', 'blocked', true);
+    expect(tasks.list()[0]).toMatchObject({ stage: 'blocked', flagged: true });
+  });
+  it('meta sets sessionId and needs; using_tool increments toolUseCount', () => {
+    const tasks = new BrainTasks({ onChange: () => {} });
+    const id = tasks.begin({ kind: 'job', title: 'j', agent: 'claude', model: 'sonnet', tier: 'deep', specialistId: 'sp_1', jobId: 'job_1' } as any);
+    tasks.meta(id, { sessionId: 'claude_1' });
+    tasks.stage(id, { stage: 'waiting_approval' });
+    tasks.stage(id, { stage: 'using_tool' });
+    expect(tasks.list()[0]).toMatchObject({ specialistId: 'sp_1', jobId: 'job_1', sessionId: 'claude_1', toolUseCount: 1 });
+    expect(tasks.list()[0].needs).toBeUndefined();
+    tasks.stage(id, { stage: 'waiting_answer' });
+    expect(tasks.list()[0].needs).toBe('question');
+  });
   it('a think → queued → starting → (brain stages) → done, one taskId across a fallback', async () => {
     vi.useFakeTimers();
     const claude = fakeBrain('claude', {

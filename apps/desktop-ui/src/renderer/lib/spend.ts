@@ -28,6 +28,7 @@ const AGENT_LABEL: Record<string, string> = { claude: 'Claude Code', antigravity
 
 /** The panel's "Biggest" rows: a ledger source as words; a delegated run names its agent. */
 export function topSourceLabel(source: string, agent?: string): string {
+  if (source === 'judge') return "Yuri's judgment"
   if (source === 'think') return 'Think'
   if (source === 'job' || source === 'brain-job') return 'Job'
   if (source === 'routine') return 'Routine'

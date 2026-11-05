@@ -1,6 +1,6 @@
 import { useState, useRef, useEffect, useCallback } from 'react'
 
-export function useScreenShare() {
+export function useScreenShare(onPermissionError?: () => void) {
   const [screenStream, setScreenStream] = useState<MediaStream | null>(null)
   const [screenSharingActive, setScreenSharingActive] = useState(false)
   const [screenAnalysisPaused, setScreenAnalysisPaused] = useState(false)
@@ -37,9 +37,12 @@ export function useScreenShare() {
           stopScreenShare()
         }
       }
-    } catch (err) {
+    } catch (err: unknown) {
       const msg = err instanceof Error ? err.message : String(err)
       console.error('[ScreenShare] Failed to start screen capture:', msg)
+      if (err instanceof Error && err.name === 'NotAllowedError') {
+        onPermissionError?.()
+      }
       // Surface it so the user isn't left wondering why nothing happened. On macOS this
       // is usually a missing Screen Recording permission (System Settings → Privacy).
       setScreenShareError(

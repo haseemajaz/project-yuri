@@ -3,7 +3,8 @@ import { Rail, Stage } from './shell'
 import { useThinkerStore } from '../stores/thinker'
 import ErrorToaster from './ErrorToaster'
 import ApprovalToasts from './ApprovalToasts'
-import PushedModal from './PushedModal'
+import MacPermissionCard from './MacPermissionCard'
+import ShowcaseContainer from './showcase/ShowcaseContainer'
 import RoutineResultCard from './RoutineResultCard'
 import SetupGate, { useSetupNeeded } from './setup/SetupGate'
 import { useConnectionStore, type DisplayState } from '../stores/connection'
@@ -16,6 +17,7 @@ import { useWakeWordSync } from '../hooks/useWakeWordSync'
 import { useSharedSession } from '../hooks/useSharedSession'
 import { subscribeMicMuted } from '../lib/mute'
 import { useSetupStore, type Permission } from '../stores/setup'
+import { useMacPermissions } from '../hooks/useMacPermissions'
 
 /**
  * The dashboard window: rail | stage.
@@ -59,7 +61,17 @@ export default function Dashboard() {
     ? (window as any).yuri.getDaemonPort()
     : 9600
   const daemon = useDaemonSocket(daemonPort, setProjectDirs)
-  const screenShare = useScreenShare()
+  useMacPermissions(daemon.sendRawJSON)
+  const screenShare = useScreenShare(
+    useCallback(() => {
+      daemon.sendRawJSON({
+        type: 'mac_permission_raise',
+        kind: 'screen',
+        reason: "So she can see what's on your screen.",
+        feature: 'start_seeing',
+      })
+    }, [daemon.sendRawJSON]),
+  )
 
   // The wake-word engine is hosted in the tray window; this window is the
   // control surface — it owns the settings UI and mirrors live engine status.
@@ -254,13 +266,16 @@ export default function Dashboard() {
 
       {/* One stack: approvals (they block work) above problems. */}
       <div className="toaststack">
+        <MacPermissionCard
+          onDismiss={(kind) => daemon.sendRawJSON({ type: 'mac_permission_dismiss', kind })}
+        />
         <ApprovalToasts
           onReply={(id, reply) => daemon.sendRawJSON({ type: 'permission_reply', id, reply })}
           onOpen={(sessionId, directory) => daemon.sendRawJSON({ type: 'open_opencode', sessionId, directory })}
         />
         <ErrorToaster />
       </div>
-      <PushedModal />
+      <ShowcaseContainer />
       <RoutineResultCard />
     </div>
   )

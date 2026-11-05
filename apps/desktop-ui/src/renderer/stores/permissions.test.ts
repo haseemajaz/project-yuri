@@ -33,6 +33,8 @@ describe('permissions store', () => {
     expect(toastOptions({ ...req('aw-2', 1), who: 'Claude Code', always: ['Bash(pnpm test)'] })).toEqual({ always: true, openSession: false })
     // Yuri's own approvals have no session to open.
     expect(toastOptions({ ...req('yuri-1', 1), sessionId: '' })).toEqual({ always: true, openSession: false })
+    // Harness proposal is deliberate-yes once only: never Always, no session.
+    expect(toastOptions({ ...req('yuri-5', 1), sessionId: '', kind: 'harness_proposal' })).toEqual({ always: false, openSession: false })
     // A connector use by the user's own agent is once-only (the daemon sends no Always): no button.
     expect(toastOptions({ ...req('yuri-conn-1', 1), sessionId: '' })).toEqual({ always: false, openSession: false })
     expect(toastOptions({ ...req('yuri-conn-2', 1), sessionId: '', always: ['every gmail send call'] })).toEqual({ always: true, openSession: false })

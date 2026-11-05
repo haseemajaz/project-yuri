@@ -1,6 +1,13 @@
 import { describe, it, expect } from 'vitest';
 import type { MemoryEntry } from '@yuri/memory-engine';
-import { ago, buildActiveMemoryBlock, buildPersonBlock, buildModelsBlock, buildRecentWorkBlock, buildWorkingStateBlock } from './system-instruction';
+import { ago, buildActiveMemoryBlock, buildPersonBlock, buildModelsBlock, buildRecentWorkBlock, buildWorkingStateBlock, buildSystemInstruction } from './system-instruction';
+
+describe('specialist system prompt', () => {
+  it('places the live specialist roster directly after agentsContext', () => {
+    const prompt = buildSystemInstruction({ basePrompt: 'base', agentsContext: 'agents', specialistsContext: 'specialists', connectorsContext: 'connectors' });
+    expect(prompt.indexOf('specialists')).toBe(prompt.indexOf('agents') + 'agents\n\n'.length);
+  });
+});
 
 describe('buildModelsBlock', () => {
   it('states the active Gemini model and that voice/embeddings have their own models', () => {
@@ -167,6 +174,18 @@ describe('buildCapabilityBlock', () => {
     expect(out).toContain('First sentence only.');
     expect(out).not.toContain('Second sentence');
   });
+
+  it('renders compact category headings and tool names without descriptions when compact is true (H1b)', () => {
+    const out = buildCapabilityBlock([
+      tool('think', { category: 'orchestration', description: 'Long explanation of thinking' }),
+      tool('run_shell_command', { category: 'macos', tier: 'sensitive', description: 'Runs a shell command' }),
+    ], { compact: true });
+    expect(out).toContain('Delegating work (background brains):');
+    expect(out).toContain('- think');
+    expect(out).not.toContain('Long explanation of thinking');
+    expect(out).toContain('- run_shell_command (asks first)');
+    expect(out).not.toContain('Runs a shell command');
+  });
 });
 
 describe('ORCHESTRATION_PLAYBOOK', () => {
@@ -193,6 +212,24 @@ describe('ORCHESTRATION_PLAYBOOK', () => {
     expect(ORCHESTRATION_PLAYBOOK).toContain('One to three spoken sentences');
     expect(ORCHESTRATION_PLAYBOOK).toContain('Never speak formatting');
     expect(ORCHESTRATION_PLAYBOOK).toContain('Never read code aloud');
+  });
+
+  it('includes executive spoken synthesis rules', () => {
+    expect(ORCHESTRATION_PLAYBOOK).toContain('VERDICT');
+    expect(ORCHESTRATION_PLAYBOOK).toContain('KEY EVIDENCE');
+    expect(ORCHESTRATION_PLAYBOOK).toContain('NEXT STEP');
+    expect(ORCHESTRATION_PLAYBOOK).toContain('present_content');
+  });
+
+  it('includes multi-step tool chaining rules', () => {
+    expect(ORCHESTRATION_PLAYBOOK).toContain('Multi-step sequences');
+    expect(ORCHESTRATION_PLAYBOOK).toContain('announce the overall intent once');
+    expect(ORCHESTRATION_PLAYBOOK).toContain('Never chain destructive tools');
+  });
+
+  it('includes the 80/20 disambiguation rule', () => {
+    expect(ORCHESTRATION_PLAYBOOK).toContain('80/20 rule');
+    expect(ORCHESTRATION_PLAYBOOK).toContain('specific choices');
   });
 });
 

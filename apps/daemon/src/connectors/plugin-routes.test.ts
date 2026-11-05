@@ -5,6 +5,7 @@ import { saveMemoryFor, SCHEDULE_REFUSAL } from '../agents/save-memory';
 import { RoutineGrants } from '../routines/grants';
 import type { Consumer } from './hub';
 import type { Worker } from '../brain/workers';
+import type { Specialist } from '@yuri/shared-types';
 
 function makeHub() {
   const calls: Array<{ name: string; args: Record<string, unknown>; who: Consumer; grant?: string }> = [];
@@ -44,6 +45,8 @@ function sources(o: Partial<PluginSources> = {}): PluginSources {
     sessionInfo: async () => null,
     projectBrief: async () => undefined,
     userName: () => 'Ankur',
+    connectorsContext: () => '--- CONNECTED PLATFORMS ---\nSlack: connected',
+    harnessEnabled: () => false,
     saveMemory: (c, k, t) => saveMemoryFor(c, k, t, { embed: () => null, add: () => ({ id: 1 }) }),
     person: () => 'nobody',
     searchNotes: async () => '',
@@ -59,10 +62,25 @@ function sources(o: Partial<PluginSources> = {}): PluginSources {
   };
 }
 
+const researcher: Specialist = {
+  id: 'sp_research', name: 'Researcher', initials: 'R', goodAt: 'Researches topics', instructions: 'Research carefully.',
+  agent: 'claude', model: 'sonnet', effort: 'default', permission: 'readonly', folders: ['/work'],
+  connectors: [], skills: [], color: 'teal', enabled: true, source: null, createdAt: 1, updatedAt: 1, changedBy: 'user',
+};
+
 let ep: ConnectorEndpoint | null = null;
 afterEach(async () => { await ep?.close(); ep = null; });
 
 describe('plugin routes', () => {
+  it('keeps the brief unchanged with harness off and adds connected services when on', async () => {
+    const base = sources({ sessionInfo: async () => ({ title: 'Yuri · plan' }), context: async () => 'memory context' });
+    const off = createPluginDeps({ ...base, harnessEnabled: () => false } as PluginSources & import('./plugin-routes').BrainRunSources);
+    const offBrief = await off.brief('off');
+    expect(offBrief).toBe('You work for Yuri on behalf of Ankur. Report results plainly so she can say them.\n\nmemory context');
+    const on = createPluginDeps({ ...base, harnessEnabled: () => true } as PluginSources & import('./plugin-routes').BrainRunSources);
+    expect(await on.brief('on')).toContain('--- CONNECTED PLATFORMS ---\nSlack: connected');
+  });
+
   it('rejects /plugin calls without the plugin token (401) and MCP calls with it', async () => {
     const onUnauthorized = vi.fn();
     ep = await startConnectorEndpoint(makeHub(), undefined, { pluginToken: 'plug-tok', plugin: fakeDeps(), onPluginUnauthorized: onUnauthorized });
@@ -133,6 +151,15 @@ describe('plugin routes', () => {
     expect(projectBrief).not.toHaveBeenCalled();
     // Any other kind keeps its brief.
     expect(await deps.brief('ses_think')).toContain('You work for Yuri');
+  });
+
+  it('brief carries the roster for a think session and not for a summary', async () => {
+    const deps = createPluginDeps(sources({
+      sessionKind: async (session) => session === 'summary' ? 'summary' : 'think',
+      specialists: () => [researcher],
+    } as any));
+    expect(await deps.brief('think')).toContain('--- SPECIALISTS ---');
+    expect(await deps.brief('summary')).not.toContain('--- SPECIALISTS ---');
   });
 
   it('brief tells a session with named workers to hand that work to them; none otherwise', async () => {
@@ -253,6 +280,13 @@ describe('plugin routes', () => {
     expect(grants.forSession('ses_run')?.actions).toHaveLength(3);
   });
 
+  it('opencode specialist shell still asks even when a judgment rule would allow it', async () => {
+    const judge = vi.fn(async () => ({ decision: 'user' as const, reasonType: 'hard_line' as const, reason: 'commands ask you on this agent', rowId: 'd1' }));
+    const deps = createPluginDeps(sources({ sessionSpecialistId: async () => 'sp1', judge }));
+    expect(await deps.grantCheck('ses_specialist', 'shell', ['git status'])).toEqual({ allow: false });
+    expect(judge).toHaveBeenCalledWith('ses_specialist', 'shell', ['git status']);
+  });
+
   it('grantCheck records a repeated evaluation of the same action once within a few seconds', async () => {
     const grants = new RoutineGrants();
     const token = grants.issue({ runId: 'run_8', routineName: 'Tidy', expiresAt: Date.now() + 600_000 });
@@ -336,6 +370,34 @@ describe('plugin routes', () => {
     expect(runDelegate).not.toHaveBeenCalled();
     const ok = await handlePluginCall('delegate', { sessionID: 'ses_c', worker: 'claude', task: 't' }, deps);
     expect(ok.json).toEqual({ value: 'job done' });
+  });
+
+  it('delegate with a specialist skips the workers gate and returns a job id at once', async () => {
+    const runSpecialist = vi.fn(async () => ({ jobId: 'job_specialist', text: 'The Researcher is on it; I\'ll hear when it\'s done.' }));
+    const deps = createPluginDeps(sources({
+      sessionWorkers: async () => [],
+      specialists: () => [researcher],
+      runSpecialist,
+    } as any));
+    const result = await handlePluginCall('delegate', {
+      sessionID: 'ses_think', task: 'Compare the sources', specialist: 'Researcher',
+    }, deps);
+    expect(result.json).toEqual({ value: { jobId: 'job_specialist', text: 'The Researcher is on it; I\'ll hear when it\'s done.' } });
+    expect(runSpecialist).toHaveBeenCalledWith('ses_think', researcher, 'Compare the sources', undefined, undefined);
+  });
+
+  it('delegate with a specialist is refused from a specialist run', async () => {
+    const runSpecialist = vi.fn(async () => ({ jobId: 'job_specialist', text: 'started' }));
+    const deps = createPluginDeps(sources({
+      sessionSpecialistId: async () => 'sp_research',
+      specialists: () => [researcher],
+      runSpecialist,
+    } as any));
+    const result = await handlePluginCall('delegate', {
+      sessionID: 'ses_specialist', task: 'delegate', specialist: 'Researcher',
+    }, deps);
+    expect(result.json).toEqual({ error: "A specialist can't hand work to another specialist." });
+    expect(runSpecialist).not.toHaveBeenCalled();
   });
 
   it('a PluginError from a dep comes back as {error} text, verbatim', async () => {

@@ -56,6 +56,24 @@ describe('JobManager routine jobs', () => {
     jm.onComplete = onComplete;
   });
 
+  it('dispatch with a specialist goes through the router even for agent claude', async () => {
+    const run = { id: 'sp_1', name: 'Code reviewer', agent: 'claude', model: 'sonnet', effort: 'high', instructions: 'Review.', profile: 'readonly', folders: ['/tmp'], connectors: [], skills: [] } as const;
+    const routed = vi.spyOn(router, 'runJob').mockImplementation(async (_task, _cwd, opts) => {
+      opts?.onSession?.('claude_session');
+      return 'done';
+    });
+    onTestFinished(() => routed.mockRestore());
+    const onSpend = vi.fn();
+    jm.onSpend = onSpend;
+    const job = jm.dispatch('claude', 'Review this', '/tmp', { specialist: run } as any);
+    expect(routed).toHaveBeenCalledWith(expect.any(String), '/tmp', expect.objectContaining({ specialist: run, jobId: job.id }));
+    await flush();
+    expect(job.viaBrain).toBe(true);
+    expect(job.specialistId).toBe('sp_1');
+    expect(job.specialistName).toBe(run.name);
+    expect(onSpend).toHaveBeenCalledWith(expect.objectContaining({ specialistId: 'sp_1' }));
+  });
+
   it('routine job runs as plan with a 10-min timeout', () => {
     runJob.mockReturnValue(new Promise(() => {}));
     const onSettled = vi.fn();

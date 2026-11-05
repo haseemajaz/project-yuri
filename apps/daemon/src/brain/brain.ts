@@ -11,6 +11,7 @@ import type { PermissionReply, PermissionRequest } from './permissions';
 import type { YuriForm } from './forms';
 import type { Usage } from '../spend/usage';
 import type { SpendRecord } from '../spend/ledger';
+import type { SpecialistRun } from '../specialists/run';
 
 /** A brain cannot answer right now (provider error or usage limit, not installed, unreachable). */
 export class BrainUnavailable extends Error {
@@ -61,7 +62,7 @@ export interface BrainCapabilities {
 
 export type BrainStage =
   | 'queued' | 'starting' | 'thinking' | 'using_tool' | 'waiting_approval' | 'waiting_answer'
-  | 'writing' | 'retrying' | 'done' | 'failed' | 'cancelled';
+  | 'writing' | 'retrying' | 'done' | 'failed' | 'cancelled' | 'blocked';
 
 /**
  * One step of a run's live progress, from the brain's own stream (never a model call). The router
@@ -112,6 +113,8 @@ export interface RunJobOptions {
   /** What the session is tagged as when not a routine run; `job` unless named (project bootstrap). */
   kind?: 'job' | 'bootstrap';
   onStage?: (s: StageEvent) => void;
+  /** A pinned specialist run; never participates in normal fallback or tier selection. */
+  specialist?: SpecialistRun;
 }
 
 /**
@@ -146,6 +149,7 @@ export interface Brain {
   attemptThink(req: ThinkRequest): Promise<{ text: string; sessions: string[] }>;
   /** Throws on any failure (the period roller relies on it). */
   summarise(text: string, maxChars: number, opts: { timeoutMs?: number; model: TierModel; onStage?: (s: StageEvent) => void }): Promise<string>;
+  judge?(prompt: string, opts: { timeoutMs: number; model: TierModel; signal?: AbortSignal }): Promise<{ text: string; usage?: Usage }>;
   runJob(task: string, cwd: string, opts: RunJobOptions & { model: TierModel }): Promise<string>;
   takeUsage(ids: string[]): Usage | null;
   reopenUsage(id: string): void;

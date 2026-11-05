@@ -70,6 +70,7 @@ describe('groupApprovals', () => {
     expect(groups.map((g) => g.requests.map((r) => r.id))).toEqual([['yuri-1', 'yuri-3'], ['yuri-2']])
     expect(isSoloApproval({ kind: 'routine_allow_changes' })).toBe(true)
     expect(isSoloApproval({ kind: 'destructive_shell' })).toBe(true)
+    expect(isSoloApproval({ kind: 'harness_proposal' })).toBe(true)
     expect(isSoloApproval({ kind: 'bash' })).toBe(false)
   })
 

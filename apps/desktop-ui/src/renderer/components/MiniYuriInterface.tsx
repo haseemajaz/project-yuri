@@ -13,6 +13,8 @@ import { useSharedSession } from '../hooks/useSharedSession'
 import { subscribeMicMuted, toggleMicMutedShared } from '../lib/mute'
 import { playWakeUpChime } from '../lib/chime'
 import { trayLabel } from '../lib/voiceui'
+import { useMacPermissions } from '../hooks/useMacPermissions'
+import MacPermissionCard from './MacPermissionCard'
 
 /**
  * The tray window: the same Yuri, small. It hosts the always-alive wake-word
@@ -25,7 +27,9 @@ export default function MiniYuriInterface() {
   const daemonPort = (window as any).yuri?.getDaemonPort
     ? (window as any).yuri.getDaemonPort()
     : 9600
-  const { connect, disconnect, daemonState } = useDaemonSocket(daemonPort)
+  const daemon = useDaemonSocket(daemonPort)
+  const { connect, disconnect, daemonState } = daemon
+  useMacPermissions(daemon.sendRawJSON)
 
   const status = useConnectionStore((s) => s.status)
   const userTranscript = useConversationStore((s) => s.userTranscript)
@@ -141,6 +145,10 @@ export default function MiniYuriInterface() {
           <Waveform />
         </div>
       </div>
+
+      <MacPermissionCard
+        onDismiss={(kind) => daemon.sendRawJSON({ type: 'mac_permission_dismiss', kind })}
+      />
     </div>
   )
 }

@@ -81,9 +81,11 @@ describe('yuri opencode plugin', () => {
     expect(byName.note_update.properties.bullets).toEqual(expect.objectContaining({ type: 'array', items: { type: 'string' } }));
     expect(byName.notify.required).toEqual(['message']);
     expect(byName.ask_user.required).toEqual(['question']);
-    expect(byName.delegate.required).toEqual(['worker', 'task']);
+    expect(byName.delegate.required).toEqual(['task']);
     expect(byName.delegate.properties.worker.enum).toEqual(['claude', 'antigravity']);
     expect(byName.delegate.properties.directory.type).toBe('string');
+    expect(byName.delegate.properties.specialist.type).toBe('string');
+    expect(byName.delegate.required).not.toContain('specialist');
   });
 
   it("recall returns the daemon's text as content", async () => {

@@ -18,6 +18,7 @@ export const BRAIN_TOKEN_ENV = 'YURI_BRAIN_TOKEN';
 export interface RunFiles {
   briefFile?: string;
   mcpConfig?: string;
+  settingsFile?: string;
   cleanup(): void;
 }
 
@@ -34,7 +35,7 @@ function writePrivate(file: string, text: string): void {
  */
 export function writeRunFiles(
   dir: string = BRAIN_RUNS_DIR,
-  i: { brief?: string; mcp?: { endpointUrl: string; token: string; consumer: string; tokenFromEnv?: boolean } } = {},
+  i: { brief?: string; settings?: Record<string, unknown> | ((runDir: string) => Record<string, unknown>); mcp?: { endpointUrl: string; token: string; consumer: string; tokenFromEnv?: boolean } } = {},
 ): RunFiles {
   fs.mkdirSync(dir, { recursive: true, mode: 0o700 });
   fs.chmodSync(dir, 0o700); // an existing dir keeps its mode otherwise
@@ -44,6 +45,10 @@ export function writeRunFiles(
   };
   try {
     const out: RunFiles = { cleanup };
+    if (i.settings) {
+      out.settingsFile = path.join(runDir, 'settings.json');
+      writePrivate(out.settingsFile, JSON.stringify(typeof i.settings === 'function' ? i.settings(runDir) : i.settings, null, 2));
+    }
     if (i.brief !== undefined) {
       out.briefFile = path.join(runDir, 'brief.md');
       writePrivate(out.briefFile, i.brief);

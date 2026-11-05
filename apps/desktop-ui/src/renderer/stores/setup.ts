@@ -1,4 +1,5 @@
 import { create } from 'zustand'
+import { isOptionalSeen, markOptionalSeen, shouldShowSetupGate } from '../lib/setup-step'
 
 /**
  * Whether this install can actually work, and what is missing.
@@ -24,6 +25,10 @@ interface SetupState {
   modelReady: boolean
   /** The user chose to finish setup later; suppresses the gate for this run. */
   dismissed: boolean
+  /** Whether the gate has been shown in this launch session (e.g. because app was not ready). */
+  wasEverShownThisLaunch: boolean
+  /** Whether optional setup permissions step was completed/skipped. */
+  optionalSeen: boolean
   /** Result of the last key check. `ok: null` while in flight. */
   keyCheck: { pending: boolean; ok: boolean | null; error?: string }
 
@@ -36,6 +41,7 @@ interface SetupState {
   finishKeyCheck: (ok: boolean, error?: string) => void
   resetKeyCheck: () => void
   dismiss: () => void
+  completeOptional: () => void
 }
 
 export const useSetupStore = create<SetupState>((set) => ({
@@ -46,10 +52,27 @@ export const useSetupStore = create<SetupState>((set) => ({
   modelProgress: null,
   modelReady: false,
   dismissed: false,
+  wasEverShownThisLaunch: false,
+  optionalSeen: isOptionalSeen(),
   keyCheck: { pending: false, ok: null },
 
-  setDaemonStatus: ({ hasKey, keyCount }) => set({ hasKey, keyCount }),
-  setMicPermission: (micPermission) => set({ micPermission }),
+  setDaemonStatus: ({ hasKey, keyCount }) =>
+    set((state) => {
+      const ready = isReady({ hasKey, micPermission: state.micPermission })
+      return {
+        hasKey,
+        keyCount,
+        wasEverShownThisLaunch: state.wasEverShownThisLaunch || !ready,
+      }
+    }),
+  setMicPermission: (micPermission) =>
+    set((state) => {
+      const ready = isReady({ hasKey: state.hasKey, micPermission })
+      return {
+        micPermission,
+        wasEverShownThisLaunch: state.wasEverShownThisLaunch || !ready,
+      }
+    }),
   setScreenPermission: (screenPermission) => set({ screenPermission }),
   setModelProgress: (modelProgress) => set({ modelProgress }),
   setModelReady: (modelReady) => set({ modelReady }),
@@ -57,6 +80,10 @@ export const useSetupStore = create<SetupState>((set) => ({
   finishKeyCheck: (ok, error) => set({ keyCheck: { pending: false, ok, error } }),
   resetKeyCheck: () => set({ keyCheck: { pending: false, ok: null } }),
   dismiss: () => set({ dismissed: true }),
+  completeOptional: () => {
+    markOptionalSeen()
+    set({ optionalSeen: true })
+  },
 }))
 
 /**

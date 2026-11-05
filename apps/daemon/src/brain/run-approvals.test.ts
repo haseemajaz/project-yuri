@@ -12,7 +12,7 @@ let dir: string;
 beforeEach(() => { dir = fs.mkdtempSync(path.join(os.tmpdir(), 'yuri-run-approvals-')); });
 afterEach(() => { vi.useRealTimers(); fs.rmSync(dir, { recursive: true, force: true }); });
 
-function setup(o: { persistAlways?: (t: string, i: unknown) => void } = {}) {
+function setup(o: { persistAlways?: (t: string, i: unknown) => void; judge?: any; hasWindow?: () => boolean; speakDeny?: (run: BrainRun, toolName: string, input: unknown) => void } = {}) {
   const runs = new BrainRuns(path.join(dir, 'runs.json'));
   const grants = new RoutineGrants();
   const record = vi.fn();
@@ -20,6 +20,9 @@ function setup(o: { persistAlways?: (t: string, i: unknown) => void } = {}) {
   const ra = new RunApprovals({
     prefix: 'cperm_', runs, grants, activity: { record } as any, interrupt,
     ...(o.persistAlways ? { persistAlways: o.persistAlways } : {}),
+    ...(o.judge ? { judge: o.judge } : {}),
+    ...(o.hasWindow ? { hasWindow: o.hasWindow } : {}),
+    ...(o.speakDeny ? { speakDeny: o.speakDeny } : {}),
     shellTools: ['Bash'], subagentTools: ['Agent', 'Task'],
   });
   const cards: PermissionRequest[] = [];
@@ -37,6 +40,32 @@ function setup(o: { persistAlways?: (t: string, i: unknown) => void } = {}) {
 const flush = () => new Promise((r) => setImmediate(r));
 
 describe('RunApprovals', () => {
+  it('specialist allow is granted without a card', async () => {
+    const judge = vi.fn(async () => ({ decision: 'allow', reasonType: 'grant', reason: 'folder', rowId: 'd1' }));
+    const t = setup({ judge }); const run = t.start({ specialistId: 'sp1' });
+    expect(await t.ra.ask(run, 'Edit', { file_path: '/proj/a.ts' }, new AbortController().signal)).toEqual({ allow: true });
+    expect(judge).toHaveBeenCalled(); expect(t.cards).toHaveLength(0);
+  });
+  it('specialist user outcome goes to the ordinary card', async () => {
+    const judge = vi.fn(async () => ({ decision: 'user', reasonType: 'brain_timeout', reason: 'unclear', rowId: 'd1' }));
+    const t = setup({ judge, hasWindow: () => true }); const run = t.start({ specialistId: 'sp1' });
+    const pending = t.ra.ask(run, 'Edit', { file_path: '/proj/a.ts' }, new AbortController().signal);
+    await flush();
+    expect(t.cards[0]?.action).toContain("Yuri wasn't sure: unclear");
+    t.ra.reply(t.cards[0]!.id, 'once');
+    expect((await pending).allow).toBe(true);
+  });
+  it('a Yuri deny does not end the run', async () => {
+    const judge = vi.fn(async () => ({ decision: 'deny', reasonType: 'brain', reason: 'not relevant', rowId: 'd1' }));
+    const speakDeny = vi.fn(); const t = setup({ judge, speakDeny }); const run = t.start({ specialistId: 'sp1' });
+    expect(await t.ra.ask(run, 'Edit', { file_path: '/proj/a.ts' }, new AbortController().signal)).toMatchObject({ allow: false, message: 'Yuri declined: not relevant' });
+    expect(t.interrupt).not.toHaveBeenCalled(); expect(speakDeny).toHaveBeenCalledOnce();
+    await t.ra.ask(run, 'Edit', { file_path: '/proj/b.ts' }, new AbortController().signal);
+    expect(speakDeny).toHaveBeenCalledOnce();
+    const other = t.start({ specialistId: 'sp1' }, 'sess-2');
+    await t.ra.ask(other, 'Edit', { file_path: '/proj/c.ts' }, new AbortController().signal);
+    expect(speakDeny).toHaveBeenCalledTimes(2);
+  });
   it('a shell tool shows a bash card with the command, session and folder; once allows, input unchanged', async () => {
     const t = setup();
     const run = t.start();
@@ -69,6 +98,20 @@ describe('RunApprovals', () => {
     expect((await p2).allow).toBe(false);
     expect(t.interrupt).toHaveBeenCalledTimes(1);
     expect(t.interrupt).toHaveBeenCalledWith(run.token);
+  });
+
+  it("a specialist's card never offers or saves Always, even when the brain can persist it", async () => {
+    const persistAlways = vi.fn();
+    const judge = vi.fn(async () => ({ decision: 'user', reasonType: 'hard_line', reason: 'deletes files', rowId: 'd1' }));
+    const t = setup({ persistAlways, judge, hasWindow: () => true });
+    const run = t.start({ specialistId: 'sp1' });
+    const p = t.ra.ask(run, 'Bash', { command: 'rm -rf build' }, new AbortController().signal);
+    await flush();
+    expect(t.cards[0]?.always).toEqual([]);
+    t.ra.reply(t.cards[0]!.id, 'always');
+    expect((await p).allow).toBe(true);
+    expect(persistAlways).not.toHaveBeenCalled();
+    expect(t.resolved[0]![1]).toBe('once');
   });
 
   it('always with persistAlways allows and persists; the card offers it', async () => {

@@ -1,8 +1,8 @@
 import type { MemoryEntry, StoredMessage } from '@yuri/memory-engine';
 
-export type NodeKind = 'yuri' | 'project' | 'note' | 'vault' | 'person' | 'day' | 'mem';
+export type NodeKind = 'yuri' | 'project' | 'note' | 'vault' | 'person' | 'day' | 'mem' | 'skill' | 'tip';
 
-const KINDS = new Set<string>(['yuri', 'project', 'note', 'vault', 'person', 'day', 'mem']);
+const KINDS = new Set<string>(['yuri', 'project', 'note', 'vault', 'person', 'day', 'mem', 'skill', 'tip']);
 
 /** Node ids are `<kind>:<ref>`; the ref may itself contain colons (file paths), so split on the first only. */
 export function parseNodeId(id: string): { kind: NodeKind; ref: string } | null {

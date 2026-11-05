@@ -84,15 +84,20 @@ export function homeInset(w: number): number {
  *  a view, or the composer with focus — and she yields it. `dashboard` is the
  *  Home layout: at rest she is centred in the span the card column and the dock
  *  leave free, a little above middle so the 24h ring has room beneath. */
-export function target(w: number, h: number, engaged: boolean, dashboard = false): Target {
+/** While her runs are out (`runs` > 0) she draws in a little, so the orbs of the work she sent out have room
+ *  around her and are not lost against her limb. The corner is already small and does not shrink. */
+export const WITH_RUNS_SCALE = 0.74
+
+export function target(w: number, h: number, engaged: boolean, dashboard = false, runs = 0): Target {
   if (engaged) return { x: w - CORNER.dx, y: CORNER.y, r: CORNER.r }
+  const k = runs > 0 ? WITH_RUNS_SCALE : 1
   if (dashboard) {
     const inset = homeInset(w)
     const free = w - DOCK_W - inset
-    return { x: inset + free / 2, y: h * 0.42, r: Math.max(40, Math.min(h * 0.22, free * 0.36)) }
+    return { x: inset + free / 2, y: h * 0.42, r: Math.max(40, Math.min(h * 0.22, free * 0.36) * k) }
   }
   const free = Math.max(w - DOCK_W, w * 0.5)
-  const r = Math.min(Math.min(w, h) * 0.26, free * 0.42)
+  const r = Math.min(Math.min(w, h) * 0.26, free * 0.42) * k
   // Genuinely centred wherever it fits. The clamp shifts her left rather than
   // let the dock cover her, so on a narrow window she is off-centre instead of
   // hidden; being visible beats being symmetrical.

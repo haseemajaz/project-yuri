@@ -1,9 +1,8 @@
 # Yuri — Desktop AI Voice Companion
 
-Yuri is a always-available, voice-first AI assistant for macOS. She listens, sees your
-screen, talks back in real time, runs tools on your machine, remembers people and past
-conversations, and can schedule background tasks — all from a desktop app backed by a
-local daemon.
+Yuri is an always-available, voice-first AI assistant for macOS. She listens, sees your screen, talks back in real time, runs tools on your machine, remembers people and past conversations, schedules background tasks, and manages a team of specialist agents — all from a desktop app backed by a local daemon.
+
+Yuri is built around a **pluggable brain**: she can think with her own opencode server, Claude Code, or Antigravity (agy), and you choose which agent handles each job. She watches the user's own coding sessions in iTerm2 through an Agent Notch, connects to external platforms (mail, calendar, chat, code hosting) through an Integrations hub, and keeps a persistent activity log and memory graph.
 
 > **Status:** active development on `main`. Commits are made manually by the maintainer.
 
@@ -19,7 +18,7 @@ local daemon.
 - [Running in development](#running-in-development)
 - [Building & packaging](#building--packaging)
 - [Configuration](#configuration)
-- [Runtime data & files](#runtime-data--files-yuri)
+- [Runtime data & files (`~/.yuri/`)](#runtime-data--files)
 - [Key subsystems](#key-subsystems)
 - [Testing & verification](#testing--verification)
 - [Troubleshooting](#troubleshooting)
@@ -29,33 +28,63 @@ local daemon.
 
 ## What Yuri can do
 
-- **Real-time voice conversation** via Gemini Live (speech in, speech out).
-- **Engagement gate** — responds only when she's actually being addressed, not to ambient
-  speech or you talking to someone else. Two modes: an always-on classifier, or
-  "Hey Yuri" wake-word only. See [Engagement & speaker awareness](#engagement--speaker-awareness).
-- **Speaker awareness** — local voiceprints tell speakers apart and recognize a returning
-  person across sessions; she keeps a per-person profile and greets you by name.
-- **Live screen vision** — share your screen and ask "what is this?"; frames stream into the
-  multimodal session and the current frame is attached to each question.
-- **Tools** — control macOS (shell, AppleScript, keyboard/mouse, apps, files, clipboard,
-  screen capture), search the web, and call any connected **MCP server** (stdio / SSE /
-  Streamable HTTP, with auth headers).
-- **Two-tier brain** — a fast voice model for conversation delegates hard reasoning to an
-  **opencode "thinker"** that runs asynchronously in the background.
-- **Federated memory** — SQLite-backed conversation history + durable facts/preferences,
-  semantic recall, and layered markdown personality files.
-- **Background tasks** — interval / timer / until-condition jobs that speak and log results.
-- **Activity Log + error toasts** — a live feed of what Yuri is doing, with failures
-  (quota, MCP, voice-model) surfaced as on-screen toasts.
+### Voice conversation
+- **Real-time voice conversation** via Gemini Live (speech in, speech out) on `gemini-3.1-flash-live-preview`.
+- **Engagement gate** — Yuri responds only when she's actually being addressed, not to ambient speech or you talking to someone else. Three gate modes: `classifier` (a Gemini call judges "addressed to Yuri?"), `wakeword` ("Hey Yuri" only — cheapest), or `continuous` (Gemini's own turn detection on a live mic stream).
+- **Speaker awareness** — local voiceprints (transformers.js / WavLM via WASM) tell speakers apart and recognize returning people across sessions. She greets a recognized person by name.
+- **Barge-in** — interrupt Yuri by speaking; gated on output route (headphones vs speakers).
+- **Screen vision** — share your screen and ask "what is this?"; frames stream into the Live session and the current frame is attached to each addressed question.
+
+### Brains & reasoning
+- **Pluggable brain** — Yuri's thinker can be **opencode** (her own pinned v2 server), **Claude Code** (`claude -p`), or **Antigravity** (`agy -p`). You pick which agent is your brain, with fast/deep/max tiers per agent.
+- **Two-tier dispatch** — the voice layer handles conversation; anything non-trivial is delegated to a background brain asynchronously.
+- **Job agents** — background work (`dispatch_subagent`) can run on opencode, Claude Code, or Antigravity, each using your own login and settings.
+- **Smart tiers** — fast/deep/max model selection is decided in the router (no extra model call), driven by the voice `depth` hint or a pure heuristic.
+- **No fallback silently** — if a brain can't do the work safely, the next configured brain is tried; opencode is the implicit last resort.
+
+### Specialist team
+- **Specialists** — roles you (or Yuri) build on top of an agent: name, "good at" line, instructions, model + effort, permission level (`readonly` | `ask` | `edits`), folders, connectors, skills.
+- **Team page** — Live constellation (Yuri in the centre, each active specialist tethered to her), Specialists list, Agents status, History, Decisions, Rules.
+- **Satellites** — active specialist runs orbit Yuri's orb as initialled dots; click to open a run drawer.
+- **Yuri's judgment** — hard lines (immutable safety rules) → shipped rules → Yuri's tool-free judgment brain → you. Every decision is logged and reviewable; verdicts become rules.
+- **Import** — Yuri finds your Claude Code subagents (`~/.claude/agents/`) and opencode agents (`~/.config/opencode/agents/`) and offers them as specialists to import.
+
+### Routines (scheduled / repeating work)
+- Create routines by voice or the Routines page: instruction + schedule (`once`, `daily`, `weekly`, `every N minutes`) + delivery mode (`next greeting`, `right away`, `quiet`).
+- Runs happen in the background ahead of time; results are delivered at your first greeting, spoken now, or logged quietly.
+- Catch-up for missed slots; at most 2 concurrent runs; 10-minute cap per run with stall detection and one retry.
+- **Allow mode** (`allowChanges`): a routine may make writes unattended, scoped to that one run, auto-approved once per ask and logged as "Changes Yuri approved automatically." Turning allow mode on by voice needs an on-screen yes.
+
+### Integrations (connect external platforms)
+- **Integrations hub** — one connection per platform, credentials in the macOS Keychain, write approvals on screen.
+- **Connectors** — GitHub (PAT / OAuth), Slack (OAuth), Gmail + Google Calendar (shared Google sign-in via a local MCP server). Custom connectors can be added from the UI.
+- **Voice fast path** — `find_connected_tools` / `use_connected_tool` let the Live model call connected tools directly, no reconnect.
+- **Background agents** (Claude Code, opencode jobs) reach platforms through Yuri's loopback MCP endpoint, with per-run bearer tokens and write approvals.
+
+### Memory & recall
+- **One continuous conversation** — all messages live in a single `main` thread across sessions and restarts. Older days are compacted into dated summaries; today and yesterday stay word-for-word.
+- **Federated memory** — SQLite-backed conversation history + durable facts/preferences extracted at conversation end; semantic recall (hybrid search); per-person voiceprint + profile files.
+- **Layered personality** — `identity.md`, `policy.md`, `playbook.md`, `user.md`, and `people/<id>.md` composed into the Live system prompt.
+- **Memory vault** — files, index, Obsidian vault option; embedding backfill.
+- **Memory graph** — 3D graph of memories and people with glow sprites (WASM-rendered).
+
+### Activity & spend
+- **Activity Log** — live feed of what Yuri is doing (tools, thinking, tasks, problems), persisted 7 days with paging, filters, and text search. Failures surface as on-screen toasts.
+- **Spend / daily budget** — per-model usage tracking, daily budget gate, `over_budget` card that asks once per day.
+
+### Agent Notch (watch the user's own agents)
+- **Agent watch** — watches your own Claude Code, OpenCode, and agy sessions in iTerm2 through hooks on a Unix socket (`~/Library/Application Support/AgentNotch/hook.sock`).
+- **Session list** — Yuri's jobs and your own agent sessions in one list, with state, activity, model, context.
+- **Approvals & questions** — answer approval prompts and agent questions from the notch (click or voice, owner-only for voice).
+- **Type into iTerm2** — send one line at a time into any watched session (needs Automation permission).
+- **Recent / transcripts** — past sessions per agent, read-only, cached 30s.
 
 ---
 
 ## Architecture
 
-Yuri is a pnpm + Turborepo monorepo with two apps and several shared packages.
-
 ```
-┌─────────────────────────────┐         WebSocket (ws://localhost:9600)
+┌─────────────────────────────┐          WebSocket (ws://localhost:9600)
 │  apps/desktop-ui (Electron) │◀───────────────────────────────────────┐
 │  • main: window/tray, screen │                                        │
 │    capture handler, spawns   │                                        │
@@ -63,37 +92,38 @@ Yuri is a pnpm + Turborepo monorepo with two apps and several shared packages.
 │  • renderer: React UI, mic   │                                        │
 │    capture, audio playback   │                                        │
 └─────────────────────────────┘                                        │
-                                                                        ▼
-                                                  ┌──────────────────────────────────┐
-                                                  │  apps/daemon (Node)                │
-                                                  │  • server.ts: WS server, Gemini    │
-                                                  │    Live session, engagement gate,  │
-                                                  │    speaker ID, screen frames        │
-                                                  │  • orchestrator: tools + MCP +     │
-                                                  │    opencode brain + task scheduler │
-                                                  │  • brain/: opencode thinker, recall,│
-                                                  │    memory extraction                │
-                                                  └──────────────────────────────────┘
-                                                       │            │            │
-                                       ┌───────────────┘            │            └────────────┐
-                                       ▼                            ▼                         ▼
-                              SQLite (~/.yuri/yuri.db)     opencode server          MCP servers
-                              conversations, messages,     (127.0.0.1:4196,         (stdio / sse /
-                              embeddings, memories,        the "thinker")           streamable-http)
-                              tasks, persons
+                                                                         ▼
+                                                   ┌──────────────────────────────────┐
+                                                   │  apps/daemon (Node)                │
+                                                   │  • server.ts: WS server, Gemini    │
+                                                   │    Live session, engagement gate,  │
+                                                   │    speaker ID, screen frames        │
+                                                   │  • orchestrator: tools + MCP +     │
+                                                   │    brain + task scheduler           │
+                                                   │  • brain/: pluggable brains        │
+                                                   │    (opencode, Claude Code, agy)     │
+                                                   │  • connectors/: Integrations hub   │
+                                                   │  • routines/: scheduled jobs       │
+                                                   │  • specialists/: specialist team   │
+                                                   │  • notch/: Agent watch             │
+                                                   └──────────────────────────────────┘
+                                                        │            │            │
+                                        ┌───────────────┘            │            └────────────┐
+                                        ▼                            ▼                         ▼
+                               SQLite (~/.yuri/yuri.db)     opencode server    MCP servers / connectors
+                               conversations, messages,   (127.0.0.1:4196,   (stdio / SSE /
+                               embeddings, memories,        the thinker)        streamable-http)
+                               tasks, persons, routines,  ~64 MB staged deps   Keychain tokens
+                               specialists, activity,
+                               spend, decisions
 ```
 
-**Two-tier brain.** The voice layer is **Gemini Live** (`gemini-3.1-flash-live-preview`)
-for low-latency speech. Anything non-trivial is delegated to the **opencode thinker** via
-the async `think` tool — Yuri says "let me think on that", keeps talking, and relays the
-answer when it returns. The thinker is Yuri's own pinned opencode v2 server, which reads
-the user's opencode config (`~/.config/opencode`) and logins, so their
-providers/models/agents/MCP all apply.
+### The daemon ⇄ UI contract
 
-**Daemon ⇄ UI.** The renderer captures the mic, segments it into utterances, and sends them
-over a WebSocket to the daemon, which decides whether to forward each to Gemini Live. Model
-audio, transcripts, activity events, engagement state, and errors flow back over the same
-socket.
+Renderer and daemon talk over one WebSocket (`ws://localhost:9600`). Every message type is handled on **both** sides:
+
+- **Daemon → UI:** `audio`, `user_transcription`, `model_transcription`, `status`, `interrupted`, `engagement`, `person`, `activity`, `activity_snapshot`, `activity_page`, `memory_sync`, `mcp_servers_update`, `connectors_state`, `spend_state`, `thinker_status`, `brain_tasks`, `brain_models`, `session`, `routines_state`, `calendar_glance`, `specialists_state`, `specialist_decision`, `specialist_policy`, `agent_sessions_state`, `agent_watch_status`, `agent_question`, `permission_request`, `permission_reply`, `permission_resolved`, `error`, `thread`, `day_archive`, `notify`, `routine_result`, `routine_op_result`, `specialist_op_result`, `specialist_history`, `specialist_decisions`, `specialist_imports`, `connector_custom_result`, `agent_action_result`, `agent_transcript`, `agent_recent`, `agent_reach_plan`, `agent_reach_result`, `brain_open_terminal_result`.
+- **UI → Daemon:** `utterance`, `audio` (continuous mode only), `user_interrupted` (barge-in), `audio_route`, `get_thread`, `get_day_archive`, `get_activity_page`, `get_spend`, `update_spend`, `update_settings`, `get_thinker_models`, `cancel_brain_task`, `brain_open_terminal`, `connector_connect`, `connector_disconnect`, `connector_add_custom`, `connector_update_custom`, `connector_remove_custom`, `connector_tool_mode`, `create_routine`, `update_routine`, `pause_routine`, `resume_routine`, `delete_routine`, `run_routine_now`, `skip_routine_today`, `preview_routine`, `get_routine_runs`, `stop_task`, `get_calendar_glance`, `get_specialists`, `create_specialist`, `update_specialist`, `delete_specialist`, `set_specialist_enabled`, `undo_specialist_change`, `get_specialist_history`, `get_specialist_decisions`, `set_decision_verdict`, `delete_specialist_rule`, `add_specialist_rule`, `update_specialist_rule`, `set_default_rule`, `mark_decisions_seen`, `mark_specialist_changes_seen`, `get_specialist_imports`, `dismiss_specialist_import`, `agent_watch_install`, `agent_watch_remove`, `agent_watch_plan`, `agent_watch_status_get`, `agent_question_reply`, `agent_request_release`, `voice_owner_get`, `voice_owner_set`, `agent_action_propose`, `agent_action_confirm`, `agent_action_cancel`, `agent_focus`, `agent_transcript_get`, `agent_recent_get`, `agent_ask_reply`, `agent_reach_plan`, `agent_reach_install`, `agent_reach_remove`, `permission_reply` (with `yuri-` / `aw-` ids).
 
 ---
 
@@ -101,47 +131,77 @@ socket.
 
 ```
 apps/
-  daemon/                 Node daemon — the brains. Bundled with esbuild for prod.
+  daemon/                 @yuri/daemon — Node daemon (bundled with esbuild to dist/index.cjs)
     src/
-      server.ts           WS server, Gemini Live session, engagement gate, speaker ID
-      orchestrator.ts     Wires tool-agent + MCP manager + opencode brain + scheduler
-      config.ts           loadConfig() — merges DEFAULT_CONFIG ← ~/.yuri/config.json ← env
-      system-instruction.ts  Assembles the Live system prompt from layered blocks
-      activity-log.ts     In-memory ring buffer of ActivityEvents, streamed to UI
-      agents/tool-agent.ts  Registers all voice-callable tools
-      brain/              opencode-brain (thinker), recall (embeddings), extract-memory
-      mcp/server-manager.ts  Starts/stops MCP servers, registers their tools
+      index.ts            Entry point
+      server.ts           WS server, Gemini Live, engagement gate, speaker ID, screen frames, message routing
+      config.ts           Config resolution (DEFAULT ← ~/.yuri/config.json; .env imported ONCE)
+      settings.ts         Runtime settings management
+      system-instruction.ts  Live system prompt assembly
+      session-owners.ts   Primary window / voice session ownership
+      socket-auth.ts      WS upgrade auth (Origin + token)
+      activity-log.ts / activity-page.ts  Activity log (in-memory ring + persisted 7-day history)
+      job-manager.ts / job-progress.ts / job-groups.ts  Background job management + orchestrated groups
+      orchestrator.ts     Top-level orchestration
+      usage-meter.ts      API usage metering
+      system-path.ts      Widens daemon PATH for Finder-launched apps
+      brain/              Pluggable thinker system (opencode, Claude Code, agy)
+      connectors/         Integrations hub (hub, endpoint, consumers, Keychain, OAuth, logos)
+      routines/           Scheduled/one-off jobs (runner, schedule, service, delivery, grants)
+      specialists/        Specialist team (service, validate, run, roster, judge, rules, import, handback)
+      thread/             Conversation thread (compaction, period roll-ups, summaries)
+      spend/              Spending ledger + daily budget gate
+      home/               Calendar glance
+      projects/           Per-project memory (hub, notes, brief, bootstrap)
+      vault/              Memory vault (files, index, Obsidian)
+      memory-graph/       Memory graph construction
+      notch/              Agent watch daemon glue
+      mcp/                Legacy MCP server manager
       tasks/              Background task scheduler + stop-when predicates
-      tools/              macOS + web tool implementations
-  desktop-ui/             Electron app (electron-vite: main / preload / renderer)
-    src/main/index.ts     Windows, tray, screen-capture handler, daemon spawn (packaged)
-    src/renderer/         React UI (components / hooks / stores / lib)
+      tools/              macOS tools (shell, filesystem, clipboard, AppleScript, screen capture, keyboard, mouse, apps, open-path, web-search, git)
+      agents/             Voice-callable tool agent
+      providers/          Gemini key pool + text provider
+      mac-permissions/    macOS permission notices
+      e2e-mode.ts         E2E test mode (compiled out of production builds)
+      *.test.ts           Unit tests next to source
+  desktop-ui/             @yuri/desktop-ui — Electron app (electron-vite: main / preload / renderer)
+    src/main/             Windows, tray, screen capture, daemon spawn, mac permissions, setup state, notch window
+    src/preload/          Electron preload (contextBridge)
+    src/renderer/         React UI
+      components/         Shell (rail, stage, orb, dock, satellites, run drawer), home cards, views (Chat, Settings, Memory, Activity, Integrations, Routines, Team, Tools, Models, Usage, Harness), setup, UI primitives
+      hooks/              useDaemonSocket (main WS link), useScreenShare, useSharedSession, useWakeWord, useMacPermissions
+      stores/             Zustand stores (~30): activity, agents, appearance, audio, brainTasks, calendar, chat-history, connection, conversation, engagement, integrations, jobs, permissions, routines, settings, setup, specialists, spend, thinker, tools, ui, usage, vault
+      lib/                Pure logic: audio segmentation, brain choice/progress, link/bus/mute, orb geometry+ticker, satellites, glow sprites, spend formatting, activity history, approval groups, bulk gate
+      notch/              Agent Notch UI (session pane, Recent, settings, companion stage)
+      styles/             Design system CSS (base, shell, home, views, team, satellites, run-drawer, notch, mochi, setup, showcase)
+  e2e/                    @yuri/e2e — End-to-end test suite (temp-HOME daemon harness, fake brain, Playwright)
+  notch/                  @yuri/notch — Standalone Agent Notch skeleton (own Electron, no daemon/voice)
 
-packages/
-  shared-types/           Config + message + tool types shared across the repo
-  memory-engine/          SQLite (better-sqlite3) — conversation/person/task/memory stores
-  voice-engine/           Provider abstraction (Gemini Live / OpenAI Realtime), speaker ID
-  mcp-client/             Hand-rolled MCP client + transports (stdio / sse / http)
-  tool-system/            Tool registry + permission tiers
+packages/                 Shared workspace packages (imported via built dist)
+  shared-types/           Config + message + tool types (single source of truth)
+  memory-engine/          SQLite (better-sqlite3) stores: conversation, person, thread, period, activity, routine, specialist, specialist-decision, spend, task, work-log, vault-index, usage, harness
+  voice-engine/           Speaker voiceprints (WASM: cosineSim, blobToVec, vecToBlob)
+  mcp-client/             Hand-rolled MCP client + transports (stdio / SSE / Streamable HTTP)
+  connectors/             Pure connector logic: catalog, manifests, OAuth/PKCE, write policy, summaries
+  agent-watch/            Node-only hook server, adapters (claude/agy/hermes/opencode), session registry, WatchEngine
+  opencode-plugin/        Yuri's opencode plugin (tools, context/evaluate hooks, execute.before session stamp)
   agent-core/             Core agent types/utilities
+  tool-system/            Tool registry + permission tiers
   vision-engine/          Vision types
 
 docs/                     Design specs and implementation plans (historical record)
+scripts/                  version.mjs (app version bumping), build-app.js, add-js-extensions.js, resolve-symlinks.js
 ```
 
 ---
 
 ## Prerequisites
 
-- **macOS** (Yuri controls the macOS environment; screen capture needs Screen Recording permission).
+- **macOS** (Yuri controls the macOS environment; screen capture needs Screen Recording permission; iTerm typing needs Automation permission).
 - **Node 22+** and **pnpm 11** (`packageManager` pins `pnpm@11.5.2`).
-- A **Gemini API key** (`YURI_GEMINI_API_KEY`). See the [quota note](#a-note-on-gemini-free-tier-quota).
-- **opencode v2** with your providers set up (`~/.config/opencode` and the logins in its database)
-  for the thinker brain. Yuri downloads and runs her own pinned opencode (2.1.2, checksum-verified,
-  into `~/.yuri/opencode/`) and shares your setup; your installed `opencode` is never run by her. If
-  your opencode migrates its database past what the pin understands, the thinker stops with
-  "version mismatch" until Yuri is updated.
-- (Optional) MCP servers you want Yuri to use.
+- A **Gemini API key** (`YURI_GEMINI_API_KEY`). See [the quota note](#a-note-on-gemini-free-tier-quota).
+- **opencode** installed by you (for the thinker brain — Yuri downloads and runs her own pinned opencode v2.1.2 into `~/.yuri/opencode/`, sharing your `~/.config/opencode` setup; your installed `opencode` is never run by her).
+- **(Optional)** Claude Code and/or Antigravity CLI for alternative brains; MCP servers / platform accounts for Integrations.
 
 ---
 
@@ -153,12 +213,8 @@ cp .env.example .env   # if present; otherwise create .env (see Configuration)
 ```
 
 `pnpm install` is governed by `pnpm-workspace.yaml`:
-- **`allowBuilds:`** lists which native deps may run install scripts. `better-sqlite3`,
-  `electron`, `esbuild`, `@google/genai`, `protobufjs` are **built**; `onnxruntime-node` and
-  `sharp` are **not** (`false`) — speaker embeddings run on the transformers.js **WASM**
-  backend, so the native ORT binding and image-only `sharp` are intentionally skipped.
-- Leaving those entries as unresolved placeholders makes `pnpm install` fail with
-  `ERR_PNPM_IGNORED_BUILDS`.
+- **`allowBuilds:`** lists which native deps may run install scripts. `better-sqlite3`, `electron`, `esbuild`, `@google/genai`, `protobufjs` are **built**; `onnxruntime-node` and `sharp` are **not** (`false`) — speaker embeddings run on the transformers.js **WASM** backend, so the native ORT binding and image-only `sharp` are intentionally skipped.
+- Leaving those entries as unresolved placeholders makes `pnpm install` fail with `ERR_PNPM_IGNORED_BUILDS`.
 
 ---
 
@@ -168,12 +224,9 @@ cp .env.example .env   # if present; otherwise create .env (see Configuration)
 pnpm dev
 ```
 
-`turbo dev` runs everything: the daemon (`tsx watch src/index.ts`) and the Electron app
-(`electron-vite dev`). The daemon listens on `ws://localhost:9600`.
+`turbo dev` runs everything: the daemon (`tsx watch src/index.ts`) and the Electron app (`electron-vite dev`). The daemon listens on `ws://localhost:9600`.
 
-- **The daemon hot-reloads on `src` changes** (tsx watch). But changes to a **workspace
-  package** (e.g. `@yuri/mcp-client`) require rebuilding that package's `dist` and
-  restarting the daemon — the daemon resolves packages via their built `dist`.
+- **The daemon hot-reloads on `src` changes** (tsx watch). But changes to a **workspace package** (e.g. `@yuri/mcp-client`) require rebuilding that package's `dist` and restarting the daemon — the daemon resolves packages via their built `dist`.
 - **Electron `main`-process changes require a full app restart** (quit from the tray, relaunch).
 
 ---
@@ -181,99 +234,156 @@ pnpm dev
 ## Building & packaging
 
 ```bash
-pnpm build      # turbo build — compiles all packages + daemon bundle + renderer
+pnpm build      # turbo build — compiles all packages + daemon esbuild bundle + renderer
 pnpm typecheck  # turbo typecheck (depends on ^build)
 pnpm package    # build, then electron-builder to produce a desktop app
 ```
 
-The daemon prod bundle is a single esbuild CJS file. Native / unbundleable modules are kept
-**external**: `better-sqlite3`, `@huggingface/transformers`, `onnxruntime-node`, `sharp`
-(see `apps/daemon/package.json` `build` script).
+The daemon prod bundle is a single esbuild CJS file. Native / unbundleable modules are kept **external**: `better-sqlite3`, `@huggingface/transformers`, `onnxruntime-node`, `sharp` (see `apps/daemon/package.json` `build` script).
+
+### Packaging gotchas (read before shipping)
+
+- **The packaged daemon runs on Electron's Node**, not yours. `src/main/index.ts` starts it with `fork(daemonPath)` under `ELECTRON_RUN_AS_NODE`. Its native modules must match **Electron's ABI** (133 on Electron 35), not the workspace's system-Node ABI (137 on Node 24). `pnpm package` runs `scripts/stage-daemon-deps.mjs` first, which fetches better-sqlite3's Electron prebuild into `resources/daemon-deps/` for `extraResources` to ship as `Resources/daemon/node_modules`.
+- **A packaged app must be tested from OUTSIDE the repo.** The daemon bundle keeps its externals external, so Node resolves them by walking up from `Resources/daemon/dist`. While `Yuri.app` sits in `apps/desktop-ui/dist/`, that walk reaches the workspace's `node_modules` and everything appears to work; from `/Applications` it dies on `require('better-sqlite3')`. Copy `Yuri.app/Contents/Resources/daemon` to `/tmp` and run it there before believing a build.
+- **`npmRebuild: false`** in the builder config is deliberate — the staging script already produces the right binary.
+- **The model cache MUST live outside the bundle.** transformers.js defaults `env.cacheDir` to a `.cache` inside its own `node_modules`, which is read-only in an installed `.app`. The daemon passes `MODEL_CACHE_DIR` (`~/.yuri/models`); dev and the packaged app then share one download. The 384 MB speaker model is deliberately NOT bundled — fetched once into that directory.
+- **Don't switch the speaker model to the quantized (`q8`) variant.** It is 97 MB instead of 384 MB, but its embeddings agree with fp32 only ~0.63–0.76 by cosine similarity — at or below the 0.7 `sameSpeakerThreshold` — so every voiceprint already enrolled in `yuri.db` would stop matching its owner.
 
 ---
 
 ## Configuration
 
-Config is resolved by `apps/daemon/src/config.ts` as: **`DEFAULT_CONFIG` ← `~/.yuri/config.json` ← environment variables** (env wins). UI changes (project dirs, MCP servers, engagement settings) are persisted back into `~/.yuri/config.json`.
+Config is resolved by `apps/daemon/src/config.ts` as: **`DEFAULT_CONFIG` ← `~/.yuri/config.json` ← environment variables** (env wins). UI changes are persisted back into `~/.yuri/config.json`. `.env` values are imported ONCE (migrated into `config.json` on first read) and then ignored — a stale `.env` line never silently undoes a UI change.
 
 ### Environment variables (`.env` at repo root)
 
 | Variable | Purpose | Default |
 |---|---|---|
 | `YURI_GEMINI_API_KEY` | Gemini API key (required) | — |
-| `YURI_PROVIDER` | `gemini` or `openai` | `gemini` |
-| `YURI_GEMINI_MODEL` | (reserved) non-Live model | `gemini-2.5-flash` |
-| `YURI_GEMINI_WAKE_MODEL` | Wake-word ("Hey Yuri") check | `gemini-2.5-flash-lite` |
+| `YURI_GEMINI_WAKE_MODEL` | Wake-word ("Hey Yuri") check | `gemini-3.1-flash-lite` |
 | `YURI_GEMINI_CLASSIFIER_MODEL` | "Addressed to Yuri?" classifier | `gemini-2.5-flash` |
 | `YURI_GEMINI_MEMORY_MODEL` | Memory + per-person profile extraction | `gemini-flash-latest` |
 | `YURI_PORT` / `YURI_HOST` | Daemon WebSocket bind | `9600` / `localhost` |
 | `YURI_THINK_PROVIDER` / `YURI_THINK_MODEL` | Override the opencode thinker model | opencode default |
 | `YURI_PROJECT_DIRS` | Comma-separated dirs Yuri may work in | — |
 
-> **Why three separate Gemini models?** The free-tier limit is **per model per day**, so the
-> wake-word, classifier, and memory calls each use a *distinct* model to get their own quota
-> bucket. See [the quota note](#a-note-on-gemini-free-tier-quota).
+### Config sections (`~/.yuri/config.json`)
 
----
-
-## Runtime data & files (`~/.yuri/`)
-
-| Path | What |
+| Section | What it holds |
 |---|---|
-| `~/.yuri/config.json` | Persisted config (project dirs, MCP servers, engagement settings) |
-| `~/.yuri/yuri.db` | SQLite (WAL): conversations, messages, embeddings, memories, tasks, **persons** |
-| `~/.yuri/identity.md` | Yuri's identity (personality layer) |
-| `~/.yuri/policy.md` | Behavioral policy layer |
-| `~/.yuri/playbook.md` | How-to / playbook layer |
-| `~/.yuri/user.md` | The primary user's profile |
-| `~/.yuri/people/<id>.md` | Per-person profiles, auto-maintained from conversations |
+| `server` | WS port + host |
+| `voice` | Language, voice name (Kore, Aoede, Leda, Zephyr, Puck, Charon, Fenrir, Orus), push-to-talk key, system prompt |
+| `engagement` | Gate enabled/mode (`classifier`/`wakeword`/`continuous`), barge-in, follow-up window, passive capture, speaker ID thresholds |
+| `ai` | Gemini key pool + per-role model pools (gate/text/embeddings/voice), thinker override, **pluggable brain** (`primary` + up to 3 fallbacks, smart tiers), harness flag |
+| `usage` | Daily quota reset timezone, per-model request limits |
+| `spend` | Daily budget in USD (unset = no gate) |
+| `mcpServers` | Legacy MCP server entries (migrated into Integrations once) |
+| `connections` | Connected platform accounts (secrets in Keychain, never here) |
+| `connectorRedirectPort` / `connectorAgentPort` | Loopback ports for OAuth and agent-to-Yuri reach |
+| `projectDirs` | Absolute paths Yuri can access |
+| `agents` | Which background agents (opencode / Claude Code / Antigravity) Yuri may use, and their models |
+| `opencode` | Yuri's opencode server port (default 4196) |
+| `memoryVault` | Where markdown memory lives (`app` = `~/.yuri/vault`, or `obsidian`) |
+| `vaultEmbedDailyCap` | Max user-note embeddings backfilled per day |
 
-The layered `*.md` files are read at session start and composed into the Live system
-instruction (`system-instruction.ts`).
+### Settings → Her brain
+
+`settings.brain` (`{primary, fallbacks?, smartTiers?}`) is validated by `parseBrainSetting`; invalid fields are answered through `settings_config.errors`, valid ones still save. A save re-announces `thinker_status` and warms a newly chosen brain. `get_thinker_models` takes `{force?: true}` (Settings → Refresh re-checks a FAILED CLI agent) and is answered by `thinker_models` with providers/available plus `agents[]` (`{agent, status, capabilities, models (with efforts), defaults}`).
 
 ---
 
 ## Key subsystems
 
-### Engagement & speaker awareness
+### The brain (pluggable thinker)
 
-Gemini Live's **automatic VAD is disabled**; the daemon decides which utterances become
-answered turns:
+Yuri's brain is **not** hard-wired to one agent. The `BrainRouter` is the one thing callers see; `ai.brain` resolves to an ordered `BrainChoice[]` (primary + up to 3 fallbacks). With no `ai.brain` in config, the router has exactly one choice — opencode from `ai.thinker` — and everything runs today's opencode path word for word.
 
-1. The renderer segments mic audio into utterances (`UtteranceSegmenter`, RMS VAD) and sends
-   each to the daemon.
-2. A local **voiceprint** (transformers.js / WavLM, WASM) identifies the speaker.
-3. **Fast path:** if already engaged with the same speaker, respond immediately — no API call.
-4. Otherwise decide entry by **gate mode**:
-   - **`classifier`** — a one-shot Gemini call judges "addressed to Yuri?".
-   - **`wakeword`** — only "Hey Yuri" engages (cheapest; no classifier).
-5. Addressed → audio (plus the current screen frame) is bracketed by manual
-   `activityStart`/`activityEnd` so Yuri answers, and a ~20s follow-up window opens.
-6. Non-addressed speech is optionally captured passively (transcribed/attributed, never answered).
+**Brains today:** opencode (Yuri's own pinned v2 server), Claude Code (`claude -p`), Antigravity (`agy -p`). Codex and others follow the same adapter contract.
 
-Returning voices are matched by cosine similarity to stored per-person centroids. Yuri binds
-a name to a voiceprint via the `remember_speaker` tool (a quota-free DB write), so a recognized
-person is greeted by name instead of asked again.
+| Capability | What it means |
+|---|---|
+| `toolFreeRuns` | Can run with no tools at all → may do roll-ups (summaries). agy lacks this and is skipped for roll-ups. |
+| `approvals` | `cards` / `shell-only` / `none` — whether tool approvals route to Yuri's on-screen cards. |
+| `yuriTools` | Yuri's MCP tools (memory, connectors, ask, notify, delegate) reach this brain. |
+| `chooseSessionId` | The session id is known before spawn. |
+| `reportsCost` | The brain reports its own cost estimate; otherwise tokens only. |
+| `persistsAlways` | An "Always" answer can be saved in a Yuri-owned place. |
+| `enforcedReadonly` | The brain can enforce a read-only profile. |
+| `auditedEdits` | Edits can be recorded for your review. |
 
-Settings live under **Settings → Engagement & Speaker Awareness** (activation mode, follow-up
-window, recognize speakers, remember passive speech).
+**How work is routed:**
+- **Thinks and roll-ups** walk the brain list; `BrainUnavailable` or a `BrainTimeout` moves to the next brain. The Activity trace names each agent tried.
+- **Jobs, routines, and studies** run on the first capable brain — no mid-job fallback (side effects make silent re-runs unsafe).
+- **One think-wide deadline:** `t0 + max(timeoutMs, 240 s) + 90 s`; each attempt gets what is left; `capMs` is a hard cap every brain must honour.
+- **Tiers:** fast / deep / max per agent. The voice model's `depth` hint (`quick`/`deep`/`max`) wins; otherwise a pure heuristic (`thinkTier`). Roll-ups → fast; studies/jobs/routines → deep; a think reaches max only by explicit `depth: 'max'`. A quick think that fails is retried once on deep before another agent.
 
-### MCP servers
+**Live progress:** every think/job/routine/study/roll-up is visible while it runs (`brain_tasks` WS messages, broadcast on change, throttled to 4/s, kept 10 min). The Home **In motion** card lists Yuri's tasks first; the dock **Doing** pill shows live stage text.
 
-A hand-rolled MCP client (`packages/mcp-client`) supports three transports:
-- **`stdio`** — local process.
-- **`http`** — Streamable HTTP (modern remote MCP); sends custom headers (e.g.
-  `Authorization: Bearer …`), handles JSON or SSE responses, echoes `Mcp-Session-Id`.
-- **`sse`** — legacy SSE (also forwards headers; resolves relative endpoints).
+### Agent watch (notch Phase 2)
 
-Add servers in **Settings → MCP Servers**; they persist to `~/.yuri/config.json` and reconnect
-on restart.
+Yuri watches **your own** coding agent sessions (Claude Code, OpenCode, agy) in iTerm2 through hooks on a Unix socket (`~/Library/Application Support/AgentNotch/hook.sock`), powered by the `packages/agent-watch` engine.
 
-### Memory
+- **OpenCode needs no plugin** — `OpencodeWatch` attaches to your own v2 background service through `Service.discover` (never starts it).
+- **Claude Code** hooks live in `~/.claude/settings.json`; **agy** uses named hooks (`SessionStart`, `PreInvocation`, `Stop`) plus a `PreToolUse` group for `run_command`.
+- **Hermes** is supported read-only (its YAML is never parsed or rewritten).
+- Your sessions show as `aw-` approvals/cards, answered on your own service. Yuri's own sessions (`metadata.yuri.owner`) are excluded so her runs stay silent.
+- From the notch you can answer approvals (click or owner-only voice), type one line into any session, view Recent sessions and transcripts, and see per-agent status.
 
-SQLite via `better-sqlite3` (`packages/memory-engine`). Conversation turns are stored with
-embeddings for semantic recall; durable facts/preferences are extracted at conversation end;
-each person has a centroid voiceprint + profile. The schema migrates idempotently on open.
+### Integrations (connectors hub)
+
+One hub owns every connection, Keychain token, tool mode, and write approval. Each connector is connected once.
+
+- **Consumers:** Gemini Live voice (direct fast path), Claude Code jobs (per-run `--mcp-config` + `approval_prompt`), Yuri's opencode (single `yuri` MCP server, own bearer per daemon process).
+- **The calling session comes from `_meta`** — opencode stamps `params._meta["ai.opencode/sessionID"]` on every MCP call; the endpoint reads that first.
+- **Platform tokens** live in the Keychain, never in `config.json`, temp MCP dirs, or logs.
+- **uv/uvx is a user-installed prerequisite** for the Gmail/Calendar connector (Google server pinned at `workspace-mcp==2.1.0`).
+- **Logos** are fetched by the daemon (not bundled), cached as data URIs in `~/.yuri/connectors/logos/` (30 days).
+
+### Routines
+
+Scheduled/one-off jobs created by voice (`create_routine`) or the Routines page.
+
+- **Schedules:** `once` at a time, `daily` at a time (optional weekdays), `weekly` on a day at a time, `every N minutes` (floor 15 min).
+- **Delivery:** `next greeting` (speak a short version at your first hello, details on dashboard), `right away` (speak now if voice is live, otherwise hold + notification), `quiet` (dashboard + activity only).
+- **Runner:** at most 2 concurrent runs (rest queue FIFO), 10-minute cap per run with stall detection (3-minute silence → one retry, then fail).
+- **Allow mode (`allowChanges`):** a per-run grant bound to the run's session id. Writes are auto-approved once per ask, logged as `auto-approved` with `refId` = run id, revoked on every terminal state. Shell always asks on screen. Turning allow mode on by voice needs an on-screen yes (`routine_allow_changes` card, `once` — never `always`).
+- **Catch-up:** `once` fires late; `daily`/`weekly` catch up once for a slot still today; `every` collapses missed slots. A paused routine never catches up what it slept through.
+
+### Specialists (team page)
+
+Specialists are roles you (or Yuri) build on top of an agent. Each has a name, "good at" line, instructions, model + effort, permission level, folders, connectors, and skills.
+
+- **Running:** a specialist run is a router job pinned to exactly that specialist's brain, model, and effort — no `ai.brain` walk, no tiers, no opencode last resort.
+- **Permission levels:** `readonly` (edits denied by profile), `ask` (everything goes to Yuri's judgment), `edits` (adds a specialist grant: yes at once to edits inside its folders).
+- **Yuri's judgment:** hard lines (immutable) → shipped rules → Yuri's tool-free judgment brain → you. Every decision is a `specialist_decisions` row, kept 90 days, reviewable on the Team → Decisions tab. Your verdicts (`wrong` / `always_fine`) become rules.
+- **Connectors:** a specialist may use only the connectors in its list; enforced in the loopback endpoint.
+- **Yuri manages the roster:** `create_specialist` / `update_specialist` / `retire_specialist`. Default level is read-only; raising to `edits` needs your on-screen yes (`specialist_rights` card). Every change is a `specialist_versions` row + Activity entry + "Changed by Yuri · Undo" line for 7 days.
+
+### Activity & spend
+
+- **Activity Log** — persisted in `activity_events` (7 days, pruned at start and hourly). Paging via `get_activity_page`; filters by kind/status/query; text search. Entries still running at startup are failed as "Yuri restarted before this finished."
+- **Spend** — per-agent usage adapters, ledger + `SpendState`, daily-budget gate (`SpendGuard`, kv `spend_ack_day`). Over budget: a new think or `dispatch_subagent` job asks once with an `over_budget` card; a yes covers the rest of the local day. Routine runs and delegated jobs never ask.
+
+### Memory & conversation thread
+
+- **One continuous conversation** — all messages in a single `main` conversation. `messages` has `day` (local day key) and `archived`. `kv memory_extracted_until` is the extraction watermark.
+- **Day compaction** — past days → summaries (≤ 1 text-model call per day, capped at 5/day, metered by quota). Days with no dialogue are archived with no call.
+- **Period roll-ups** — week (`2026-W42`, ≤ 450 chars) and month (`2026-09`, ≤ 500) summaries written by the period roller, one at a time, only while the thinker is ready.
+- **CONVERSATION SO FAR block** — bounded by 8,000 chars of summaries + 40,000 raw. With roll-ups, split into daily (2,000) + weekly (2,000) + monthly (4,000) shares.
+- **Memory updates** come only from the newest compactable day. Overheard speech (`capturePassive`) is kept and searchable but never replayed in that block.
+
+### Gemini quota — the dominant operational constraint
+
+Free tier = **20 `generateContent` requests/day per model**. Mitigations already in place:
+
+- **Model split** — wake-word, classifier, and memory use distinct models → separate daily buckets.
+- **Fast path** — responds without any Gemini call when already engaged with the same speaker.
+- **Circuit breaker** — on a 429, pauses wake-word/classifier calls for the suggested cooldown.
+- **Fail-open** — when the classifier errors, Yuri responds anyway rather than going mute.
+- **No retrying daily quota** — `withRetry` retries 503 only, not 429/per-day.
+- **Day compaction is metered** — ≤ 1 call/day, capped at 5/day; a daily-quota 429 latches it off until the next local day.
+
+The Live voice model (`gemini-3.1-flash-live-preview`) and embeddings (`gemini-embedding-001`) are separate buckets from the cheap flash models. The durable fix for quota exhaustion is **enabling billing** on the API key.
 
 ---
 
@@ -288,13 +398,18 @@ pnpm typecheck
 
 # Build everything (catches integration/bundling issues unit tests miss)
 pnpm build
+
+# E2E suite (layers 0–1: no Gemini, no paid model, no network)
+pnpm --filter @yuri/e2e e2e
+# Opt-in live voice (real Gemini, 3 turns):
+YURI_E2E_LIVE=1 pnpm --filter @yuri/e2e e2e:live
 ```
 
-**Every change must pass typecheck + tests + build before it's considered done.** Unit tests
-live next to source as `*.test.ts` (vitest). Tested areas include the memory stores
-(`PersonStore`, `ConversationStore`), system-instruction assembly, task scheduler / stop-when
-predicates, and audio helpers. For voice/screen/engagement behavior, do a manual end-to-end
-pass in the running app (see Troubleshooting for what to look for).
+**Every change must pass typecheck + tests + build before it's considered done.** Unit tests live next to source as `*.test.ts` (vitest). Tested areas include memory stores, system-instruction assembly, task scheduler / stop-when predicates, approval grouping, activity paging, config resolution, and more.
+
+Live tests are opt-in: `YURI_CLAUDE_IT=1` / `YURI_AGY_IT=1` (real binaries, cheapest models; run with `AGENT_WATCH_SKIP=1 ECC_GATEGUARD=off`). Unit tests never run real agents — they inject `spawn`.
+
+For voice/screen/engagement behavior, do a manual end-to-end pass in the running app — typecheck/tests alone don't prove those.
 
 ---
 
@@ -302,45 +417,39 @@ pass in the running app (see Troubleshooting for what to look for).
 
 ### A note on Gemini free-tier quota
 
-Free-tier Gemini allows only **20 `generateContent` requests/day per model**. An always-on
-assistant burns that fast, after which everything `429`s (`RESOURCE_EXHAUSTED`). Mitigations
-already in place:
-- **Model split** across buckets (wake-word / classifier / memory use different models).
-- **Fast path** skips the classifier for same-speaker follow-ups.
-- **Circuit breaker** pauses wake-word/classifier calls during a cooldown instead of hammering.
-- **Fail-open** — if the classifier is unreachable, Yuri responds anyway rather than going mute.
-
-These reduce usage but **cannot beat the daily cap**. The durable fix is **enabling billing**
-on the API key. Quota hits are surfaced as an on-screen toast.
+Free-tier Gemini allows only **20 `generateContent` requests/day per model**. After that everything `429`s (`RESOURCE_EXHAUSTED`). Mitigations (model split, fast path, circuit breaker, fail-open) reduce usage but **cannot beat the daily cap**. The durable fix is **enabling billing** on the API key. Quota hits are surfaced as an on-screen toast.
 
 ### "Start Seeing" (screen share) does nothing
 
-macOS requires **Screen Recording** permission (System Settings → Privacy & Security →
-Screen Recording) for the app (shown as "Electron" in dev). The daemon logs the permission
-status on startup; failures now show an in-app error banner.
+macOS requires **Screen Recording** permission (System Settings → Privacy & Security → Screen Recording) for the app (shown as "Electron" in dev). The daemon logs the permission status on startup; failures show an in-app error banner.
 
 ### Yuri asks who I am every session
 
-Requires the speaker model to load and a name to be bound. If the cached model is corrupt
-(`Protobuf parsing failed`), clear `node_modules/@huggingface/transformers/.cache/...` so it
-re-downloads. Once recognized, tell her your name and she'll call `remember_speaker` to
-persist it.
+Requires the speaker model to load and a name to be bound. If the cached model is corrupt (`Protobuf parsing failed`), clear `node_modules/@huggingface/transformers/.cache/...` so it re-downloads. Once recognized, tell her your name and she'll call `remember_speaker` to persist it.
 
 ### MCP server won't connect
 
-Check the transport matches the server: a `400` saying *"transport is set to sse, not
-streamable-http"* means the server is in SSE mode — either switch the server to
-streamable-http, or add it in Yuri as transport **SSE**.
+Check the transport matches the server: a `400` saying *"transport is set to sse, not streamable-http"* means the server is in SSE mode — either switch the server to streamable-http, or add it in Yuri as transport SSE.
+
+### Thinker is "failed" or "version mismatch"
+
+- **Failed (not installed / too old / not signed in):** install the agent, sign in, then use Settings → Her brain → Refresh (`get_thinker_models {force:true}`).
+- **Version mismatch:** your opencode migrated its database past what Yuri's pinned version understands. The fix is a Yuri update (bump `OPENCODE_VERSION`), not a retry.
+
+### A packaged app doesn't work from /Applications
+
+Test from outside the repo: copy `Yuri.app/Contents/Resources/daemon` to `/tmp` and run it there. The daemon's externals resolve by walking up from `Resources/daemon/dist`, which works inside the repo but not from `/Applications`.
 
 ---
 
 ## Conventions
 
-See [CLAUDE.md](./CLAUDE.md) for the full contributor/agent guide (build commands, code style,
-gotchas, and rules). In short:
+See [CLAUDE.md](./CLAUDE.md) for the full contributor/agent guide (build commands, code style, gotchas, and rules). In short:
 
 - pnpm + Turborepo monorepo; workspace packages imported via their built `dist`.
-- TypeScript everywhere; match surrounding style; comments explain *why*.
+- TypeScript everywhere; match surrounding style; comments explain *why*, not *what*.
 - Rebuild a workspace package after editing it before the daemon will see changes.
-- Verify with typecheck + tests + build before claiming done.
+- Verify with typecheck + tests + build before claiming done. Tests failing or skipped must be stated plainly.
 - Commits are made manually by the maintainer — don't commit unless asked.
+- Keep secrets out of the repo: API keys live in `.env` / `~/.yuri/config.json`, never committed.
+

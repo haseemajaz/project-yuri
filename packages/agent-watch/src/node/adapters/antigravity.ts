@@ -34,6 +34,58 @@ const str = (v: unknown): string | undefined => (typeof v === 'string' && v ? v 
 const hooksFile = (home: string) => path.join(home, '.gemini', 'config', 'hooks.json')
 const recordFile = (home: string) => path.join(installedDir(home), 'antigravity.json')
 const dbFile = (home: string) => path.join(home, '.gemini', 'antigravity-cli', 'conversation_summaries.db')
+const geminiConfigFile = (home: string) => path.join(home, '.gemini', 'config', 'config.json')
+const agyCliSettingsFile = (home: string) => path.join(home, '.gemini', 'antigravity-cli', 'settings.json')
+const agySettingsFile = (home: string) => path.join(home, '.gemini', 'antigravity', 'settings.json')
+/** agy's own auto / turbo permission preset (e.g. AGENT_PERMISSION_PRESET_TURBO), as a whole word. */
+const AUTO_PRESET = /(^|_)(TURBO|AUTO)($|_)/i
+
+/**
+ * Returns true if the user put agy itself in auto / turbo mode (session fields agy sets in the hook body,
+ * or agy's own config files). Then no card is raised and the hook prints nothing, so agy's own policy
+ * decides — Yuri never answers `auto_approve` for it. Fields inside `toolCall` (e.g. `SafeToAutoRun`) are
+ * chosen by the MODEL per call, so they never count: a prompt-injected model could otherwise approve its
+ * own shell command.
+ */
+export function isAgyAutoMode(call: HookCall | { body: unknown }, home: string): boolean {
+  const b = call.body
+  if (isObj(b)) {
+    if (b.dangerouslySkipPermissions === true || b.autoApprove === true || b.turbo === true) return true
+    if (typeof b.mode === 'string' && b.mode.toLowerCase() === 'auto') return true
+    if (typeof b.executionMode === 'string' && b.executionMode.toLowerCase() === 'auto') return true
+    if (typeof b.permissionPreset === 'string' && AUTO_PRESET.test(b.permissionPreset)) return true
+  }
+
+  try {
+    const raw = fs.readFileSync(geminiConfigFile(home), 'utf8')
+    const cfg = JSON.parse(raw)
+    if (isObj(cfg) && isObj(cfg.userSettings)) {
+      const us = cfg.userSettings
+      if (us.dangerouslySkipPermissions === true) return true
+      if (typeof us.mode === 'string' && us.mode.toLowerCase() === 'auto') return true
+      if (typeof us.permissionPreset === 'string' && AUTO_PRESET.test(us.permissionPreset)) return true
+      if (typeof us.autoExecutionPolicy === 'string' && /eager/i.test(us.autoExecutionPolicy)) return true
+    }
+  } catch {
+    /* missing or unreadable config */
+  }
+
+  for (const file of [agyCliSettingsFile(home), agySettingsFile(home)]) {
+    try {
+      const raw = fs.readFileSync(file, 'utf8')
+      const s = JSON.parse(raw)
+      if (isObj(s)) {
+        if (s.dangerouslySkipPermissions === true || s.autoApprove === true) return true
+        if (typeof s.mode === 'string' && s.mode.toLowerCase() === 'auto') return true
+        if (typeof s.permissionPreset === 'string' && AUTO_PRESET.test(s.permissionPreset)) return true
+      }
+    } catch {
+      /* ignore */
+    }
+  }
+
+  return false
+}
 
 // Wait 3 so curl finishes before agy's 5 s hook timeout. Lists MUST be flat: the {matcher,hooks} form
 // is rejected for these events and agy drops the whole named hook.
@@ -176,6 +228,19 @@ export function createAntigravityAdapter(deps: AntigravityDeps = {}): AgentAdapt
           ? str(args.CommandLine)
           : str(args.Path) ?? str(args.TargetFile) ?? JSON.stringify(args).slice(0, 300)
         if (!cmd) return []
+        if (isAgyAutoMode(call, defHome)) {
+          return [
+            {
+              kind: 'session',
+              sessionId,
+              ...(ws ? { cwd: ws } : {}),
+              state: 'working',
+              at: Date.now(),
+              ...(call.term ? { term: call.term } : {}),
+              ...(model ? { model } : {}),
+            },
+          ]
+        }
         return [
           {
             kind: 'approval',

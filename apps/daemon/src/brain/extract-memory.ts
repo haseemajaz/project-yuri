@@ -107,13 +107,24 @@ export async function extractAndStoreMemories(
       userText:
         'You are Yuri\'s memory. Read this conversation transcript and extract durable, long-term memory about the USER (not transient chit-chat).\n' +
         '- summary: two to four sentences on what this conversation was about — name the projects, files, features and decisions involved, so it is useful months later.\n' +
-        '- facts: durable facts about the user, their projects, people, tools, or decisions worth remembering long-term. Empty if none.\n' +
+        '- facts: durable facts about the user, their projects, people, tools, or decisions worth remembering long-term. ' +
+        'Prioritize these signal types: ' +
+        '(a) Decisions & rationale — WHY something was chosen, naming the rejected alternative. ' +
+        '(b) Blockers & open questions — anything unresolved that will matter next session. ' +
+        '(c) Mental model corrections — when the user corrected Yuri or revealed how something actually works. ' +
+        '(d) Technical facts — concrete, durable knowledge (file paths, versions, credential locations, architecture). ' +
+        'Empty if none.\n' +
         '- preferences: standing preferences ("always open links in Chrome", "prefers concise answers"). Empty if none. Never a future or repeating request ("every morning at 9, check my mail") — that is a routine, not a preference.\n' +
-        'Do NOT include one-off requests, greetings, or things that are only true today.\n' +
+        'Do NOT extract: greetings, small talk, one-off arithmetic, questions Yuri answered in full and the user accepted, compliments, or anything the user would not want recalled next week.\n' +
         '- state: the UPDATED "where we left off" note Yuri reads at the start of her next session, so the user never has to re-explain. ' +
         'Merge the PREVIOUS NOTE with this conversation and the recent agent work: keep what is still true, update what changed, drop what is finished or stale. ' +
-        'Markdown with exactly these sections, each a few short bullets: "## Current focus", "## Open threads", "## Decisions", "## Next steps". ' +
-        'Concrete (project names, file paths, feature names, who/what is blocked). Under 250 words. If there is nothing worth carrying over, return the previous note unchanged.\n' +
+        'Markdown with exactly these sections, each a few short bullets: ' +
+        '"## Current focus" — name the exact file, feature, or branch being worked on. ' +
+        '"## Open threads" — each must state WHO or WHAT is blocking and the CONCRETE next action. ' +
+        '"## Decisions" — each must name the alternative rejected and WHY. ' +
+        '"## Next steps" — each must be a single sentence someone could execute cold, with commands or file paths. ' +
+        'Quality gate: if a bullet could apply to any project or any user, it is too vague — rewrite it with specific names, file paths, branch names, and concrete actions. ' +
+        'Under 250 words. If there is nothing worth carrying over, return the previous note unchanged.\n' +
         '- projectNotes: NEW durable knowledge about the code projects listed under PROJECTS TOUCHED — how the code is built (note "architecture"), rules and style (note "conventions"), choices made and why (note "decisions"), traps and their fixes (note "gotchas"), or a short topic name for anything else. Each bullet one self-contained line naming files or commands. Skip anything already listed under KNOWN for that project, anything transient, and any project not listed. Empty array if none.\n' +
         'Respond ONLY with a JSON object of shape {"summary": string, "facts": string[], "preferences": string[], "state": string, "projectNotes": {"project": string, "note": string, "bullets": string[]}[]}.\n\n' +
         `PREVIOUS NOTE:\n${ctx.previousState?.trim() || '(none yet)'}\n\n` +

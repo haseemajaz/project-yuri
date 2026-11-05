@@ -4,9 +4,11 @@ import { useAudioStore } from '../../stores/audio'
 import { useConnectionStore } from '../../stores/connection'
 import { useEngagementStore, type EngagementConfig } from '../../stores/engagement'
 import { useSettingsStore, type SettingsUpdate } from '../../stores/settings'
-import { useUIStore } from '../../stores/ui'
+import { loadArea, saveArea, type SettingsArea } from '../../lib/settings-areas'
 import { Icon, Section, Switch } from '../ui'
 import { AdvancedSettings, MemoryVaultSettings, NotchSettingsSection, BrainSettings, VoiceSettings } from './SettingsSections'
+import { PermissionsSettings } from './PermissionsSettings'
+import { SettingsNav } from './SettingsNav'
 
 interface SettingsViewProps {
   projectDirs: string[]
@@ -19,6 +21,13 @@ interface SettingsViewProps {
 export default function SettingsView({
   projectDirs, onUpdateProjectDirs, onUpdateEngagement, onUpdateSettings, onSend,
 }: SettingsViewProps) {
+  const [currentArea, setCurrentArea] = useState<SettingsArea>(() => loadArea())
+
+  const handleSelectArea = (area: SettingsArea) => {
+    setCurrentArea(area)
+    saveArea(area)
+  }
+
   const settings = useSettingsStore((s) => s.settings)
   const micFilterEcho = useAudioStore((s) => s.micFilterEcho)
   const setMicFilterEcho = useAudioStore((s) => s.setMicFilterEcho)
@@ -36,7 +45,6 @@ export default function SettingsView({
 
   const daemonError = useConnectionStore((s) => s.error)
   const engagement = useEngagementStore((s) => s.config)
-  const setView = useUIStore((s) => s.setView)
 
   const [dir, setDir] = useState('')
   const [dirMsg, setDirMsg] = useState<string | null>(null)
@@ -60,251 +68,284 @@ export default function SettingsView({
         <p className="viewsub">Everything here saves as you change it.</p>
       </header>
 
-      {settings
-        ? <VoiceSettings settings={settings} onSave={onUpdateSettings} />
-        : (
-          <Section title="Her voice">
-            <p className="fhint" style={{ marginTop: 0 }}>Waiting for Yuri&apos;s daemon to send her settings…</p>
-          </Section>
-        )}
+      <div className="settings-layout">
+        <SettingsNav currentArea={currentArea} onSelectArea={handleSelectArea} />
 
-      <Section title="Appearance" note="How Yuri looks on screen. Applies at once, in every window.">
-        <div className="field" style={{ marginBottom: 0 }}>
-          <span className="flabel">Her body</span>
-          <div className="seg" role="group" aria-label="Her body">
-            <button type="button" aria-pressed={avatar === 'orb'} onClick={() => setAvatar('orb')}>
-              Orb
-            </button>
-            <button type="button" aria-pressed={avatar === 'mochi'} onClick={() => setAvatar('mochi')}>
-              Mochi
-            </button>
-            <button type="button" aria-pressed={avatar === 'peach'} onClick={() => setAvatar('peach')}>
-              Mochi Peach
-            </button>
-          </div>
-          <p className="fhint">
-            {avatar === 'orb' && 'A particle cloud that changes form and colour with what she is doing.'}
-            {avatar === 'mochi' && 'A soft companion with a face: she sleeps, listens, thinks and talks, follows your pointer, and hops when you poke her.'}
-            {avatar === 'peach' && 'Mochi in peach, with a scene for each thing she does: a chat bubble while you talk, a thought cloud, a magnifier while a tool runs, an equaliser while she speaks, an hourglass when something needs you, and a check when a task is done.'}
-          </p>
-        </div>
-      </Section>
-
-      <NotchSettingsSection />
-
-      <Section title="Wake word">
-        <div className="rows">
-          <Switch
-            id="wakeword"
-            title='Wake on "Hey Yuri"'
-            sub="While she is asleep, your machine does a cheap energy check and sends a short clip to the daemon to confirm the phrase. Needs mic permission and the daemon running."
-            checked={wakeWordEnabled}
-            onChange={setWakeWordEnabled}
-          />
-        </div>
-        {wakeWordEnabled && (
-          <p className={wakeWordStatus === 'error' ? 'ferror' : 'fok'}>
-            {wakeWordStatus === 'loading' && 'Arming the microphone…'}
-            {wakeWordStatus === 'listening' && 'Listening for "Hey Yuri".'}
-            {wakeWordStatus === 'idle' && 'Idle — arms itself when she goes to sleep.'}
-            {wakeWordStatus === 'error' && (wakeWordError ?? 'Wake word is not active.')}
-          </p>
-        )}
-      </Section>
-
-      <Section
-        title="How she knows you're talking to her"
-        note="The gate is what keeps her off the free tier's daily quota. Turning it off means she answers every utterance."
-      >
-        <div className="rows">
-          <Switch
-            id="gate"
-            title="Use the engagement gate"
-            sub="On: she decides whether an utterance was addressed to her. Off: open mic — she replies to everything, with no gate check and no gate quota."
-            checked={engagement.gateEnabled}
-            onChange={(gateEnabled) => onUpdateEngagement({ ...engagement, gateEnabled })}
-          />
-
-          {engagement.gateEnabled && (
+        <div className="settings-content">
+          {currentArea === 'voice' && (
             <>
-              <div className="field" style={{ marginBottom: 0 }}>
-                <span className="flabel">Activation mode</span>
-                <div className="seg" role="group" aria-label="Activation mode">
-                  <button
-                    type="button"
-                    aria-pressed={engagement.gateMode === 'classifier'}
-                    onClick={() => onUpdateEngagement({ ...engagement, gateMode: 'classifier' })}
-                  >
-                    Always listening
-                  </button>
-                  <button
-                    type="button"
-                    aria-pressed={engagement.gateMode === 'wakeword'}
-                    onClick={() => onUpdateEngagement({ ...engagement, gateMode: 'wakeword' })}
-                  >
-                    Her name only
-                  </button>
-                  <button
-                    type="button"
-                    aria-pressed={engagement.gateMode === 'continuous'}
-                    onClick={() => onUpdateEngagement({ ...engagement, gateMode: 'continuous' })}
-                  >
-                    Live conversation
-                  </button>
-                </div>
-                <span className="fhint">
-                  {engagement.gateMode === 'classifier'
-                    ? 'Smarter, but spends a classifier call on each utterance.'
-                    : engagement.gateMode === 'continuous'
-                      ? 'Fastest back-and-forth: your voice streams straight to her and she decides when you have finished. No gate quota, but she answers everything she hears — best when you are alone. Switching reconnects her voice.'
-                      : 'Cheapest. Say "Hey Yuri" to start; she keeps answering follow-ups for the window below, then waits for her name again.'}
-                </span>
+              <div id="settings-voice">
+                {settings
+                  ? <VoiceSettings settings={settings} onSave={onUpdateSettings} />
+                  : (
+                    <Section title="Her voice">
+                      <p className="fhint" style={{ marginTop: 0 }}>Waiting for Yuri&apos;s daemon to send her settings…</p>
+                    </Section>
+                  )}
               </div>
 
-              {engagement.gateMode !== 'continuous' && (
-              <div className="field" style={{ marginBottom: 0 }}>
-                <label htmlFor="window">
-                  Follow-up window <span className="mono" style={{ color: 'var(--acc)' }}>{windowSec}s</span>
-                </label>
-                <input
-                  id="window" type="range" min={5} max={60} step={5} value={windowSec}
-                  onChange={(e) => onUpdateEngagement({ ...engagement, windowMs: Number(e.target.value) * 1000 })}
-                />
-                <span className="fhint">
-                  After you address her, she keeps answering follow-ups without a fresh "Yuri" for this long.
-                </span>
+              <div id="settings-wake-word">
+                <Section title="Wake word">
+                  <div className="rows">
+                    <Switch
+                      id="wakeword"
+                      title='Wake on "Hey Yuri"'
+                      sub="While she is asleep, your machine does a cheap energy check and sends a short clip to the daemon to confirm the phrase. Needs mic permission and the daemon running."
+                      checked={wakeWordEnabled}
+                      onChange={setWakeWordEnabled}
+                    />
+                  </div>
+                  {wakeWordEnabled && (
+                    <p className={wakeWordStatus === 'error' ? 'ferror' : 'fok'}>
+                      {wakeWordStatus === 'loading' && 'Arming the microphone…'}
+                      {wakeWordStatus === 'listening' && 'Listening for "Hey Yuri".'}
+                      {wakeWordStatus === 'idle' && 'Idle — arms itself when she goes to sleep.'}
+                      {wakeWordStatus === 'error' && (wakeWordError ?? 'Wake word is not active.')}
+                    </p>
+                  )}
+                </Section>
               </div>
-              )}
+
+              <div id="settings-engagement">
+                <Section
+                  title="How she knows you're talking to her"
+                  note="The gate is what keeps her off the free tier's daily quota. Turning it off means she answers every utterance."
+                >
+                  <div className="rows">
+                    <Switch
+                      id="gate"
+                      title="Use the engagement gate"
+                      sub="On: she decides whether an utterance was addressed to her. Off: open mic — she replies to everything, with no gate check and no gate quota."
+                      checked={engagement.gateEnabled}
+                      onChange={(gateEnabled) => onUpdateEngagement({ ...engagement, gateEnabled })}
+                    />
+
+                    {engagement.gateEnabled && (
+                      <>
+                        <div className="field" style={{ marginBottom: 0 }}>
+                          <span className="flabel">Activation mode</span>
+                          <div className="seg" role="group" aria-label="Activation mode">
+                            <button
+                              type="button"
+                              aria-pressed={engagement.gateMode === 'classifier'}
+                              onClick={() => onUpdateEngagement({ ...engagement, gateMode: 'classifier' })}
+                            >
+                              Always listening
+                            </button>
+                            <button
+                              type="button"
+                              aria-pressed={engagement.gateMode === 'wakeword'}
+                              onClick={() => onUpdateEngagement({ ...engagement, gateMode: 'wakeword' })}
+                            >
+                              Her name only
+                            </button>
+                            <button
+                              type="button"
+                              aria-pressed={engagement.gateMode === 'continuous'}
+                              onClick={() => onUpdateEngagement({ ...engagement, gateMode: 'continuous' })}
+                            >
+                              Live conversation
+                            </button>
+                          </div>
+                          <span className="fhint">
+                            {engagement.gateMode === 'classifier'
+                              ? 'Smarter, but spends a classifier call on each utterance.'
+                              : engagement.gateMode === 'continuous'
+                                ? 'Fastest back-and-forth: your voice streams straight to her and she decides when you have finished. No gate quota, but she answers everything she hears — best when you are alone. Switching reconnects her voice.'
+                                : 'Cheapest. Say "Hey Yuri" to start; she keeps answering follow-ups for the window below, then waits for her name again.'}
+                          </span>
+                        </div>
+
+                        {engagement.gateMode !== 'continuous' && (
+                        <div className="field" style={{ marginBottom: 0 }}>
+                          <label htmlFor="window">
+                            Follow-up window <span className="mono" style={{ color: 'var(--acc)' }}>{windowSec}s</span>
+                          </label>
+                          <input
+                            id="window" type="range" min={5} max={60} step={5} value={windowSec}
+                            onChange={(e) => onUpdateEngagement({ ...engagement, windowMs: Number(e.target.value) * 1000 })}
+                          />
+                          <span className="fhint">
+                            After you address her, she keeps answering follow-ups without a fresh "Yuri" for this long.
+                          </span>
+                        </div>
+                        )}
+                      </>
+                    )}
+
+                    <div className="field" style={{ marginBottom: 0 }}>
+                      <span className="flabel">Interrupting her</span>
+                      <div className="seg" role="group" aria-label="Interrupting her">
+                        {(['auto', 'on', 'off'] as const).map((mode) => (
+                          <button
+                            key={mode}
+                            type="button"
+                            aria-pressed={(engagement.bargeIn ?? 'auto') === mode}
+                            onClick={() => onUpdateEngagement({ ...engagement, bargeIn: mode })}
+                          >
+                            {mode === 'auto' ? 'On headphones' : mode === 'on' ? 'Always' : 'Never'}
+                          </button>
+                        ))}
+                      </div>
+                      <span className="fhint">
+                        {(engagement.bargeIn ?? 'auto') === 'auto'
+                          ? 'Talk over her and she stops — but only when her voice is in your headphones. Through speakers she would hear herself and cut herself off.'
+                          : engagement.bargeIn === 'on'
+                            ? 'Talk over her and she stops, even on speakers. If she keeps stopping mid-sentence for no reason, she is hearing herself — switch back.'
+                            : 'She always finishes what she is saying; the mic waits until she is done.'}
+                      </span>
+                    </div>
+
+                    <Switch
+                      id="speakerid"
+                      title="Recognise speakers"
+                      sub="She builds a voiceprint per person and keeps a profile for each returning voice. Off treats everyone as one user."
+                      checked={engagement.speakerId.enabled}
+                      onChange={(enabled) => onUpdateEngagement({
+                        ...engagement, speakerId: { ...engagement.speakerId, enabled },
+                      })}
+                    />
+
+                    <Switch
+                      id="passive"
+                      title="Remember what isn't for her"
+                      sub="Transcribe speech not addressed to her — you talking to someone else — for context. She never replies to it, only remembers."
+                      checked={engagement.capturePassive}
+                      onChange={(capturePassive) => onUpdateEngagement({ ...engagement, capturePassive })}
+                    />
+                  </div>
+                </Section>
+              </div>
+
+              <div id="settings-mic-pipeline">
+                <Section title="Microphone pipeline">
+                  <div className="rows">
+                    <Switch
+                      id="echo" title="Echo cancellation"
+                      sub="Filters her own voice back out of your mic."
+                      checked={micFilterEcho} onChange={setMicFilterEcho}
+                    />
+                    <Switch
+                      id="noise" title="Noise suppression"
+                      sub="Filters steady ambient hum."
+                      checked={micFilterNoise} onChange={setMicFilterNoise}
+                    />
+                    <Switch
+                      id="gain" title="Auto gain control"
+                      sub="Levels your volume so a quiet voice still reaches her."
+                      checked={micFilterGain} onChange={setMicFilterGain}
+                    />
+                  </div>
+                </Section>
+              </div>
             </>
           )}
 
-          <div className="field" style={{ marginBottom: 0 }}>
-            <span className="flabel">Interrupting her</span>
-            <div className="seg" role="group" aria-label="Interrupting her">
-              {(['auto', 'on', 'off'] as const).map((mode) => (
-                <button
-                  key={mode}
-                  type="button"
-                  aria-pressed={(engagement.bargeIn ?? 'auto') === mode}
-                  onClick={() => onUpdateEngagement({ ...engagement, bargeIn: mode })}
-                >
-                  {mode === 'auto' ? 'On headphones' : mode === 'on' ? 'Always' : 'Never'}
-                </button>
-              ))}
-            </div>
-            <span className="fhint">
-              {(engagement.bargeIn ?? 'auto') === 'auto'
-                ? 'Talk over her and she stops — but only when her voice is in your headphones. Through speakers she would hear herself and cut herself off.'
-                : engagement.bargeIn === 'on'
-                  ? 'Talk over her and she stops, even on speakers. If she keeps stopping mid-sentence for no reason, she is hearing herself — switch back.'
-                  : 'She always finishes what she is saying; the mic waits until she is done.'}
-            </span>
-          </div>
-
-          <Switch
-            id="speakerid"
-            title="Recognise speakers"
-            sub="She builds a voiceprint per person and keeps a profile for each returning voice. Off treats everyone as one user."
-            checked={engagement.speakerId.enabled}
-            onChange={(enabled) => onUpdateEngagement({
-              ...engagement, speakerId: { ...engagement.speakerId, enabled },
-            })}
-          />
-
-          <Switch
-            id="passive"
-            title="Remember what isn't for her"
-            sub="Transcribe speech not addressed to her — you talking to someone else — for context. She never replies to it, only remembers."
-            checked={engagement.capturePassive}
-            onChange={(capturePassive) => onUpdateEngagement({ ...engagement, capturePassive })}
-          />
-        </div>
-      </Section>
-
-      <Section title="Microphone pipeline">
-        <div className="rows">
-          <Switch
-            id="echo" title="Echo cancellation"
-            sub="Filters her own voice back out of your mic."
-            checked={micFilterEcho} onChange={setMicFilterEcho}
-          />
-          <Switch
-            id="noise" title="Noise suppression"
-            sub="Filters steady ambient hum."
-            checked={micFilterNoise} onChange={setMicFilterNoise}
-          />
-          <Switch
-            id="gain" title="Auto gain control"
-            sub="Levels your volume so a quiet voice still reaches her."
-            checked={micFilterGain} onChange={setMicFilterGain}
-          />
-        </div>
-      </Section>
-
-      {settings && <BrainSettings settings={settings} onSave={onUpdateSettings} onSend={onSend} />}
-
-      <Section
-        title="Project directories"
-        count={projectDirs.length > 0 ? `${projectDirs.length}` : undefined}
-        note="Where her thinker is allowed to look when you ask about your code."
-      >
-        {projectDirs.length > 0 && (
-          <div className="rows" style={{ marginBottom: 10 }}>
-            {projectDirs.map((d) => (
-              <div key={d} className="row tight">
-                <div className="row-main">
-                  <div className="row-title mono" style={{ fontWeight: 400 }}>{d}</div>
-                </div>
-                <button
-                  type="button" className="iconbtn danger"
-                  onClick={() => onUpdateProjectDirs(projectDirs.filter((x) => x !== d))}
-                  aria-label={`Remove ${d}`} title="Remove"
-                >
-                  <Icon name="trash" size={13} />
-                </button>
+          {currentArea === 'brain' && (
+            <>
+              <div id="settings-brain">
+                {settings && <BrainSettings settings={settings} onSave={onUpdateSettings} onSend={onSend} />}
               </div>
-            ))}
-          </div>
-        )}
-        <div className="field">
-          <label htmlFor="dir">Add a directory</label>
-          <input
-            id="dir" type="text" value={dir}
-            onChange={(e) => setDir(e.target.value)}
-            onKeyDown={(e) => { if (e.key === 'Enter') { e.preventDefault(); addDir() } }}
-            placeholder="~/Projects"
-          />
+
+              <div id="settings-project-dirs">
+                <Section
+                  title="Project directories"
+                  count={projectDirs.length > 0 ? `${projectDirs.length}` : undefined}
+                  note="Where her thinker is allowed to look when you ask about your code."
+                >
+                  {projectDirs.length > 0 && (
+                    <div className="rows" style={{ marginBottom: 10 }}>
+                      {projectDirs.map((d) => (
+                        <div key={d} className="row tight">
+                          <div className="row-main">
+                            <div className="row-title mono" style={{ fontWeight: 400 }}>{d}</div>
+                          </div>
+                          <button
+                            type="button" className="iconbtn danger"
+                            onClick={() => onUpdateProjectDirs(projectDirs.filter((x) => x !== d))}
+                            aria-label={`Remove ${d}`} title="Remove"
+                          >
+                            <Icon name="trash" size={13} />
+                          </button>
+                        </div>
+                      ))}
+                    </div>
+                  )}
+                  <div className="field">
+                    <label htmlFor="dir">Add a directory</label>
+                    <input
+                      id="dir" type="text" value={dir}
+                      onChange={(e) => setDir(e.target.value)}
+                      onKeyDown={(e) => { if (e.key === 'Enter') { e.preventDefault(); addDir() } }}
+                      placeholder="~/Projects"
+                    />
+                  </div>
+                  <div className="frow" style={{ marginTop: 0 }}>
+                    <button type="button" className="btn" onClick={addDir} disabled={!dir.trim()}>
+                      <Icon name="plus" /> Add
+                    </button>
+                  </div>
+                  {dirMsg && <p className="fok">{dirMsg}</p>}
+                </Section>
+              </div>
+
+              <div id="settings-memory-vault">
+                <Section title="Memory vault">
+                  <MemoryVaultSettings onSend={onSend} />
+                </Section>
+              </div>
+            </>
+          )}
+
+          {currentArea === 'permissions' && (
+            <PermissionsSettings />
+          )}
+
+          {currentArea === 'appearance' && (
+            <>
+              <div id="settings-appearance">
+                <Section title="Appearance" note="How Yuri looks on screen. Applies at once, in every window.">
+                  <div className="field" style={{ marginBottom: 0 }}>
+                    <span className="flabel">Her body</span>
+                    <div className="seg" role="group" aria-label="Her body">
+                      <button type="button" aria-pressed={avatar === 'orb'} onClick={() => setAvatar('orb')}>
+                        Orb
+                      </button>
+                      <button type="button" aria-pressed={avatar === 'mochi'} onClick={() => setAvatar('mochi')}>
+                        Mochi
+                      </button>
+                      <button type="button" aria-pressed={avatar === 'peach'} onClick={() => setAvatar('peach')}>
+                        Mochi Peach
+                      </button>
+                    </div>
+                    <p className="fhint">
+                      {avatar === 'orb' && 'A particle cloud that changes form and colour with what she is doing.'}
+                      {avatar === 'mochi' && 'A soft companion with a face: she sleeps, listens, thinks and talks, follows your pointer, and hops when you poke her.'}
+                      {avatar === 'peach' && 'Mochi in peach, with a scene for each thing she does: a chat bubble while you talk, a thought cloud, a magnifier while a tool runs, an equaliser while she speaks, an hourglass when something needs you, and a check when a task is done.'}
+                    </p>
+                  </div>
+                </Section>
+              </div>
+
+              <div id="settings-notch">
+                <NotchSettingsSection />
+              </div>
+
+              <div id="settings-advanced">
+                {settings && <AdvancedSettings settings={settings} onSave={onUpdateSettings} />}
+              </div>
+
+              {daemonError && (
+                <div id="settings-last-problem">
+                  <Section title="Last problem">
+                    <p className="ferror" style={{ marginTop: 0 }}>{daemonError}</p>
+                  </Section>
+                </div>
+              )}
+            </>
+          )}
         </div>
-        <div className="frow" style={{ marginTop: 0 }}>
-          <button type="button" className="btn" onClick={addDir} disabled={!dir.trim()}>
-            <Icon name="plus" /> Add
-          </button>
-        </div>
-        {dirMsg && <p className="fok">{dirMsg}</p>}
-      </Section>
-
-      <Section
-        title="MCP servers"
-        note="MCP servers now live in Integrations, where Yuri, the thinker and your agents can all use them."
-      >
-        <div className="frow">
-          <button type="button" className="btn primary" onClick={() => setView('integrations')}>
-            Open Integrations
-          </button>
-        </div>
-      </Section>
-
-      <Section title="Memory vault">
-        <MemoryVaultSettings onSend={onSend} />
-      </Section>
-
-      {settings && <AdvancedSettings settings={settings} onSave={onUpdateSettings} />}
-
-      {daemonError && (
-        <Section title="Last problem">
-          <p className="ferror" style={{ marginTop: 0 }}>{daemonError}</p>
-        </Section>
-      )}
+      </div>
     </>
   )
 }

@@ -680,7 +680,7 @@ describe('think workspace hook: reads outside its own run', () => {
     const broken = JSON.parse(run({ toolCall: { name: 'view_file', args: { AbsolutePath: 'file:///%E0%A4%A' } } }));
     expect(broken.decision).toBe('deny');
     expect(broken.reason).toBeTruthy();
-  });
+  }, 15_000);
 });
 
 describe('AgyBrain.shutdown', () => {

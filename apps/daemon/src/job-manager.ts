@@ -15,6 +15,7 @@ import { claudeJobEnv, claudeMcpArgs, currentAgentMcp } from './connectors/consu
 import { isInstalled as agyHookInstalled } from './agy/approval-hook';
 import { changedSince, gitStatusEntries } from './tools/git-tools';
 import type { SpendRecord } from './spend/ledger';
+import type { SpecialistRun } from './specialists/run';
 import { fromAgyResult, fromClaudeResult, type Usage } from './spend/usage';
 
 const formatWait = (ms: number): string => {
@@ -63,9 +64,12 @@ export interface Job {
   usage?: Usage;
   /** Her own job, run on her chosen brain (dispatched as 'opencode'), not a named worker's process. */
   viaBrain?: boolean;
+  specialistId?: string;
+  specialistName?: string;
 }
 
 export interface DispatchOpts {
+  specialist?: SpecialistRun;
   /** Set by dispatchAndWait: books the job's spend as `delegated`. */
   delegated?: boolean;
   model?: string;
@@ -93,6 +97,8 @@ export interface DispatchOpts {
   /** Model tier (the router picks one when omitted) and a per-run reasoning effort. Her own jobs only. */
   depth?: Depth;
   effort?: ReasoningEffort;
+  /** Deterministic post-job verification check (e.g. "pnpm test", "file_exists: ..."). */
+  check?: string;
 }
 
 /** A job that stopped because the user rejected one of its approvals (status cancelled). */
@@ -221,7 +227,7 @@ export class JobManager {
     if (opts.resume) fs.appendFileSync(logFile, `Continuing ${opts.resume.fromJob} in session ${opts.resume.sessionId}\n`);
     this.snapshotGit(id, cwd || defaultWorkspace);
     if (opts.onSettled) this.settlers.set(id, opts.onSettled);
-    if (agent === 'opencode') {
+    if (agent === 'opencode' || opts.specialist) {
       return this.dispatchViaSdk(id, task, prompt, cwd || defaultWorkspace, logFile, opts);
     }
 
@@ -456,17 +462,19 @@ export class JobManager {
     const { resume, brief } = opts;
     const job: Job = {
       id,
-      agent: 'opencode',
+      agent: opts.specialist?.agent ?? 'opencode',
       task,
       brief,
       status: 'running',
       logFile,
       startTime: Date.now(),
       cwd,
+      model: opts.specialist?.model,
       sessionId: resume?.sessionId,
       continuedFrom: resume?.fromJob,
       origin: opts.origin,
       viaBrain: true,
+      ...(opts.specialist ? { specialistId: opts.specialist.id, specialistName: opts.specialist.name } : {}),
     };
     this.jobs.set(id, job);
     this.changed(job);
@@ -480,6 +488,8 @@ export class JobManager {
     let routed = false;
     brain
       .runJob(prompt, cwd, {
+        // The task, not the prompt: the prompt starts with the project brief when there is one.
+        title: task,
         signal: controller.signal,
         onProgress: (t) => this.emit(id, t, 'replace'),
         onSession: (sid) => {
@@ -489,12 +499,15 @@ export class JobManager {
         },
         resumeSessionId: resume?.sessionId,
         ...(opts.opencodeAgent ? { agent: opts.opencodeAgent } : {}),
-        ...(opts.profile ? { profile: opts.profile } : {}),
+        ...(opts.profile || opts.specialist ? { profile: opts.profile ?? opts.specialist?.profile } : {}),
         ...(opts.workers?.length ? { workers: opts.workers } : {}),
         ...(opts.routineRunId ? { routineRunId: opts.routineRunId } : {}),
         ...(opts.timeoutMs ? { timeoutMs: opts.timeoutMs } : {}),
         ...(opts.depth ? { depth: opts.depth } : {}),
         ...(opts.effort ? { effort: opts.effort } : {}),
+        ...(opts.check ? { check: opts.check } : {}),
+        ...(opts.specialist ? { specialist: opts.specialist } : {}),
+        onModel: (model) => { job.model = model; },
         // Called as the brain is chosen (before it starts), and again on a step-down to another model.
         onRoute: (r) => {
           if (r.label) this.routeLabels.set(id, r.label);
@@ -569,6 +582,7 @@ export class JobManager {
         refId: j.id,
         label: j.task.split('\n')[0] + (route ? ` · ${route}` : ''),
         model: j.model,
+        specialistId: j.specialistId,
         usage: j.viaBrain || j.agent === 'opencode'
           ? (j.sessionId ? brain.takeUsage([j.sessionId]) : null)
           : j.usage ?? null,
