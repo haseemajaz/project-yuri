@@ -1,8 +1,9 @@
-import type { MouseEvent, PointerEvent, ReactNode } from 'react'
+import type { MouseEvent, PointerEvent, ReactNode, Ref } from 'react'
 import type { BannerItem, CountKey, NotchSession } from '@yuri/agent-watch'
 import { foldedWidth, OPEN_PANEL_WIDTH, stateCounts, VIRTUAL_NOTCH_WIDTH as VIRTUAL_WIDTH } from '@yuri/agent-watch'
 import type { MochiMood } from '../lib/mochi'
 import type { NotchHostYuri } from './host'
+import type { EyesState, NotchPresence } from './presence'
 
 /** Where the notch sits, from main (notch-geometry.ts). */
 export interface NotchLayoutUI {
@@ -63,8 +64,12 @@ export function shapeSize(open: boolean, folded: { width: number; height: number
  * swapped for another. The flared top corners hang outside it; the clip keeps content
  * inside its rounded edge while it grows.
  */
-export function NotchShape({ size, open, asks, bubble, dragging, offsetX = 0, onActivate, onClickOpen, onPointerDown, onPointerMove, onPointerUp, children }: {
+export function NotchShape({ size, open, asks, bubble, dragging, offsetX = 0, presence = 'full', lip, onActivate, onClickOpen, onPointerDown, onPointerMove, onPointerUp, children }: {
   size: { width: number; height: number }; open: boolean; asks: boolean; bubble?: boolean; dragging?: boolean; offsetX?: number
+  /** How much of the folded notch shows (presence.ts); compact hides the strip's content. */
+  presence?: NotchPresence
+  /** Hangs below the shape, outside its clip: the eyes lip under a real notch. */
+  lip?: ReactNode
   onActivate(e: MouseEvent<HTMLDivElement>): void
   /** A click while open (the double-click that returns a dragged notch to centre needs it). */
   onClickOpen?(e: MouseEvent<HTMLDivElement>): void
@@ -82,6 +87,7 @@ export function NotchShape({ size, open, asks, bubble, dragging, offsetX = 0, on
       data-notch-hit
       data-notch-hover
       data-dragging={dragging || undefined}
+      data-presence={presence}
       style={{ width: size.width, height: size.height, marginLeft: offsetX }}
       onClick={open ? onClickOpen : onActivate}
       onPointerDown={onPointerDown}
@@ -90,8 +96,52 @@ export function NotchShape({ size, open, asks, bubble, dragging, offsetX = 0, on
       onPointerCancel={onPointerUp}
     >
       <div className="notch-shape-clip">{children}</div>
+      {lip}
     </div>
   )
+}
+
+/** An open eye: an oval with one white sparkle (viewBox -1 0 22 16, the right eye mirrored). */
+const openEye = (cx: number, cy: number, rx: number, ry: number) => (
+  <><ellipse className="notch-eye-fill" cx={cx} cy={cy} rx={rx} ry={ry} /><circle className="notch-eye-spark" cx={cx - 1.3} cy={cy - 1.8} r={1.1} /></>
+)
+
+/**
+ * "Moon smile": at rest and while she talks her eyes are happy closed crescents (◠ ◠); they
+ * open into round eyes when she listens, watches, wakes or someone needs the user, and close
+ * into a soft ‿ when she sleeps.
+ */
+const EYE_SHAPES: Record<EyesState, ReactNode> = {
+  idle: <path d="M3.5 10 Q10 2.5 16.5 10" />,
+  speaking: <path d="M3.5 10 Q10 2.5 16.5 10" />,
+  off: <path d="M4 8 Q10 12.5 16 8" />,
+  muted: <path d="M4 9 Q10 7.5 16 9" />,
+  listening: openEye(10, 8, 4.2, 5.2),
+  watching: openEye(10, 9.2, 3.6, 4.6),
+  connecting: openEye(10, 8, 3.4, 4.4),
+  working: openEye(12, 6.5, 3.4, 4.4),
+  asks: openEye(10, 8, 4.2, 5.2),
+}
+
+/**
+ * Her eyes in the compact notch. They look toward the pointer (the caller writes --gx/--gy on
+ * `gazeRef`, so following the mouse never re-renders) and change with her state. SVG + CSS only.
+ */
+export function NotchEyes({ state, body, gazeRef }: { state: EyesState; body: NotchHostYuri['body'] | 'none'; gazeRef?: Ref<HTMLSpanElement> }) {
+  const shape = EYE_SHAPES[state]
+  return (
+    <span className="notch-eyes" data-state={state} data-body={body} aria-label={`Yuri: ${state}`} role="img">
+      <span className="notch-eyes-gaze" ref={gazeRef}>
+        <svg className="notch-eye" viewBox="-1 0 22 16" aria-hidden><g className="notch-eye-g">{shape}</g></svg>
+        <svg className="notch-eye" viewBox="-1 0 22 16" aria-hidden><g transform="translate(20 0) scale(-1 1)"><g className="notch-eye-g">{shape}</g></g></svg>
+      </span>
+    </span>
+  )
+}
+
+/** The lip of black hanging under a real notch that holds the eyes; height 0 when tucked. */
+export function EyesLip({ height, children }: { height: number; children: ReactNode }) {
+  return <div className="notch-eyes-lip" style={{ height }}>{children}</div>
 }
 
 /** What the folded notch shows: her face in the left ear, the sessions' state in the right. */
