@@ -7,6 +7,9 @@
 export type PluginMethod =
   | 'brief'
   | 'recall'
+  | 'what_happened'
+  | 'learn'
+  | 'self_edit'
   | 'remember'
   | 'person'
   | 'notes.search'

@@ -16,19 +16,19 @@ import { pipeline } from 'stream/promises';
  * decision logic is testable without a real download.
  */
 
-export const OPENCODE_VERSION = '2.1.2';
+export const OPENCODE_VERSION = '2.2.5';
 
 export type OpencodeTarget = 'darwin-arm64' | 'darwin-x64';
 
 export const OPENCODE_ARTIFACTS: Record<OpencodeTarget, { url: string; sha256: string; inner: string }> = {
   'darwin-arm64': {
     url: `https://registry.npmjs.org/@opencode/cli-darwin-arm64/-/cli-darwin-arm64-${OPENCODE_VERSION}.tgz`,
-    sha256: '88e5fa8d8e29354308350c5ed7842e23f63c0b4e4594cd8f91b0ca006b7da224',
+    sha256: 'dfd827de3281b4c3ca2b0bfc8f4beb103fa660c419d148a1a515c4344f9e9c02',
     inner: 'package/bin/opencode',
   },
   'darwin-x64': {
     url: `https://registry.npmjs.org/@opencode/cli-darwin-x64/-/cli-darwin-x64-${OPENCODE_VERSION}.tgz`,
-    sha256: '6c8636daa018642d8b2b42d692d9a01ae6efc57346e4daac4af7ce98a6d7611a',
+    sha256: '304f4666e7e37eac338de258f763b7f5b8987ab1bde2341dc1a613a8205c0010',
     inner: 'package/bin/opencode',
   },
 };

@@ -25,6 +25,13 @@ export function openDb(dbPath?: string): DB {
 
   const db = new Database(resolved);
   db.pragma('journal_mode = WAL');
+  // WAL's natural pair: fsync at checkpoints, not on every write (the voice path writes per utterance).
+  db.pragma('synchronous = NORMAL');
+  // A second daemon or the user's own sqlite3 session waits up to 5 s instead of failing SQLITE_BUSY.
+  db.pragma('busy_timeout = 5000');
+  db.pragma('temp_store = MEMORY');
+  db.pragma('cache_size = -32000');
+  db.pragma('mmap_size = 134217728');
   db.pragma('foreign_keys = ON');
   migrate(db);
   return db;
@@ -244,6 +251,55 @@ export function migrate(db: DB): void {
     CREATE INDEX IF NOT EXISTS idx_activity_ts ON activity_events(ts);
     CREATE INDEX IF NOT EXISTS idx_activity_ref ON activity_events(ref_id);
 
+    -- Ambient awareness events (app focus, screen summaries, agent observations):
+    -- context Yuri notices patterns in, not conversation history, so a longer
+    -- retention than the Activity log is fine and still cheap. id is the
+    -- autoincrement rowid used for (ts, id) cursor paging.
+    CREATE TABLE IF NOT EXISTS awareness_events (
+      id          INTEGER PRIMARY KEY,
+      ts          INTEGER NOT NULL,
+      kind        TEXT NOT NULL,
+      app         TEXT,
+      title       TEXT,
+      summary     TEXT,
+      session_key TEXT,
+      ref_id      TEXT,
+      detail_json TEXT
+    );
+    CREATE INDEX IF NOT EXISTS idx_awareness_ts ON awareness_events (ts DESC);
+    CREATE INDEX IF NOT EXISTS idx_awareness_ref ON awareness_events (ref_id);
+
+    -- What Yuri learned from feedback (spoken corrections, UI feedback, implicit
+    -- signals), composed into her own prompt. The DB is the source of truth;
+    -- ~/.yuri/lessons.md is regenerable from it, like state.md. superseded_by
+    -- names the active row that took this one's place; idx_lessons_status_ts
+    -- serves list()/topLessons() (active, newest first).
+    CREATE TABLE IF NOT EXISTS lessons (
+      id            INTEGER PRIMARY KEY,
+      text          TEXT NOT NULL,
+      source        TEXT NOT NULL,
+      ts            INTEGER NOT NULL,
+      status        TEXT NOT NULL DEFAULT 'active',
+      helpful       INTEGER NOT NULL DEFAULT 0,
+      not_helpful   INTEGER NOT NULL DEFAULT 0,
+      superseded_by INTEGER,
+      detail_json   TEXT
+    );
+    CREATE INDEX IF NOT EXISTS idx_lessons_status_ts ON lessons (status, ts DESC);
+
+    -- Changes Yuri made to her own ~/.yuri/playbook.md (yuri_self_edit), with whole-file
+    -- before/after snapshots: Undo restores the exact file, and only while nothing changed since.
+    CREATE TABLE IF NOT EXISTS playbook_versions (
+      id          INTEGER PRIMARY KEY,
+      ts          INTEGER NOT NULL,
+      section     TEXT NOT NULL,
+      kind        TEXT NOT NULL,
+      before_md   TEXT NOT NULL,
+      after_md    TEXT NOT NULL,
+      reverted_at INTEGER
+    );
+    CREATE INDEX IF NOT EXISTS idx_playbook_versions_ts ON playbook_versions (ts DESC);
+
     -- Code projects the user works on with her. The prose (stack, rules, open
     -- tasks) lives in ~/.yuri/projects/<slug>.md; this is what finds it — by
     -- folder — and what says which one is current.
@@ -413,6 +469,11 @@ export function migrate(db: DB): void {
     CREATE INDEX IF NOT EXISTS idx_conv_projects_day ON conversation_projects(day);
     -- Every message is in 'main' now, so "newest N of a conversation" must not sort the whole table.
     CREATE INDEX IF NOT EXISTS idx_messages_conv_ts ON messages(conversation_id, ts);
+    -- History joins spend to its run by ref_id and pages a specialist's work by time.
+    CREATE INDEX IF NOT EXISTS idx_spend_ref ON spend_entries(ref_id);
+    CREATE INDEX IF NOT EXISTS idx_work_specialist ON work_log(specialist_id, started_at);
+    -- Awareness pages and the detectors read one kind over a time range.
+    CREATE INDEX IF NOT EXISTS idx_awareness_kind_ts ON awareness_events(kind, ts);
   `);
 }
 

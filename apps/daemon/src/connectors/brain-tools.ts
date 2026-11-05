@@ -35,6 +35,22 @@ const DEFS: BrainToolDef[] = [
     body: (a) => ({ query: a.query }),
   },
   {
+    name: 'yuri_what_happened',
+    description: "What the user was doing around a time, from Yuri's local awareness timeline (apps and documents in focus, their agent sessions, screen notes). Local data only. Give `at` for a moment, or `from`/`to` for a range (ISO 8601, local time); neither = the last 90 minutes. `query` filters by app, document or text.",
+    inputSchema: {
+      type: 'object',
+      properties: {
+        at: str('A moment, e.g. 2026-11-02T15:00.'),
+        from: str('Range start, ISO 8601.'),
+        to: str('Range end, ISO 8601 (default now).'),
+        query: str('Only rows mentioning this app, document or text.'),
+      },
+    },
+    annotations: { readOnlyHint: true },
+    method: 'what_happened',
+    body: (a) => ({ at: a.at, from: a.from, to: a.to, query: a.query }),
+  },
+  {
     name: 'yuri_remember',
     description: "Save one durable thing about the user to Yuri's memory. Not for reminders or scheduled requests (use a routine).",
     inputSchema: {
@@ -48,6 +64,30 @@ const DEFS: BrainToolDef[] = [
     annotations: { readOnlyHint: false },
     method: 'remember',
     body: (a) => ({ content: a.content, type: a.type }),
+  },
+  {
+    name: 'yuri_learn',
+    description: "Record one lesson for yourself: a corrected way of doing something the user wants (\"Deploy with pnpm, not npm.\"). One imperative sentence. It joins your What I've learned notes; the user can see and delete it.",
+    inputSchema: { type: 'object', properties: { text: str('The lesson, one imperative sentence.') }, required: ['text'] },
+    annotations: { readOnlyHint: false },
+    method: 'learn',
+    body: (a) => ({ text: a.text }),
+  },
+  {
+    name: 'yuri_self_edit',
+    description: "Edit your own playbook (playbook.md), one '## section' at a time. A new section is added at once (the user can undo it); rewriting an existing section asks the user on screen first. Only the playbook — never identity, policy, people or the vault.",
+    inputSchema: {
+      type: 'object',
+      properties: {
+        file: { type: 'string', enum: ['playbook'], description: 'Always "playbook".' },
+        section: str('The section heading, without ##.'),
+        content: str('The whole body of that section (no # or ## headings).'),
+      },
+      required: ['file', 'section', 'content'],
+    },
+    annotations: { readOnlyHint: false },
+    method: 'self_edit',
+    body: (a) => ({ file: a.file, section: a.section, content: a.content }),
   },
   {
     name: 'yuri_person',

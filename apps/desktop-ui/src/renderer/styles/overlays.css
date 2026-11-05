@@ -214,6 +214,25 @@
    margin-bottom: 2px;
 }
 
+/* A proactive offer from Yuri: her accent, never the warning colour of an approval. */
+.toast.suggestion {
+   border-color: color-mix(in srgb, var(--acc) 45%, transparent);
+}
+
+.toast.suggestion > svg,
+.toast.suggestion .toast-title {
+   color: var(--acc);
+}
+
+.suggestion-rate {
+   display: flex;
+   align-items: center;
+   gap: 8px;
+   margin-top: 6px;
+   font-size: 10.5px;
+   color: var(--dim);
+}
+
 .toast.approval {
    border-color: color-mix(in srgb, var(--warn) 50%, transparent);
 }

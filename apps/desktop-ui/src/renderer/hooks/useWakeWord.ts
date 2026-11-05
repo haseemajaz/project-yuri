@@ -144,8 +144,13 @@ export function useWakeWord(enabled: boolean, port: number, onWake: () => void) 
           setWakeWordError('Wake word needs the Yuri daemon running.')
         }
 
+        // No echo cancellation: this listener only runs while voice is off, when Yuri plays
+        // nothing, so there is no echo to cancel, and Chromium's echo canceller was the
+        // biggest steady cost of the always-open mic (in its audio service process). Noise
+        // suppression stays: without it background noise would trip the RMS gate and send
+        // more wake checks, each one a call against the wake model's daily quota.
         stream = await navigator.mediaDevices.getUserMedia({
-          audio: { sampleRate: SAMPLE_RATE, channelCount: 1, echoCancellation: true, noiseSuppression: true },
+          audio: { sampleRate: SAMPLE_RATE, channelCount: 1, echoCancellation: false, noiseSuppression: true },
         })
         if (cancelled) return
 

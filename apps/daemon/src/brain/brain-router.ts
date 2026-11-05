@@ -864,7 +864,7 @@ export class BrainRouter {
   // ── Roll-ups ──
 
   /** Tool-free, fast-tier judgment with the ordinary configured fallback order. */
-  async judge(prompt: string, o: { specialistId: string; runId: string; timeoutMs?: number }): Promise<{ text: string; costUsd: number | null } | null> {
+  async judge(prompt: string, o: { specialistId?: string; runId: string; timeoutMs?: number; label?: string }): Promise<{ text: string; costUsd: number | null } | null> {
     const timeoutMs = o.timeoutMs ?? 20_000;
     const plan = this.plan('summary', []);
     for (const { brain, choice } of plan) {
@@ -877,14 +877,15 @@ export class BrainRouter {
         const budget = brain.id === 'opencode' ? Math.max(timeoutMs, JUDGE_OPENCODE_TIMEOUT_MS) : timeoutMs;
         const result = await brain.judge(prompt, { timeoutMs: budget, model: tm.model });
         const usage = result.usage ?? null;
-        const record = { source: 'judge' as const, agent: brain.id, refId: o.runId, label: 'Yuri judgment', specialistId: o.specialistId, usage };
+        // Not every tool-free judgment is about a specialist (the weekly lesson tidy-up is Yuri's own).
+        const record = { source: 'judge' as const, agent: brain.id, refId: o.runId, label: o.label ?? 'Yuri judgment', ...(o.specialistId ? { specialistId: o.specialistId } : {}), usage };
         this.onSpend?.(record);
         const costUsd = usage?.costUsd ?? null;
         return { text: result.text, costUsd };
       } catch (err) {
         // A brain that failed after spending (timed out, empty answer) attaches its usage: book it, then walk on.
         const usage = (err as { usage?: Usage } | null)?.usage;
-        if (usage) this.onSpend?.({ source: 'judge', agent: brain.id, refId: o.runId, label: 'Yuri judgment', specialistId: o.specialistId, usage });
+        if (usage) this.onSpend?.({ source: 'judge', agent: brain.id, refId: o.runId, label: o.label ?? 'Yuri judgment', ...(o.specialistId ? { specialistId: o.specialistId } : {}), usage });
       }
     }
     return null;

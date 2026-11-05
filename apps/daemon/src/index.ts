@@ -43,6 +43,13 @@ async function main(): Promise<void> {
   server.start(config.server.port, socketAuth);
   // Before the thinker warms: its foreign-session callbacks must be set when the first event lands.
   if (!e2e) await server.startAgentWatch();
+  // Ambient awareness is local-only (an osascript poll, no Gemini); e2e also skips it.
+  if (!e2e) server.startFocusWatch();
+  // The screen sampler is metered like day compaction (CLAUDE.md §6) and fail-open;
+  // e2e keeps to its temp HOME and its fake brain, so it skips this too.
+  if (!e2e) server.startScreenSampler();
+  // Proactive suggestions read only those local rows; e2e drives them through its own door.
+  if (!e2e) server.startSuggestions();
   // Warm once saved connections are up (bounded), so opencode's first tool list has them.
   // The period roller after it (warm never throws): its first check needs a ready thinker.
   if (!e2e) void server.whenConnectorsSettled().then(() => orchestrator.warmThinker()).then(() => server.startPeriodRoller());

@@ -8,6 +8,10 @@ export interface StructuredRequest {
   /** Gemini-style responseSchema. */
   schema: Record<string, any>;
   temperature?: number;
+  /** An optional image part (base64) for a vision call — the ambient screen
+   *  sampler's one-line summary. Never persisted by the caller; it travels with
+   *  the request and is forgotten with it. */
+  inlineData?: { mimeType: string; data: string };
 }
 
 export interface StructuredResult {
@@ -32,6 +36,14 @@ function safeJsonParse(raw: string): any | null {
   }
 }
 
+/** The content parts of a request: the image first (if any), then the prompt. */
+export function requestContents(req: StructuredRequest): Array<Record<string, unknown>> {
+  const parts: Array<Record<string, unknown>> = [];
+  if (req.inlineData) parts.push({ inlineData: { mimeType: req.inlineData.mimeType, data: req.inlineData.data } });
+  parts.push({ text: (req.systemPrompt ? `${req.systemPrompt}\n\n` : '') + req.userText });
+  return parts;
+}
+
 /** Token counts from a @google/genai generateContent response (0 if absent). */
 export function parseGeminiUsage(response: any): { tokensIn: number; tokensOut: number } {
   const m = response?.usageMetadata;
@@ -48,10 +60,9 @@ export class GeminiTextProvider implements TextProvider {
   constructor(private ai: GoogleGenAI) {}
 
   async generateStructured(req: StructuredRequest): Promise<StructuredResult> {
-    const text = (req.systemPrompt ? `${req.systemPrompt}\n\n` : '') + req.userText;
     const response = await this.ai.models.generateContent({
       model: req.model,
-      contents: [{ role: 'user', parts: [{ text }] }],
+      contents: [{ role: 'user', parts: requestContents(req) }],
       config: {
         responseMimeType: 'application/json',
         responseSchema: req.schema,

@@ -56,6 +56,20 @@ describe('applySettings', () => {
     expect(c.ai.harness).toBeUndefined();
   });
 
+  it('saves the awareness switches and shows them back; a non-boolean is refused', () => {
+    const c = fresh();
+    expect(settingsDto(c).awareness).toEqual({ enabled: true, urls: false });
+    const r = applySettings(c, { awareness: { urls: true } });
+    expect(r).toMatchObject({ errors: [], awareness: true });
+    expect(settingsDto(c).awareness).toEqual({ enabled: true, urls: true });
+    expect(applySettings(c, { awareness: { enabled: false } }).awareness).toBe(true);
+    expect(c.awareness?.enabled).toBe(false);
+    const bad = applySettings(c, { awareness: { urls: 'on' as unknown as boolean } });
+    expect(bad.errors).toHaveLength(1);
+    expect(bad.awareness).toBe(false);
+    expect(applySettings(c, { awareness: { enabled: false } }).awareness).toBe(false);
+  });
+
   it('applies voice changes and asks for a voice reconnect', () => {
     const c = fresh();
     const r = applySettings(c, { voice: { language: 'gu-IN', voiceName: 'Aoede' } });

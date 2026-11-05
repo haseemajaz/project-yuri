@@ -20,7 +20,7 @@ function fakeDeps(over: Partial<BinaryDeps> = {}) {
     sha256: vi.fn(async () => ART.sha256),
     extract: vi.fn(async () => {}),
     exists: vi.fn(() => false),
-    run: vi.fn(async () => 'opencode v2.1.2\n'),
+    run: vi.fn(async () => 'opencode v2.2.5\n'),
     remove: vi.fn(),
     ...over,
   };
@@ -45,15 +45,15 @@ describe('parseOpencodeVersion', () => {
 
 describe('brainBinaryPath', () => {
   it('is versioned under ~/.yuri/opencode', () => {
-    expect(brainBinaryPath('/h')).toBe('/h/.yuri/opencode/2.1.2/opencode');
+    expect(brainBinaryPath('/h')).toBe('/h/.yuri/opencode/2.2.5/opencode');
   });
 });
 
 describe('artifact table', () => {
   it('pins both mac targets to npm tarballs', () => {
-    expect(OPENCODE_VERSION).toBe('2.1.2');
+    expect(OPENCODE_VERSION).toBe('2.2.5');
     for (const [target, a] of Object.entries(OPENCODE_ARTIFACTS)) {
-      expect(a.url).toBe(`https://registry.npmjs.org/@opencode/cli-${target}/-/cli-${target}-2.1.2.tgz`);
+      expect(a.url).toBe(`https://registry.npmjs.org/@opencode/cli-${target}/-/cli-${target}-2.2.5.tgz`);
       expect(a.sha256).toMatch(/^[0-9a-f]{64}$/);
       expect(a.inner).toBe('package/bin/opencode');
     }
@@ -65,7 +65,7 @@ describe('ensureBrainBinary', () => {
     const deps = fakeDeps({ exists: vi.fn(() => true) });
     const states: string[] = [];
     const bin = await ensureBrainBinary('/h', deps, (s) => states.push(s));
-    expect(bin).toBe('/h/.yuri/opencode/2.1.2/opencode');
+    expect(bin).toBe('/h/.yuri/opencode/2.2.5/opencode');
     expect(deps.download).not.toHaveBeenCalled();
     expect(states).not.toContain('downloading');
   });
@@ -80,9 +80,9 @@ describe('ensureBrainBinary', () => {
     });
     const states: string[] = [];
     const bin = await ensureBrainBinary('/h', deps, (s) => states.push(s));
-    expect(bin).toBe('/h/.yuri/opencode/2.1.2/opencode');
-    expect(deps.download).toHaveBeenCalledWith(ART.url, '/h/.yuri/opencode/2.1.2/.download');
-    expect(deps.extract).toHaveBeenCalledWith('/h/.yuri/opencode/2.1.2/.download', ART.inner, bin);
+    expect(bin).toBe('/h/.yuri/opencode/2.2.5/opencode');
+    expect(deps.download).toHaveBeenCalledWith(ART.url, '/h/.yuri/opencode/2.2.5/.download');
+    expect(deps.extract).toHaveBeenCalledWith('/h/.yuri/opencode/2.2.5/.download', ART.inner, bin);
     expect(states).toEqual(['downloading', 'ready']);
   });
 
@@ -91,7 +91,7 @@ describe('ensureBrainBinary', () => {
     const err = await ensureBrainBinary('/h', deps).catch((e) => e);
     expect(err).toBeInstanceOf(BinaryError);
     expect(err.code).toBe('checksum');
-    expect(deps.remove).toHaveBeenCalledWith('/h/.yuri/opencode/2.1.2/.download');
+    expect(deps.remove).toHaveBeenCalledWith('/h/.yuri/opencode/2.2.5/.download');
     expect(deps.extract).not.toHaveBeenCalled();
   });
 
@@ -107,19 +107,19 @@ describe('ensureBrainBinary', () => {
     const err = await ensureBrainBinary('/h', deps).catch((e) => e);
     expect(err).toBeInstanceOf(BinaryError);
     expect(err.code).toBe('version');
-    expect(deps.remove).toHaveBeenCalledWith('/h/.yuri/opencode/2.1.2/opencode');
+    expect(deps.remove).toHaveBeenCalledWith('/h/.yuri/opencode/2.2.5/opencode');
   });
 
-  it('rejects a 2.1.2 pre-release as not the pin', async () => {
+  it('rejects a 2.2.5 pre-release as not the pin', async () => {
     let extracted = false;
     const deps = fakeDeps({
       exists: vi.fn(() => extracted),
       extract: vi.fn(async () => { extracted = true; }),
-      run: vi.fn(async () => 'opencode v2.1.2-beta'),
+      run: vi.fn(async () => 'opencode v2.2.5-beta'),
     });
     const err = await ensureBrainBinary('/h', deps).catch((e) => e);
     expect(err.code).toBe('version');
-    expect(err.message).toContain('2.1.2-beta');
+    expect(err.message).toContain('2.2.5-beta');
   });
 
   it('a binary missing after extraction is its own error, not a version mismatch', async () => {
@@ -137,7 +137,7 @@ describe('ensureBrainBinary', () => {
     const run = vi
       .fn<(bin: string, args: string[], timeoutMs?: number) => Promise<string>>()
       .mockRejectedValueOnce(Object.assign(new Error('Command failed'), { killed: true, signal: 'SIGTERM' }))
-      .mockResolvedValue('opencode v2.1.2\n');
+      .mockResolvedValue('opencode v2.2.5\n');
     const deps = fakeDeps({
       exists: vi.fn(() => extracted),
       extract: vi.fn(async () => {
@@ -145,10 +145,10 @@ describe('ensureBrainBinary', () => {
       }),
       run,
     });
-    await expect(ensureBrainBinary('/h', deps)).resolves.toBe('/h/.yuri/opencode/2.1.2/opencode');
+    await expect(ensureBrainBinary('/h', deps)).resolves.toBe('/h/.yuri/opencode/2.2.5/opencode');
     expect(run).toHaveBeenCalledTimes(2);
     expect(run.mock.calls[1][2]).toBeGreaterThan(run.mock.calls[0][2] ?? 0);
-    expect(deps.remove).not.toHaveBeenCalledWith('/h/.yuri/opencode/2.1.2/opencode');
+    expect(deps.remove).not.toHaveBeenCalledWith('/h/.yuri/opencode/2.2.5/opencode');
   });
 
   it('names the real reason when a fresh binary never reports a version', async () => {
@@ -197,7 +197,7 @@ describe('ensureBrainBinary', () => {
     const run = vi
       .fn<(bin: string, args: string[]) => Promise<string>>()
       .mockResolvedValueOnce('opencode v2.0.0')
-      .mockResolvedValue('opencode v2.1.2');
+      .mockResolvedValue('opencode v2.2.5');
     const deps = fakeDeps({
       exists: vi.fn(() => true),
       extract: vi.fn(async () => {

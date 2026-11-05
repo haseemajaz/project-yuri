@@ -367,3 +367,39 @@ input[type="range"] {
 .ssel[data-wide] .ssel-pop { left: auto; min-width: 100%; width: max-content; max-width: min(520px, 80vw); }
 .ssel[data-wide] .ssel-option-label { white-space: normal; overflow-wrap: anywhere; }
 .ssel-empty { margin: 0; padding: 12px 12px; color: var(--mut); font-size: 12.5px; }
+
+/* Settings → What I've learned: one row per lesson, its origin and score, Delete at the end. */
+.lessons {
+   list-style: none;
+   margin: 0;
+   padding: 0;
+   display: flex;
+   flex-direction: column;
+   gap: 6px;
+}
+
+.lesson {
+   display: grid;
+   grid-template-columns: 1fr auto;
+   align-items: center;
+   gap: 2px 10px;
+   padding: 7px 9px;
+   border: 1px solid var(--line);
+   border-radius: 8px;
+}
+
+.lesson-text {
+   color: var(--ink);
+   font-size: 12px;
+}
+
+.lesson-meta {
+   grid-column: 1;
+   font-size: 10.5px;
+   color: var(--dim);
+}
+
+.lesson .btn {
+   grid-column: 2;
+   grid-row: 1 / span 2;
+}

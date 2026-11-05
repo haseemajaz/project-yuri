@@ -1,6 +1,6 @@
 {
   "name": "@yuri/daemon",
-  "version": "1.10.0",
+  "version": "1.11.0",
   "private": true,
   "type": "module",
   "scripts": {
@@ -15,7 +15,7 @@
   },
   "dependencies": {
     "@google/genai": "^2.9.0",
-    "@opencode/client": "2.1.2",
+    "@opencode/client": "2.2.5",
     "@yuri/agent-core": "workspace:*",
     "@yuri/agent-watch": "workspace:*",
     "@yuri/connectors": "workspace:*",

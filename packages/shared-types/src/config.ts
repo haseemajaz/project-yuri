@@ -1,6 +1,8 @@
 // Single, canonical Yuri configuration schema (the on-disk ~/.yuri/config.json shape AND the
 // daemon's internal shape — one structure, no legacy translation).
 
+import { DEFAULT_AWARENESS_CONFIG, type AwarenessConfig } from './awareness';
+
 export interface ServerConfig {
   port: number;
   host: string;
@@ -392,6 +394,8 @@ export interface YuriConfig {
   ai: AiConfig;
   usage?: UsageConfig;
   spend?: SpendConfig;
+  /** Ambient awareness (focus, screen, agent sessions) and proactive suggestions; see awareness.ts. */
+  awareness?: AwarenessConfig;
   mcpServers?: MCPServerEntry[];
   /** When the Settings MCP servers were moved into Integrations (one-time, at daemon start). */
   mcpServersMigratedAt?: number;
@@ -431,6 +435,8 @@ export interface SettingsDto {
   /** `ai.harness` as saved; absent when unset. */
   harness?: AiConfig['harness'];
   opencode: OpencodeConfig;
+  /** The two awareness switches Settings shows (the rest of the section stays in config.json). */
+  awareness: { enabled: boolean; urls: boolean };
 }
 
 /** Gemini Live's prebuilt voices. */
@@ -446,4 +452,5 @@ export const DEFAULT_CONFIG: YuriConfig = {
   },
   usage: DEFAULT_USAGE_CONFIG,
   spend: DEFAULT_SPEND_CONFIG,
+  awareness: DEFAULT_AWARENESS_CONFIG,
 };

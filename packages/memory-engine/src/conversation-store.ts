@@ -6,6 +6,9 @@ import { fuseRankings, type FusionOptions } from './hybrid-search';
 
 /** The single continuous conversation every message now belongs to. */
 export const MAIN_CONVERSATION_ID = 'main';
+/** How far back semantic search ranks: a brute-force scan grows with history, and the keyword
+ *  (FTS) leg of hybrid search still reaches all of it. */
+export const SEMANTIC_WINDOW_MS = 180 * 86_400_000;
 
 export type MessageRole = 'user' | 'assistant' | 'tool';
 
@@ -139,15 +142,17 @@ export class ConversationStore {
     return fuseRankings(keyword, semantic, k, opts).map((h) => h.item);
   }
 
-  /** Semantic (cosine) search over message embeddings. Brute force — fine at personal scale. */
-  searchSemantic(queryVec: Float32Array, k = 8): SemanticHit[] {
+  /** Semantic (cosine) search over message embeddings in the last SEMANTIC_WINDOW_MS. Brute
+   *  force — fine at personal scale once bounded; only the columns a ranking needs are read. */
+  searchSemantic(queryVec: Float32Array, k = 8, now: number = Date.now()): SemanticHit[] {
     if (!queryVec || queryVec.length === 0) return [];
     const rows = this.db
       .prepare(
-        `SELECT e.message_id, e.vector, m.* FROM embeddings e
-         JOIN messages m ON m.id = e.message_id`,
+        `SELECT e.vector, m.id, m.conversation_id, m.role, m.content, m.ts, m.tool_name, m.person_id, m.day, m.archived
+         FROM embeddings e JOIN messages m ON m.id = e.message_id
+         WHERE m.ts > ?`,
       )
-      .all() as any[];
+      .all(now - SEMANTIC_WINDOW_MS) as any[];
     const scored: SemanticHit[] = [];
     for (const r of rows) {
       const vec = blobToVec(r.vector as Buffer);

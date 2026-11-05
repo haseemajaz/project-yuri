@@ -19,6 +19,12 @@ import { matchSpecialistName, rosterBlock } from '../specialists/roster';
 export interface PluginRouteDeps {
   brief(sessionID: string): Promise<string>;
   recall(q: string): Promise<string>;
+  /** Awareness rows for a time range (awareness/what-happened.ts); local DB only, no model call. */
+  whatHappened?(sessionID: string, range: { at?: string; from?: string; to?: string; query?: string }): Promise<string>;
+  /** yuri_learn: one lesson in her own words (lessons/*). */
+  learn?(sessionID: string, text: string): Promise<string>;
+  /** yuri_self_edit: a section of her own playbook.md (lessons/self-edit.ts). */
+  selfEdit?(sessionID: string, edit: { file: string; section: string; content: string }): Promise<string>;
   remember(sessionID: string, i: { content: string; type: string }): Promise<string>;
   person(name: string): Promise<string>;
   notesSearch(q: string): Promise<string>;
@@ -44,6 +50,8 @@ export function delegateOutcome(r: { ok: boolean; running?: boolean; text: strin
   return r.text;
 }
 
+const ONLY_THINKS = 'Only Yuri\'s own thinking can change her lessons or playbook — not a job, routine, roll-up or specialist run.';
+
 /** A refusal or failure meant for the model: its message is returned as `{error}` unchanged. */
 export class PluginError extends Error {}
 
@@ -66,6 +74,19 @@ export async function handlePluginCall(
     switch (method) {
       case 'brief': return ok(await deps.brief(need('sessionID')));
       case 'recall': return ok(await deps.recall(need('query')));
+      case 'learn': {
+        if (!deps.learn) throw new PluginError('Learning is not available here.');
+        return ok(await deps.learn(need('sessionID'), need('text')));
+      }
+      case 'self_edit': {
+        if (!deps.selfEdit) throw new PluginError('Editing the playbook is not available here.');
+        return ok(await deps.selfEdit(need('sessionID'), { file: need('file'), section: need('section'), content: need('content') }));
+      }
+      case 'what_happened': {
+        if (!deps.whatHappened) throw new PluginError('Awareness is not available here.');
+        const pick = (k: string) => opt(k) || undefined;
+        return ok(await deps.whatHappened(need('sessionID'), { at: pick('at'), from: pick('from'), to: pick('to'), query: pick('query') }));
+      }
       case 'remember': return ok(await deps.remember(need('sessionID'), { content: need('content'), type: need('type') }));
       case 'person': return ok(await deps.person(need('name')));
       case 'notes.search': return ok(await deps.notesSearch(need('query')));
@@ -144,6 +165,16 @@ export interface PluginSources {
   /** Connected platform context; included in the plugin brief only with harness enabled. */
   connectorsContext?(): string;
   harnessEnabled?(): boolean;
+  /** The "Around you" block (awareness/context-block.ts), fresh per call; think briefs only. */
+  aroundYou?(): string;
+  /** The "What I've learned" block (lessons/lessons-block.ts); every brief but a roll-up's. */
+  lessons?(): string;
+  /** yuri_what_happened: the formatted awareness lines for a range, or a refusal for the model. */
+  whatHappened?(range: { at?: string; from?: string; to?: string; query?: string }): Promise<string>;
+  /** yuri_learn: record one lesson (source 'spoken'); the answer is for the model. */
+  learn?(text: string): Promise<string>;
+  /** yuri_self_edit: applySelfEdit over her playbook; the answer is for the model. */
+  selfEdit?(edit: { file: string; section: string; content: string }): Promise<string>;
   /** agents/save-memory.ts saveMemoryFor (schedule guard + embedding). */
   saveMemory(content: string, key: string, type: string): Promise<{ ok: true; memory: unknown } | { ok: false; error: string }>;
   person(name: string): string;
@@ -227,6 +258,8 @@ interface Caller {
   reachAs: string;
   info(sessionID: string): Promise<{ directory?: string; title?: string } | null>;
   isSummary(sessionID: string): Promise<boolean>;
+  /** A think (not a job, routine, study or roll-up): only a think gets the around-you block. */
+  isThink(sessionID: string): Promise<boolean>;
   isSpecialistRun(sessionID: string): Promise<boolean>;
   workers(sessionID: string): Promise<Worker[]>;
   ask(sessionID: string, q: string, options: string[] | undefined, signal?: AbortSignal): Promise<string>;
@@ -261,6 +294,9 @@ export function pluginHandlers(src: PluginSources & BrainRunSources, now: () => 
     // tool through its deny-only permissions. Her summary sessions are always in the brain's
     // in-memory set, so a failed lookup is not one of them.
     isSummary: async (sid) => (await src.sessionKind(sid).catch(() => undefined)) === 'summary',
+    // A specialist session is never her own thinking, whatever kind it carries.
+    isThink: async (sid) => (await src.sessionKind(sid).catch(() => undefined)) === 'think'
+      && !(await src.sessionSpecialistId?.(sid).catch(() => undefined)),
     isSpecialistRun: async (sid) => !!(await src.sessionSpecialistId?.(sid).catch(() => undefined)),
     // Only a worker the user named for this task (tagged on the session when it was made).
     workers: (sid) => src.sessionWorkers(sid),
@@ -284,6 +320,7 @@ export function pluginHandlers(src: PluginSources & BrainRunSources, now: () => 
     reachAs: brainConsumerFor(run),
     info: async () => ({ directory: run.cwd, title: run.title }),
     isSummary: async () => run.kind === 'summary',
+    isThink: async () => run.kind === 'think' && !run.specialistId,
     isSpecialistRun: async () => !!run.specialistId,
     workers: async () => run.workers,
     ask: async (_sid, q, options, signal) => {
@@ -327,15 +364,20 @@ export function pluginHandlers(src: PluginSources & BrainRunSources, now: () => 
         if (await c.isSummary(sessionID)) return '';
         const info = await c.info(sessionID).catch(() => null);
         const task = (info?.title ?? '').replace(/^Yuri · /, '');
-        const [context, project, workers] = await Promise.all([
+        const [context, project, workers, think] = await Promise.all([
           task ? src.context(task).catch(() => '') : Promise.resolve(''),
           src.projectBrief(info?.directory, task).catch(() => undefined),
           c.workers(sessionID).catch(() => [] as Worker[]),
+          c.isThink(sessionID).catch(() => false),
         ]);
         const text = [
           `You work for Yuri on behalf of ${src.userName() || 'the user'}. Report results plainly so she can say them.`,
           workersLine(workers), context, project ?? '', rosterBlock(src.specialists?.() ?? []),
           src.harnessEnabled?.() ? (src.connectorsContext?.() ?? '') : '',
+          // What the user is doing right now: a think may be about it; a job in a repo is not.
+          think ? (src.aroundYou?.() ?? '') : '',
+          // How the user wants things done applies to jobs as much as thinks ("deploy with pnpm").
+          src.lessons?.() ?? '',
         ].filter((s) => s.trim()).join('\n\n');
         if (briefs.size >= BRIEF_CACHE_MAX) briefs.delete(briefs.keys().next().value as string);
         briefs.set(key, { at: now(), text });
@@ -343,6 +385,26 @@ export function pluginHandlers(src: PluginSources & BrainRunSources, now: () => 
       },
       async recall(q) {
         return (await src.context(q)) || 'Nothing relevant remembered.';
+      },
+      // Self-management is Yuri's own THINKING only: a job or routine reads untrusted content (an
+      // email, a page) that must not become a standing note or playbook section; a roll-up and a
+      // specialist never manage her.
+      async learn(sessionID, text) {
+        if (!(await c.isThink(sessionID).catch(() => false))) throw new PluginError(ONLY_THINKS);
+        if (!src.learn) throw new PluginError('Learning is not available here.');
+        return src.learn(text);
+      },
+      async selfEdit(sessionID, edit) {
+        if (!(await c.isThink(sessionID).catch(() => false))) throw new PluginError(ONLY_THINKS);
+        if (!src.selfEdit) throw new PluginError('Editing the playbook is not available here.');
+        return src.selfEdit(edit);
+      },
+      async whatHappened(sessionID, range) {
+        // A roll-up summarises only the day summaries it is given; a specialist's work is not about
+        // what the user had open (the same reason around-you stays out of its brief).
+        await refuseSpecialistOrSummary(sessionID, "A specialist run can't read the user's activity timeline.");
+        if (!src.whatHappened) throw new PluginError('Awareness is not available here.');
+        return src.whatHappened(range);
       },
       async remember(sessionID, { content, type }) {
         await refuseSummary(sessionID);

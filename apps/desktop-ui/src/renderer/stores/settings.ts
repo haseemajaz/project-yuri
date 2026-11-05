@@ -13,6 +13,8 @@ export interface SettingsConfig {
   /** `ai.brain` as saved; absent = opencode alone (today's setup). */
   brain?: BrainSetting
   opencode: { port?: number }
+  /** Ambient awareness: the master switch, and whether browser page addresses are recorded. */
+  awareness?: { enabled: boolean; urls: boolean }
 }
 
 /** A change sent to the daemon; `opencode.port: null` means "pick one automatically". */
@@ -23,6 +25,7 @@ export interface SettingsUpdate {
   /** `null` clears it (opencode only). */
   brain?: BrainSetting | null
   opencode?: { port?: number | string | null }
+  awareness?: { enabled?: boolean; urls?: boolean }
 }
 
 interface SettingsState {

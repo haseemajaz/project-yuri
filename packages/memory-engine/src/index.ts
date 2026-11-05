@@ -13,7 +13,9 @@ export {
   blobToVec,
 } from './embeddings';
 export type { Embedder } from './embeddings';
-export { ConversationStore, MAIN_CONVERSATION_ID } from './conversation-store';
+export { ConversationStore, MAIN_CONVERSATION_ID, SEMANTIC_WINDOW_MS } from './conversation-store';
+export { pruneRetention, RETENTION } from './retention';
+export type { RetentionCounts } from './retention';
 export { ThreadStore } from './thread-store';
 export { migrateToMainThread } from './thread-migration';
 export type { DaySummary, SessionSummary, DayStat, ThreadDay, ThreadPage } from './thread-store';
@@ -42,6 +44,16 @@ export type {
 export { WorkLogStore, OUTCOME_CAP } from './work-log-store';
 export { ActivityStore } from './activity-store';
 export type { StoredActivity, ActivityPageQuery } from './activity-store';
+export { AwarenessStore, AWARENESS_KEEP_MS } from './awareness-store';
+export type { StoredAwareness, AwarenessEventInput, AwarenessPageQuery } from './awareness-store';
+export {
+  LessonStore, LESSON_TEXT_CAP, LESSON_MONTH_MS, lessonScore, isSuperseded,
+} from './lesson-store';
+export type {
+  StoredLesson, LessonInput, LessonSource, LessonStatus, ScoreableLesson,
+} from './lesson-store';
+export { PlaybookVersionStore } from './playbook-version-store';
+export type { PlaybookVersion, PlaybookVersionInput } from './playbook-version-store';
 export { ProjectStore, projectSlug } from './project-store';
 export type { ProjectRecord } from './project-store';
 export type { WorkLogEntry, HistoryQuery, HistoryPage, HistoryRow } from './work-log-store';

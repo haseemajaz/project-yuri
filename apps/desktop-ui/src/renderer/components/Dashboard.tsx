@@ -6,6 +6,7 @@ import ApprovalToasts from './ApprovalToasts'
 import MacPermissionCard from './MacPermissionCard'
 import ShowcaseContainer from './showcase/ShowcaseContainer'
 import RoutineResultCard from './RoutineResultCard'
+import SuggestionCards from './SuggestionCard'
 import SetupGate, { useSetupNeeded } from './setup/SetupGate'
 import { useConnectionStore, type DisplayState } from '../stores/connection'
 import { useEngagementStore, type EngagementConfig } from '../stores/engagement'
@@ -272,6 +273,10 @@ export default function Dashboard() {
         <ApprovalToasts
           onReply={(id, reply) => daemon.sendRawJSON({ type: 'permission_reply', id, reply })}
           onOpen={(sessionId, directory) => daemon.sendRawJSON({ type: 'open_opencode', sessionId, directory })}
+        />
+        <SuggestionCards
+          onFeedback={(id, action) => daemon.sendRawJSON({ type: 'suggestion_feedback', id, action })}
+          onFocus={(sessionKey) => daemon.sendRawJSON({ type: 'agent_focus', sessionKey })}
         />
         <ErrorToaster />
       </div>

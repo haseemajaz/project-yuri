@@ -5,12 +5,12 @@ import * as path from 'path';
 import * as os from 'os';
 import { execFile } from 'child_process';
 import type { MemoryVault, YuriConfig, MCPServerEntry, EngagementConfig, UsageSnapshot, ModelsConfig, GeminiModelGroups, GeminiKeyHealth, MacPermissionStatus, MacPermissionStatuses, ReasoningEffort, Specialist } from '@yuri/shared-types';
-import { DEFAULT_USAGE_CONFIG, DEFAULT_MODELS_CONFIG, DEFAULT_GEMINI_MODEL_GROUPS, isContinuousGate, MAC_PERMISSION_KINDS } from '@yuri/shared-types';
+import { DEFAULT_AWARENESS_CONFIG, DEFAULT_USAGE_CONFIG, DEFAULT_MODELS_CONFIG, DEFAULT_GEMINI_MODEL_GROUPS, isContinuousGate, MAC_PERMISSION_KINDS } from '@yuri/shared-types';
 import { GeminiKeyPool } from './providers/gemini-key-pool';
 import type { ProjectHooks, ToolAgent } from './agents/tool-agent';
 import { randomBytes } from 'node:crypto';
 import type { MCPServerManager } from './mcp/server-manager';
-import { persistentMemory, addDays, ConversationStore, MAIN_CONVERSATION_ID, migrateToMainThread, getDb, localDayKey, localDayBounds, PersonStore, ProjectStore, RoutineStore, SpecialistStore, SpecialistDecisionStore, SpendStore, ThreadStore, VaultIndex, UsageStore, WorkLogStore, ActivityStore, PeriodStore, HarnessStore, createGeminiEmbedder, type Embedder, type ProjectRecord, type StoredMessage } from '@yuri/memory-engine';
+import { persistentMemory, addDays, ConversationStore, MAIN_CONVERSATION_ID, migrateToMainThread, getDb, localDayKey, localDayBounds, PersonStore, ProjectStore, RoutineStore, SpecialistStore, SpecialistDecisionStore, SpendStore, ThreadStore, VaultIndex, UsageStore, WorkLogStore, ActivityStore, PeriodStore, AwarenessStore, AWARENESS_KEEP_MS, pruneRetention, LessonStore, lessonScore, PlaybookVersionStore, HarnessStore, createGeminiEmbedder, type Embedder, type ProjectRecord, type StoredMessage } from '@yuri/memory-engine';
 import { findProjectRoot } from './projects/project-context';
 import { VaultService, VaultWriteError } from './vault/vault-service';
 import { obsidianUri, resolveVaultRoots, toWriteRel } from './vault/vault-roots';
@@ -25,6 +25,16 @@ import { ProjectMemory } from './projects/project-memory';
 import { matchProject } from './projects/match-project';
 import { createSpeakerIdentifier, type SpeakerIdentifier } from '@yuri/voice-engine';
 import { activityLog, describeError, activityStoreAdapter } from './activity-log';
+import { startFocusWatch } from './awareness/focus-watcher';
+import { ScreenSampler, screenRetryDelayMs } from './awareness/screen-sampler';
+import { AROUND_YOU_WINDOW_MS, aroundYouBlock } from './awareness/context-block';
+import { formatWhatHappened, whatHappenedRange } from './awareness/what-happened';
+import { detectorsOn, runDetectors } from './awareness/detectors';
+import { doItPrompt, SuggestionService, type SuggestionAction } from './awareness/suggestion-service';
+import { AWARENESS_BLOCK_CHARS, LESSONS_BLOCK_CHARS } from './brain/conversation-budget';
+import { lessonsBlock } from './lessons/lessons-block';
+import { applySelfEdit, learnLesson, proposeSection, undoPlaybookChange, type SelfEditDeps } from './lessons/self-edit';
+import { CONSOLIDATE_TIMEOUT_MS, LessonConsolidator } from './lessons/consolidator';
 import { parseActivityPageRequest } from './activity-page';
 import { UsageMeter } from './usage-meter';
 import { SpendLedger } from './spend/ledger';
@@ -32,6 +42,7 @@ import { CalendarGlance } from './home/calendar-glance';
 import { runBooked } from './spend/book-run';
 import { OVER_BUDGET_REFUSAL, SpendGuard, overBudgetAction, parseDailyBudget } from './spend/guard';
 import type { TextProvider, StructuredRequest, StructuredResult } from './providers/text-provider';
+import { requestContents } from './providers/text-provider';
 import { findExecutable } from './system-path';
 import { removeTokenFile, verifyUpgrade, writeTokenFile, type SocketAuth } from './socket-auth';
 import { opencodeBrain, type Worker } from './brain/opencode-brain';
@@ -246,6 +257,101 @@ export class DaemonServer {
   private vault!: VaultService;
   private backfillTimer: NodeJS.Timeout | null = null;
   private activityPruneTimer: NodeJS.Timeout | null = null;
+  /** Ambient awareness rows (app focus, screen lines, the user's agent sessions). Created on
+   *  first use — the agent watch's forwarder needs it before the focus watcher starts. */
+  private awarenessStore: AwarenessStore | null = null;
+  /** `awareness.enabled` (config.json): false stops every producer and every read of the timeline. */
+  private awarenessOn(): boolean {
+    return (this.config.awareness ?? DEFAULT_AWARENESS_CONFIG).enabled;
+  }
+  private awareness(): AwarenessStore {
+    if (!this.awarenessStore) this.awarenessStore = new AwarenessStore();
+    return this.awarenessStore;
+  }
+  /** The "Around you" prompt block from the last ~90 min of awareness rows; '' when awareness
+   *  is off or nothing happened. Local reads only, no model call. */
+  private aroundYouText(): string {
+    if (!this.awarenessOn()) return '';
+    try {
+      const now = Date.now();
+      const { events } = this.awareness().page({ since: now - AROUND_YOU_WINDOW_MS, limit: 200 });
+      return aroundYouBlock({ events, now, budget: AWARENESS_BLOCK_CHARS });
+    } catch (err) {
+      console.error('[YURI:daemon] around-you block failed:', err);
+      return '';
+    }
+  }
+  /** Awareness keeps 30 days (AWARENESS_KEEP_MS): pruned when the watcher starts and hourly
+   *  with the Activity log. Only once a store exists — pruning never creates one. */
+  private pruneAwareness(): void {
+    try { this.awarenessStore?.pruneOlderThan(Date.now() - AWARENESS_KEEP_MS); }
+    catch (err) { console.error('[YURI:daemon] awareness prune failed:', err); }
+  }
+  private focusWatchStop: (() => void) | null = null;
+  /** What Yuri learned from feedback (lessons/*); the suggestion service is its first writer. */
+  private lessonStore: LessonStore | null = null;
+  private lessons(): LessonStore {
+    if (!this.lessonStore) this.lessonStore = new LessonStore();
+    return this.lessonStore;
+  }
+  /** Changes Yuri made to her own playbook (yuri_self_edit), whole-file snapshots for Undo. */
+  private readonly playbookVersions = new PlaybookVersionStore();
+  /** What yuri_self_edit and Undo read and write: ~/.yuri/playbook.md and nothing else. */
+  private selfEditDeps(): SelfEditDeps {
+    return {
+      read: () => this.readYuriFile('playbook.md') ?? '',
+      write: (text) => this.writeYuriFileOrThrow('playbook.md', text),
+      versions: this.playbookVersions,
+      // A deliberate yes on screen (a self_change card, never grouped, never "Always"); no window → no.
+      ask: async (need) => ['once', 'always'].includes(await this.askBackgroundCard(need)),
+      now: () => Date.now(),
+      onChange: () => {
+        this.broadcast(this.playbookChangesMessage());
+        activityLog.record({ kind: 'system', status: 'ok', title: 'playbook · changed by Yuri', detail: 'She edited her playbook. It applies from her next session; Undo is in Settings.' });
+      },
+    };
+  }
+  /** The last 7 days of her playbook changes, for the "Changed by Yuri · Undo" lines. */
+  private playbookChangesMessage(): Record<string, unknown> {
+    try {
+      const rows = this.playbookVersions.since(Date.now() - 7 * 86_400_000)
+        .map((v) => ({ id: v.id, ts: v.ts, section: v.section, kind: v.kind, revertedAt: v.revertedAt }));
+      return { type: 'playbook_changes', rows };
+    } catch (err) {
+      console.error('[YURI:daemon] playbook changes failed:', err);
+      return { type: 'playbook_changes', rows: [] };
+    }
+  }
+  /** The "What I've learned" prompt block: the top-scoring lessons, as notes. Local read only. */
+  private lessonsText(): string {
+    try {
+      return lessonsBlock(this.lessons().topLessons(12), LESSONS_BLOCK_CHARS);
+    } catch (err) {
+      console.error('[YURI:daemon] lessons block failed:', err);
+      return '';
+    }
+  }
+  /** The active lessons with their deterministic score, for the "What I've learned" list. */
+  private lessonsStateMessage(): Record<string, unknown> {
+    try {
+      const now = Date.now();
+      const lessons = this.lessons().list('active').map((l) => ({
+        id: l.id, text: l.text, source: l.source, ts: l.ts, helpful: l.helpful, not_helpful: l.not_helpful, score: lessonScore(l, now),
+      }));
+      return { type: 'lessons_state', lessons };
+    } catch (err) {
+      console.error('[YURI:daemon] lessons state failed:', err);
+      return { type: 'lessons_state', lessons: [] };
+    }
+  }
+  /** Proactive suggestions over the awareness rows (awareness/suggestion-service.ts). */
+  private suggestions: SuggestionService | null = null;
+  private suggestionsTimer: NodeJS.Timeout | null = null;
+  /** Ambient screen sampling (awareness/screen-sampler.ts); the frames come from the
+   *  `video` messages, so it is started eagerly with the focus watcher. */
+  private screenSampler: ScreenSampler | null = null;
+  private screenRetryTimer: NodeJS.Timeout | null = null;
+  private screenRetryAttempt = 0;
   private backfillPausedDay = '';
   /** Week / month roll-ups of day summaries (thread/period-roller.ts); started by startPeriodRoller(). */
   private periodStore = new PeriodStore();
@@ -263,6 +369,21 @@ export class DaemonServer {
       : activityLog.update(a.refId, { status: a.status, detail: a.detail })),
   });
   private periodRollerTimer: NodeJS.Timeout | null = null;
+  /** Weekly lesson tidy-up (lessons/consolidator.ts): same readiness as the roller, ≤ 1 run a week. */
+  private lessonConsolidator = new LessonConsolidator({
+    now: () => Date.now(),
+    kv: this.threadStore,
+    lessons: { list: (s) => this.lessons().list(s), supersede: (id, by) => this.lessons().supersede(id, by), topLessons: (n, now) => this.lessons().topLessons(n, now) },
+    judge: async (prompt) => (await brain.judge(prompt, { runId: `lessons-${localDayKey(Date.now())}`, timeoutMs: CONSOLIDATE_TIMEOUT_MS, label: 'Yuri tidying lessons' }))?.text ?? '',
+    thinkerReady: () => brain.statusFor('summary').state === 'ready',
+    brainBusy: () => this.brainBusy(),
+    proposeSection: (section, content) => proposeSection(section, content, this.selfEditDeps()),
+    record: (a) => {
+      if (a.status === 'running') activityLog.record({ kind: 'think', status: 'running', title: a.title, detail: a.detail, refId: a.refId });
+      else activityLog.update(a.refId, { status: a.status, detail: a.detail });
+      if (a.status === 'ok') this.broadcast(this.lessonsStateMessage());
+    },
+  });
   /** Set by stop(): a thinker warm that finishes during shutdown must not start the roller. */
   private stopped = false;
   /** Project studies run on her opencode outside the job manager; a roll-up waits for them too. */
@@ -412,6 +533,8 @@ export class DaemonServer {
     openDb: openReadonlyDb,
     opencode: this.opencodeWatch,
     onStatusChange: () => { void this.agentPlugins.statusMessage().then((m) => this.broadcast(m)).catch(() => {}); },
+    // The user's agent sessions are the 'agent' producer of ambient awareness (agent-forward.ts).
+    awareness: { record: (e) => { if (this.awarenessOn()) this.awareness().record(e); } },
   });
   private connectorEndpoint: ConnectorEndpoint | null = null;
   /** Per-agent caps on yuri_ask_user / yuri_notify; one per daemon so a restarted endpoint keeps them. */
@@ -889,8 +1012,10 @@ export class DaemonServer {
   /** Check for ready roll-ups now, then hourly. index.ts calls this once the thinker has warmed. */
   startPeriodRoller(): void {
     if (this.stopped || this.periodRollerTimer) return;
-    void this.periodRoller.tick();
-    this.periodRollerTimer = setInterval(() => { void this.periodRoller.tick(); }, 60 * 60 * 1000);
+    // The lesson tidy-up goes after the roll-up, never alongside it: one tool-free run at a time.
+    const rollThenTidy = () => { void this.periodRoller.tick().then(() => this.lessonConsolidator.tick()); };
+    rollThenTidy();
+    this.periodRollerTimer = setInterval(rollThenTidy, 60 * 60 * 1000);
     if ((this as any).harnessLearner) {
       void (this as any).harnessLearner.tick();
       (this as any).harnessLearnerTimer = setInterval(() => { void (this as any).harnessLearner.tick(); }, 60 * 60 * 1000);
@@ -906,6 +1031,140 @@ export class DaemonServer {
       console.error('[YURI:daemon] Routines failed to start:', err);
       activityLog.record({ kind: 'error', status: 'failed', title: 'routines · unavailable', detail: describeError(err) });
     }
+  }
+
+  /** Ambient focus watcher (awareness/focus-watcher.ts): polls the frontmost app, deduped,
+   *  into the awareness store — no Gemini. index.ts calls this once, gated out of e2e. */
+  startFocusWatch(): void {
+    if (this.stopped || this.focusWatchStop) return;
+    const awareness = this.config.awareness ?? DEFAULT_AWARENESS_CONFIG;
+    if (!awareness.enabled) return;
+    try {
+      this.pruneAwareness();
+      this.focusWatchStop = startFocusWatch(this.awareness(), { mutedApps: awareness.mutedApps, urls: awareness.urls });
+    } catch (err) {
+      console.error('[YURI:daemon] Focus watcher failed to start:', err);
+      activityLog.record({ kind: 'error', status: 'failed', title: 'focus watcher · unavailable', detail: describeError(err) });
+    }
+  }
+
+  /** Settings changed an awareness switch: stop the watcher and suggestions, then start what is on. */
+  private restartAwareness(): void {
+    if (this.focusWatchStop) { this.focusWatchStop(); this.focusWatchStop = null; }
+    if (this.suggestionsTimer) { clearInterval(this.suggestionsTimer); this.suggestionsTimer = null; }
+    this.suggestions?.stop();
+    this.suggestions = null;
+    // index.ts never starts them in test mode; a Settings change must not either.
+    if (isE2E()) return;
+    this.startFocusWatch();
+    this.startSuggestions();
+  }
+
+  /** Proactive suggestions: the detectors run once a minute over the last 30 min of awareness,
+   *  and the suggestion service gates what they find (budget, cooldown, mid-turn, busy, quiet
+   *  hours, the detector's lesson). Local only — no model call. Gated out of e2e like the watcher. */
+  startSuggestions(): void {
+    if (this.stopped || this.suggestions) return;
+    const awareness = this.config.awareness ?? DEFAULT_AWARENESS_CONFIG;
+    if (!awareness.enabled) return;
+    this.suggestions = new SuggestionService({
+      candidates: () => {
+        const now = Date.now();
+        const { events } = this.awareness().page({ since: now - 30 * 60_000, limit: 200 });
+        return runDetectors(now, events, detectorsOn((this.config.awareness ?? DEFAULT_AWARENESS_CONFIG).detectors));
+      },
+      kv: this.threadStore,
+      lessons: this.lessons(),
+      broadcast: (m) => this.broadcast(m),
+      speak: (text, claim) => this.speechGate?.submit(text, { claim }),
+      hasVoice: () => !!this.activeSession,
+      midTurn: () => this.speechGate?.isResponding ?? false,
+      busy: () => brain.tasks.list().some((t) => !['done', 'failed', 'cancelled', 'blocked'].includes(t.stage)),
+      config: () => (this.config.awareness ?? DEFAULT_AWARENESS_CONFIG).proactive,
+      onLessonsChange: () => this.broadcast(this.lessonsStateMessage()),
+      // Handed to Yuri as a [System] note through the speech gate — never as a typed user turn, so the
+      // agent text in it is not stored as the user's words, replayed, or extracted into a lesson.
+      // Every step she then takes asks on screen as usual. No voice session: no one to hand it to.
+      act: (s) => {
+        if (!this.activeSession || !this.speechGate) return false;
+        this.speechGate.submit(doItPrompt(s));
+        return true;
+      },
+    });
+    this.suggestionsTimer = setInterval(() => this.suggestions?.tick(), 60_000);
+    this.suggestionsTimer.unref?.();
+  }
+
+  /** Ambient screen sampler (awareness/screen-sampler.ts): one stored line per changed
+   *  frame, at most `awareness.screen.dailyCap` a day, latching off for the rest of the
+   *  local day on a quota 429. Frames arrive with the `video` messages, so this is
+   *  started with the focus watcher — one awareness start, one store. Gated out of e2e. */
+  startScreenSampler(): void {
+    if (this.stopped || this.screenSampler) return;
+    // Off unless `awareness.screen.enabled`: each sample spends the text pool memory
+    // extraction and day compaction need (CLAUDE.md §6); the focus rows are the free signal.
+    const awareness = this.config.awareness ?? DEFAULT_AWARENESS_CONFIG;
+    if (!awareness.enabled || !awareness.screen.enabled) return;
+    try {
+      this.screenSampler = new ScreenSampler({
+        store: this.awareness(),
+        dailyCap: awareness.screen.dailyCap,
+        minGapMs: awareness.screen.minGapMin * 60_000,
+        // The quota latch and the day's counter live in the same kv table the
+        // day compactor uses (thread/kv), so a restart that day honours both.
+        kv: this.threadStore,
+        summarize: (frame) => this.summarizeScreenFrame(frame),
+        canCall: () => this.keyPool.keyCount > 0,
+        coolingDown: () => this.keyPool.isExhausted(this.modelGroups().text),
+        scheduleRetry: (rerun) => this.scheduleScreenRetry(rerun),
+        clearRetry: () => this.clearScreenRetry(),
+        record: (a) => activityLog.record(a),
+        now: () => Date.now(),
+      });
+    } catch (err) {
+      console.error('[YURI:daemon] Screen sampler failed to start:', err);
+      activityLog.record({ kind: 'error', status: 'failed', title: 'screen sampler · unavailable', detail: describeError(err) });
+    }
+  }
+
+  /**
+   * ONE call on the memory-model bucket for one captured frame: a single line.
+   * The same pooled text provider memory extraction uses (same bucket, same key
+   * rotation), with the image riding the request — it is discarded with the answer.
+   */
+  private async summarizeScreenFrame(frame: string): Promise<string> {
+    const { provider } = this.resolveTextProvider();
+    const result = await provider.generateStructured({
+      model: '',
+      userText: 'Describe what is on this screen in one short line of at most 12 words. Name the app or the file if you recognise it. Answer only with the JSON.',
+      schema: { type: 'object', properties: { summary: { type: 'string' } }, required: ['summary'] },
+      temperature: 0.1,
+      inlineData: { mimeType: 'image/jpeg', data: frame },
+    });
+    const summary = String(result.data?.summary ?? result.raw ?? '');
+    return summary.replace(/\s+/g, ' ').trim();
+  }
+
+  /** 503 overload: 1, 5 then 15 min — the same ladder memory extraction uses, and
+   *  never for a quota error (a spent daily quota does not come back in minutes). */
+  private scheduleScreenRetry(rerun: () => void): void {
+    if (this.screenRetryTimer) clearTimeout(this.screenRetryTimer);
+    const delay = screenRetryDelayMs(this.screenRetryAttempt);
+    if (delay === null) {
+      this.screenRetryAttempt = 0;
+      return;
+    }
+    const attempt = this.screenRetryAttempt;
+    this.screenRetryAttempt = attempt + 1;
+    if (attempt === 0) {
+      activityLog.record({ kind: 'system', status: 'info', title: 'awareness · screen busy', detail: `Gemini is overloaded — retrying the screen sample in ${Math.round(delay / 60_000)} min.` });
+    }
+    this.screenRetryTimer = setTimeout(() => { this.screenRetryTimer = null; rerun(); }, delay);
+  }
+
+  private clearScreenRetry(): void {
+    if (this.screenRetryTimer) { clearTimeout(this.screenRetryTimer); this.screenRetryTimer = null; }
+    this.screenRetryAttempt = 0;
   }
 
   private routinesStateMessage(): Record<string, unknown> {
@@ -1570,7 +1829,7 @@ export class DaemonServer {
   private handleUpdateSettings(incoming: unknown): void {
     if (!incoming || typeof incoming !== 'object') return;
     const res = applySettings(this.config, incoming as SettingsUpdate);
-    const changed = res.reconnectVoice || res.thinker || res.brain || res.restart.length > 0;
+    const changed = res.reconnectVoice || res.thinker || res.brain || res.awareness || res.restart.length > 0;
     if (changed) this.saveConfig();
     this.broadcast({ type: 'settings_config', settings: settingsDto(this.config), errors: res.errors, restart: res.restart });
     if (res.errors.length) {
@@ -1585,6 +1844,9 @@ export class DaemonServer {
     if (res.restart.length) {
       activityLog.record({ kind: 'system', status: 'info', title: 'settings · restart needed', detail: `Restart Yuri to apply the new ${res.restart.join(' and ')}.` });
     }
+    // The awareness switches apply at once: the watcher restarts with them (asking a browser for its
+    // address only once URLs are on), and suggestions stop or start with the master switch.
+    if (res.awareness) this.restartAwareness();
     // Language, voice and personality are fixed when the voice session connects.
     if (res.reconnectVoice && this.activeSession) void this.reconnectLiveSession('voice settings changed');
     if (changed) activityLog.record({ kind: 'system', status: 'ok', title: 'settings · saved', detail: [res.reconnectVoice && 'voice', res.thinker && 'thinker', res.brain && 'brain', ...res.restart].filter(Boolean).join(', ') });
@@ -1767,9 +2029,21 @@ export class DaemonServer {
 
     persistentMemory.onChange = () => this.memoryGraphChanged();
 
+    // Tables nothing else prunes (spend 180 d, work log 365 d, routine runs 90 d keeping the
+    // newest 50 per routine, day-keyed counters 60 d): at start, then with the hourly prune.
+    const pruneOld = () => {
+      try {
+        const r = pruneRetention(getDb());
+        if (r.spend + r.workLog + r.routineRuns + r.kv + r.vaultBudget > 0) console.log('[YURI:daemon] retention prune:', r);
+      } catch (err) { console.error('[YURI:daemon] retention prune failed:', err); }
+    };
+    pruneOld();
     this.activityPruneTimer = setInterval(() => {
       activityLog.prune();
+      pruneOld();
       this.specialistDecisions.prune(90 * 24 * 60 * 60 * 1000);
+      this.pruneAwareness();
+      try { this.playbookVersions.pruneOlderThan(Date.now() - 30 * 86_400_000); } catch (err) { console.error('[YURI:daemon] playbook versions prune failed:', err); }
     }, 60 * 60 * 1000);
 
     activityLog.onChange = (event) => {
@@ -1804,6 +2078,9 @@ export class DaemonServer {
         this.calendarGlanceMessage(),
         this.tasksStateMessage(),
         { type: 'brain_tasks', tasks: brain.tasks.list() },
+        ...(this.suggestions?.pending() ?? []).map((suggestion) => ({ type: 'suggestion', suggestion })),
+        this.lessonsStateMessage(),
+        this.playbookChangesMessage(),
         { type: 'mcp_servers_update', servers: this.mcpManager.getStatus() },
         { type: 'project_dirs', dirs: this.config.projectDirs || [] },
         { type: 'engagement_config', config: this.publicEngagementConfig() },
@@ -2283,6 +2560,21 @@ export class DaemonServer {
       sessionInfo: (sid) => brain.sessionInfo(sid),
       connectorsContext: () => this.connectorHub ? connectorsThinkerContext(connectorsPromptInput(this.connectorHub.views())) : '',
       harnessEnabled: () => isHarnessEnabled(this.config.ai),
+      aroundYou: () => this.aroundYouText(),
+      learn: async (text) => {
+        const answer = learnLesson(this.lessons(), text, Date.now());
+        this.broadcast(this.lessonsStateMessage());
+        return answer;
+      },
+      selfEdit: (edit) => applySelfEdit(edit, this.selfEditDeps()),
+      lessons: () => this.lessonsText(),
+      whatHappened: async (range) => {
+        // Off means off: the timeline is not read either, including rows from before it was turned off.
+        if (!this.awarenessOn()) return 'Ambient awareness is turned off, so there is no timeline to read.';
+        const r = whatHappenedRange(range, Date.now());
+        if ('error' in r) return r.error;
+        return formatWhatHappened(this.awareness().between(r.from, r.to), { query: range.query }).join('\n');
+      },
       projectBrief: async (dir, task) => this.projectHooks.briefFor?.(dir, task),
       userName: () => this.personStore.getOwner()?.displayName ?? undefined,
       saveMemory: (content, key, type) => saveMemoryFor(content, key, type),
@@ -3028,10 +3320,9 @@ ${agentsPromptBlock(agents)}` }] }],
         throw new Error('RESOURCE_EXHAUSTED: Gemini text pool exhausted');
       }
       try {
-        const text = (req.systemPrompt ? `${req.systemPrompt}\n\n` : '') + req.userText;
         const response = await this.clientForKey(choice.keyIndex).models.generateContent({
           model: choice.model,
-          contents: [{ role: 'user', parts: [{ text }] }],
+          contents: [{ role: 'user', parts: requestContents(req) }],
           config: { responseMimeType: 'application/json', responseSchema: req.schema, temperature: req.temperature ?? 0.2 },
         });
         this.usageMeter.record('gemini', choice.model, this.tokensOf(response), 'memory');
@@ -3342,6 +3633,8 @@ ${agentsPromptBlock(agents)}` }] }],
       connectorsContext: connectorsPromptBlock(connectorsInput),
       voiceMode: buildVoiceModeBlock(this.publicEngagementConfig()),
       conversationSoFar: soFar.text,
+      aroundYou: this.aroundYouText(),
+      lessons: this.lessonsText(),
       activeProject,
       recentWork,
     });
@@ -4040,6 +4333,26 @@ ${agentsPromptBlock(agents)}` }] }],
         break;
       }
 
+      // "Changed by Yuri · Undo" on a playbook change: restores the exact file, only if nothing changed since.
+      case 'undo_playbook_change':
+        if (typeof payload.versionId === 'number') {
+          const r = undoPlaybookChange(payload.versionId, this.selfEditDeps());
+          if (!r.ok) this.send(ws, { type: 'error', message: r.error });
+        }
+        break;
+
+      // The "What I've learned" list: Delete removes a lesson for good; there is no editing.
+      case 'delete_lesson':
+        if (typeof payload.id === 'number' && this.lessons().delete(payload.id)) this.broadcast(this.lessonsStateMessage());
+        break;
+
+      // A suggestion card's buttons (Do it / Show me / Not now / helpful / not helpful).
+      case 'suggestion_feedback':
+        if (typeof payload.id === 'string' && ['do', 'show', 'not_now', 'helpful', 'not_helpful'].includes(payload.action)) {
+          this.suggestions?.feedback(payload.id, payload.action as SuggestionAction);
+        }
+        break;
+
       // The Cancel button on an In-motion row: a running think or job (a roll-up or finished task is not).
       case 'cancel_brain_task':
         if (typeof payload.taskId === 'string') brain.cancelTask(payload.taskId, (id) => jobManager.cancel(id));
@@ -4152,15 +4465,18 @@ ${agentsPromptBlock(agents)}` }] }],
         // flag tracks which window owns AUDIO, and only the dashboard ever
         // captures the screen. Gating on it meant clicking the tray silently
         // stopped Yuri seeing the screen the dashboard was still sharing.
-        if (!session) return;
-        if (payload.data) {
-          // Remember the latest frame so it can be bound to the next addressed
-          // turn (manual activity detection means loose frames aren't tied to a turn).
-          this.lastVideoFrame = payload.data;
-          session.sendRealtimeInput({
-            video: { data: payload.data, mimeType: 'image/jpeg' },
-          });
-        }
+        if (!payload.data) break;
+        // Ambient awareness samples from this frame too, voice session or not:
+        // the sampler holds the frame for the length of its ONE memory-model
+        // call and records nothing but a one-line summary. Never rejects.
+        void this.screenSampler?.offer(payload.data);
+        if (!session) break;
+        // Remember the latest frame so it can be bound to the next addressed
+        // turn (manual activity detection means loose frames aren't tied to a turn).
+        this.lastVideoFrame = payload.data;
+        session.sendRealtimeInput({
+          video: { data: payload.data, mimeType: 'image/jpeg' },
+        });
         break;
 
       case 'tool_response':
@@ -5096,6 +5412,16 @@ ${agentsPromptBlock(agents)}` }] }],
           } catch (err) { this.reportVaultError(err); }
         }
         if (result.state) this.writeYuriFile(WORKING_STATE_FILE, `${result.state.trim()}\n`);
+        if (result.lessons.length) {
+          // Corrections the user spoke, from the same extraction call (no extra request). An exact
+          // repeat of an active lesson is the same row (lesson-store dedupes by text).
+          try {
+            const at = window[window.length - 1]?.ts ?? Date.now();
+            for (const text of result.lessons) this.lessons().record({ text, source: 'spoken', ts: at });
+            activityLog.record({ kind: 'system', status: 'ok', title: 'memory · lessons', detail: `Learned from what you said: ${result.lessons.join(' · ').slice(0, 200)}` });
+            this.broadcast(this.lessonsStateMessage());
+          } catch (err) { console.error('[YURI:daemon] lessons not saved:', err); }
+        }
         const row = sessionSummaryRow(window, result.summary);
         if (row) { this.threadStore.addSessionSummary(row); wroteSummary = true; }
 
@@ -5321,6 +5647,11 @@ ${agentsPromptBlock(agents)}` }] }],
     if (this.specialistsPromptTimer) { clearTimeout(this.specialistsPromptTimer); this.specialistsPromptTimer = null; }
     if (this.backfillTimer) { clearInterval(this.backfillTimer); this.backfillTimer = null; }
     if (this.activityPruneTimer) { clearInterval(this.activityPruneTimer); this.activityPruneTimer = null; }
+    if (this.focusWatchStop) { this.focusWatchStop(); this.focusWatchStop = null; }
+    this.screenSampler?.stop();
+    if (this.suggestionsTimer) { clearInterval(this.suggestionsTimer); this.suggestionsTimer = null; }
+    this.suggestions?.stop();
+    if (this.screenRetryTimer) { clearTimeout(this.screenRetryTimer); this.screenRetryTimer = null; }
     if (this.periodRollerTimer) { clearInterval(this.periodRollerTimer); this.periodRollerTimer = null; }
     if (this.harnessLearnerTimer) { clearInterval(this.harnessLearnerTimer); this.harnessLearnerTimer = null; }
     this.compactor.stop();

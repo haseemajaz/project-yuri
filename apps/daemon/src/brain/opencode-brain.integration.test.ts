@@ -1,5 +1,5 @@
 /**
- * Live integration test against the REAL pinned opencode 2.1.2. Skipped unless YURI_OPENCODE_IT=1:
+ * Live integration test against the REAL pinned opencode (OPENCODE_VERSION). Skipped unless YURI_OPENCODE_IT=1:
  *
  *   YURI_OPENCODE_IT=1 pnpm --filter @yuri/daemon exec vitest run src/brain/opencode-brain.integration.test.ts
  *
@@ -93,7 +93,7 @@ async function until<T>(read: () => Promise<T>, ok: (v: T) => boolean, ms = 30_0
   }
 }
 
-describe.skipIf(!IT)('opencode brain against the real pinned 2.1.2', () => {
+describe.skipIf(!IT)('opencode brain against the real pinned opencode', () => {
   const realHome = process.env.HOME;
   const realXdgConfig = process.env.XDG_CONFIG_HOME;
   /** Puts an env var back as it was: deleted when it was unset (assigning undefined stores "undefined"). */
@@ -221,7 +221,8 @@ describe.skipIf(!IT)('opencode brain against the real pinned 2.1.2', () => {
     const c = await brain.ensureServer();
     expect(c, `start failed: ${JSON.stringify(brain.status)}`).not.toBeNull();
     client = c!;
-    expect(brain.status).toEqual({ state: 'ready', binary: path.join(home, '.yuri', 'opencode', '2.1.2', 'opencode') });
+    const { OPENCODE_VERSION } = await import('./opencode-binary');
+    expect(brain.status).toEqual({ state: 'ready', binary: path.join(home, '.yuri', 'opencode', OPENCODE_VERSION, 'opencode') });
     expect(listening(serverPort)).toBe(true);
     const web = await brain.webAccess();
     expect(web?.url).toBe(`http://127.0.0.1:${serverPort}`);

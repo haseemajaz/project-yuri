@@ -3,6 +3,7 @@ import { useSettingsStore, type SettingsConfig, type SettingsUpdate } from '../.
 import { useVaultStore } from '../../stores/vault'
 import { useConnectionStore } from '../../stores/connection'
 import { useThinkerStore } from '../../stores/thinker'
+import { useLessonsStore } from '../../stores/lessons'
 import {
   addFallback, agentOptions, capabilityNotes, draftForAgent, effortOptions, fallbackCandidates, fromSetting, MAX_FALLBACKS,
   opencodeOnly, setTierModel, toUpdate, withLiveStatus,
@@ -405,5 +406,92 @@ export function NotchSettingsSection() {
         onChange={set}
       />
     </Section>
+  )
+}
+
+const LESSON_SOURCE: Record<string, string> = { spoken: 'you said so', ui: 'your feedback', implicit: 'how her offers landed', yuri: 'she noted it herself' }
+
+/**
+ * What Yuri learned from feedback (daemon lesson store). Shown so it is never a hidden
+ * profile: each one says where it came from and how it scores, and Delete removes it for
+ * good. Only lessons that score above zero reach her prompt.
+ */
+export function LessonsSettings({ onSend }: { onSend: (msg: Record<string, unknown>) => void }) {
+  const lessons = useLessonsStore((st) => st.lessons)
+  if (lessons === null) return null
+  return (
+    <>
+      <PlaybookChanges onSend={onSend} />
+      {lessons.length === 0
+        ? <p className="fhint" style={{ marginTop: 0 }}>Nothing yet. Corrections you give her, and how her offers land, show up here.</p>
+        : <LessonList lessons={lessons} onSend={onSend} />}
+    </>
+  )
+}
+
+function LessonList({ lessons, onSend }: { lessons: NonNullable<ReturnType<typeof useLessonsStore.getState>['lessons']>; onSend: (msg: Record<string, unknown>) => void }) {
+  return (
+    <ul className="lessons">
+      {lessons.map((l) => (
+        <li key={l.id} className="lesson">
+          <div className="lesson-text selectable">{l.text}</div>
+          <div className="lesson-meta">
+            {LESSON_SOURCE[l.source] ?? l.source} · {l.score > 0 ? `score ${l.score}` : 'not used'}
+            {l.helpful + l.not_helpful > 0 && ` · ${l.helpful} helpful, ${l.not_helpful} not`}
+          </div>
+          <button type="button" className="btn danger" onClick={() => onSend({ type: 'delete_lesson', id: l.id })} aria-label={`Delete lesson: ${l.text}`}>
+            Delete
+          </button>
+        </li>
+      ))}
+    </ul>
+  )
+}
+
+/** "Changed by Yuri · Undo": her own playbook edits from the last 7 days. Undo restores the file
+ *  exactly as it was, and the daemon refuses it (with a message) if the playbook changed since. */
+function PlaybookChanges({ onSend }: { onSend: (msg: Record<string, unknown>) => void }) {
+  const changes = useLessonsStore((st) => st.changes)
+  if (changes.length === 0) return null
+  return (
+    <ul className="lessons playbook-changes">
+      {changes.map((c) => (
+        <li key={c.id} className="lesson">
+          <div className="lesson-text">
+            Changed by Yuri · {c.kind === 'append' ? 'added' : 'rewrote'} the “{c.section}” section of her playbook
+          </div>
+          <div className="lesson-meta">
+            {new Date(c.ts).toLocaleString([], { weekday: 'short', hour: '2-digit', minute: '2-digit' })}
+            {c.revertedAt !== undefined && ' · undone'}
+          </div>
+          {c.revertedAt === undefined && (
+            <button type="button" className="btn" onClick={() => onSend({ type: 'undo_playbook_change', versionId: c.id })}>Undo</button>
+          )}
+        </li>
+      ))}
+    </ul>
+  )
+}
+
+/**
+ * Settings → Awareness. What she notices around you stays on this Mac (30 days, frames never stored).
+ * Browser page addresses are a separate opt-in: an address can carry an id, and the first lookup makes
+ * macOS ask for permission to control that browser — so the prompt only ever follows this switch.
+ */
+export function AwarenessSettings({ settings, onSave }: Props) {
+  const a = settings.awareness ?? { enabled: true, urls: false }
+  return (
+    <>
+      <Switch
+        id="awareness-enabled" title="Notice what I'm working on" checked={a.enabled}
+        sub="The app and window title in front of you, and your agent sessions' notable moments. Kept on this Mac for 30 days; she uses it to answer “what was I doing?” and to offer help."
+        onChange={(v) => onSave({ awareness: { enabled: v } })}
+      />
+      <Switch
+        id="awareness-urls" title="Include browser page addresses" checked={a.enabled && a.urls} disabled={!a.enabled}
+        sub="Safari, Chrome and Arc only, without the part after “?”. macOS will ask once per browser for permission to read its address."
+        onChange={(v) => onSave({ awareness: { urls: v } })}
+      />
+    </>
   )
 }

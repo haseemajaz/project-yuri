@@ -168,6 +168,19 @@ describe('DaemonAgentWatch · hooks', () => {
     expect(of('permission_request')).toEqual([])
   })
 
+  it('forwards a started session and an approval ask to awareness, never the tool arguments', async () => {
+    writeSettings()
+    const awareness: Array<Record<string, any>> = []
+    const { w } = setup({ extra: { awareness: { record: (e) => { awareness.push(e as Record<string, any>) } } } })
+    await w.start()
+    await post('claude', { session_id: 's1', cwd: '/tmp/p', hook_event_name: 'UserPromptSubmit' })
+    await until(() => awareness.some((e) => e.summary === 'Claude Code started in /tmp/p'))
+    void post('claude', { ...claudePerm, tool_input: { command: 'rm -rf /secret' } }, '1')
+    await until(() => awareness.some((e) => e.summary === 'Claude Code asked approval for Bash'))
+    expect(awareness.every((e) => e.kind === 'agent' && e.sessionKey === 'claude:s1')).toBe(true)
+    expect(JSON.stringify(awareness)).not.toContain('/secret')
+  })
+
   it('broadcasts agent_sessions_state, debounced', async () => {
     writeSettings()
     const { w, of } = setup()

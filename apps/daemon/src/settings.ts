@@ -9,7 +9,7 @@
 // any change made in the UI to a value .env also set.
 
 import { parseBrainSetting } from './brain/brain-choice';
-import { DEFAULT_SYSTEM_PROMPT, GEMINI_LIVE_VOICES, type HarnessConfig, type SettingsDto, type YuriConfig } from '@yuri/shared-types';
+import { DEFAULT_AWARENESS_CONFIG, DEFAULT_SYSTEM_PROMPT, GEMINI_LIVE_VOICES, type HarnessConfig, type SettingsDto, type YuriConfig } from '@yuri/shared-types';
 
 type Env = Record<string, string | undefined>;
 
@@ -77,6 +77,7 @@ export function settingsDto(c: YuriConfig): SettingsDto {
     ...(c.ai.brain ? { brain: c.ai.brain } : {}),
     ...(c.ai.harness !== undefined ? { harness: c.ai.harness } : {}),
     opencode: { port: c.opencode?.port },
+    awareness: { enabled: (c.awareness ?? DEFAULT_AWARENESS_CONFIG).enabled, urls: (c.awareness ?? DEFAULT_AWARENESS_CONFIG).urls },
   };
 }
 
@@ -90,6 +91,8 @@ export interface SettingsUpdate {
   harness?: unknown;
   /** `port: null` (or '') clears it back to "pick a free port". */
   opencode?: { port?: number | string | null };
+  /** Settings → Awareness switches. */
+  awareness?: { enabled?: boolean; urls?: boolean };
 }
 
 export interface SettingsApplied {
@@ -102,6 +105,8 @@ export interface SettingsApplied {
   brain: boolean;
   /** Takes effect only after Yuri restarts (ports, host). */
   restart: string[];
+  /** An awareness switch changed (the watchers restart with it). */
+  awareness: boolean;
 }
 
 // '~' leads opencode's OpenRouter "latest" aliases (~anthropic/claude-sonnet-latest);
@@ -147,7 +152,7 @@ export function parseHarnessSetting(v: unknown): { ok: true; harness: boolean | 
  * were and reported; valid ones are applied, so one bad field does not lose the rest.
  */
 export function applySettings(c: YuriConfig, u: SettingsUpdate): SettingsApplied {
-  const res: SettingsApplied = { errors: [], reconnectVoice: false, thinker: false, brain: false, restart: [] };
+  const res: SettingsApplied = { errors: [], reconnectVoice: false, thinker: false, brain: false, restart: [], awareness: false };
 
   if (u.server?.port !== undefined && u.server.port !== c.server.port) {
     const p = toPort(u.server.port);
@@ -206,6 +211,17 @@ export function applySettings(c: YuriConfig, u: SettingsUpdate): SettingsApplied
     if (!parsed.ok) res.errors.push(parsed.error);
     else if (parsed.harness === null) delete c.ai.harness;
     else c.ai.harness = parsed.harness;
+  }
+
+  if (u.awareness) {
+    const cur = c.awareness ?? { ...DEFAULT_AWARENESS_CONFIG };
+    for (const key of ['enabled', 'urls'] as const) {
+      const v = u.awareness[key];
+      if (v === undefined) continue;
+      if (typeof v !== 'boolean') { res.errors.push(`awareness.${key} must be true or false.`); continue; }
+      if (cur[key] !== v) { cur[key] = v; res.awareness = true; }
+    }
+    c.awareness = cur;
   }
 
   if (u.opencode && 'port' in u.opencode) {

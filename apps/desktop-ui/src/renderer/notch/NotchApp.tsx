@@ -1,12 +1,11 @@
 import { useEffect, useLayoutEffect, useReducer, useRef, useState, type CSSProperties, type MouseEvent as ReactMouseEvent, type PointerEvent } from 'react'
-import { BANNER_MS, bannerFor, foldedWidth, isDoubleClick, isDrag, notchPlacement, type NotchSession } from '@yuri/agent-watch'
+import { BANNER_MS, bannerFor, foldedWidth, isDoubleClick, isDrag, notchPlacement, stateCounts, type NotchSession } from '@yuri/agent-watch'
 import { useDaemonSocket } from '../hooks/useDaemonSocket'
 import { useSharedSession } from '../hooks/useSharedSession'
 import { useWakeWord } from '../hooks/useWakeWord'
 import { useWakeWordSync } from '../hooks/useWakeWordSync'
 import { useAudioStore } from '../stores/audio'
 import { useConnectionStore } from '../stores/connection'
-import { useConversationStore } from '../stores/conversation'
 import { subscribeMicMuted } from '../lib/mute'
 import { playWakeUpChime } from '../lib/chime'
 import {
@@ -15,10 +14,10 @@ import {
 } from './notch-ui-state'
 import { useYuriNotchHost } from './useYuriNotchHost'
 import { useCompanionConvo } from './useCompanionConvo'
-import { bubbleLine, companionMood, companionView, HOLD_MS, holdFires, lingerRemaining, suppressClickAfter, type Convo } from './companion-state'
+import { companionView, HOLD_MS, holdFires, lingerRemaining, suppressClickAfter } from './companion-state'
 import { CompanionStage } from './CompanionStage'
-import type { NotchHostYuri } from './host'
-import { Banner, CompanionBubble, Folded, foldedSize, MORPH_MS, NotchShape, shapeSize, type NotchLayoutUI } from './NotchViews'
+import { Banner, EyesLip, Folded, foldedSize, MORPH_MS, NotchEyes, NotchShape, shapeSize, type NotchLayoutUI } from './NotchViews'
+import { compactSize, eyesState, gazeOffset, notchPresence, type NotchPresence, type PresenceInput } from './presence'
 import { OpenPanel } from './NotchPanel'
 import { NotchSettingsView } from './NotchSettingsView'
 import { FirstRunCard } from './FirstRunCard'
@@ -36,14 +35,6 @@ interface NotchBridge {
   resetNotchPosition?: () => void
 }
 const bridge = (): NotchBridge => (window as unknown as { yuri?: NotchBridge }).yuri ?? {}
-
-/** The bubble's content; it alone follows the live transcript, so a word does not re-render the whole notch. */
-function LiveBubble({ yuri, convo, top }: { yuri: NotchHostYuri; convo: Convo; top: number }) {
-  const user = useConversationStore((s) => s.userTranscript)
-  const said = useConversationStore((s) => s.yuriTranscript)
-  const mood = companionMood({ voice: yuri.state, convo, agent: 'none', idleMs: 0, poke: false })
-  return <CompanionBubble yuri={yuri} mood={mood} line={bubbleLine(convo, user, said, 48)} top={top} />
-}
 
 /**
  * The notch window. When the notch is on it replaces the tray window, so it also takes
@@ -95,8 +86,9 @@ export default function NotchApp() {
     voiceOn: !!voiceOn, mainFocused: host.mainFocused, convo: convoState.convo, quietSince: convoState.quietSince,
     now: clock, notchOpen: ui.view === 'open',
   })
-  const wantBubble = companion === 'bubble'
-  useEffect(() => { dispatch({ type: 'companion', show: wantBubble }, 'other') }, [wantBubble, ui.view])
+  // The talking bubble (her orb + a line of what is said) is retired: the eyes in the compact
+  // notch show her listening and speaking instead, without covering the screen. companionView
+  // still drives the folded strip's breathing cue.
 
   const lastView = useRef(ui.view)
   useEffect(() => {
@@ -130,6 +122,29 @@ export default function NotchApp() {
     return () => { offLayout?.(); offCommand?.() }
   }, [])
 
+  // How much of the folded notch shows, from the pointer (presence.ts). The handler below
+  // reads its inputs from this ref, so it is set every render and the handler never goes stale.
+  const [presence, setPresence] = useState<NotchPresence>('eyes')
+  const presenceRef = useRef<NotchPresence>('eyes')
+  const presenceInput = useRef<Omit<PresenceInput, 'cursor' | 'prev'> & { eyesY: number } | null>(null)
+  const cursorRef = useRef<{ x: number; y: number } | null>(null)
+  const gazeRef = useRef<HTMLSpanElement>(null)
+  const recomputePresence = () => {
+    const i = presenceInput.current
+    if (!i) return
+    const next = notchPresence({ ...i, cursor: cursorRef.current, prev: presenceRef.current })
+    if (next !== presenceRef.current) { presenceRef.current = next; setPresence(next) }
+    const c = cursorRef.current
+    const g = gazeRef.current
+    if (g) {
+      const o = c ? gazeOffset(c.x - i.centreX, c.y - i.eyesY) : { x: 0, y: 0 }
+      g.style.setProperty('--gx', `${o.x.toFixed(2)}px`)
+      g.style.setProperty('--gy', `${o.y.toFixed(2)}px`)
+    }
+  }
+  const recomputeRef = useRef(recomputePresence)
+  recomputeRef.current = recomputePresence
+
   // Click-through everywhere except what is drawn; hover only over the notch itself
   // (resting on a banner must not pop the panel open).
   useEffect(() => {
@@ -142,8 +157,16 @@ export default function NotchApp() {
       if (hit !== interactive) { interactive = hit; bridge().setNotchInteractive?.(hit) }
       if (hover !== hovering) { hovering = hover; dispatch({ type: 'pointer', inside: hover }, 'pointer') }
     }
-    const onMove = (e: MouseEvent) => update(e.target)
-    const onLeave = () => update(null)
+    const onMove = (e: MouseEvent) => {
+      update(e.target)
+      cursorRef.current = { x: e.clientX, y: e.clientY }
+      recomputeRef.current()
+    }
+    const onLeave = () => {
+      update(null)
+      cursorRef.current = null
+      recomputeRef.current()
+    }
     const onKey = (e: KeyboardEvent) => { if (e.key === 'Escape') dispatch({ type: 'escape' }, 'command') }
     document.addEventListener('mousemove', onMove)
     document.documentElement.addEventListener('mouseleave', onLeave)
@@ -193,12 +216,6 @@ export default function NotchApp() {
     return () => clearTimeout(t)
   }, [open])
   const isBubble = ui.view === 'companion'
-  const [bubbleMounted, setBubbleMounted] = useState(isBubble)
-  useEffect(() => {
-    if (isBubble) { setBubbleMounted(true); return }
-    const t = setTimeout(() => setBubbleMounted(false), MORPH_MS)
-    return () => clearTimeout(t)
-  }, [isBubble])
   const panelRef = useRef<HTMLDivElement>(null)
   const [panelHeight, setPanelHeight] = useState(0)
   useLayoutEffect(() => {
@@ -291,21 +308,47 @@ export default function NotchApp() {
     dispatch({ type: 'command', command: 'open' }, 'pointer')
   }
 
-  if (!layout) return null
+  const forced = open || isBubble || dragging || !!banner || host.sessions.some((s) => s.pending.length > 0)
+  // Something must be seen (or the pointer is mid-press): re-decide without waiting for a mouse move.
+  useEffect(() => { recomputeRef.current() }, [forced, layout, dragOffset])
+
+  if (!layout) {
+    presenceInput.current = null
+    return null
+  }
   const size = foldedSize(layout)
   const bubble = ui.view === 'companion'
   const foldedX = dragOffset ?? layout.shapeOffsetX ?? 0
+  const compact = presence === 'full' ? null : compactSize(layout, presence)
+  presenceInput.current = {
+    centreX: window.innerWidth / 2 + foldedX,
+    layout,
+    fullWidth: size.width,
+    forced,
+    eyesY: layout.hasNotch ? layout.notchHeight + 8 : 10,
+  }
+  const counts = stateCounts(host.sessions)
+  const eyes = (
+    <NotchEyes
+      state={eyesState({ voice: host.yuri?.state, muted: !!host.yuri?.muted, asks: counts.asks > 0, working: counts.working > 0 })}
+      body={host.yuri?.body ?? 'none'}
+      gazeRef={gazeRef}
+    />
+  )
+  const lipHeight = layout.hasNotch && compact ? compact.lip : 0
   const shapeX = open ? layout.openPanelOffsetX ?? 0 : foldedX
   // Keep the banner inside the window (it is 400 px wide, the window as wide as the display).
   const bannerMax = Math.max(0, (window.innerWidth - 400) / 2 - 8)
   const bannerX = Math.max(-bannerMax, Math.min(bannerMax, foldedX))
   const stageStyle = { '--notch-h': `${layout.notchHeight}px`, '--banner-x': `${bannerX}px` } as CSSProperties
-  const asks = host.sessions.some((s) => s.pending.length > 0)
+  const asks = counts.asks > 0
 
   return (
     <div className="notch-stage" style={stageStyle}>
       <NotchShape
-        size={shapeSize(open, size, panelHeight, bubble)}
+        size={compact ?? shapeSize(open, size, panelHeight, bubble)}
+        presence={presence}
+        lip={layout.hasNotch ? <EyesLip height={lipHeight}>{eyes}</EyesLip> : undefined}
         open={open}
         asks={asks}
         bubble={bubble}
@@ -318,7 +361,7 @@ export default function NotchApp() {
         onPointerUp={onShapeUp}
       >
         <Folded sessions={host.sessions} yuri={host.yuri} cue={companion !== 'none'} />
-        {bubbleMounted && host.yuri && <LiveBubble yuri={host.yuri} convo={convoState.convo} top={size.height} />}
+        {!layout.hasNotch && <div className="notch-eyes-tab">{eyes}</div>}
         {panelMounted && (
           <div className="notch-panel-wrap" ref={panelRef}>
             <OpenPanel
@@ -335,7 +378,7 @@ export default function NotchApp() {
       {banner && ui.view === 'folded' && (
         <Banner
           item={banner}
-          top={size.top + size.height + 8}
+          top={size.top + (compact ? compact.height + lipHeight : size.height) + 8}
           onHover={(inside) => bannerDispatch({ type: 'hover', inside })}
           onOpen={() => { bannerDispatch({ type: 'clear' }); dispatch({ type: 'command', command: 'open' }, 'pointer') }}
           onDismiss={() => bannerDispatch({ type: 'clear' })}

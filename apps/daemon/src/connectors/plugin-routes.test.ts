@@ -153,6 +153,74 @@ describe('plugin routes', () => {
     expect(await deps.brief('ses_think')).toContain('You work for Yuri');
   });
 
+  it('what_happened passes the range and query through, and is refused for a summary session', async () => {
+    const whatHappened = vi.fn(async () => '15:00 · Xcode');
+    const deps = createPluginDeps(sources({ sessionKind: async (s) => (s === 'sum' ? 'summary' : 'think'), whatHappened }));
+    expect(await handlePluginCall('what_happened', { sessionID: 'ses', at: '2026-11-02T15:00', query: 'xcode', stray: 1 }, deps)).toEqual({ status: 200, json: { value: '15:00 · Xcode' } });
+    expect(whatHappened).toHaveBeenCalledWith({ at: '2026-11-02T15:00', from: undefined, to: undefined, query: 'xcode' });
+    expect((await handlePluginCall('what_happened', { sessionID: 'sum' }, deps)).json).toEqual({ error: expect.any(String) });
+    expect(whatHappened).toHaveBeenCalledTimes(1);
+  });
+
+  it('learn and self_edit are refused from jobs and routines (they read untrusted content); only her thinks may', async () => {
+    const learn = vi.fn(async () => 'Learned.');
+    const selfEdit = vi.fn(async () => 'Added.');
+    const deps = createPluginDeps(sources({ sessionKind: async (s) => (s === 'job' ? 'job' : s === 'routine' ? 'routine' : 'think'), learn, selfEdit }));
+    for (const sid of ['job', 'routine']) {
+      expect((await handlePluginCall('learn', { sessionID: sid, text: 'x' }, deps)).json).toEqual({ error: expect.stringMatching(/only/i) });
+      expect((await handlePluginCall('self_edit', { sessionID: sid, file: 'playbook', section: 'a', content: 'b' }, deps)).json).toEqual({ error: expect.stringMatching(/only/i) });
+    }
+    expect(learn).not.toHaveBeenCalled();
+    expect(selfEdit).not.toHaveBeenCalled();
+  });
+
+  it('what_happened is refused from a specialist run (the user\'s timeline is not its business)', async () => {
+    const whatHappened = vi.fn(async () => 'x');
+    const deps = createPluginDeps(sources({ sessionKind: async () => 'job', sessionSpecialistId: async (s) => (s === 'spec' ? 'sp1' : undefined), whatHappened }));
+    expect((await handlePluginCall('what_happened', { sessionID: 'spec' }, deps)).json).toEqual({ error: expect.any(String) });
+    expect(whatHappened).not.toHaveBeenCalled();
+  });
+
+  it('learn and self_edit pass through for her own sessions and are refused for roll-ups and specialist runs', async () => {
+    const learn = vi.fn(async () => 'Learned.');
+    const selfEdit = vi.fn(async () => 'Added.');
+    const deps = createPluginDeps(sources({
+      sessionKind: async (s) => (s === 'sum' ? 'summary' : 'think'),
+      sessionSpecialistId: async (s) => (s === 'spec' ? 'sp1' : undefined),
+      learn, selfEdit,
+    }));
+    expect((await handlePluginCall('learn', { sessionID: 'ses', text: 'Deploy with pnpm.' }, deps)).json).toEqual({ value: 'Learned.' });
+    expect(learn).toHaveBeenCalledWith('Deploy with pnpm.');
+    expect((await handlePluginCall('self_edit', { sessionID: 'ses', file: 'playbook', section: 'Deploys', content: 'use pnpm' }, deps)).json).toEqual({ value: 'Added.' });
+    expect(selfEdit).toHaveBeenCalledWith({ file: 'playbook', section: 'Deploys', content: 'use pnpm' });
+    for (const sid of ['sum', 'spec']) {
+      expect((await handlePluginCall('learn', { sessionID: sid, text: 'x' }, deps)).json).toEqual({ error: expect.any(String) });
+      expect((await handlePluginCall('self_edit', { sessionID: sid, file: 'playbook', section: 'a', content: 'b' }, deps)).json).toEqual({ error: expect.any(String) });
+    }
+    expect(learn).toHaveBeenCalledTimes(1);
+    expect(selfEdit).toHaveBeenCalledTimes(1);
+  });
+
+  it('brief carries the around-you block for a think only, never a job, specialist or summary', async () => {
+    const deps = createPluginDeps(sources({
+      sessionKind: async (s) => (s === 'job' ? 'job' : s === 'summary' ? 'summary' : 'think'),
+      aroundYou: () => '## Around you (last ~90 min)\n- 14:00– · Xcode · 5 min',
+    }));
+    expect(await deps.brief('think')).toContain('## Around you');
+    expect(await deps.brief('job')).not.toContain('## Around you');
+    expect(await deps.brief('summary')).toBe('');
+  });
+
+  it('brief carries the lessons for thinks and jobs alike, never for a summary', async () => {
+    const deps = createPluginDeps(sources({
+      sessionKind: async (s) => (s === 'job' ? 'job' : s === 'summary' ? 'summary' : 'think'),
+      lessons: () => "## What I've learned — corrected approaches\n- Deploy with pnpm, not npm.",
+    }));
+    expect(await deps.brief('think')).toContain('Deploy with pnpm');
+    expect(await deps.brief('job')).toContain('Deploy with pnpm');
+    expect(await deps.brief('summary')).toBe('');
+  });
+
   it('brief carries the roster for a think session and not for a summary', async () => {
     const deps = createPluginDeps(sources({
       sessionKind: async (session) => session === 'summary' ? 'summary' : 'think',

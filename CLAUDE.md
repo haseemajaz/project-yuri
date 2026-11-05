@@ -114,6 +114,10 @@ Quick local typecheck of one app without turbo overhead:
 | Team decisions | `apps/desktop-ui/src/renderer/components/views/team/DecisionsTab.tsx`; pure `lib/team/decisions.ts` |
 | Routine store (tables + queries) | `packages/memory-engine/src/routine-store.ts` |
 | Routines view, form, result card, store | `apps/desktop-ui/src/renderer/components/views/{RoutinesView,RoutineForm}.tsx`, `components/RoutineResultCard.tsx` (mounted by `Dashboard.tsx`), `stores/routines.ts` |
+| Ambient awareness: focus watcher (+ window-title document / browser URL), agent-session forwarder, opt-in screen sampler, "Around you" block, `yuri_what_happened` | `apps/daemon/src/awareness/{focus-dedupe,focus-detail,focus-watcher,agent-forward,frame-hash,sampler-policy,screen-sampler,context-block,what-happened}.ts`; store `packages/memory-engine/src/awareness-store.ts` (table `awareness_events`, 30 d); config `packages/shared-types/src/awareness.ts` (`awareness` section) |
+| Proactive suggestions (pure detectors, gate, service) and their cards | `apps/daemon/src/awareness/{detectors,suggestion-service}.ts`; renderer `lib/suggestions.ts`, `stores/suggestions.ts`, `components/SuggestionCard.tsx` |
+| Lessons (store + score, prompt block, `yuri_learn`, `yuri_self_edit`, weekly consolidator) and the What I've learned list | `apps/daemon/src/lessons/{lesson-score,lessons-block,self-edit,consolidator}.ts`; stores `packages/memory-engine/src/{lesson-store,playbook-version-store}.ts`; renderer `stores/lessons.ts`, `LessonsSettings` in `components/views/SettingsSections.tsx` |
+| Retention for tables nothing else prunes (spend, work log, routine runs, day-keyed counters) | `packages/memory-engine/src/retention.ts`; run hourly from `server.ts` |
 | Electron main (windows, tray, screen capture, daemon spawn) | `apps/desktop-ui/src/main/index.ts` |
 | Renderer UI shell (rail · stage · orb · dock) | `apps/desktop-ui/src/renderer/components/{shell,views,ui}` |
 | Memory vault (files, index, Obsidian) | `apps/daemon/src/vault/*` |
@@ -279,7 +283,7 @@ answered on the user's own service), then `yuri-` (the brokers), else Yuri's ope
 (`session.permission.reply`); an `aw-` id sent to her server would wait out the same timeout.
 Pending approvals are drawn ONE card per asking session (`approvalGroupKey`: `who` + session, else the
 card's job id; a `yuri-conn-` card with neither, and the deliberate-yes kinds `routine_allow_changes` /
-`destructive_shell` / `over_budget`, by their own id, never grouped; else `who`). Renderer `lib/approval-groups.ts`, notch
+`destructive_shell` / `over_budget` / `specialist_rights` / `harness_proposal` / `self_change`, by their own id, never grouped; else `who`). Renderer `lib/approval-groups.ts`, notch
 `notch/approval-batch.ts`, daemon `approval-burst.ts` (duplicated; both asserted against
 `lib/approval-group-keys.fixture.ts` — change all three). Connector-write cards carry their caller's origin
 (`CallOrigin`: her opencode `_meta` session, or the Claude Code `X-Yuri-Job` hint), display only. Allow all N /
@@ -314,6 +318,14 @@ for a Recent row), `agent_recent_get` (`{query?}`), `agent_ask_reply` (`{id, tex
 `agent_ask_resolved`, and `agent_watch_status`, whose payload now has `iterm` (`granted|denied|unknown`) and,
 per agent, `capabilities` and (claude/opencode) `reachYuri` (`installed|not_installed|outdated`). The join
 snapshot replays pending actions and open asks. A new daemon→UI type needs a `useDaemonSocket` case.
+
+**Awareness / suggestions / lessons messages** (`server.ts`). Daemon → UI: `suggestion {suggestion}` (BROADCAST, and one per pending
+card in the join snapshot with its fixed id), `suggestion_resolved {id, action}` (`do` | `do_unavailable` | `not_now` | `expired`),
+`lessons_state {lessons}` (join snapshot + every change: active lessons with their score), `playbook_changes {rows}` (join snapshot +
+every change: her playbook edits of the last 7 days). UI → daemon: `suggestion_feedback {id, action: 'do'|'show'|'not_now'|'helpful'|'not_helpful'}`,
+`delete_lesson {id}`, `undo_playbook_change {versionId}` (refused with `error` when the playbook changed since). "Show me" sends the
+existing `agent_focus {sessionKey}` (awareness rows carry the notch row id). There is no awareness paging message: the timeline is read
+by her tools (`yuri_what_happened`) and the prompt block only.
 
 **Browser tools** (`BROWSER_TOOLS` in `server.ts`) are the other half of the contract: the daemon
 forwards them as `tool_call` and the renderer executes them and replies with `tool_response`. Add a
@@ -524,7 +536,7 @@ The brain is **Yuri's own pinned opencode v2 server**, separate from anything th
 own `opencode` is still theirs: Yuri never runs or updates it, and only watches their background service
 for the notch (Agent watch above).
 
-- **One version constant.** `OPENCODE_VERSION` (`brain/opencode-binary.ts`, `2.1.2`) pins the binary, and
+- **One version constant.** `OPENCODE_VERSION` (`brain/opencode-binary.ts`, `2.2.5`; was 2.1.2 until 2026-11-03, bumped because a 2.2.x run migrated the shared DB to `20261030054400_job`) pins the binary, and
   `@opencode/client` / `@opencode/plugin` are pinned to the same exact version (the v2 API is labelled
   experimental, so client and server must match). After a start, `GET /api/info` must report that
   version or it is `version_mismatch`. **To bump:** change `OPENCODE_VERSION`, the two sha256 values in
@@ -855,6 +867,39 @@ Scheduled/one-off jobs (`routines/*`), created by voice (`create_routine`) or th
   sentence + notifies; `quiet` only logs.
 - **`save_memory` refuses schedule+request notes** (`memory-guard.ts`: a timed phrase AND an ask);
   plain habits/preferences that merely mention a time still save.
+
+### Ambient awareness, suggestions and lessons
+
+Spec `docs/superpowers/specs/2026-11-02-agi-loops-design.md`, research `…-agi-loops-market-research.md`, plan + ledger
+`docs/superpowers/plans/2026-11-02-agi-loops.md`.
+
+- **Local only, frames never stored.** Rows live in `awareness_events` (30 d). The focus watcher is free (osascript, async, 10 s,
+  deduped; `mutedApps` checked before the dedupe). A browser's tab URL is asked ONLY when `awareness.urls` is on (off by default — an
+  address can carry an id, and the lookup raises macOS's Automation prompt), of Safari / Chrome / Arc only, by literal name, only for a
+  row being written, query and fragment stripped. Settings → Awareness sets `enabled` and `urls` through `update_settings`
+  (`settings_config.awareness`); a change restarts the watcher and suggestions at once. Agent rows are notable transitions only (`agent-forward.ts`), never an
+  approval's arguments or a question's text; her own runs (`source: 'yuri'`) are never forwarded.
+- **The screen sampler is OFF by default** (`awareness.screen.enabled`): each sample is one call on the text pool memory extraction
+  and compaction need (§6). When on: ≤ 8/day, ≥ 30 min apart, 429 latches until tomorrow (kv `awareness_quota_day`), 503 retries
+  1/5/15 min. Frames only arrive while the Dashboard shares the screen.
+- **"Around you"** (last ~90 min, 1,500 chars) sits after CONVERSATION SO FAR in the voice prompt (built at session start) and in
+  THINK briefs only. **"What I've learned"** (1,200 chars, top lessons, implicit ones left out) follows it and goes into every brief
+  but a roll-up's. Both are framed as observed data / notes, never permissions.
+- **Suggestions never act.** Gate (`gateSuggestion`): 3/day (kv `suggestions:<day>`), 60 min cooldown per detector+session key,
+  never mid-turn or while a brain task runs, quiet hours speak nothing (the card still lands), a detector whose lesson has two net
+  "not helpful"s is muted. Do it = the user's typed yes through `handleUserText` (voice session needed); every step asks as usual.
+  Detectors are pure and stateless; `focus-churn` ships off.
+- **Lessons:** spoken ones come from the extraction call that already runs (optional `lessons` field, ≤ 5/run — zero new calls);
+  implicit ones are each detector's bookkeeping. Scores are counters + decay; a model never scores. The weekly consolidator
+  (`brain.judge`, tool-free, ≤ 1/ISO week, after the roll-up tick) may only merge duplicates (code supersedes known ids) and offer one
+  new playbook section, always on a card.
+- **Self-edits:** `yuri_self_edit` touches `~/.yuri/playbook.md` only, one `## section` at a time; a new section is written at once
+  (versioned in `playbook_versions`, Undo in Settings), a rewrite needs a `self_change` yes; no headings inside content, no whole-file
+  rewrite; the whole file is capped at 8,000 chars. Undo restores the whole file only if it still equals that change's result.
+  `yuri_learn` / `yuri_self_edit` work ONLY from her own thinks (`isThink`): jobs, routines, roll-ups and specialist runs read
+  untrusted content and are refused. `yuri_learn` lessons are source `yuri`, never shown as the user's words. "Do it" reaches her as a
+  `[System]` note through the speech gate, never a typed user turn; agent evidence is one line with no double quotes.
+  `awareness.enabled: false` stops every producer and `yuri_what_happened`; specialist runs never get the timeline.
 
 ## 6. Gemini quota — the dominant operational constraint
 
