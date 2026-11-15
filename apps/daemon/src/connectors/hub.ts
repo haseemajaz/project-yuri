@@ -13,6 +13,7 @@
 // values as a second line of defence.
 
 import { mkdirSync } from 'node:fs';
+import { basename } from 'node:path';
 import {
   BUILTIN_CONNECTORS, accountScopes, classifyTool, describeAction, renderLaunch, validateManifest,
   type ConnectorManifest, type CredentialVars, type ToolMode,
@@ -21,7 +22,7 @@ import { MCPClient, type MCPServerConfig, type MCPTool } from '@yuri/mcp-client'
 import type { ConnectionRecord } from '@yuri/shared-types';
 import type { AccountSecrets, SecretStore } from './secret-store';
 import { expandedPath } from '../system-path';
-import { isPortFree, spawnLocalProcess, waitForPort, type SpawnedProcess } from './local-process';
+import { PORT_WAIT_MS, isPortFree, spawnLocalProcess, waitForPort, type SpawnedProcess } from './local-process';
 import { attributeTool, rankTools, resultText, scrub, truncateResult } from './tool-index';
 import { STRAY_GRANT_ARG } from '../routines/grants';
 import {
@@ -254,6 +255,19 @@ export function baseEnv(src: NodeJS.ProcessEnv = process.env): Record<string, st
     if (v !== undefined && (BASE_ENV_KEYS.includes(k) || k.startsWith('UV_'))) env[k] = v;
   }
   return env;
+}
+
+/**
+ * `uvx` resolves a server's dependencies afresh on every launch, so a release published
+ * since the last start means a download before it can run — after a few idle days that
+ * outlasted the start-up wait and the connector stopped connecting. Pinning the resolution
+ * to the connect time makes every later start the same set, served from uv's cache.
+ * Reconnect moves the date (and so picks up updates). The user's own setting wins.
+ */
+export function freezeUvx(command: string, args: string[], env: Record<string, string | undefined>, at: number | undefined): string[] {
+  if (basename(command) !== 'uvx' || at === undefined || !Number.isFinite(at)) return args;
+  if (env.UV_EXCLUDE_NEWER || args.some((a) => a === '--exclude-newer' || a.startsWith('--exclude-newer='))) return args;
+  return ['--exclude-newer', new Date(at).toISOString(), ...args];
 }
 
 /** What a local server's env/args may template — see renderLaunch. */
@@ -774,14 +788,17 @@ export class ConnectorHub {
       cwd = this.deps.stateDir(account);
       mkdirSync(cwd, { recursive: true, mode: 0o700 });
     }
+    const conns = this.deps.getConnections();
+    const connectedAt = this.recordedIds(account, conns).map((id) => conns[id]!.connectedAt);
+    const args = freezeUvx(t.command, launch.args, env, connectedAt.length ? Math.max(...connectedAt) : undefined);
     if (t.type === 'local-mcp') {
-      return { name, transport: 'stdio', command: exe, args: launch.args, env, inheritEnv: false, ...(cwd ? { cwd } : {}) };
+      return { name, transport: 'stdio', command: exe, args, env, inheritEnv: false, initializeTimeoutMs: PORT_WAIT_MS, ...(cwd ? { cwd } : {}) };
     }
 
     if (!(await (this.deps.portFree ?? isPortFree)(t.port))) {
       throw new Error(`Port ${t.port} is already in use — another copy of this server may still be running.`);
     }
-    const proc = (this.deps.spawnProcess ?? spawnLocalProcess)(exe, launch.args, env, cwd);
+    const proc = (this.deps.spawnProcess ?? spawnLocalProcess)(exe, args, env, cwd);
     rt.proc = proc;
     let exitCode: number | null | undefined;
     const exited = new Promise<never>((_, reject) => {

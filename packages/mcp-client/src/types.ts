@@ -87,6 +87,11 @@ export interface MCPServerConfig {
   inheritEnv?: boolean;
   /** stdio only: working directory of the spawned server (default: the daemon's). */
   cwd?: string;
+  /**
+   * How long `initialize` may take (default 120 s). A launcher that fetches its packages
+   * first (`uvx`, `npx`) can need far longer on a slow link.
+   */
+  initializeTimeoutMs?: number;
   /** Extra HTTP headers for remote transports (e.g. { Authorization: 'Bearer …' }). */
   headers?: Record<string, string>;
   permissionTier?: string;

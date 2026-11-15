@@ -49,6 +49,11 @@ export class MCPClient {
     });
 
     this.transport.onClose(() => {
+      // Nothing will answer now: fail what is waiting instead of letting it run out its timeout.
+      for (const pending of this.pendingRequests.values()) {
+        pending.reject(new Error('MCP server exited before it answered'));
+      }
+      this.pendingRequests.clear();
       this.setStatus('disconnected');
     });
   }
@@ -68,7 +73,7 @@ export class MCPClient {
     };
 
     // Use longer timeout for initialize (npx may need to download package)
-    const timeout = method === 'initialize' ? 120000 : 30000;
+    const timeout = method === 'initialize' ? (this.config.initializeTimeoutMs ?? 120000) : 30000;
 
     return new Promise<T>((resolve, reject) => {
       this.pendingRequests.set(id, { resolve: resolve as (value: unknown) => void, reject });

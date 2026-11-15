@@ -17,6 +17,8 @@ const GOOGLE_PORT = 47824
  */
 const googleTransport = (): ConnectorManifest['transport'] => ({
   type: 'local-http',
+  // The hub starts uvx with --exclude-newer <connect time> (freezeUvx): a pin bumped to a
+  // release newer than a user's connect only resolves after they Reconnect.
   command: 'uvx',
   // One server for every Google connector: they share one sign-in, so its tools are loaded
   // together and the hub splits them by name (tool-index.ts attributeTool).

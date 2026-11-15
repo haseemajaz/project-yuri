@@ -5,7 +5,7 @@ import * as nodePath from 'node:path';
 import type { MCPClient, MCPServerConfig, MCPTool, MCPToolResult } from '@yuri/mcp-client';
 import type { ConnectionRecord } from '@yuri/shared-types';
 import { BUILTIN_CONNECTORS, type TokenSet } from '@yuri/connectors';
-import { ConnectorHub, baseEnv, type ConnectorApproval, type ConnectorCall, type HubDeps, type OAuthOps, type SpawnedProcess } from './hub';
+import { ConnectorHub, baseEnv, freezeUvx, type ConnectorApproval, type ConnectorCall, type HubDeps, type OAuthOps, type SpawnedProcess } from './hub';
 import { MemorySecretStore } from './secret-store';
 import { OAuthError } from './oauth-flow';
 
@@ -1142,6 +1142,34 @@ describe('fix round 1', () => {
     } finally {
       delete process.env.YURI_TEST_SECRET;
     }
+  });
+
+  describe('freezeUvx', () => {
+    const at = Date.UTC(2026, 9, 24, 5, 25, 7);
+    it('pins a uvx launch to the packages that existed at the connect time', () => {
+      expect(freezeUvx('uvx', ['free-search-mcp'], {}, at)).toEqual(['--exclude-newer', '2026-10-24T05:25:07.000Z', 'free-search-mcp']);
+      expect(freezeUvx('/Users/me/.local/bin/uvx', ['a==1'], {}, at)[0]).toBe('--exclude-newer');
+    });
+    it('leaves other commands, an unknown connect time and the user\'s own choice alone', () => {
+      expect(freezeUvx('npx', ['-y', 'x'], {}, at)).toEqual(['-y', 'x']);
+      expect(freezeUvx('uvx', ['x'], {}, undefined)).toEqual(['x']);
+      expect(freezeUvx('uvx', ['--exclude-newer', '2026-01-01', 'x'], {}, at)).toEqual(['--exclude-newer', '2026-01-01', 'x']);
+      expect(freezeUvx('uvx', ['--exclude-newer=2026-01-01', 'x'], {}, at)).toEqual(['--exclude-newer=2026-01-01', 'x']);
+      expect(freezeUvx('uvx', ['x'], { UV_EXCLUDE_NEWER: '2026-01-01' }, at)).toEqual(['x']);
+    });
+  });
+
+  it('starts a uvx server frozen at the account\'s newest connect time', async () => {
+    const s = setup({
+      connections: {
+        gmail: { connectorId: 'gmail', account: 'google', connectedAt: Date.UTC(2026, 9, 1) },
+        'google-calendar': { connectorId: 'google-calendar', account: 'google', connectedAt: Date.UTC(2026, 10, 14) },
+      },
+      tools: [tool('search_gmail_messages')],
+    });
+    await s.secrets.set('google', { clientId: 'cid', clientSecret: 'sec', token: { accessToken: 'A-TOKEN', expiresAt: 99_999_999_999 } });
+    await s.hub.start();
+    expect(s.procs[0]!.args.slice(0, 3)).toEqual(['--exclude-newer', '2026-11-14T00:00:00.000Z', 'workspace-mcp==2.1.0']);
   });
 
   it('baseEnv passes proxies, CA bundle and uv settings, nothing else', () => {

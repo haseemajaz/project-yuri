@@ -173,7 +173,7 @@ export default function ConnectorPanel({ c, onSend, onClose, onEdit }: {
         </div>
       )}
       {connecting && (
-        <div className="fhint intg-note">Waiting for the sign-in to finish — it may have opened in your browser.</div>
+        <div className="fhint intg-note">Waiting for the sign-in to finish — it may have opened in your browser. A local server's first start can take a few minutes while it downloads its packages.</div>
       )}
 
       {mode.kind === 'fields' && (steps.length > 0 || fields.length > 0) && (
