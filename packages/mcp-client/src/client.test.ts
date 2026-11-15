@@ -44,3 +44,24 @@ describe('MCPClient.setHeaders', () => {
     expect(tool.annotations?.readOnlyHint).toBe(true);
   });
 });
+
+describe('MCPClient start-up waits', () => {
+  it('fails at once when a stdio server exits before answering initialize', async () => {
+    const client = new MCPClient({
+      name: 't', transport: 'stdio', command: process.execPath,
+      args: ['-e', 'setTimeout(() => process.exit(3), 50)'], initializeTimeoutMs: 60_000,
+    });
+    const t0 = Date.now();
+    await expect(client.connect()).rejects.toThrow(/exited/);
+    expect(Date.now() - t0).toBeLessThan(5_000);
+  });
+
+  it('gives up on initialize after the configured wait', async () => {
+    const client = new MCPClient({
+      name: 't', transport: 'stdio', command: process.execPath,
+      args: ['-e', 'setInterval(() => {}, 1000)'], initializeTimeoutMs: 200,
+    });
+    await expect(client.connect()).rejects.toThrow('MCP request timed out: initialize');
+    await client.disconnect();
+  });
+});

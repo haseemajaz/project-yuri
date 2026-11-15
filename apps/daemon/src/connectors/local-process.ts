@@ -31,8 +31,12 @@ export function spawnLocalProcess(cmd: string, args: string[], env: Record<strin
   };
 }
 
-/** The first `uvx workspace-mcp==2.1.0` run downloads its packages before it listens. */
-export const PORT_WAIT_MS = 90_000;
+/**
+ * A first `uvx`/`npx` run downloads its packages before the server starts. On a slow link
+ * that took over 3 minutes for workspace-mcp, and giving up kills the download so the next
+ * try starts from zero. A launcher that dies ends the wait at once (the hub races its exit).
+ */
+export const PORT_WAIT_MS = 15 * 60_000;
 export const PORT_POLL_MS = 250;
 
 function tryConnect(port: number): Promise<boolean> {
@@ -60,7 +64,7 @@ export function isPortFree(port: number): Promise<boolean> {
   });
 }
 
-/** Polls a TCP connect to 127.0.0.1:<port> every 250 ms; rejects after PORT_WAIT_MS (90 s). */
+/** Polls a TCP connect to 127.0.0.1:<port> every 250 ms; rejects after PORT_WAIT_MS (15 min). */
 export async function waitForPort(port: number, timeoutMs = PORT_WAIT_MS): Promise<void> {
   const deadline = Date.now() + timeoutMs;
   for (;;) {

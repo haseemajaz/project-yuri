@@ -11,7 +11,7 @@ describe('isPortFree', () => {
     expect(await isPortFree(port)).toBe(true);
   });
 
-  it('waits 90 s for a first-run download before giving up', () => {
-    expect(PORT_WAIT_MS).toBe(90_000);
+  it('waits 15 min for a first-run download before giving up', () => {
+    expect(PORT_WAIT_MS).toBe(15 * 60_000);
   });
 });
