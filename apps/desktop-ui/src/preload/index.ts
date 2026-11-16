@@ -6,6 +6,8 @@ contextBridge.exposeInMainWorld('yuri', {
   getDaemonPort: (): number => ipcRenderer.sendSync('daemon-port'),
   /** This launch's daemon socket token; ask on every (re)connect — a restarted daemon has a new one. */
   getDaemonToken: (): string => ipcRenderer.sendSync('daemon-token'),
+  /** OS thermal pressure: 'unknown' | 'nominal' | 'fair' | 'serious' | 'critical'. */
+  getThermalState: (): Promise<string> => ipcRenderer.invoke('thermal-state'),
   openFullDashboard: () => {
     ipcRenderer.send('open-full-dashboard')
   },

@@ -1,4 +1,4 @@
-import { app, BrowserWindow, shell, session, Tray, Menu, nativeImage, ipcMain, desktopCapturer, systemPreferences, dialog, protocol, net } from 'electron'
+import { app, BrowserWindow, shell, session, Tray, Menu, nativeImage, ipcMain, desktopCapturer, systemPreferences, dialog, protocol, net, powerMonitor } from 'electron'
 import { pathToFileURL } from 'url'
 
 app.commandLine.appendSwitch('enable-features', 'WebRTCPipeWireCapturer')
@@ -905,6 +905,9 @@ app.whenReady().then(async () => {
      */
     ipcMain.handle('setup-state', () => readSetupState())
     ipcMain.handle('main-window-focus-get', () => dashboardFocused())
+    // macOS thermal pressure (NSProcessInfo.thermalState) for the Home "This Mac" card: Apple silicon
+    // exposes no temperature without root, and the daemon runs as plain Node, so main answers this one.
+    ipcMain.handle('thermal-state', () => powerMonitor.getCurrentThermalState())
     ipcMain.handle('notch-settings-get', () => notchSettings)
     ipcMain.handle('notch-settings-set', (_e, patch: unknown) => {
         const prev = notchSettings

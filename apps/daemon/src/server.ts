@@ -39,6 +39,7 @@ import { parseActivityPageRequest } from './activity-page';
 import { UsageMeter } from './usage-meter';
 import { SpendLedger } from './spend/ledger';
 import { CalendarGlance } from './home/calendar-glance';
+import { SystemStatsSampler } from './home/system-stats';
 import { runBooked } from './spend/book-run';
 import { OVER_BUDGET_REFUSAL, SpendGuard, overBudgetAction, parseDailyBudget } from './spend/guard';
 import type { TextProvider, StructuredRequest, StructuredResult } from './providers/text-provider';
@@ -588,6 +589,8 @@ export class DaemonServer {
   private connectorsStateTimer: ReturnType<typeof setTimeout> | null = null;
   /** Today's/tomorrow's events for Home (via the calendar connector; no Gemini). Started by startHome(). */
   private calendarGlance: CalendarGlance | null = null;
+  /** CPU/memory/disk/battery for the Home "This Mac" card; sampled only when a window asks. */
+  private readonly systemStats = new SystemStatsSampler();
   /** Run-scoped auto-approval tokens for "allow changes" routines. A field initializer, so it
    *  exists before startConnectors() hands the hub its autoApprove. */
   private readonly routineGrants = new RoutineGrants();
@@ -4512,6 +4515,13 @@ ${agentsPromptBlock(agents)}` }] }],
       case 'get_calendar_glance':
         if (this.calendarGlance) void this.calendarGlance.refresh();
         this.send(ws, this.calendarGlanceMessage());
+        break;
+
+      case 'get_system_stats':
+        void this.systemStats.sample().then(
+          (stats) => this.send(ws, { type: 'system_stats', stats }),
+          () => { /* a failed read just skips this tick */ },
+        );
         break;
 
       case 'get_spend':

@@ -2,6 +2,7 @@ import NextUpCard from './NextUpCard'
 import NeedsYouCard from './NeedsYouCard'
 import RoutinesTodayCard from './RoutinesTodayCard'
 import HomeClock from './HomeClock'
+import SystemCard from './SystemCard'
 
 interface HomeDeckProps {
   away: boolean
@@ -18,6 +19,7 @@ export default function HomeDeck({ away, compact, now, onSend }: HomeDeckProps) 
       <NextUpCard now={now} onSend={onSend} />
       <NeedsYouCard now={now} onSend={onSend} />
       <RoutinesTodayCard now={now} />
+      <SystemCard active={!away} onSend={onSend} />
     </section>
   )
 }

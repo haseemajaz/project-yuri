@@ -285,3 +285,28 @@
   background: color-mix(in srgb, var(--sp) 16%, transparent);
   box-shadow: inset 0 0 0 1px color-mix(in srgb, var(--sp) 45%, transparent);
 }
+
+/* This Mac (system monitor) */
+.glance .sys-host { margin-left: auto; font-family: var(--mono); font-size: 10.5px; letter-spacing: 0; text-transform: none; color: var(--dim); white-space: nowrap; overflow: hidden; text-overflow: ellipsis; max-width: 55%; }
+.glance .sys-grid { display: grid; grid-template-columns: 1fr 1fr; gap: 6px; padding: 0 10px 8px; }
+.glance .sys-g { --tone: var(--acc); background: var(--panel); border-radius: 9px; padding: 8px 10px 7px; min-width: 0; }
+.glance .sys-g[data-tone="ok"] { --tone: var(--good); }
+.glance .sys-g[data-tone="warn"] { --tone: var(--warn); }
+.glance .sys-g[data-tone="bad"] { --tone: var(--danger); }
+.glance .sys-g[data-tone="idle"] { --tone: var(--dim); }
+.glance .sys-l { font-size: 10px; letter-spacing: .1em; text-transform: uppercase; color: var(--dim); }
+.glance .sys-v { font-family: var(--disp); font-size: 22px; line-height: 1.1; color: var(--ink); margin-top: 2px; font-variant-numeric: tabular-nums; }
+.glance .sys-g[data-tone="warn"] .sys-v, .glance .sys-g[data-tone="bad"] .sys-v { color: var(--tone); }
+.glance .sys-bar { height: 4px; border-radius: 2px; background: var(--line2); margin: 6px 0 5px; overflow: hidden; }
+.glance .sys-bar i { display: block; height: 100%; border-radius: 2px; background: var(--tone); transition: width .6s ease; }
+.glance .sys-spark { display: block; width: 100%; height: 15px; margin: 1px 0 3px; overflow: visible; }
+.glance .sys-spark polyline { fill: none; stroke: var(--tone); stroke-width: 1.4; vector-effect: non-scaling-stroke; stroke-linejoin: round; }
+.glance .sys-s { font-family: var(--mono); font-size: 10px; color: var(--mut); white-space: nowrap; overflow: hidden; text-overflow: ellipsis; }
+.glance .sys-top { list-style: none; margin: 0; padding: 0 14px 8px; }
+.glance .sys-top li { display: grid; grid-template-columns: 1fr 38px 56px; gap: 8px; font-size: 11.5px; color: var(--mut); padding: 2px 0; }
+.glance .sys-top .nm { overflow: hidden; text-overflow: ellipsis; white-space: nowrap; color: var(--ink); }
+.glance .sys-top .c, .glance .sys-top .m { font-family: var(--mono); font-size: 10.5px; text-align: right; color: var(--dim); }
+.glance .sys-batt .v { color: var(--ink); }
+.glance .sys-batt[data-tone="warn"] .v { color: var(--warn); }
+.glance .sys-batt[data-tone="bad"] .v { color: var(--danger); }
+@media (prefers-reduced-motion: reduce) { .glance .sys-bar i { transition: none; } }

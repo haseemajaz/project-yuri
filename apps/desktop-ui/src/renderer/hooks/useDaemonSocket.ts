@@ -26,6 +26,7 @@ import { useUsageStore } from '../stores/usage'
 import { useSpendStore } from '../stores/spend'
 import { useBrainTasksStore } from '../stores/brainTasks'
 import { useCalendarStore } from '../stores/calendar'
+import { useSystemStatsStore } from '../stores/systemStats'
 import { useSuggestionsStore } from '../stores/suggestions'
 import { useLessonsStore } from '../stores/lessons'
 import { parseSuggestion } from '../lib/suggestions'
@@ -722,6 +723,9 @@ export function useDaemonSocket(port = 9600, onProjectDirs?: ProjectDirsCallback
             break;
           case 'usage_update':
             if (payload.entry) useUsageStore.getState().upsertEntry(payload.entry);
+            break;
+          case 'system_stats':
+            if (payload.stats) useSystemStatsStore.getState().setStats(payload.stats);
             break;
           case 'calendar_glance':
             if (payload.glance) useCalendarStore.getState().setGlance(payload.glance);
