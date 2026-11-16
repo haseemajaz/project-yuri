@@ -73,6 +73,14 @@ describe('classifyAgyFailure', () => {
     expect(classifyAgyFailure(resultOf('stream-error.jsonl'), 1, 'Authentication required. Please visit the URL to log in')).toBe('unavailable')
     expect(classifyAgyFailure(resultOf('stream-error.jsonl'), 1, '')).toBe('unavailable')
   })
+  it('an account Google disabled -> unavailable (retrying it can never work)', () => {
+    const r = {
+      ...resultOf('stream-error.jsonl'),
+      error: 'This service has been disabled in this account for violation of Terms of Service. Please submit an appeal to continue using this product.',
+    }
+    expect(classifyAgyFailure(r, 1, '')).toBe('unavailable')
+    expect(classifyAgyFailure(null, 1, 'error: account suspended')).toBe('unavailable')
+  })
   it('unknown / invalid model -> model_unavailable', () => {
     const r = { ...resultOf('stream-error.jsonl'), error: 'invalid model selection (--model nope)' }
     expect(classifyAgyFailure(r, 1, 'error: invalid model selection')).toBe('model_unavailable')

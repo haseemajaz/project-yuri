@@ -135,6 +135,10 @@ export function classifyAgyFailure(
   if (/invalid model selection|unknown model|invalid model|model .*(not found|not available|unavailable)|not supported for model/i.test(text))
     return 'model_unavailable'
   if (/authentication (required|failed)|not signed in/i.test(text)) return 'unavailable'
+  // Google switched the account off (seen 2026-11: "disabled in this account for violation of Terms of
+  // Service"): no retry can work, so the router must move on rather than say "ask me again".
+  if (/disabled in this account|violation of terms of service|account (has been |is )?(disabled|suspended)/i.test(text))
+    return 'unavailable'
   if (exitCode === 3 || /AGY_ERROR/.test(text)) {
     if (/NOT_FOUND.*model|model.*NOT_FOUND/i.test(text)) return 'model_unavailable'
     if (/quota|exhaust|credit|rate.?limit|\b429\b|UNAVAILABLE|overloaded|\b50[0-4]\b|limit/i.test(text)) return 'unavailable'
