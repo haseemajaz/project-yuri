@@ -2,7 +2,7 @@ import { useState } from 'react'
 import { useAppearanceStore } from '../../stores/appearance'
 import { useAudioStore } from '../../stores/audio'
 import { useConnectionStore } from '../../stores/connection'
-import { useEngagementStore, type EngagementConfig } from '../../stores/engagement'
+import { SPEAKER_THRESHOLD, useEngagementStore, type EngagementConfig } from '../../stores/engagement'
 import { useSettingsStore, type SettingsUpdate } from '../../stores/settings'
 import { loadArea, saveArea, type SettingsArea } from '../../lib/settings-areas'
 import { Icon, Section, Switch } from '../ui'
@@ -50,6 +50,7 @@ export default function SettingsView({
   const [dirMsg, setDirMsg] = useState<string | null>(null)
 
   const windowSec = Math.round(engagement.windowMs / 1000)
+  const speakerThreshold = engagement.speakerId.matchThreshold ?? SPEAKER_THRESHOLD.default
 
   const addDir = () => {
     const trimmed = dir.trim()
@@ -205,6 +206,38 @@ export default function SettingsView({
                         ...engagement, speakerId: { ...engagement.speakerId, enabled },
                       })}
                     />
+
+                    {engagement.speakerId.enabled && (
+                      <>
+                        <div className="field" style={{ marginBottom: 0 }}>
+                          <label htmlFor="speaker-threshold">
+                            Voice match <span className="mono" style={{ color: 'var(--acc)' }}>{speakerThreshold.toFixed(2)}</span>
+                          </label>
+                          <input
+                            id="speaker-threshold" type="range"
+                            min={SPEAKER_THRESHOLD.min} max={SPEAKER_THRESHOLD.max} step={0.01} value={speakerThreshold}
+                            onChange={(e) => onUpdateEngagement({
+                              ...engagement, speakerId: { ...engagement.speakerId, matchThreshold: Number(e.target.value) },
+                            })}
+                          />
+                          <span className="fhint">
+                            How alike a voice must sound before she says it is someone she knows. Lower if she
+                            keeps meeting you as a new "Someone"; raise it if she mixes two people up.
+                            Default {SPEAKER_THRESHOLD.default.toFixed(2)}.
+                          </span>
+                        </div>
+
+                        <Switch
+                          id="saveclips"
+                          title="Keep voice clips for tuning"
+                          sub="Saves each clip she identifies, with her guess, in ~/.yuri/voice-clips for 14 days. Only on this Mac. Use them with speaker-eval to pick the right match level."
+                          checked={engagement.speakerId.saveClips === true}
+                          onChange={(saveClips) => onUpdateEngagement({
+                            ...engagement, speakerId: { ...engagement.speakerId, saveClips },
+                          })}
+                        />
+                      </>
+                    )}
 
                     <Switch
                       id="passive"

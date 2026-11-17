@@ -19,11 +19,28 @@ export interface VoiceConfig {
 
 export interface SpeakerIdConfig {
   enabled: boolean;
-  /** Cosine threshold above which two utterances are the same speaker (in-session diarization). */
-  sameSpeakerThreshold: number;
-  /** Cosine threshold above which an utterance matches a stored person (cross-session re-id). */
-  knownPersonThreshold: number;
+  /**
+   * Cosine score (WeSpeaker ResNet34's scale) at or above which a voice is a stored person.
+   * Lower = more lenient (fewer new "Someone"s, more mix-ups); higher = stricter. Calibrate
+   * on your own clips with `speaker-eval`. Default DEFAULT_SPEAKER_THRESHOLD.
+   */
+  matchThreshold?: number;
+  /** Keep a local copy of every identified clip in ~/.yuri/voice-clips (14 days), for speaker-eval. Off by default. */
+  saveClips?: boolean;
+  /** @deprecated WavLM-era thresholds (a different score scale); read nowhere, kept so old config files parse. */
+  sameSpeakerThreshold?: number;
+  /** @deprecated see sameSpeakerThreshold. */
+  knownPersonThreshold?: number;
 }
+
+/**
+ * ResNet34 match threshold until the user's own clips calibrate one (speaker-eval). Clean
+ * speech put the equal-error point at 0.43–0.45; a room mic scores lower for the same person.
+ */
+export const DEFAULT_SPEAKER_THRESHOLD = 0.5;
+/** The range Settings offers; outside it ResNet34 either merges people or never matches. */
+export const SPEAKER_THRESHOLD_MIN = 0.3;
+export const SPEAKER_THRESHOLD_MAX = 0.75;
 
 export type GateMode = 'classifier' | 'wakeword' | 'continuous';
 export type BargeInMode = 'auto' | 'on' | 'off';
@@ -82,7 +99,7 @@ export const DEFAULT_ENGAGEMENT_CONFIG: EngagementConfig = {
   // 0.75 was set for single-centroid matching and proved far too strict — measured
   // self-similarity for one speaker averaged ~0.66, so people stopped matching
   // themselves and were re-enrolled as strangers every session.
-  speakerId: { enabled: true, sameSpeakerThreshold: 0.6, knownPersonThreshold: 0.62 },
+  speakerId: { enabled: true, matchThreshold: DEFAULT_SPEAKER_THRESHOLD },
 };
 
 /**

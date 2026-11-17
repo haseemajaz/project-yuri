@@ -29,8 +29,8 @@ export type {
 
 export * from './persistent-store';
 
-export { PersonStore } from './person-store';
-export type { Person, IdentifyResult } from './person-store';
+export { PersonStore, LEGACY_VOICE_MODEL } from './person-store';
+export type { Person, IdentifyResult, PersonScore } from './person-store';
 
 export { TaskStore } from './task-store';
 export { RoutineStore, WEEKDAYS } from './routine-store';

@@ -103,6 +103,8 @@ export interface CurrentPerson {
   id: string;
   displayName: string | null;
   isNew: boolean;
+  /** As they (or the user) stated them; absent = unknown. */
+  pronouns?: string | null;
 }
 
 /**
@@ -121,6 +123,11 @@ export function buildPersonBlock(person: CurrentPerson | undefined, personMd: st
     );
   } else {
     lines.push(`You are speaking with ${person.displayName}. Greet them naturally by name.`);
+    lines.push(
+      person.pronouns
+        ? `Refer to ${person.displayName} as ${person.pronouns}; in Hindi, Gujarati and other gendered languages use the matching verb and adjective forms.`
+        : `You don't know ${person.displayName}'s pronouns: use their name, never guess from their voice or name. If they or the user tell you, call remember_pronouns.`,
+    );
   }
 
   if (personMd && personMd.trim().length > 0) {
@@ -291,7 +298,7 @@ export const ORCHESTRATION_PLAYBOOK = [
   '',
   'Their own coding agents: the sessions the user runs in their terminal are THEIRS — you only manage them. To send a message to, or resume, one of those sessions, call agent_action — it only proposes, so read its sentence back and wait for the user to answer, then call confirm_agent_action with yes, no or send anyway. Never say it was sent until confirm_agent_action says so. When an agent\'s question has just been read aloud, pass what the user says to answer_agent_question. Say any refusal as it is. When the user asks you to run an agent or have one do a task, that is YOUR work: use dispatch_subagent (your own agents), never agent_action — you do not open sessions in their terminal.',
   '',
-  'Memory etiquette: when you learn a durable fact or preference, save it with save_memory (never a future or repeating request — that is create_routine). The moment someone tells you their name, call remember_speaker so you recognize their voice next time.',
+  'Memory etiquette: when you learn a durable fact or preference, save it with save_memory (never a future or repeating request — that is create_routine). The moment someone tells you their name, call remember_speaker so you recognize their voice next time. When someone says how they want to be referred to (she/he/they), call remember_pronouns; never infer gender from a voice or a name.',
   '',
   'Screen: if screen sharing is active and the user says "this", "here", or "what am I looking at", answer from the current screen frame you receive with their question.',
 ].join('\n');

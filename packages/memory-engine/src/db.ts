@@ -438,6 +438,11 @@ export function migrate(db: DB): void {
   // Idempotently add columns introduced after the original schema shipped.
   // CREATE TABLE IF NOT EXISTS won't alter a pre-existing table, so do it explicitly.
   addColumnIfMissing(db, 'messages', 'person_id', 'TEXT');
+  // Which speaker model made a voiceprint (NULL = the original WavLM). Vectors from
+  // different models can share a dimension (both 512) but never compare.
+  addColumnIfMissing(db, 'person_voiceprints', 'model', 'TEXT');
+  // How the person wants to be referred to ("she/her"), only as they or the user said it — never guessed.
+  addColumnIfMissing(db, 'persons', 'pronouns', 'TEXT');
   // A policy rule may apply to one specialist only (null = every specialist).
   addColumnIfMissing(db, 'specialist_policy', 'specialist_id', 'TEXT');
   addColumnIfMissing(db, 'projects', 'bootstrap_attempted_at', 'INTEGER');

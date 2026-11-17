@@ -65,6 +65,9 @@ import { jobAnnouncement, opencodeWebPath } from './job-progress';
 import { jobGroups } from './job-groups';
 import { isE2E } from './e2e-mode';
 import { echoTailMs, isSelfEcho } from './barge-in';
+import { clampSpeakerThreshold, decideSpeaker, SPEAKER_MATCH_DEFAULTS, TurnSpeakers } from './speaker-match';
+import { rememberSpeaker, rememberPronouns, type LastVoice } from './remember-speaker';
+import { saveClip } from './voice-clips';
 import { APPROVAL_TIMEOUT_MS, ApprovalBroker, type ApprovalNeed, approvalNeeded, connectorApprovalNeed, noWindowReply, withCallerSession, type YuriApprovalRequest } from './approvals';
 import { ConnectorHub, type ConnectorApproval } from './connectors/hub';
 import { KeychainSecretStore } from './connectors/secret-store';
@@ -148,6 +151,8 @@ import { MAX_HOLDS as MEMORY_HOLD_LIMIT, formatHoldCount, holdDecision, nextWate
  * the packaged app and vice versa.
  */
 const MODEL_CACHE_DIR = path.join(os.homedir(), '.yuri', 'models');
+/** Opt-in speaker-ID clips (engagement.speakerId.saveClips), for scripts/speaker-eval. */
+const VOICE_CLIPS_DIR = path.join(os.homedir(), '.yuri', 'voice-clips');
 
 const BROWSER_TOOLS = new Set(['openWebsite', 'setReminder', 'getTime', 'searchWeb', 'show_dashboard_modal', 'present_content', 'set_mute']);
 
@@ -467,6 +472,15 @@ export class DaemonServer {
   private liveContinuous = false;
   /** Who the MOST RECENT utterance matched (null: no embedding, or nobody known). Gates voice approvals. */
   private lastUtteranceSpeaker: { personId: string | null; at: number } | undefined;
+  /** Continuous mode: who was identified when, to tag the turn Gemini took on its own. */
+  private turnSpeakers = new TurnSpeakers();
+  /** The turn currently being written (flushTurn), so turns persist in order. */
+  private turnPersisting: Promise<void> = Promise.resolve();
+  /** When the user's text for the current turn started arriving (continuous attribution). */
+  private userTurnStartedAt = 0;
+  /** The last clip's voice and where it was enrolled — so remember_speaker can move a
+   *  clip that was put on the wrong person instead of renaming that person. */
+  private lastVoice: LastVoice | undefined;
   /** The gap between the user's turn ending and her voice starting, surfaced as
    *  `status: thinking` so the UI shows her working out an answer instead of
    *  still listening. */
@@ -725,17 +739,26 @@ export class DaemonServer {
     // Let Yuri bind a name to the current speaker's voiceprint (quota-free DB write),
     // so a recognized voice is greeted by name instead of being asked every session.
     this.toolAgent.setRememberSpeaker((name) => {
-      const p = this.currentPerson;
-      if (!p) {
-        return "I can't tell whose voice this is yet (voice recognition may be off), so I can't bind that name to a voice.";
-      }
       try {
-        this.personStore.setName(p.id, name);
-        this.currentPerson = { ...p, displayName: name, isNew: false };
-        this.memoryGraphChanged();
-        return `Saved — I'll remember your voice, ${name}.`;
+        const out = rememberSpeaker(this.personStore, name, this.currentPerson, this.lastVoice, Date.now());
+        if (out.changed) {
+          this.currentPerson = out.current;
+          if (out.current) this.sessionSpeakerIds.add(out.current.id);
+          this.memoryGraphChanged();
+        }
+        return out.result;
       } catch (err) {
         console.error('[YURI:daemon] remember_speaker failed:', err);
+        return "Sorry, I couldn't save that just now.";
+      }
+    });
+    this.toolAgent.setRememberPronouns((pronouns, person) => {
+      try {
+        const out = rememberPronouns(this.personStore, pronouns, person, this.currentPerson);
+        if (out.changed) this.currentPerson = out.current;
+        return out.result;
+      } catch (err) {
+        console.error('[YURI:daemon] remember_pronouns failed:', err);
         return "Sorry, I couldn't save that just now.";
       }
     });
@@ -1756,8 +1779,8 @@ export class DaemonServer {
       capturePassive: c.capturePassive,
       speakerId: {
         enabled: c.speakerEnabled,
-        sameSpeakerThreshold: c.sameSpeakerThreshold,
-        knownPersonThreshold: c.knownPersonThreshold,
+        matchThreshold: c.matchThreshold,
+        saveClips: this.config.engagement?.speakerId?.saveClips === true,
       },
     };
   }
@@ -1784,15 +1807,16 @@ export class DaemonServer {
       capturePassive: incoming.capturePassive ?? current.capturePassive,
       speakerId: {
         enabled: incoming.speakerId?.enabled ?? current.speakerId.enabled,
-        sameSpeakerThreshold: incoming.speakerId?.sameSpeakerThreshold ?? current.speakerId.sameSpeakerThreshold,
-        knownPersonThreshold: incoming.speakerId?.knownPersonThreshold ?? current.speakerId.knownPersonThreshold,
+        matchThreshold: clampSpeakerThreshold(incoming.speakerId?.matchThreshold ?? current.speakerId.matchThreshold),
+        saveClips: incoming.speakerId?.saveClips ?? current.speakerId.saveClips,
       },
     };
 
-    const wasEnabled = this.engagementCfg.speakerEnabled;
+    const was = this.engagementCfg;
     this.config.engagement = merged;
-    if (merged.speakerId.enabled !== wasEnabled) {
+    if (merged.speakerId.enabled !== was.speakerEnabled) {
       this.speakerId = createSpeakerIdentifier({ enabled: merged.speakerId.enabled, cacheDir: MODEL_CACHE_DIR });
+      this.speakerWarned = false;
     }
 
     try {
@@ -1945,9 +1969,15 @@ export class DaemonServer {
       bargeIn: e?.bargeIn ?? 'auto',
       capturePassive: e?.capturePassive ?? true,
       speakerEnabled: e?.speakerId?.enabled !== false,
-      sameSpeakerThreshold: e?.speakerId?.sameSpeakerThreshold ?? 0.6,
-      knownPersonThreshold: e?.speakerId?.knownPersonThreshold ?? 0.62,
+      // `resnet34Threshold` was this field's name on the branch that added ResNet34.
+      matchThreshold: clampSpeakerThreshold(
+        e?.speakerId?.matchThreshold ?? (e?.speakerId as { resnet34Threshold?: number } | undefined)?.resnet34Threshold,
+      ),
     };
+  }
+
+  private speakerThreshold(): number {
+    return this.engagementCfg.matchThreshold;
   }
 
   start(port: number | undefined, auth: SocketAuth): void {
@@ -3553,6 +3583,8 @@ ${agentsPromptBlock(agents)}` }] }],
       this.currentPerson = undefined;
       this.pendingUserPersonId = null;
       this.sessionSpeakerIds = new Set();
+      this.turnSpeakers.clear();
+      this.lastVoice = undefined;
       this.lastVideoFrame = null;
       this.inflightThinks.clear();
       this.sharedRecallIds = new Set();
@@ -3714,6 +3746,7 @@ ${agentsPromptBlock(agents)}` }] }],
                 // Continuous: the user is speaking — arm a waiting routine result from here. The
                 // utterance can arrive after her reply has begun and be dropped as self-echo.
                 if (this.liveContinuous && this.dndUntilMs <= Date.now()) this.routineHandoff.onUserSpeech();
+                if (!this.userTurnBuffer) this.userTurnStartedAt = Date.now();
                 this.userTurnBuffer += userText;
                 this.send(ws, { type: 'user_transcription', text: userText });
               }
@@ -4765,7 +4798,7 @@ ${agentsPromptBlock(agents)}` }] }],
   /**
    * Fetch the speaker-ID model on request, reporting progress.
    *
-   * ~384 MB, so setup asks before spending it rather than having the first thing
+   * 26 MB, but setup still asks before spending it rather than having the first thing
    * the user says stall behind a silent download. A dedicated identifier is used
    * so the progress callback does not leak into the live one.
    */
@@ -4778,7 +4811,7 @@ ${agentsPromptBlock(agents)}` }] }],
         enabled: true,
         cacheDir: MODEL_CACHE_DIR,
         onProgress: (percent) => {
-          // Whole percents only: transformers reports continuously and this is a
+          // Whole percents only: the download reports per chunk and this is a
           // broadcast to every window.
           const whole = Math.floor(percent);
           if (whole === lastSent) return;
@@ -4940,8 +4973,6 @@ ${agentsPromptBlock(agents)}` }] }],
         detail: "Speaker model failed to load — Yuri can't tell speakers apart this session. She'll still respond normally.",
       });
     }
-    const personId = this.resolveSpeaker(ws, session, embedding);
-
     // Continuous: arm a waiting routine result BEFORE the echo guard — Gemini usually starts her
     // reply before this utterance arrives, so the guard would drop it. Delivery still waits for
     // her turn to end (greeting-handoff.ts); the input transcription arms it too.
@@ -4961,6 +4992,10 @@ ${agentsPromptBlock(agents)}` }] }],
       console.log('[YURI:daemon] Ignored utterance captured while Yuri was speaking (self-echo guard)');
       return;
     }
+
+    // Only now, past the echo guard: a clip of her own voice through the speakers must
+    // never be matched to someone or saved as their voiceprint.
+    const personId = this.resolveSpeaker(ws, session, embedding, pcm);
 
     // CONTINUOUS: the mic already streams into Live and Gemini takes the turn on its
     // own. Utterances still arrive for what only they can do — speaker ID (above) and
@@ -5117,25 +5152,59 @@ ${agentsPromptBlock(agents)}` }] }],
    * session when the voice changes). Returns the person_id, or undefined when
    * acoustic ID is unavailable.
    */
-  private resolveSpeaker(ws: WebSocket, session: any, embedding: Float32Array | null): string | undefined {
+  private resolveSpeaker(ws: WebSocket, session: any, embedding: Float32Array | null, pcm: Buffer): string | undefined {
+    const now = Date.now();
+    const clipSeconds = pcm.length / 2 / 16000;
     // No usable embedding (model unavailable, or the clip was too short to identify
     // from) → keep whoever we already believe is speaking rather than guessing.
     if (!embedding) {
-      this.lastUtteranceSpeaker = { personId: null, at: Date.now() };
+      this.lastUtteranceSpeaker = { personId: null, at: now };
       return this.currentPerson?.id;
     }
 
-    const cfg = this.engagementCfg;
-    const { person, isNew, confidence } = this.personStore.identify(embedding, cfg.knownPersonThreshold);
-    console.log(
-      `[YURI:daemon] speaker ${isNew ? 'NEW' : 'matched'} ${person.displayName ?? person.id.slice(0, 8)} (confidence=${confidence.toFixed(2)}, threshold=${cfg.knownPersonThreshold})`,
+    const model = this.speakerId.modelId;
+    const threshold = this.speakerThreshold();
+    const ranked = this.personStore.rank(embedding, model);
+    const decision = decideSpeaker(
+      ranked.map((r) => ({ id: r.person.id, score: r.score })),
+      { clipSeconds, currentId: this.currentPerson?.id },
+      { ...SPEAKER_MATCH_DEFAULTS, threshold },
     );
-    // Enrol this utterance as another exemplar so recognition improves with use.
-    // Best-of-N exemplars is what makes a returning voice match; the running-average
-    // centroid is kept only for legacy/display purposes.
-    this.personStore.addVoiceprint(person.id, embedding);
-    this.personStore.updateCentroid(person.id, embedding);
-    this.lastUtteranceSpeaker = { personId: isNew ? null : person.id, at: Date.now() };
+    const runnerUp = ranked[1] ? ` runner-up=${ranked[1].score.toFixed(2)}` : '';
+    const voice: LastVoice = { embedding, at: now, model };
+    this.lastVoice = voice;
+    if (this.config.engagement?.speakerId?.saveClips === true) {
+      const guess = decision.kind === 'new' ? null : ranked.find((r) => r.person.id === decision.id)?.person.displayName ?? null;
+      saveClip(VOICE_CLIPS_DIR, Buffer.from(pcm16ToWavBase64(pcm.toString('base64'), 16000), 'base64'), new Date(now), decision.kind, guess);
+    }
+
+    let person = decision.kind === 'new' ? undefined : (decision.id ? this.personStore.get(decision.id) ?? undefined : undefined);
+    let isNew = false;
+    if (decision.kind === 'new') {
+      // Created with this clip as its first (and only) exemplar. persons.voice_vector
+      // is WavLM's legacy centroid: ResNet34 keeps exemplars only.
+      person = this.personStore.create({ embedding: null });
+      const voiceprintId = this.personStore.addVoiceprint(person.id, embedding, model);
+      if (voiceprintId) voice.enrolledTo = { personId: person.id, voiceprintId };
+      isNew = true;
+    } else if (decision.kind === 'match' && person) {
+      this.personStore.touchLastSeen(person.id);
+      // Only a confident match on a long clip teaches the voiceprint: a marginal one
+      // pulls it toward whoever it was confused with.
+      if (decision.enrol) {
+        const voiceprintId = this.personStore.addVoiceprint(person.id, embedding, model);
+        if (voiceprintId) voice.enrolledTo = { personId: person.id, voiceprintId };
+      }
+    }
+    console.log(
+      `[YURI:daemon] speaker ${decision.kind}${decision.kind === 'match' && decision.enrol ? '+enrol' : ''} ` +
+      `${person?.displayName ?? person?.id.slice(0, 8) ?? '-'} (score=${decision.score.toFixed(2)}${runnerUp}, threshold=${threshold} ${model}, ${clipSeconds.toFixed(1)}s)`,
+    );
+
+    // A close call is never a voiceprint match: it must not answer an owner-only approval.
+    this.lastUtteranceSpeaker = { personId: decision.kind === 'match' && person ? person.id : null, at: now };
+    if (!person) return this.currentPerson?.id;
+    if (decision.kind !== 'unsure') this.turnSpeakers.note(person.id, now);
     // A new voice is a new person node in the memory graph.
     if (isNew) this.memoryGraphChanged();
 
@@ -5153,7 +5222,7 @@ ${agentsPromptBlock(agents)}` }] }],
 
     // Switched to a different person → reload context and tell Yuri who it is now.
     if (this.currentPerson?.id !== person.id) {
-      this.currentPerson = { id: person.id, displayName: person.displayName, isNew };
+      this.currentPerson = { id: person.id, displayName: person.displayName, isNew, pronouns: person.pronouns };
       const personMd = this.readPersonFile(person.id);
       const block = buildPersonBlock(this.currentPerson, personMd);
       this.send(ws, { type: 'person', id: person.id, displayName: person.displayName, isNew });
@@ -5315,16 +5384,49 @@ ${agentsPromptBlock(agents)}` }] }],
     return this.readYuriFile(path.join('people', `${id}.md`));
   }
 
+  /**
+   * Who spoke a continuous-mode turn: the speaker identified most during it. The clip
+   * that identifies them lands at the end of their speech, often just after the turn
+   * completes, so wait briefly for it before falling back to the current speaker.
+   */
+  private async continuousTurnSpeaker(from: number, to: number): Promise<string | null> {
+    for (let waited = 0; ; waited += 250) {
+      const id = this.turnSpeakers.speakerFor(from, to);
+      if (id) return id;
+      if (waited >= 2500) return this.currentPerson?.id ?? null;
+      await new Promise((r) => setTimeout(r, 250));
+    }
+  }
+
   /** Persist the just-completed turn (user + model text) with embeddings. */
   private async flushTurn(): Promise<void> {
     const convId = this.currentConversationId;
     if (!convId) return;
     const userText = this.userTurnBuffer.trim();
     const modelText = this.modelTurnBuffer.trim();
-    const personId = this.pendingUserPersonId;
+    const turnStart = this.userTurnStartedAt;
     this.userTurnBuffer = '';
     this.modelTurnBuffer = '';
+    // Continuous: Gemini took the turn on its own, so nothing set pendingUserPersonId —
+    // that left almost every turn unattributed and every person profile empty.
+    const turnEnd = Date.now();
+    const continuous = this.liveContinuous && !!userText;
+    const pendingPersonId = this.pendingUserPersonId;
 
+    // One turn at a time: a turn waiting for its speaker must not land after the next one.
+    const prev = this.turnPersisting;
+    const run = (async () => {
+      await prev;
+      const personId = continuous
+        ? await this.continuousTurnSpeaker(turnStart || turnEnd, turnEnd)
+        : pendingPersonId;
+      await this.persistTurn(convId, userText, modelText, personId);
+    })();
+    this.turnPersisting = run.catch(() => {});
+    await run;
+  }
+
+  private async persistTurn(convId: string, userText: string, modelText: string, personId: string | null): Promise<void> {
     try {
       if (userText) {
         const emb = await embedText(userText);

@@ -27,22 +27,14 @@ describe('shouldDrop', () => {
     expect(shouldDrop(`/bin/napi-v3/${process.platform}/${otherArch}/x.node`)).toBe(true)
   })
 
-  it('keeps the Node build of transformers and drops the browser ones', () => {
-    expect(shouldDrop('/dist/transformers.node.mjs')).toBe(false)
-    expect(shouldDrop('/dist/transformers.node.cjs')).toBe(false)
-    expect(shouldDrop('/dist/transformers.web.js')).toBe(true)
-    expect(shouldDrop('/dist/transformers.min.js')).toBe(true)
-  })
-
-  it('drops source maps and the standalone WASM runtime', () => {
-    expect(shouldDrop('/dist/transformers.js.map')).toBe(true)
-    expect(shouldDrop('/dist/ort-wasm-simd-threaded.jsep.wasm')).toBe(true)
+  it('drops source maps', () => {
+    expect(shouldDrop('/dist/index.js.map')).toBe(true)
   })
 
   it('drops build inputs and any model cache that leaked into node_modules', () => {
-    // A .cache here would put the 384 MB model inside the read-only bundle,
-    // which is the bug the whole ~/.yuri/models change exists to fix.
-    expect(shouldDrop('/.cache/Xenova/wavlm-base-plus-sv/onnx/model.onnx')).toBe(true)
+    // A .cache here would put a model inside the read-only bundle, which is the
+    // bug the whole ~/.yuri/models change exists to fix.
+    expect(shouldDrop('/.cache/speaker/model.onnx')).toBe(true)
     expect(shouldDrop('/deps/sqlite3.c')).toBe(true)
     expect(shouldDrop('/prebuilds/darwin-arm64/x.node')).toBe(true)
   })

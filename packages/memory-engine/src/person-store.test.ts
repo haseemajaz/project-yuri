@@ -99,6 +99,69 @@ describe('PersonStore', () => {
     });
   });
 
+  describe('rank', () => {
+    it('scores every person by their best exemplar, highest first, without writing', () => {
+      const a = store.create({ displayName: 'A', embedding: v(1, 0, 0) });
+      store.addVoiceprint(a.id, v(1, 0, 0));
+      const b = store.create({ displayName: 'B', embedding: v(0, 1, 0) });
+      store.addVoiceprint(b.id, v(0, 1, 0));
+      store.addVoiceprint(b.id, v(0.6, 0.8, 0));
+
+      const ranked = store.rank(v(0.6, 0.8, 0));
+      expect(ranked.map((r) => r.person.displayName)).toEqual(['B', 'A']);
+      expect(ranked[0].score).toBeCloseTo(1);
+      expect(ranked[1].score).toBeCloseTo(0.6);
+      expect(store.list().length).toBe(2);
+    });
+
+    it('skips exemplars from a model with another dimension', () => {
+      const a = store.create({ embedding: v(1, 0, 0) });
+      store.addVoiceprint(a.id, v(1, 0, 0));
+      expect(store.rank(v(1, 0))).toEqual([]);
+    });
+  });
+
+  describe('speaker models', () => {
+    it('never compares voiceprints from different models, even of the same size', () => {
+      const p = store.create({ displayName: 'A' });
+      store.addVoiceprint(p.id, v(1, 0, 0), 'wavlm');
+      expect(store.rank(v(1, 0, 0), 'resnet34')).toEqual([]);
+      store.addVoiceprint(p.id, v(0, 1, 0), 'resnet34');
+      const [hit] = store.rank(v(0, 1, 0), 'resnet34');
+      expect(hit.score).toBeCloseTo(1);
+      expect(store.rank(v(0, 1, 0))[0].score).toBeCloseTo(0);
+    });
+
+    it('caps exemplars per model, so one model never evicts the other', () => {
+      const p = store.create({});
+      store.addVoiceprint(p.id, v(1, 0, 0), 'wavlm');
+      for (let i = 0; i < 20; i++) store.addVoiceprint(p.id, v(1, i / 20, 0), 'resnet34');
+      expect(store.voiceprintCounts(p.id)).toEqual({ wavlm: 1, resnet34: 12 });
+    });
+
+    it('reads untagged rows as the legacy model', () => {
+      const p = store.create({});
+      store.addVoiceprint(p.id, v(1, 0, 0));
+      db.prepare('UPDATE person_voiceprints SET model = NULL').run();
+      expect(store.rank(v(1, 0, 0), 'wavlm')[0].person.id).toBe(p.id);
+    });
+  });
+
+  it('deleteVoiceprint takes back one exemplar', () => {
+    const p = store.create({ embedding: v(1, 0, 0) });
+    store.addVoiceprint(p.id, v(1, 0, 0));
+    const id = store.addVoiceprint(p.id, v(0, 1, 0))!;
+    store.deleteVoiceprint(id);
+    expect(store.getVoiceprints(p.id).length).toBe(1);
+  });
+
+  it('findByName ignores case and edge spaces', () => {
+    const p = store.create({ displayName: 'Ritu' });
+    expect(store.findByName('  ritu ')?.id).toBe(p.id);
+    expect(store.findByName('Rusha')).toBeNull();
+    expect(store.findByName('  ')).toBeNull();
+  });
+
   describe('mergeInto', () => {
     it('folds duplicates into one person, moving their exemplars', () => {
       const keep = store.create({ displayName: 'Ankur', embedding: v(1, 0, 0) });
@@ -110,6 +173,17 @@ describe('PersonStore', () => {
       expect(moved).toBe(1);
       expect(store.get(dupe.id)).toBeNull();
       expect(store.getVoiceprints(keep.id).length).toBe(2); // inherited the dupe's print
+    });
+
+    // Re-attaching a new ResNet34 voice to a named person full of old WavLM prints.
+    it('trims to the cap per model, keeping the merged-in model\'s prints', () => {
+      const keep = store.create({ displayName: 'Ankur' });
+      for (let i = 0; i < 12; i++) store.addVoiceprint(keep.id, v(1, i / 12, 0), 'wavlm');
+      const anon = store.create({});
+      store.addVoiceprint(anon.id, v(0, 1, 0), 'resnet34');
+      store.mergeInto(keep.id, [anon.id]);
+      expect(store.voiceprintCounts(keep.id)).toEqual({ wavlm: 12, resnet34: 1 });
+      expect(store.rank(v(0, 1, 0), 'resnet34')[0].person.id).toBe(keep.id);
     });
 
     it('never deletes the person being kept', () => {

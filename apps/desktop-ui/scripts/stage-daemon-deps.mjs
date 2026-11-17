@@ -21,18 +21,13 @@
  *   onnxruntime-node needs nothing: its binaries are napi-v3, and N-API is ABI
  *   stable across runtimes.
  *
- *   Size. Measured naively the ML stack is ~644 MB, and almost none of it is
- *   needed. onnxruntime-node ships binaries for six platforms; transformers is
- *   mostly source maps and browser bundles. Pruned, the whole set is ~62 MB.
+ *   Size. onnxruntime-node ships binaries for six platforms; only the host's is
+ *   kept. (Until 2026-11-17 speaker ID ran on transformers.js, which with sharp
+ *   and onnxruntime-web made this set ~62 MB pruned; ResNet34 needs neither.)
  *
- * The MODEL is not shipped at all. It is 384 MB, and it is downloaded once into
- * ~/.yuri/models (MODEL_CACHE_DIR in the daemon) — writable, unlike the default
- * cache location INSIDE node_modules, which is read-only in an installed .app
- * and is the reason speaker ID could never initialise in a packaged build.
- * The 97 MB quantized model was measured and rejected: its embeddings agree with
- * fp32 only ~0.63-0.76 by cosine similarity, at or below the 0.7 same-speaker
- * threshold, so every voiceprint already enrolled in yuri.db would stop matching
- * its owner.
+ * The MODEL is not shipped at all. The 26 MB WeSpeaker ResNet34 is downloaded once
+ * into ~/.yuri/models/speaker (MODEL_CACHE_DIR in the daemon), pinned by sha256 —
+ * never inside node_modules, which is read-only in an installed .app.
  */
 import { execFileSync } from 'node:child_process'
 import { copyFileSync, cpSync, existsSync, mkdirSync, readFileSync, rmSync } from 'node:fs'
@@ -48,41 +43,36 @@ const outDir = join(appDir, 'resources', 'daemon-deps')
 const stageDir = join(outDir, 'node_modules')
 
 /**
- * What the daemon needs at runtime but does not bundle. Everything these depend
- * on is discovered from their manifests — hand-listing transitive deps turned
- * into whack-a-mole (sharp alone pulls in detect-libc, semver and colour).
+ * What the daemon needs at runtime but does not bundle (the daemon build's
+ * `--external:` flags). Everything these depend on is discovered from their
+ * manifests — hand-listing transitive deps turned into whack-a-mole.
  */
-const ROOTS = ['better-sqlite3', '@huggingface/transformers', 'onnxruntime-node', 'sharp']
+const ROOTS = ['better-sqlite3', 'onnxruntime-node']
 
 /** Needs an Electron-ABI rebuild (node-gyp, not N-API). */
 const NATIVE = new Set(['better-sqlite3'])
 
 /**
  * Reachable from ROOTS but not needed at runtime. Excluded from the walk, so
- * their own subtrees drop out too — together these are ~48 MB of the 114 MB a
- * naive closure produces.
+ * their own subtrees drop out too.
  *
- *   onnxruntime-web   43 MB, and dead weight: transformers' NODE build compiles
- *                     its onnxruntime-web require to a webpack ignore id
- *                     ("?8b6b"), so only onnxruntime-node is ever loaded.
  *   prebuild-install  better-sqlite3's INSTALL-time helper (it is a normal
  *                     dependency, not a dev one) and it drags in tar, rc,
  *                     node-abi, simple-get…
  *   @types/node       type declarations.
  */
-const EXCLUDE = new Set(['onnxruntime-web', 'prebuild-install', '@types/node'])
+const EXCLUDE = new Set(['prebuild-install', '@types/node'])
 
 const electronVersion = require('electron/package.json').version
 
 /**
  * Where a package lives, or null.
  *
- * Checks disk before asking the resolver: @huggingface/transformers does not
- * expose "./package.json" in its `exports` map, so require.resolve of that
- * subpath throws ERR_PACKAGE_PATH_NOT_EXPORTED even though the package is right
- * there — which silently skipped the entire ML stack. Both roots are searched
- * because these are dependencies of @yuri/voice-engine, so the hoisted linker
- * puts them in the workspace root rather than this app.
+ * Checks disk rather than require.resolve('<pkg>/package.json'): a package whose
+ * `exports` map hides "./package.json" throws ERR_PACKAGE_PATH_NOT_EXPORTED even
+ * though it is right there (that once silently skipped the whole ML stack). Both
+ * roots are searched because onnxruntime-node is a dependency of
+ * @yuri/voice-engine, so the hoisted linker puts it in the workspace root.
  */
 function packageDir(name) {
   for (const from of [appDir, workspaceRoot]) {
@@ -94,10 +84,8 @@ function packageDir(name) {
 
 /**
  * Every package reachable from ROOTS. optionalDependencies are included on
- * purpose: that is how sharp's per-platform native halves (@img/sharp-<plat>)
- * are declared, and transformers' Node build requires sharp at import time — for
- * image models the daemon never touches — so without them nothing loads at all.
- * Only what the installer actually put on disk is staged, which is naturally the
+ * purpose: that is how packages declare their per-platform native halves. Only
+ * what the installer actually put on disk is staged, which is naturally the
  * host's platform set.
  */
 function collect(roots) {
@@ -133,12 +121,8 @@ function collect(roots) {
 export function shouldDrop(rel) {
   // Build inputs, and any model cache that leaked into node_modules.
   if (/(^|\/)(deps|\.github|prebuilds|\.cache|test|tests|docs)(\/|$)/.test(rel)) return true
-  // Source maps: ~15 MB across these packages, never read at runtime.
+  // Source maps, never read at runtime.
   if (rel.endsWith('.map')) return true
-  // Browser bundles and the standalone WASM runtime. The daemon loads the Node
-  // build, which uses onnxruntime-node natively.
-  if (/(^|\/)dist\/transformers(\.web)?(\.min)?\.(js|mjs|cjs)$/.test(rel)) return true
-  if (/(^|\/)dist\/ort-.*\.(wasm|mjs)$/.test(rel)) return true
 
   // onnxruntime-node ships binaries for six platforms; keep only the host's.
   // Compared segment by segment so `bin`, `bin/napi-v3` and `bin/napi-v3/darwin`

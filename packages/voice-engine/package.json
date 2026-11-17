@@ -9,12 +9,13 @@
   "scripts": {
     "build": "tsc",
     "typecheck": "tsc --noEmit",
-    "clean": "rm -rf dist"
+    "clean": "rm -rf dist",
+    "test": "vitest run"
   },
   "dependencies": {
     "@google/genai": "^2.9.0",
-    "@huggingface/transformers": "^3.7.0",
     "@yuri/shared-types": "workspace:*",
+    "onnxruntime-node": "1.21.0",
     "ws": "^8.18.0"
   },
   "devDependencies": {

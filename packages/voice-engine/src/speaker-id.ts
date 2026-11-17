@@ -1,52 +1,45 @@
-import { int16ToFloat32 } from './audio-utils';
+import crypto from 'node:crypto';
+import fs from 'node:fs';
+import path from 'node:path';
+import { computeFbank, WESPEAKER_FBANK } from './fbank';
+
+/**
+ * The embedding model behind every voiceprint Yuri stores. Only WeSpeaker ResNet34 since
+ * 2026-11-17: it beat WavLM-base-plus-sv on every measure (EER 0.5% vs 3.2% on 26
+ * LibriSpeech speakers, 1.4% vs 4.4% on the 13 higher-pitched ones), at 26 MB instead of
+ * 384 MB and about twice the speed. Voiceprints made by WavLM are tagged 'wavlm' (or NULL)
+ * in yuri.db and are never compared with these.
+ */
+export type SpeakerModelId = 'resnet34';
 
 /**
  * Produces a fixed-length "voiceprint" embedding for a short speech clip so the
- * daemon can tell speakers apart (in-session diarization) and recognize a
- * returning person across sessions (cosine match against stored centroids).
- *
- * Implementations are interchangeable behind this interface; the daemon depends
- * only on `embed()`. `embed` returns null when no acoustic ID is available, in
- * which case the caller falls back to name-based identification.
+ * daemon can tell speakers apart and recognise a returning person across sessions.
+ * `embed` returns null when no acoustic ID is available, in which case the caller
+ * keeps whoever it already believes is speaking.
  */
 export interface SpeakerIdentifier {
   /** @param pcm16 little-endian 16-bit mono PCM at `sampleRate` (default 16kHz). */
   embed(pcm16: Buffer, sampleRate?: number): Promise<Float32Array | null>;
   readonly available: boolean;
+  /** The model behind `embed`, stored with every voiceprint ('none' when off). */
+  readonly modelId: SpeakerModelId | 'none';
   /** Fetch the model ahead of first use. False when identification is off or the
    *  model could not be loaded. */
   prefetch(): Promise<boolean>;
 }
 
 export interface SpeakerIdOptions {
-  /**
-   * transformers.js model id, or an absolute local path to a vendored model dir.
-   * Defaults to a WavLM speaker-verification model.
-   */
-  model?: string;
-  /** Directory holding vendored models; when set, remote downloads are disabled. */
+  /** Directory holding a vendored model (`<dir>/speaker/<file>`); wins over cacheDir. */
   localModelPath?: string;
   /**
-   * Where the downloaded model is cached.
-   *
-   * transformers.js defaults this to a `.cache` directory INSIDE its own
-   * node_modules, which is fatal once the app is installed: everything under a
-   * `.app` bundle is read-only, so the very first speaker-ID attempt failed to
-   * write and voice recognition never worked in a packaged build. Point it at
-   * somewhere the user owns (the daemon passes `~/.yuri/models`).
+   * Where the downloaded model is kept (the daemon passes `~/.yuri/models`). Never
+   * inside the app bundle, which is read-only once installed.
    */
   cacheDir?: string;
-  /**
-   * Called while the model is fetched, 0-100.
-   *
-   * The model is ~384 MB. Downloading that silently on the first thing someone
-   * says makes her look broken — setup uses this to show progress and to let the
-   * user decide when to pay for it.
-   */
+  /** Called while the model is fetched, 0-100, so setup can show progress. */
   onProgress?: (percent: number) => void;
 }
-
-const DEFAULT_MODEL = 'Xenova/wavlm-base-plus-sv';
 
 /**
  * Minimum speech length to attempt speaker identification. Below this the embedding
@@ -70,110 +63,14 @@ function bufferToInt16(buf: Buffer): Int16Array {
   return new Int16Array(copy.buffer, copy.byteOffset, Math.floor(copy.byteLength / 2));
 }
 
-/**
- * Speaker embeddings via transformers.js (onnxruntime-web / WASM). No native
- * binary — pure npm. The model + onnxruntime are loaded lazily on first use so
- * importing this module is cheap and never throws.
- */
-export class WasmSpeakerIdentifier implements SpeakerIdentifier {
-  private model: string;
-  private localModelPath?: string;
-  private cacheDir?: string;
-  private onProgress?: (percent: number) => void;
-  private loadPromise: Promise<{ processor: any; model: any } | null> | null = null;
-  private failed = false;
-
-  constructor(opts: SpeakerIdOptions = {}) {
-    this.model = opts.model ?? DEFAULT_MODEL;
-    this.localModelPath = opts.localModelPath;
-    this.cacheDir = opts.cacheDir;
-    this.onProgress = opts.onProgress;
-  }
-
-  get available(): boolean {
-    return !this.failed;
-  }
-
-  /**
-   * Fetch the model ahead of first use. Resolves true once it is ready.
-   * Memoised through load(), so calling it repeatedly is free.
-   */
-  async prefetch(): Promise<boolean> {
-    return (await this.load()) !== null;
-  }
-
-  private async load(): Promise<{ processor: any; model: any } | null> {
-    if (this.loadPromise) return this.loadPromise;
-    this.loadPromise = (async () => {
-      try {
-        const tf: any = await import('@huggingface/transformers');
-        const { AutoProcessor, AutoModel, env } = tf;
-        // Set BEFORE from_pretrained — transformers.js reads env at call time.
-        if (this.cacheDir) env.cacheDir = this.cacheDir;
-        if (this.localModelPath) {
-          env.localModelPath = this.localModelPath;
-          env.allowRemoteModels = false;
-        }
-        // transformers.js reports per-FILE progress, and the weights are one
-        // enormous file among several small ones — so tracking that file alone
-        // is what actually reflects the wait.
-        const progress_callback = this.onProgress
-          ? (report: any) => {
-              if (report?.status === 'progress' && typeof report.progress === 'number') {
-                this.onProgress?.(Math.max(0, Math.min(100, report.progress)));
-              } else if (report?.status === 'done') {
-                this.onProgress?.(100);
-              }
-            }
-          : undefined;
-        const processor = await AutoProcessor.from_pretrained(this.model, { progress_callback });
-        const model = await AutoModel.from_pretrained(this.model, { progress_callback });
-        return { processor, model };
-      } catch (err) {
-        console.error('[voice-engine] Speaker model failed to load; disabling voice ID:', err);
-        this.failed = true;
-        return null;
-      }
-    })();
-    return this.loadPromise;
-  }
-
-  async embed(pcm16: Buffer, sampleRate = 16000): Promise<Float32Array | null> {
-    const loaded = await this.load();
-    if (!loaded) return null;
-    try {
-      const { processor, model } = loaded;
-      // transformers.js audio models expect Float32 PCM at 16kHz.
-      const float = int16ToFloat32(bufferToInt16(pcm16));
-
-      // Speaker verification needs enough speech to be meaningful. Embeddings from
-      // very short clips ("yes", "okay") are dominated by phonetic content rather
-      // than voice identity — enrolling or matching on them is what made the same
-      // person stop matching themselves. Skip them entirely.
-      const seconds = float.length / sampleRate;
-      if (seconds < MIN_SECONDS_FOR_ID) return null;
-      const inputs = await processor(float, { sampling_rate: sampleRate });
-      const output = await model(inputs);
-      // WavLM-sv exposes `embeddings`; fall back to the first tensor otherwise.
-      const tensor = output?.embeddings ?? output?.logits ?? Object.values(output ?? {})[0];
-      const data: Float32Array | undefined = tensor?.data;
-      if (!data || data.length === 0) return null;
-      return normalize(Float32Array.from(data));
-    } catch (err) {
-      console.error('[voice-engine] Speaker embed failed:', err);
-      return null;
-    }
-  }
-}
-
-/** No-op identifier: always returns null so the caller uses name-based identification. */
+/** No-op identifier: always returns null, so the caller keeps the current speaker. */
 export class NullSpeakerIdentifier implements SpeakerIdentifier {
   readonly available = false;
+  readonly modelId = 'none' as const;
   async embed(): Promise<Float32Array | null> {
     return null;
   }
-  /** Nothing to fetch: with identification off there is no model to download,
-   *  and setup should say so rather than offering a pointless 384 MB. */
+  /** Nothing to fetch: with identification off there is no model to download. */
   async prefetch(): Promise<boolean> {
     return false;
   }
@@ -187,5 +84,117 @@ export function createSpeakerIdentifier(
   opts: SpeakerIdOptions & { enabled?: boolean } = {},
 ): SpeakerIdentifier {
   if (opts.enabled === false) return new NullSpeakerIdentifier();
-  return new WasmSpeakerIdentifier(opts);
+  return new WespeakerSpeakerIdentifier(opts);
+}
+
+/**
+ * WeSpeaker ResNet34 trained on VoxCeleb2 (6.6M params, 256-dim), 26 MB instead of
+ * WavLM's 384 MB. ONNX export hosted by sherpa-onnx, pinned to one commit and checked by
+ * sha256; weights CC-BY-4.0 (VoxCeleb). Runs on onnxruntime-node (N-API, so the packaged
+ * daemon under Electron's Node loads it too).
+ *
+ * Not CAM++: on 26 LibriSpeech speakers (2026-11-17, speaker-eval) both CAM++ exports
+ * scored 27–42% EER — with sherpa-onnx's own pipeline too — while this scored ~3.5%.
+ */
+export const RESNET34_MODEL = {
+  file: 'wespeaker_en_voxceleb_resnet34.onnx',
+  url: 'https://huggingface.co/csukuangfj/speaker-embedding-models/resolve/0743f301363dec56491a490f6d6cbc9d67f9a3bf/wespeaker_en_voxceleb_resnet34.onnx',
+  sha256: '5ef208a9da1453335308a6b6f4e6dfbd7e183a38b604de0a57664f45d257fe94',
+  bytes: 26_534_365,
+};
+
+/** Download `url` to `dest` (atomically), checking size and sha256. Throws on any mismatch. */
+async function downloadVerified(url: string, dest: string, sha256: string, onProgress?: (p: number) => void): Promise<void> {
+  fs.mkdirSync(path.dirname(dest), { recursive: true });
+  const ctrl = new AbortController();
+  const overall = setTimeout(() => ctrl.abort(), 10 * 60_000);
+  const tmp = `${dest}.${process.pid}.part`;
+  try {
+    const res = await fetch(url, { signal: ctrl.signal });
+    if (!res.ok || !res.body) throw new Error(`speaker model download failed: HTTP ${res.status}`);
+    const total = Number(res.headers.get('content-length')) || RESNET34_MODEL.bytes;
+    const hash = crypto.createHash('sha256');
+    const out = fs.createWriteStream(tmp, { mode: 0o644 });
+    let got = 0;
+    const reader = res.body.getReader();
+    for (;;) {
+      const { done, value } = await reader.read();
+      if (done) break;
+      hash.update(value);
+      got += value.length;
+      if (!out.write(value)) await new Promise<void>((r) => out.once('drain', () => r()));
+      onProgress?.(Math.min(99, (got / total) * 100));
+    }
+    await new Promise<void>((resolve, reject) => out.end((err?: Error | null) => (err ? reject(err) : resolve())));
+    const digest = hash.digest('hex');
+    if (digest !== sha256) throw new Error(`speaker model checksum mismatch (${digest.slice(0, 12)}…)`);
+    fs.renameSync(tmp, dest);
+    onProgress?.(100);
+  } finally {
+    clearTimeout(overall);
+    fs.rmSync(tmp, { force: true });
+  }
+}
+
+export class WespeakerSpeakerIdentifier implements SpeakerIdentifier {
+  readonly modelId = 'resnet34' as const;
+  private dir: string;
+  private onProgress?: (percent: number) => void;
+  private loadPromise: Promise<{ ort: any; session: any } | null> | null = null;
+  private failed = false;
+
+  constructor(opts: SpeakerIdOptions = {}) {
+    this.dir = path.join(opts.localModelPath ?? opts.cacheDir ?? '.', 'speaker');
+    this.onProgress = opts.onProgress;
+  }
+
+  get available(): boolean {
+    return !this.failed;
+  }
+
+  async prefetch(): Promise<boolean> {
+    return (await this.load()) !== null;
+  }
+
+  private load(): Promise<{ ort: any; session: any } | null> {
+    if (this.loadPromise) return this.loadPromise;
+    this.loadPromise = (async () => {
+      try {
+        const file = path.join(this.dir, RESNET34_MODEL.file);
+        if (!fs.existsSync(file)) {
+          await downloadVerified(RESNET34_MODEL.url, file, RESNET34_MODEL.sha256, this.onProgress);
+        } else {
+          this.onProgress?.(100);
+        }
+        const ort: any = await import('onnxruntime-node');
+        const session = await (ort.InferenceSession ?? ort.default.InferenceSession).create(file, { intraOpNumThreads: 1 });
+        return { ort: ort.Tensor ? ort : ort.default, session };
+      } catch (err) {
+        console.error('[voice-engine] ResNet34 speaker model failed to load; disabling voice ID:', err);
+        this.failed = true;
+        return null;
+      }
+    })();
+    return this.loadPromise;
+  }
+
+  async embed(pcm16: Buffer, sampleRate = 16000): Promise<Float32Array | null> {
+    const loaded = await this.load();
+    if (!loaded) return null;
+    try {
+      // Exactly /32768: the features scale back by 32768, as WeSpeaker's training did.
+      const samples = Float32Array.from(bufferToInt16(pcm16), (x) => x / 32768);
+      if (samples.length / sampleRate < MIN_SECONDS_FOR_ID) return null;
+      if (sampleRate !== WESPEAKER_FBANK.sampleRate) return null;
+      const { data, frames } = computeFbank(samples);
+      if (frames === 0) return null;
+      const out = await loaded.session.run({ feats: new loaded.ort.Tensor('float32', data, [1, frames, WESPEAKER_FBANK.numMelBins]) });
+      const emb: Float32Array | undefined = out?.embs?.data;
+      if (!emb || emb.length === 0) return null;
+      return normalize(Float32Array.from(emb));
+    } catch (err) {
+      console.error('[voice-engine] ResNet34 embed failed:', err);
+      return null;
+    }
+  }
 }
