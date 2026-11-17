@@ -15,6 +15,15 @@ export interface Person {
   summary: string | null;
   /** The one voice allowed to answer the user's coding-agent approvals by voice. */
   isOwner: boolean;
+  /** As stated ("she/her"); null = unknown, never inferred from a voice or a name. */
+  pronouns: string | null;
+}
+
+/** One person's best voice match for an utterance (see PersonStore.rank). */
+export interface PersonScore {
+  person: Person;
+  /** Cosine similarity of this person's best-matching exemplar. */
+  score: number;
 }
 
 export interface IdentifyResult {
@@ -24,6 +33,9 @@ export interface IdentifyResult {
   /** Cosine similarity of the best match (0 when isNew). */
   confidence: number;
 }
+
+/** The speaker model of voiceprints saved before models were recorded. */
+export const LEGACY_VOICE_MODEL = 'wavlm';
 
 function rowToPerson(r: any): Person {
   return {
@@ -36,6 +48,7 @@ function rowToPerson(r: any): Person {
     lastSeen: r.last_seen,
     summary: r.summary ?? null,
     isOwner: !!r.is_owner,
+    pronouns: r.pronouns ?? null,
   };
 }
 
@@ -55,7 +68,7 @@ export class PersonStore {
   /** All people who have a stored voiceprint, for cross-session matching. */
   private listWithVoice(): Person[] {
     const rows = this.db
-      .prepare('SELECT * FROM persons WHERE voice_vector IS NOT NULL')
+      .prepare('SELECT * FROM persons WHERE voice_vector IS NOT NULL OR id IN (SELECT person_id FROM person_voiceprints)')
       .all() as any[];
     return rows.map(rowToPerson);
   }
@@ -102,26 +115,54 @@ export class PersonStore {
    * speaker sounds measurably different across utterances, so we compare against the
    * BEST match rather than a single averaged vector.
    */
-  addVoiceprint(personId: string, embedding: Float32Array): void {
-    if (!embedding || embedding.length === 0) return;
+  addVoiceprint(personId: string, embedding: Float32Array, model: string = LEGACY_VOICE_MODEL): string | null {
+    if (!embedding || embedding.length === 0) return null;
+    const id = crypto.randomUUID();
     this.db
-      .prepare('INSERT INTO person_voiceprints (id, person_id, vector, dims, created_at) VALUES (?, ?, ?, ?, ?)')
-      .run(crypto.randomUUID(), personId, vecToBlob(embedding), embedding.length, Date.now());
+      .prepare('INSERT INTO person_voiceprints (id, person_id, vector, dims, created_at, model) VALUES (?, ?, ?, ?, ?, ?)')
+      .run(id, personId, vecToBlob(embedding), embedding.length, Date.now(), model);
 
+    // The cap is per model: switching models must not evict the other one's exemplars.
     const ids = this.db
-      .prepare('SELECT id FROM person_voiceprints WHERE person_id = ? ORDER BY created_at DESC')
-      .all(personId) as Array<{ id: string }>;
+      .prepare(`SELECT id FROM person_voiceprints WHERE person_id = ? AND COALESCE(model, '${LEGACY_VOICE_MODEL}') = ? ORDER BY created_at DESC`)
+      .all(personId, model) as Array<{ id: string }>;
     for (const stale of ids.slice(PersonStore.MAX_EXEMPLARS)) {
       this.db.prepare('DELETE FROM person_voiceprints WHERE id = ?').run(stale.id);
     }
+    return id;
   }
 
-  /** All exemplars for a person (empty for legacy rows that only have a centroid). */
-  getVoiceprints(personId: string): Float32Array[] {
-    const rows = this.db
-      .prepare('SELECT vector FROM person_voiceprints WHERE person_id = ?')
-      .all(personId) as Array<{ vector: Buffer }>;
+  /** Take back one exemplar — one that was enrolled to the wrong person. */
+  deleteVoiceprint(id: string): void {
+    this.db.prepare('DELETE FROM person_voiceprints WHERE id = ?').run(id);
+  }
+
+  /** The person with this display name (trimmed, case-insensitive), most recently seen first. */
+  findByName(name: string): Person | null {
+    const n = name.trim();
+    if (!n) return null;
+    const row = this.db
+      .prepare('SELECT * FROM persons WHERE display_name = ? COLLATE NOCASE ORDER BY last_seen DESC LIMIT 1')
+      .get(n) as any;
+    return row ? rowToPerson(row) : null;
+  }
+
+  /** A person's exemplars (all models, or one), empty for legacy rows that only have a centroid. */
+  getVoiceprints(personId: string, model?: string): Float32Array[] {
+    const rows = (model === undefined
+      ? this.db.prepare('SELECT vector FROM person_voiceprints WHERE person_id = ?').all(personId)
+      : this.db
+          .prepare(`SELECT vector FROM person_voiceprints WHERE person_id = ? AND COALESCE(model, '${LEGACY_VOICE_MODEL}') = ?`)
+          .all(personId, model)) as Array<{ vector: Buffer }>;
     return rows.map((r) => blobToVec(r.vector));
+  }
+
+  /** How many exemplars a person has per speaker model. */
+  voiceprintCounts(personId: string): Record<string, number> {
+    const rows = this.db
+      .prepare(`SELECT COALESCE(model, '${LEGACY_VOICE_MODEL}') AS m, COUNT(*) AS n FROM person_voiceprints WHERE person_id = ? GROUP BY m`)
+      .all(personId) as Array<{ m: string; n: number }>;
+    return Object.fromEntries(rows.map((r) => [r.m, r.n]));
   }
 
   /**
@@ -135,30 +176,41 @@ export class PersonStore {
       return { person: this.create(), isNew: true, confidence: 0 };
     }
 
-    let best: Person | null = null;
-    let bestScore = -1;
-    for (const p of this.listWithVoice()) {
-      const candidates = this.getVoiceprints(p.id);
-      // Legacy rows (pre-exemplar) still have only a centroid — use it as one candidate.
-      if (candidates.length === 0 && p.voiceVector) candidates.push(p.voiceVector);
-      for (const c of candidates) {
-        if (c.length !== embedding.length) continue;
-        const score = cosineSim(c, embedding);
-        if (score > bestScore) {
-          bestScore = score;
-          best = p;
-        }
-      }
-    }
-
-    if (best && bestScore >= threshold) {
-      this.touchLastSeen(best.id);
-      return { person: this.get(best.id)!, isNew: false, confidence: bestScore };
+    const [top] = this.rank(embedding);
+    if (top && top.score >= threshold) {
+      this.touchLastSeen(top.person.id);
+      return { person: this.get(top.person.id)!, isNew: false, confidence: top.score };
     }
 
     const created = this.create({ embedding });
     this.addVoiceprint(created.id, embedding);
-    return { person: created, isNew: true, confidence: bestScore > 0 ? bestScore : 0 };
+    return { person: created, isNew: true, confidence: top && top.score > 0 ? top.score : 0 };
+  }
+
+  /**
+   * Every person with a voiceprint of the same dimension, scored by their BEST-matching
+   * exemplar (the legacy centroid when they have none), highest first. Read-only: the
+   * caller decides whether this is a match, a close call or a new voice. Only exemplars
+   * of `model` are compared: two models' vectors can share a dimension and still mean
+   * nothing to each other.
+   */
+  rank(embedding: Float32Array, model: string = LEGACY_VOICE_MODEL): PersonScore[] {
+    if (!embedding || embedding.length === 0) return [];
+    const out: PersonScore[] = [];
+    for (const p of this.listWithVoice()) {
+      const candidates = this.getVoiceprints(p.id, model);
+      // Legacy rows (pre-exemplar) still have only a WavLM centroid — use it as one candidate.
+      if (candidates.length === 0 && model === LEGACY_VOICE_MODEL && p.voiceVector && this.getVoiceprints(p.id).length === 0) {
+        candidates.push(p.voiceVector);
+      }
+      let best = -Infinity;
+      for (const c of candidates) {
+        if (c.length !== embedding.length) continue;
+        best = Math.max(best, cosineSim(c, embedding));
+      }
+      if (best > -Infinity) out.push({ person: p, score: best });
+    }
+    return out.sort((a, b) => b.score - a.score);
   }
 
   /**
@@ -176,12 +228,16 @@ export class PersonStore {
         this.db.prepare('DELETE FROM persons WHERE id = ?').run(dropId);
         moved++;
       }
-      // Trim exemplars back to the cap after merging.
-      const ids = this.db
-        .prepare('SELECT id FROM person_voiceprints WHERE person_id = ? ORDER BY created_at DESC')
-        .all(keepId) as Array<{ id: string }>;
-      for (const stale of ids.slice(PersonStore.MAX_EXEMPLARS)) {
-        this.db.prepare('DELETE FROM person_voiceprints WHERE id = ?').run(stale.id);
+      // Trim exemplars back to the cap after merging, per model like addVoiceprint: old
+      // WavLM prints must never crowd out the model that is actually matching.
+      const rows = this.db
+        .prepare(`SELECT id, COALESCE(model, '${LEGACY_VOICE_MODEL}') AS m FROM person_voiceprints WHERE person_id = ? ORDER BY created_at DESC`)
+        .all(keepId) as Array<{ id: string; m: string }>;
+      const kept = new Map<string, number>();
+      for (const r of rows) {
+        const n = (kept.get(r.m) ?? 0) + 1;
+        kept.set(r.m, n);
+        if (n > PersonStore.MAX_EXEMPLARS) this.db.prepare('DELETE FROM person_voiceprints WHERE id = ?').run(r.id);
       }
     });
     tx();
@@ -203,6 +259,10 @@ export class PersonStore {
 
   setName(id: string, displayName: string): void {
     this.db.prepare('UPDATE persons SET display_name = ? WHERE id = ?').run(displayName, id);
+  }
+
+  setPronouns(id: string, pronouns: string | null): void {
+    this.db.prepare('UPDATE persons SET pronouns = ? WHERE id = ?').run(pronouns, id);
   }
 
   setSummary(id: string, summary: string): void {

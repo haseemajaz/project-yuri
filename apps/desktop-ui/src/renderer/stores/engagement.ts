@@ -12,17 +12,22 @@ export interface EngagementConfig {
   classifierModel?: string
   speakerId: {
     enabled: boolean
-    sameSpeakerThreshold: number
-    knownPersonThreshold: number
+    /** Voice match threshold on the speaker model's (ResNet34) scale. */
+    matchThreshold?: number
+    /** Keep local copies of identified clips in ~/.yuri/voice-clips (14 days). */
+    saveClips?: boolean
   }
 }
+
+/** Mirror DEFAULT_SPEAKER_THRESHOLD / SPEAKER_THRESHOLD_MIN / _MAX in @yuri/shared-types (change both). */
+export const SPEAKER_THRESHOLD = { default: 0.5, min: 0.3, max: 0.75 } as const
 
 const DEFAULT: EngagementConfig = {
   gateEnabled: true,
   gateMode: 'classifier',
   windowMs: 20000,
   capturePassive: true,
-  speakerId: { enabled: true, sameSpeakerThreshold: 0.7, knownPersonThreshold: 0.75 },
+  speakerId: { enabled: true, matchThreshold: 0.5 },
 }
 
 /** Mirrors isContinuousGate in @yuri/shared-types (the renderer does not depend on it). */

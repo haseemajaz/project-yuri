@@ -71,6 +71,7 @@ export interface ToolAgent {
   getRegistry(): ToolRegistry;
   /** Wire the daemon's "save the current speaker's name" handler. Returns a status line. */
   setRememberSpeaker(fn: (name: string) => string): void;
+  setRememberPronouns(fn: (pronouns: string, person?: string) => string): void;
   /** Wire the daemon's owner-voice approval of the user's own coding agent. Returns what to say. */
   setAnswerApproval(fn: (decision: string) => string): void;
   /** Wire the daemon's propose-an-action-on-my-agent-session handler (voice). Returns the read-back to speak. */
@@ -223,6 +224,7 @@ const TOOL_CATEGORIES: Record<string, string> = {
   update_memory_status: 'memory',
   delete_memory: 'memory',
   remember_speaker: 'memory',
+  remember_pronouns: 'memory',
   answer_approval: 'developer',
   agent_action: 'developer',
   confirm_agent_action: 'developer',
@@ -278,6 +280,7 @@ export class ToolAgentImpl implements ToolAgent {
   private connectorHub: VoiceHub | null = null;
   private macPermissions: MacPermissionNotices | null = null;
   private rememberSpeakerFn: ((name: string) => string) | null = null;
+  private rememberPronounsFn: ((pronouns: string, person?: string) => string) | null = null;
   private answerApprovalFn: ((decision: string) => string) | null = null;
   private agentActionFn: ((args: Record<string, unknown>) => string | Promise<string>) | null = null;
   private confirmAgentActionFn: ((decision: string) => string | Promise<string>) | null = null;
@@ -310,6 +313,10 @@ export class ToolAgentImpl implements ToolAgent {
 
   setRememberSpeaker(fn: (name: string) => string): void {
     this.rememberSpeakerFn = fn;
+  }
+
+  setRememberPronouns(fn: (pronouns: string, person?: string) => string): void {
+    this.rememberPronounsFn = fn;
   }
 
   setAnswerApproval(fn: (decision: string) => string): void {
@@ -765,7 +772,7 @@ export class ToolAgentImpl implements ToolAgent {
     this.registry.register({
       name: 'remember_speaker',
       description:
-        "Save the name of the person you are CURRENTLY talking to, bound to their voice, so you greet them by name next time instead of asking again. Call this immediately whenever someone tells you their name or you learn who they are. Do NOT ask for a name if you already greeted them by name.",
+        "Save the name of the person you are CURRENTLY talking to, bound to their voice, so you greet them by name next time instead of asking again. Call this right after someone says their OWN name in their own voice. Never when one person introduces another (\"this is Ritu\") before that person has spoken — the voice you just heard is the introducer's. Do NOT ask for a name if you already greeted them by name.",
       parameters: {
         name: param('string', "The person's name as you should address them", true),
       },
@@ -779,6 +786,25 @@ export class ToolAgentImpl implements ToolAgent {
           ? this.rememberSpeakerFn(name)
           : 'Speaker memory is unavailable right now.';
         return { id: crypto.randomUUID(), name: 'remember_speaker', success: true, result };
+      },
+    });
+
+    this.registry.register({
+      name: 'remember_pronouns',
+      description:
+        "Save how a person wants to be referred to (\"she/her\", \"he/him\", \"they/them\"), so you use the right pronouns and, in Hindi/Gujarati, the right verb forms. Only when they or the user SAY it — never guess from a voice or a name.",
+      parameters: {
+        pronouns: param('string', 'As said, e.g. "she/her"', true),
+        person: param('string', "Name of someone you already know; leave out for the person speaking now"),
+      },
+      permissionTier: PermissionTier.Safe,
+      handler: async (args) => {
+        const a = (args ?? {}) as { pronouns?: unknown; person?: unknown };
+        const pronouns = String(a.pronouns ?? '').trim();
+        if (!pronouns) return { id: crypto.randomUUID(), name: 'remember_pronouns', success: false, error: 'No pronouns provided' };
+        const person = typeof a.person === 'string' && a.person.trim() ? a.person : undefined;
+        const result = this.rememberPronounsFn ? this.rememberPronounsFn(pronouns, person) : 'Speaker memory is unavailable right now.';
+        return { id: crypto.randomUUID(), name: 'remember_pronouns', success: true, result };
       },
     });
 

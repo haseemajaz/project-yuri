@@ -4,9 +4,12 @@ export { GeminiLiveProvider } from './providers/gemini-live';
 export { OpenAIRealtimeProvider } from './providers/openai-realtime';
 export * as audioUtils from './audio-utils';
 export {
-  WasmSpeakerIdentifier,
   NullSpeakerIdentifier,
+  WespeakerSpeakerIdentifier,
+  RESNET34_MODEL,
   createSpeakerIdentifier,
 } from './speaker-id';
-export type { SpeakerIdentifier, SpeakerIdOptions } from './speaker-id';
+export type { SpeakerIdentifier, SpeakerIdOptions, SpeakerModelId } from './speaker-id';
+export { computeFbank, WESPEAKER_FBANK } from './fbank';
+export type { FbankOptions } from './fbank';
 export type { ProviderConfig, ProviderState, ProviderError, VoiceProviderEventMap, ToolCallInfo } from './types';

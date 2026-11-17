@@ -268,6 +268,18 @@ describe('buildPersonBlock', () => {
     expect(out).toContain('people/p1.md');
     expect(out).toContain('Prefers terse answers.');
   });
+
+  it('uses stated pronouns, including gendered verb forms', () => {
+    const out = buildPersonBlock({ id: 'p1', displayName: 'Ritu', isNew: false, pronouns: 'she/her' }, undefined);
+    expect(out).toContain('Refer to Ritu as she/her');
+    expect(out).toContain('Gujarati');
+  });
+
+  it('never guesses pronouns it was not told', () => {
+    const out = buildPersonBlock({ id: 'p1', displayName: 'Ritu', isNew: false }, undefined);
+    expect(out).toContain('use their name, never guess');
+    expect(out).not.toContain('Refer to Ritu as');
+  });
 });
 
 describe('buildSystemInstruction with conversationSoFar', () => {

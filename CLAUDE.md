@@ -84,7 +84,8 @@ Quick local typecheck of one app without turbo overhead:
 | Persisted Activity log (7 days) and its paging | `packages/memory-engine/src/activity-store.ts`, `apps/daemon/src/activity-page.ts`; renderer `lib/activity-history.ts` (merge, filter, Clear) |
 | Memory graph glow sprites (texture cache, node look) | `apps/desktop-ui/src/renderer/lib/glow-sprite.ts` |
 | CONVERSATION SO FAR prompt block + its char budgets | `apps/daemon/src/thread/conversation-so-far.ts`, `apps/daemon/src/brain/conversation-budget.ts` |
-| Speaker voiceprints (WASM) | `packages/voice-engine/src/speaker-id.ts` |
+| Speaker voiceprints (WeSpeaker ResNet34 on onnxruntime-node, with a Kaldi fbank port) | `packages/voice-engine/src/{speaker-id,fbank}.ts` |
+| Who spoke (match / close call / new voice, confident-only enrolment), continuous-mode turn attribution, `remember_speaker` split/merge, `remember_pronouns`, opt-in clips, threshold calibration on your own clips (`pnpm --filter @yuri/daemon speaker-eval <dir>`); Settings → Voice match / Keep voice clips | `apps/daemon/src/{speaker-match,remember-speaker,voice-clips,speaker-eval,speaker-eval-cli}.ts` |
 | MCP client + transports | `packages/mcp-client/src/{client,transport,types}.ts` |
 | MCP lifecycle in daemon | `apps/daemon/src/mcp/server-manager.ts` |
 | Connector hub (Integrations: platform servers, Keychain secrets, OAuth, write approvals) | `apps/daemon/src/connectors/{hub,secret-store,oauth-flow,local-process,sign-in,tool-index}.ts`; wired in `server.ts startConnectors()` |
@@ -338,12 +339,11 @@ Yuri calls it and never gets an answer.
 
 - **pnpm native builds are gated in `pnpm-workspace.yaml` `allowBuilds:`** (NOT
   `package.json`'s `pnpm.onlyBuiltDependencies`, which pnpm 11 ignores). Built: `better-sqlite3`,
-  `electron`, `esbuild`, `@google/genai`, `protobufjs`. **Not** built: `onnxruntime-node: false`,
-  `sharp: false` (speaker ID uses the WASM backend). Unresolved placeholder values →
+  `electron`, `esbuild`, `@google/genai`, `protobufjs`. **Not** built: `onnxruntime-node: false`
+  (its prebuilt napi binaries come in the tarball). Unresolved placeholder values →
   `ERR_PNPM_IGNORED_BUILDS` on install/typecheck.
 - **Daemon esbuild externals.** `apps/daemon` bundles to one CJS file and must keep native /
-  unbundleable modules external: `better-sqlite3`, `@huggingface/transformers`,
-  `onnxruntime-node`, `sharp`. Forgetting an external → *"No loader is configured for .node files"*.
+  unbundleable modules external: `better-sqlite3`, `onnxruntime-node`. Forgetting an external → *"No loader is configured for .node files"*.
 - **better-sqlite3 + hoisted linker.** With `nodeLinker: hoisted`, the built binary under
   `.pnpm/...` is NOT shared with the hoisted copies. For `node dist/index.cjs` to load it, build
   the copy directly: `cd node_modules/better-sqlite3 && npm run build-release`. tsx/vitest resolve
@@ -364,27 +364,27 @@ Yuri calls it and never gets an answer.
 - **`npmRebuild: false` in the builder config is deliberate.** The staging script already produces
   the right binary, and leaving the rebuild on made `@electron/rebuild` rewrite the `version` field
   of this app's, the daemon's and the root `package.json` to `1.0.0` on every package run.
-- **The model cache MUST live outside the bundle.** transformers.js defaults `env.cacheDir` to a
-  `.cache` inside its own `node_modules`, which is read-only in an installed `.app` — so the first
-  speaker-ID attempt failed to write and voice recognition never worked when packaged. The daemon
-  passes `MODEL_CACHE_DIR` (`~/.yuri/models`); dev and the packaged app then share one download.
-  The 384 MB model is deliberately NOT bundled — it is fetched once into that directory.
-- **Don't switch the speaker model to the quantized (`q8`) variant.** It is 97 MB instead of
-  384 MB and tempting, but its embeddings agree with fp32 only ~0.63-0.76 by cosine similarity —
-  at or below the 0.7 `sameSpeakerThreshold` — so every voiceprint already enrolled in `yuri.db`
-  would stop matching its owner. It would need a re-enrolment migration, not just a flag.
+- **The model cache MUST live outside the bundle** (read-only in an installed `.app`; transformers.js once
+  defaulted it into its own `node_modules` and speaker ID never worked packaged). The daemon passes
+  `MODEL_CACHE_DIR` (`~/.yuri/models`); the 26 MB ResNet34 is fetched once into `~/.yuri/models/speaker/`
+  (pinned commit + sha256, `RESNET34_MODEL`), never bundled.
+- **One speaker model: WeSpeaker ResNet34** (since 2026-11-17; WavLM-base-plus-sv, transformers.js and sharp were
+  removed — ResNet34 had 0.5% EER vs WavLM's 3.2% on 26 LibriSpeech speakers, 1.4% vs 4.4% on the 13 higher-pitched
+  ones, at 26 MB vs 384 MB). Voiceprints are tagged per model (`person_voiceprints.model`, NULL = `wavlm`) and
+  `PersonStore.rank(emb, model)` only compares one model's exemplars: old WavLM prints stay in `yuri.db` but never
+  match, so after the switch every voice is new once and is re-attached by saying its name (`remember_speaker`
+  merges into the existing named person, owner flag kept). The threshold is `engagement.speakerId.matchThreshold`
+  (default 0.5, clamped to 0.3–0.75 by `clampSpeakerThreshold`; an old `resnet34Threshold` is read as it; the
+  WavLM-scale `knownPersonThreshold`/`sameSpeakerThreshold` are ignored). Calibrate with `speaker-eval` on clips from
+  Settings → Keep voice clips. The fbank must match WeSpeaker's training frontend (hamming, CMN, ×32768) —
+  sherpa-onnx's defaults differ, so don't "fix" it to match sherpa. **Not CAM++:** both public CAM++ ONNX exports
+  scored 27–42% EER on LibriSpeech (sherpa's pipeline included); re-run `speaker-eval` before trying another model,
+  and a new model needs its own margins (`SPEAKER_MATCH_DEFAULTS` are on ResNet34's scale).
 - **`shouldDrop()` in the staging script is load-bearing and tested.** `cpSync`'s filter runs on
   directories too, so pruning an ancestor silently drops its whole subtree — an earlier regex
   matched `bin/napi-v3/darwin` and shipped an onnxruntime with no binaries at all. The staged set
-  comes from walking ROOTS' dependency graph (hand-listing transitive deps was whack-a-mole:
-  sharp alone needs detect-libc, semver, `@img/sharp-*` and libvips), minus an `EXCLUDE` set —
-  `onnxruntime-web` (43 MB; transformers' Node build compiles its require to a webpack ignore id,
-  so it is never loaded), `prebuild-install` (install-time only) and `@types/node`. 40 packages,
-  ~64 MB.
-- **transformers.js model.** Defaults to downloading `Xenova/wavlm-base-plus-sv` on first use
-  into `node_modules/@huggingface/transformers/.cache`. A corrupt/partial download throws
-  `Protobuf parsing failed` — clear that cache to re-download. For packaged/offline builds,
-  vendor the model and set `localModelPath`.
+  comes from walking ROOTS' dependency graph (`better-sqlite3`, `onnxruntime-node`; hand-listing transitive
+  deps was whack-a-mole), minus an `EXCLUDE` set — `prebuild-install` (install-time only) and `@types/node`.
 
 ---
 

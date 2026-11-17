@@ -268,7 +268,7 @@ export default function SetupGate({ onVerifyKey, onSaveKey, onDownloadModel }: S
           <div className="step-main">
             <h3>Let her recognise voices</h3>
             <p className="muted-line">
-              A one-time 384 MB download, kept in ~/.yuri/models. Without it she still hears you
+              A one-time 26 MB download, kept in ~/.yuri/models. Without it she still hears you
               perfectly — she just won't know who is talking.
             </p>
             {modelProgress !== null ? (

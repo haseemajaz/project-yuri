@@ -5,12 +5,13 @@
   "type": "module",
   "scripts": {
     "dev": "tsx watch src/index.ts",
-    "build": "esbuild src/index.ts --bundle --platform=node --target=node22 --format=cjs --outfile=dist/index.cjs --external:better-sqlite3 --external:@huggingface/transformers --external:onnxruntime-node --external:sharp --define:__YURI_E2E_BUILD__=false --minify-syntax",
-    "build:e2e": "esbuild src/index.ts --bundle --platform=node --target=node22 --format=cjs --outfile=dist-e2e/index.cjs --external:better-sqlite3 --external:@huggingface/transformers --external:onnxruntime-node --external:sharp --define:__YURI_E2E_BUILD__=true",
+    "build": "esbuild src/index.ts --bundle --platform=node --target=node22 --format=cjs --outfile=dist/index.cjs --external:better-sqlite3 --external:onnxruntime-node --define:__YURI_E2E_BUILD__=false --minify-syntax",
+    "build:e2e": "esbuild src/index.ts --bundle --platform=node --target=node22 --format=cjs --outfile=dist-e2e/index.cjs --external:better-sqlite3 --external:onnxruntime-node --define:__YURI_E2E_BUILD__=true",
     "start": "node dist/index.cjs",
     "typecheck": "tsc --noEmit",
     "test": "vitest run",
     "test:watch": "vitest",
+    "speaker-eval": "tsx src/speaker-eval-cli.ts",
     "clean": "rm -rf dist"
   },
   "dependencies": {
