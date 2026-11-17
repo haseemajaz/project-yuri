@@ -1,6 +1,7 @@
 import { describe, expect, it } from 'vitest'
 import {
   SystemStatsSampler, cpuPct, parseBattery, parsePressure, parseSpeedLimit, parseSwap, parseTop, parseVmStat,
+  summariseTemps,
 } from './system-stats'
 
 // Shapes captured from macOS 27 on an M1 (numbers synthetic).
@@ -64,7 +65,7 @@ describe('SystemStatsSampler', () => {
     let t = 1_000_000
     const calls: string[] = []
     const exec = async (cmd: string, args: string[]) => { calls.push(`${cmd} ${args.join(' ')}`); return '' }
-    const s = new SystemStatsSampler(exec, () => t)
+    const s = new SystemStatsSampler(exec, () => t, null)
     const a = await s.sample()
     expect(await s.sample()).toBe(a)
     t += 2_000
@@ -72,5 +73,44 @@ describe('SystemStatsSampler', () => {
     expect(b).not.toBe(a)
     expect(b.mem.totalBytes).toBeGreaterThan(0)
     if (process.platform === 'darwin') expect(calls.filter((c) => c === 'pmset -g batt')).toHaveLength(1)
+  })
+})
+
+describe('temperatures', () => {
+  it('takes the hottest M1 core cluster sensor, plus SSD and battery', () => {
+    const json = JSON.stringify({
+      'pACC MTR Temp Sensor2': 77.8, 'eACC MTR Temp Sensor0': 63.6, 'PMU tdie1': 90,
+      'GPU MTR Temp Sensor1': 30, 'NAND CH0 temp': 54.6, 'gas gauge battery': 39,
+    })
+    // pACC/eACC win over the PMU die sensors when both exist.
+    expect(summariseTemps(json)).toEqual({ cpu: 78, ssd: 55, battery: 39 })
+  })
+
+  it('falls back to die sensors on chips without ACC names', () => {
+    expect(summariseTemps('{"PMU tdie1": 61.2, "PMU tdie4": 66.9}')).toEqual({ cpu: 67, ssd: null, battery: null })
+  })
+
+  it('returns null with no CPU sensor or bad output', () => {
+    expect(summariseTemps('{}')).toBeNull()
+    expect(summariseTemps('{"gas gauge battery": 39}')).toBeNull()
+    expect(summariseTemps('')).toBeNull()
+    expect(summariseTemps('null')).toBeNull()
+  })
+
+  it('reads the sensors at most every 10 s and keeps a good reading over one failed read', async () => {
+    let t = 1_000_000
+    let reads = 0
+    let out = '{"pACC MTR Temp Sensor2": 70}'
+    const exec = async (cmd: string) => (cmd === '/x/yuri-temps' ? (reads++, out) : '')
+    const s = new SystemStatsSampler(exec, () => t, '/x/yuri-temps')
+    expect((await s.sample()).temps?.cpu).toBe(70)
+    t += 2_000
+    await s.sample()
+    expect(reads).toBe(1)
+    out = ''
+    t += 10_000
+    expect((await s.sample()).temps?.cpu).toBe(70)
+    t += 31_000
+    expect((await s.sample()).temps).toBeNull()
   })
 })

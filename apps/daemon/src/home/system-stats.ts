@@ -6,12 +6,16 @@
  * Memory "used" here is what Activity Monitor shows: app (anonymous − purgeable) + wired + compressed,
  * from `vm_stat`. Pressure is `kern.memorystatus_vm_pressure_level` (1 normal, 2 warn, 4 critical).
  * Disk is the APFS Data volume; its container is shared, so used = total − available.
- * Heat is not here: raw temperatures need root on Apple silicon, so the renderer asks Electron's
- * powerMonitor for the OS thermal state. `pmset -g therm` only adds a CPU speed limit when throttled.
+ * Heat is real sensor °C from `dist/yuri-temps` (native/yuri-temps.swift: IOHIDEventSystemClient, no root).
+ * Without it (not macOS, not built, or a macOS that removed those symbols) `temps` is null and the renderer
+ * shows Electron's OS thermal state instead — which only says whether macOS is throttling, never how hot
+ * the chip is (an M1 at 80 °C still reads "nominal"). `pmset -g therm` adds a CPU speed limit when throttled.
  */
 import os from 'node:os'
 import { statfs } from 'node:fs/promises'
 import { execFile } from 'node:child_process'
+import { existsSync } from 'node:fs'
+import path from 'node:path'
 
 export interface SystemStats {
   at: number
@@ -22,10 +26,19 @@ export interface SystemStats {
   mem: { usedBytes: number; totalBytes: number; pressure: 'normal' | 'warn' | 'critical' | null; swapUsedBytes: number | null }
   disk: { usedBytes: number; totalBytes: number } | null
   battery: { pct: number; charging: boolean; source: 'ac' | 'battery'; remaining: string | null; cycles: number | null } | null
+  /** Sensor temperatures in °C; null when the reader is missing or returned nothing. */
+  temps: Temps | null
   /** % of full CPU speed allowed; null when the OS reports no throttling. */
   speedLimit: number | null
   uptimeSec: number
   top: { name: string; cpu: number; memBytes: number }[]
+}
+
+export interface Temps {
+  /** Hottest CPU core sensor. */
+  cpu: number
+  ssd: number | null
+  battery: number | null
 }
 
 export type Run = (cmd: string, args: string[]) => Promise<string>
@@ -36,6 +49,24 @@ const run: Run = (cmd, args) =>
   })
 
 // ---------- pure parsers (tested) ----------
+
+const max = (xs: number[]) => (xs.length ? Math.max(...xs) : null)
+const pick = (t: Record<string, number>, re: RegExp) =>
+  Object.entries(t).filter(([k, v]) => re.test(k) && Number.isFinite(v)).map(([, v]) => v)
+
+/** yuri-temps output → the few numbers the card shows. Sensor names differ per chip: Apple silicon
+ *  core clusters are `pACC MTR`/`eACC MTR` (M1) — newer chips may only have `PMU tdie*` die sensors;
+ *  Intel-era names say CPU. The hottest wins: that is the number that makes the case warm. */
+export function summariseTemps(text: string): Temps | null {
+  let raw: unknown
+  try { raw = JSON.parse(text) } catch { return null }
+  if (!raw || typeof raw !== 'object') return null
+  const t = raw as Record<string, number>
+  const cpu = max(pick(t, /^[pe]ACC\b/)) ?? max(pick(t, /tdie/i)) ?? max(pick(t, /CPU|SOC/i))
+  if (cpu == null) return null
+  const round = (v: number | null) => (v == null ? null : Math.round(v))
+  return { cpu: Math.round(cpu), ssd: round(max(pick(t, /NAND|SSD/i))), battery: round(max(pick(t, /battery/i))) }
+}
 
 export function parseVmStat(text: string): { usedBytes: number } | null {
   const page = Number(/page size of (\d+) bytes/.exec(text)?.[1])
@@ -121,6 +152,16 @@ export function cpuPct(prev: CpuTimes, next: CpuTimes): number | null {
 
 /** Battery and throttle change slowly; read them at most this often. */
 const SLOW_MS = 30_000
+/** One sensor read takes ~1 s; temperature moves slowly enough for this. */
+const TEMPS_MS = 10_000
+
+/** dist/yuri-temps: beside the CJS bundle (also in the packaged app), or under tsx (cwd apps/daemon). */
+export function findTempsReader(fromDir: string = typeof __dirname === 'string' ? __dirname : process.cwd()): string | null {
+  for (const p of [path.join(fromDir, 'yuri-temps'), path.join(process.cwd(), 'dist', 'yuri-temps')]) {
+    if (existsSync(p)) return p
+  }
+  return null
+}
 /** Two windows polling together share one sample (and one CPU delta). */
 const FRESH_MS = 1_500
 
@@ -131,9 +172,16 @@ export class SystemStatsSampler {
   private slowAt = 0
   private slow: Pick<SystemStats, 'battery' | 'speedLimit'> = { battery: null, speedLimit: null }
   private chip = ''
+  private tempsAt = 0
+  private tempsGoodAt = 0
+  private temps: Temps | null = null
   private host = ''
 
-  constructor(private readonly exec: Run = run, private readonly now: () => number = Date.now) {}
+  constructor(
+    private readonly exec: Run = run,
+    private readonly now: () => number = Date.now,
+    private readonly tempsReader: string | null = process.platform === 'darwin' ? findTempsReader() : null,
+  ) {}
 
   sample(): Promise<SystemStats> {
     if (this.last && this.now() - this.last.at < FRESH_MS) return Promise.resolve(this.last)
@@ -173,6 +221,14 @@ export class SystemStatsSampler {
       this.slow = { battery: parseBattery(batt, ioreg), speedLimit: parseSpeedLimit(therm) }
     }
 
+    if (this.tempsReader && this.now() - this.tempsAt > TEMPS_MS) {
+      this.tempsAt = this.now()
+      // A failed read keeps the last good one for a while rather than flickering to the fallback.
+      const next = summariseTemps(await this.exec(this.tempsReader, []))
+      if (next) { this.temps = next; this.tempsGoodAt = this.now() }
+      else if (this.now() - this.tempsGoodAt > 3 * TEMPS_MS) this.temps = null
+    }
+
     const total = os.totalmem()
     const used = parseVmStat(vm)?.usedBytes ?? total - os.freemem()
     this.last = {
@@ -184,6 +240,7 @@ export class SystemStatsSampler {
       mem: { usedBytes: Math.min(used, total), totalBytes: total, pressure: parsePressure(pressure), swapUsedBytes: parseSwap(swap) },
       disk,
       ...this.slow,
+      temps: this.temps,
       uptimeSec: Math.round(os.uptime()),
       top: parseTop(top),
     }

@@ -8,14 +8,14 @@ const base: SystemStats = {
   mem: { usedBytes: 6.5 * GB, totalBytes: 8 * GB, pressure: 'warn', swapUsedBytes: 7.4 * GB },
   disk: { usedBytes: 444 * GB, totalBytes: 460 * GB },
   battery: { pct: 42, charging: false, source: 'battery', remaining: '2:33', cycles: 763 },
-  speedLimit: null, uptimeSec: 68221, top: [],
+  temps: null, speedLimit: null, uptimeSec: 68221, top: [],
 }
 
 describe('This Mac card model', () => {
   it('builds the four gauges with tones', () => {
     const g = gauges(base, 'nominal')
     expect(g.map((x) => [x.key, x.value, x.tone])).toEqual([
-      ['cpu', '29%', 'ok'], ['mem', '81%', 'warn'], ['disk', '97%', 'bad'], ['heat', 'Cool', 'ok'],
+      ['cpu', '29%', 'ok'], ['mem', '81%', 'warn'], ['disk', '97%', 'bad'], ['heat', 'Normal', 'ok'],
     ])
     expect(g[0].sub).toBe('load 5.5 · 8 cores')
     expect(g[1].sub).toBe('6.5 GB of 8.0 GB · swap 7.4 GB')
@@ -30,6 +30,17 @@ describe('This Mac card model', () => {
     expect(gauges(base, 'serious')[3]).toMatchObject({ value: 'Hot', tone: 'bad' })
     expect(gauges({ ...base, speedLimit: 70 }, 'nominal')[3]).toMatchObject({ tone: 'warn', sub: 'throttled to 70%' })
     expect(gauges(base, 'unknown')[3]).toMatchObject({ value: '—', fill: null, sub: 'not reported' })
+  })
+
+  it('shows real CPU °C when the sensors are read', () => {
+    const t = { cpu: 78, ssd: 55, battery: 39 }
+    expect(gauges({ ...base, temps: t }, 'nominal')[3]).toMatchObject({
+      value: '78°C', tone: 'warn', sub: 'battery 39° · SSD 55°', fill: 64,
+    })
+    expect(gauges({ ...base, temps: { ...t, cpu: 52 } }, 'nominal')[3].tone).toBe('ok')
+    expect(gauges({ ...base, temps: { ...t, cpu: 92 } }, 'nominal')[3].tone).toBe('bad')
+    expect(gauges({ ...base, temps: { cpu: 52, ssd: null, battery: null }, speedLimit: 60 }, 'nominal')[3])
+      .toMatchObject({ tone: 'warn', sub: 'throttled to 60%' })
   })
 
   it('handles a first sample with no CPU delta and no disk', () => {

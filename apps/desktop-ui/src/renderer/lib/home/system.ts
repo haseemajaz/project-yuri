@@ -1,6 +1,7 @@
 /**
  * Pure models for the Home "This Mac" card. The daemon sends raw numbers (`home/system-stats.ts`);
- * this turns them into labels and tones. The thermal state comes from Electron main (powerMonitor).
+ * this turns them into labels and tones. Heat is real sensor °C when the daemon's reader has it; otherwise
+ * the OS thermal state from Electron main (powerMonitor), which only says whether macOS is throttling.
  */
 
 /** Mirrors the daemon's `SystemStats` (apps/daemon/src/home/system-stats.ts). */
@@ -13,6 +14,7 @@ export interface SystemStats {
   mem: { usedBytes: number; totalBytes: number; pressure: 'normal' | 'warn' | 'critical' | null; swapUsedBytes: number | null }
   disk: { usedBytes: number; totalBytes: number } | null
   battery: { pct: number; charging: boolean; source: 'ac' | 'battery'; remaining: string | null; cycles: number | null } | null
+  temps: { cpu: number; ssd: number | null; battery: number | null } | null
   speedLimit: number | null
   uptimeSec: number
   top: { name: string; cpu: number; memBytes: number }[]
@@ -51,8 +53,29 @@ function pctTone(p: number, warn = 75, bad = 90): Tone {
   return p >= bad ? 'bad' : p >= warn ? 'warn' : 'ok'
 }
 
+/** Apple silicon cores idle around 35–45 °C, run 60–80 °C under load and throttle near 100 °C. */
+export const HEAT_WARM_C = 70
+export const HEAT_HOT_C = 85
+const HEAT_SCALE = { min: 30, max: 105 }
+
+function heatFromTemps(t: NonNullable<SystemStats['temps']>, speedLimit: number | null): Gauge {
+  const tone: Tone = t.cpu >= HEAT_HOT_C ? 'bad' : t.cpu >= HEAT_WARM_C || speedLimit != null ? 'warn' : 'ok'
+  const parts = speedLimit != null ? [`throttled to ${speedLimit}%`] : []
+  if (t.battery != null) parts.push(`battery ${t.battery}°`)
+  if (t.ssd != null) parts.push(`SSD ${t.ssd}°`)
+  return {
+    key: 'heat',
+    label: 'Heat',
+    value: `${t.cpu}°C`,
+    sub: parts.join(' · ') || 'CPU',
+    fill: ((t.cpu - HEAT_SCALE.min) / (HEAT_SCALE.max - HEAT_SCALE.min)) * 100,
+    tone,
+  }
+}
+
 const HEAT: Record<ThermalState, { value: string; tone: Tone; fill: number | null }> = {
-  nominal: { value: 'Cool', tone: 'ok', fill: 20 },
+  // The OS state is not a temperature: "nominal" means "not throttling", however warm the chip is.
+  nominal: { value: 'Normal', tone: 'ok', fill: 20 },
   fair: { value: 'Warm', tone: 'warn', fill: 50 },
   serious: { value: 'Hot', tone: 'bad', fill: 80 },
   critical: { value: 'Critical', tone: 'bad', fill: 100 },
@@ -99,13 +122,17 @@ export function gauges(s: SystemStats, thermal: ThermalState): Gauge[] {
     })
   }
 
-  const h = HEAT[thermal] ?? HEAT.unknown
   const throttled = s.speedLimit != null
+  if (s.temps) {
+    out.push(heatFromTemps(s.temps, s.speedLimit))
+    return out
+  }
+  const h = HEAT[thermal] ?? HEAT.unknown
   out.push({
     key: 'heat',
     label: 'Heat',
     value: h.value,
-    sub: throttled ? `throttled to ${s.speedLimit}%` : thermal === 'unknown' ? 'not reported' : 'full speed',
+    sub: throttled ? `throttled to ${s.speedLimit}%` : thermal === 'unknown' ? 'not reported' : 'not throttling',
     fill: h.fill,
     tone: throttled && h.tone === 'ok' ? 'warn' : h.tone,
   })
