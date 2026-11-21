@@ -243,6 +243,16 @@ export class AudioStreamer {
  * This is what lets the daemon gate responses per-utterance ("is this for Yuri?")
  * instead of streaming continuous audio that Gemini would auto-answer.
  */
+export interface UtteranceMeta {
+  /**
+   * Some of the clip was captured while her own voice was playing. Through speakers
+   * that means it holds her voice (all of it, or mixed under a barge-in), so the
+   * daemon must not identify a speaker from it. Learned 2026-11-21: with barge-in
+   * "Always" on speakers, her announcements became two new "people".
+   */
+  herVoice: boolean
+}
+
 export class UtteranceSegmenter {
   private readonly frameMs: number
   // VAD tunables (mirror useWakeWord).
@@ -260,7 +270,11 @@ export class UtteranceSegmenter {
   private readonly maxUtteranceMs = 15000
 
   private preroll: Int16Array[] = []
+  /** Per pre-roll frame: captured while her voice was playing. */
+  private prerollHers: boolean[] = []
   private utterance: Int16Array[] = []
+  /** Some frame of this utterance (pre-roll included) was captured while she spoke. */
+  private utteranceHers = false
   private speaking = false
   private silenceMs = 0
   private utteranceMs = 0
@@ -276,7 +290,7 @@ export class UtteranceSegmenter {
   private speechAnnounced = false
 
   constructor(
-    private onUtterance: (base64Pcm16: string) => void,
+    private onUtterance: (base64Pcm16: string, meta: UtteranceMeta) => void,
     frameSize = CAPTURE_CHUNK_SAMPLES,
     sampleRate = 16000,
   ) {
@@ -284,8 +298,11 @@ export class UtteranceSegmenter {
     this.prerollFrames = Math.max(1, Math.round(512 / this.frameMs))
   }
 
-  /** Feed one base64-encoded PCM16 frame (as emitted by AudioStreamer). */
-  push(base64Frame: string): void {
+  /**
+   * Feed one base64-encoded PCM16 frame (as emitted by AudioStreamer).
+   * `herVoice`: her playback was audible when this frame was captured.
+   */
+  push(base64Frame: string, herVoice = false): void {
     const pcm = base64ToInt16(base64Frame)
     if (pcm.length === 0) return
 
@@ -299,12 +316,18 @@ export class UtteranceSegmenter {
 
     if (!this.speaking) {
       this.preroll.push(pcm)
-      if (this.preroll.length > this.prerollFrames) this.preroll.shift()
+      this.prerollHers.push(herVoice)
+      if (this.preroll.length > this.prerollFrames) {
+        this.preroll.shift()
+        this.prerollHers.shift()
+      }
       if (isSpeech) {
         this.speaking = true
         this.utterance = [...this.preroll]
+        this.utteranceHers = this.prerollHers.some(Boolean)
         this.utteranceMs = this.preroll.length * this.frameMs
         this.preroll.length = 0
+        this.prerollHers.length = 0
         this.silenceMs = 0
         this.voicedMs = this.frameMs
         this.speechAnnounced = false
@@ -313,6 +336,7 @@ export class UtteranceSegmenter {
     }
 
     this.utterance.push(pcm)
+    if (herVoice) this.utteranceHers = true
     this.utteranceMs += this.frameMs
     this.silenceMs = isSpeech ? 0 : this.silenceMs + this.frameMs
     if (isSpeech) this.voicedMs += this.frameMs
@@ -328,6 +352,7 @@ export class UtteranceSegmenter {
       const voicedEnough = this.voicedMs >= this.minVoicedMs
       if (longEnough && voicedEnough) this.flush()
       this.utterance = []
+      this.utteranceHers = false
       this.speaking = false
       this.silenceMs = 0
       this.utteranceMs = 0
@@ -343,13 +368,15 @@ export class UtteranceSegmenter {
       merged.set(f, offset)
       offset += f.length
     }
-    this.onUtterance(arrayBufferToBase64(merged.buffer))
+    this.onUtterance(arrayBufferToBase64(merged.buffer), { herVoice: this.utteranceHers })
   }
 
   /** Drop any in-progress utterance (e.g. on disconnect). */
   reset(): void {
     this.preroll = []
+    this.prerollHers = []
     this.utterance = []
+    this.utteranceHers = false
     this.speaking = false
     this.silenceMs = 0
     this.utteranceMs = 0

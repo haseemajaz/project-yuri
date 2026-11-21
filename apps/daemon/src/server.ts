@@ -4452,7 +4452,7 @@ ${agentsPromptBlock(agents)}` }] }],
       case 'utterance':
         if (!session || ws !== this.primaryClient) return; // only the focused window feeds mic
         if (payload.data) {
-          void this.handleUtterance(ws, session, payload.data);
+          void this.handleUtterance(ws, session, payload.data, payload.herVoice === true);
         }
         break;
 
@@ -4952,7 +4952,7 @@ ${agentsPromptBlock(agents)}` }] }],
    *  3. if addressed → forward audio to Live bracketed by activityStart/End so
    *     Yuri responds; otherwise capture the transcript passively (no response).
    */
-  private async handleUtterance(ws: WebSocket, session: any, base64Pcm: string): Promise<void> {
+  private async handleUtterance(ws: WebSocket, session: any, base64Pcm: string, herVoice = false): Promise<void> {
     const cfg = this.engagementCfg;
     let pcm: Buffer;
     try {
@@ -4961,8 +4961,14 @@ ${agentsPromptBlock(agents)}` }] }],
       return;
     }
 
-    // Speaker embedding is local + free — always compute it when enabled.
-    const embedding = cfg.speakerEnabled ? await this.speakerId.embed(pcm).catch(() => null) : null;
+    // Speaker embedding is local + free — computed for every clip, except one the window
+    // captured while her own voice was playing (`herVoice`). The daemon's echo guard
+    // below cannot see that: Gemini finishes SENDING a reply long before the speakers
+    // finish PLAYING it. On 2026-11-21 (barge-in "Always", speakers) her announcements
+    // became two new "people" and pulled the user's own lines onto them. Such a clip
+    // keeps whoever is speaking: no match, no new person, no voiceprint.
+    const embedding = cfg.speakerEnabled && !herVoice ? await this.speakerId.embed(pcm).catch(() => null) : null;
+    if (herVoice && cfg.speakerEnabled) console.log('[YURI:daemon] speaker skipped: clip overlaps her playback');
     // Surface (once) if speaker recognition is on but the voice model isn't usable.
     if (cfg.speakerEnabled && !this.speakerId.available && !this.speakerWarned) {
       this.speakerWarned = true;
