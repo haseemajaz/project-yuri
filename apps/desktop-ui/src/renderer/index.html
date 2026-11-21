@@ -4,8 +4,72 @@
     <meta charset="UTF-8" />
     <meta name="viewport" content="width=device-width, initial-scale=1.0" />
     <title>Yuri</title>
+    <!--
+      Boot screen. Inline so it paints with the window's FIRST frame, before any script or
+      stylesheet loads; BootScreen.tsx takes it over and removes it once Yuri is ready
+      (lib/boot.ts). Colours use the design tokens with base.css's values as fallbacks,
+      because index.css (which defines the tokens) has not loaded yet at first paint.
+    -->
+    <style>
+      .boot {
+        position: fixed; inset: 0; z-index: 2147483000;
+        display: flex; flex-direction: column; align-items: center; justify-content: center; gap: 22px;
+        background: var(--bg, #1a1917); color: var(--ink, #e9e3d8);
+        font-family: var(--body, ui-sans-serif, system-ui, -apple-system, sans-serif);
+        transition: opacity .38s ease;
+      }
+      .boot.boot-out { opacity: 0; pointer-events: none; }
+      .boot-orb { position: relative; width: 112px; height: 112px; }
+      .boot-orb::before, .boot-orb::after {
+        content: ''; position: absolute; inset: 0; border-radius: 50%;
+      }
+      .boot-orb::before {
+        background: radial-gradient(circle at 38% 34%, #f2c2ad 0%, var(--acc, #dd8a6a) 38%, #8a4a35 72%, transparent 74%);
+        animation: boot-breathe 2.4s ease-in-out infinite;
+      }
+      .boot-orb::after {
+        inset: -26px;
+        background: radial-gradient(circle, color-mix(in srgb, var(--acc, #dd8a6a) 34%, transparent) 0%, transparent 66%);
+        animation: boot-glow 2.4s ease-in-out infinite;
+      }
+      @keyframes boot-breathe { 0%, 100% { transform: scale(.94); } 50% { transform: scale(1.02); } }
+      @keyframes boot-glow { 0%, 100% { opacity: .45; } 50% { opacity: .9; } }
+      .boot-name {
+        font-family: var(--disp, "Anton", "Arial Narrow", sans-serif);
+        font-size: 30px; letter-spacing: .32em; padding-left: .32em; line-height: 1;
+      }
+      .boot-steps { list-style: none; margin: 4px 0 0; padding: 0; display: flex; gap: 8px; }
+      .boot-steps li {
+        width: 26px; height: 3px; border-radius: 2px; overflow: hidden; font-size: 0;
+        background: var(--line2, #3c3833);
+      }
+      .boot-steps li.done { background: var(--acc, #dd8a6a); }
+      .boot-steps li.on { background: linear-gradient(90deg, var(--acc, #dd8a6a) 0 40%, var(--line2, #3c3833) 40%); background-size: 250% 100%; animation: boot-step 1.1s linear infinite; }
+      @keyframes boot-step { from { background-position: 100% 0; } to { background-position: -50% 0; } }
+      .boot-detail { min-height: 18px; font-size: 13px; color: var(--mut, #928c81); text-align: center; max-width: 320px; }
+      .boot.boot-stalled .boot-detail { color: var(--warn, #d8b07a); }
+      .boot-go {
+        font: inherit; font-size: 12.5px; color: var(--ink, #e9e3d8); cursor: pointer;
+        background: transparent; border: 1px solid var(--line2, #3c3833); border-radius: 8px; padding: 6px 14px;
+      }
+      .boot-go:hover { border-color: var(--acc, #dd8a6a); }
+      @media (prefers-reduced-motion: reduce) {
+        .boot { transition: none; }
+        .boot-orb::before, .boot-orb::after, .boot-steps li.on { animation: none; }
+      }
+    </style>
   </head>
   <body>
+    <div id="boot" class="boot" role="status" aria-live="polite">
+      <div class="boot-orb" aria-hidden="true"></div>
+      <div class="boot-name">YURI</div>
+      <ol class="boot-steps" aria-hidden="true"><li class="on">1</li><li>2</li><li>3</li></ol>
+      <div class="boot-detail">Waking up…</div>
+    </div>
+    <script>
+      // The notch and tray windows load this same page: they never show the boot screen.
+      if (location.hash === '#/notch' || location.hash === '#/mini') document.getElementById('boot').remove()
+    </script>
     <div id="root"></div>
     <script type="module" src="./main.tsx"></script>
   </body>

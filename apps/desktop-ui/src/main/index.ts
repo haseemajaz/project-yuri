@@ -722,6 +722,9 @@ function createWindow(): void {
         minHeight: 500,
         title: 'Yuri',
         show: false,
+        // The renderer's --bg. Shown at ready-to-show, whose first frame is the boot screen
+        // inlined in index.html; this covers the instant before that paints.
+        backgroundColor: '#1a1917',
         fullscreenable: true,
         icon: iconPath,
         webPreferences: {

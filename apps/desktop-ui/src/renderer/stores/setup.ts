@@ -18,6 +18,9 @@ interface SetupState {
   /** Populated from the daemon's `setup_status`; null until it says. */
   hasKey: boolean | null
   keyCount: number
+  /** The daemon's `setup_status` (part of its join snapshot) has arrived on this window's link.
+   *  Unlike hasKey, main's own config.json read never sets it; the boot screen waits on it. */
+  daemonReported: boolean
   micPermission: Permission
   screenPermission: Permission
   /** 0-100 while the speaker model downloads, null when not downloading. */
@@ -46,6 +49,7 @@ interface SetupState {
 
 export const useSetupStore = create<SetupState>((set) => ({
   hasKey: null,
+  daemonReported: false,
   keyCount: 0,
   micPermission: 'unknown',
   screenPermission: 'unknown',
@@ -62,6 +66,7 @@ export const useSetupStore = create<SetupState>((set) => ({
       return {
         hasKey,
         keyCount,
+        daemonReported: true,
         wasEverShownThisLaunch: state.wasEverShownThisLaunch || !ready,
       }
     }),
