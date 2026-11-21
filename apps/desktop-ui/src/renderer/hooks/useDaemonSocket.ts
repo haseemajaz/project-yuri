@@ -157,9 +157,9 @@ export function useDaemonSocket(port = 9600, onProjectDirs?: ProjectDirsCallback
       // Segment mic audio into discrete utterances and let the daemon decide
       // whether each is addressed to Yuri (engagement gate), instead of
       // streaming continuous audio that Gemini would auto-answer.
-      const segmenter = new UtteranceSegmenter((base64Utterance) => {
+      const segmenter = new UtteranceSegmenter((base64Utterance, meta) => {
         if (wsRef.current && wsRef.current.readyState === WebSocket.OPEN) {
-          wsRef.current.send(JSON.stringify({ type: 'utterance', data: base64Utterance }))
+          wsRef.current.send(JSON.stringify({ type: 'utterance', data: base64Utterance, herVoice: meta.herVoice }))
         }
       })
       // Barge-in: sustained speech while she is talking cuts her off at once,
@@ -210,7 +210,9 @@ export function useDaemonSocket(port = 9600, onProjectDirs?: ProjectDirsCallback
         if (isContinuousGate(useEngagementStore.getState().config) && wsRef.current?.readyState === WebSocket.OPEN) {
           wsRef.current.send(JSON.stringify({ type: 'audio', data: base64PCM }))
         }
-        segmenterRef.current?.push(base64PCM)
+        // A clip that overlaps her playback is never used to tell who spoke: through
+        // speakers it holds her voice, and headphone detection is only a label guess.
+        segmenterRef.current?.push(base64PCM, !!herTurn)
       }, {
         echoCancellation: true,
         noiseSuppression: true,

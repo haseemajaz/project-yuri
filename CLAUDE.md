@@ -163,8 +163,10 @@ Existing inbound-to-UI types include: `audio`, `user_transcription`, `model_tran
 `activity_snapshot`, `memory_sync`, `mcp_servers_update`, `project_dirs`, `error`, `session`,
 `backend_tool_start`/`backend_tool_end`, `thread` (a page of the one conversation), `day_archive`
 (one archived day's messages).
-Renderer → daemon voice messages: `utterance` (gated modes), `audio` (raw stream, continuous mode
-only), `user_interrupted` (barge-in), `audio_route` (`{headphones}`). History requests:
+Renderer → daemon voice messages: `utterance` (gated modes, and continuous for speaker ID; `herVoice: true`
+when any frame was captured while her playback was audible — the daemon then skips speaker ID for it, since
+the echo guard only knows when Gemini stopped SENDING, not when the speakers stopped), `audio` (raw stream,
+continuous mode only), `user_interrupted` (barge-in), `audio_route` (`{headphones}`). History requests:
 `get_thread` (paged, answered by `thread`) and `get_day_archive` (answered by `day_archive`).
 
 **Thinker messages.** Daemon → UI: `thinker_status` (`{status}`, on join and on every change; `state` is
