@@ -286,3 +286,18 @@ describe('PersonStore taught voiceprints', () => {
     expect(store.voiceConsistency(p.id, M)).toBeCloseTo(1);
   });
 });
+
+describe('PersonStore voiceSummary', () => {
+  it('splits taught, learned and other-model voiceprints', () => {
+    const store = new PersonStore(openDb(':memory:'));
+    const p = store.create();
+    expect(store.voiceSummary(p.id, 'resnet34')).toEqual({ taught: 0, learned: 0, otherModels: 0, taughtAt: null, learnedAt: null });
+    store.addVoiceprint(p.id, v(1, 0), 'resnet34');
+    store.addVoiceprint(p.id, v(1, 0)); // legacy WavLM
+    store.teachVoiceprints(p.id, [v(1, 0), v(0.9, 0.1)], 'resnet34');
+    const s = store.voiceSummary(p.id, 'resnet34');
+    expect(s).toMatchObject({ taught: 2, learned: 1, otherModels: 1 });
+    expect(s.taughtAt).toBeGreaterThan(0);
+    expect(s.learnedAt).toBeGreaterThan(0);
+  });
+});

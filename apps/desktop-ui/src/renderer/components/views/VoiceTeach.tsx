@@ -20,8 +20,13 @@ interface Take {
  * and embeds it, and Save turns the good takes into reference voiceprints.
  * Local only; see apps/daemon/src/voice-teach.ts.
  */
-export default function VoiceTeach({ onSend }: { onSend: (msg: Record<string, unknown>) => void }) {
+export default function VoiceTeach({ onSend, startFor }: {
+  onSend: (msg: Record<string, unknown>) => void
+  /** Open the panel for this person (Known voices → Train). `n` changes on every click. */
+  startFor?: { id: string; n: number } | null
+}) {
   const [open, setOpen] = useState(false)
+  const rootRef = useRef<HTMLDivElement | null>(null)
   const voice = useConnectionStore((s) => s.status)
   const link = useConnectionStore((s) => s.link)
   const owner = useAgentWatchStore((s) => s.owner)
@@ -77,6 +82,17 @@ export default function VoiceTeach({ onSend }: { onSend: (msg: Record<string, un
 
   useEffect(() => () => streamer.current?.stop(), [])
 
+  // A Train / Retrain click in Known voices. Ignored mid-recording or mid-save.
+  useEffect(() => {
+    if (!startFor || recording || saving) return
+    setOpen(true)
+    setTarget(startFor.id)
+    setTakes({})
+    setMessage(null)
+    requestAnimationFrame(() => rootRef.current?.scrollIntoView({ behavior: 'smooth', block: 'nearest' }))
+    // Keyed on the click counter alone: only a new click should act.
+  }, [startFor?.n])
+
   const blocked =
     link !== 'up' ? 'Waiting for Yuri to start…'
     : voice !== 'disconnected' ? 'Turn voice off first: she would hear the prompts and answer them.'
@@ -129,7 +145,7 @@ export default function VoiceTeach({ onSend }: { onSend: (msg: Record<string, un
 
   if (!open) {
     return (
-      <div className="field" style={{ marginBottom: 0 }}>
+      <div className="field" style={{ marginBottom: 0 }} ref={rootRef}>
         <label>Teach Yuri a voice</label>
         <span className="fhint">
           Read {TEACH_PROMPTS.length} short lines so she knows a voice from different spots in the room. Helps most when she
@@ -141,7 +157,7 @@ export default function VoiceTeach({ onSend }: { onSend: (msg: Record<string, un
   }
 
   return (
-    <div className="field voice-teach" style={{ marginBottom: 0 }}>
+    <div className="field voice-teach" style={{ marginBottom: 0 }} ref={rootRef}>
       <label htmlFor="teach-who">Teach Yuri a voice</label>
       {blocked && <span className="fhint" style={{ color: 'var(--warn)' }}>{blocked}</span>}
 

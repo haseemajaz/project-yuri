@@ -694,6 +694,9 @@ export function useDaemonSocket(port = 9600, onProjectDirs?: ProjectDirsCallback
           case 'voice_teach_result':
             if (typeof payload.requestId === 'string') useVoiceTeachStore.getState().setFinish(payload);
             break;
+          case 'voice_profiles':
+            if (Array.isArray(payload.people)) useVoiceTeachStore.getState().setProfiles(payload.people);
+            break;
           // Answer to an "Open in opencode" click (sent only to this window).
           case 'opencode_web':
             if (payload.ok) {

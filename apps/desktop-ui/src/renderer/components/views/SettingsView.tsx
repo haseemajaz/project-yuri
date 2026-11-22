@@ -10,6 +10,7 @@ import { AdvancedSettings, AwarenessSettings, LessonsSettings, MemoryVaultSettin
 import { PermissionsSettings } from './PermissionsSettings'
 import { SettingsNav } from './SettingsNav'
 import VoiceTeach from './VoiceTeach'
+import KnownVoices from './KnownVoices'
 
 interface SettingsViewProps {
   projectDirs: string[]
@@ -49,6 +50,8 @@ export default function SettingsView({
 
   const [dir, setDir] = useState('')
   const [dirMsg, setDirMsg] = useState<string | null>(null)
+  /** Known voices → Train / Retrain, handed to the Teach panel. */
+  const [trainFor, setTrainFor] = useState<{ id: string; n: number } | null>(null)
 
   const windowSec = Math.round(engagement.windowMs / 1000)
   const speakerThreshold = engagement.speakerId.matchThreshold ?? SPEAKER_THRESHOLD.default
@@ -228,8 +231,6 @@ export default function SettingsView({
                           </span>
                         </div>
 
-                        <VoiceTeach onSend={onSend} />
-
                         <Switch
                           id="saveclips"
                           title="Keep voice clips for tuning"
@@ -249,6 +250,26 @@ export default function SettingsView({
                       checked={engagement.capturePassive}
                       onChange={(capturePassive) => onUpdateEngagement({ ...engagement, capturePassive })}
                     />
+                  </div>
+                </Section>
+              </div>
+
+              <div id="settings-voices">
+                <Section
+                  title="Known voices"
+                  note="Who she recognises by voice, and how well. Training stays on this Mac."
+                >
+                  <div className="rows">
+                    {engagement.speakerId.enabled ? (
+                      <>
+                        <KnownVoices onSend={onSend} onTrain={(id) => setTrainFor((t) => ({ id, n: (t?.n ?? 0) + 1 }))} />
+                        <VoiceTeach onSend={onSend} startFor={trainFor} />
+                      </>
+                    ) : (
+                      <p className="fhint" style={{ marginTop: 0 }}>
+                        Turn on Recognise speakers above and she will start telling voices apart.
+                      </p>
+                    )}
                   </div>
                 </Section>
               </div>
