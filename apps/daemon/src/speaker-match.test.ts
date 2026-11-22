@@ -16,8 +16,26 @@ describe('decideSpeaker', () => {
   });
 
   it('matches but does not enrol a short clip', () => {
-    const d = decideSpeaker([{ id: 'a', score: 0.95 }], { clipSeconds: 2 }, opts);
+    const d = decideSpeaker([{ id: 'a', score: 0.95 }], { clipSeconds: 1.5 }, opts);
     expect(d).toMatchObject({ kind: 'match', enrol: false });
+  });
+
+  // 2026-11-22: continuous-mode clips are 2–2.7 s, so a 3 s minimum meant matches never taught.
+  it('enrols a 2 s clip only when the match is very confident', () => {
+    const o = { ...SPEAKER_MATCH_DEFAULTS, threshold: 0.5 };
+    expect(decideSpeaker([{ id: 'a', score: 0.7 }], { clipSeconds: 2.1 }, o)).toMatchObject({ kind: 'match', enrol: true });
+    expect(decideSpeaker([{ id: 'a', score: 0.6 }], { clipSeconds: 2.1 }, o)).toMatchObject({ kind: 'match', enrol: false });
+    expect(decideSpeaker([{ id: 'a', score: 0.6 }], { clipSeconds: 3.2 }, o)).toMatchObject({ kind: 'match', enrol: true });
+  });
+
+  // 2026-11-22: the owner's "Hey Yuri" scored 0.38 at 0.5 and became a new person.
+  it('is unsure in the grey zone just under the threshold, never a new person', () => {
+    const o = { ...SPEAKER_MATCH_DEFAULTS, threshold: 0.5 };
+    expect(decideSpeaker([{ id: 'ankur', score: 0.38 }], { clipSeconds: 3.6 }, o))
+      .toEqual({ kind: 'unsure', id: 'ankur', score: 0.38 });
+    expect(decideSpeaker([{ id: 'ankur', score: 0.38 }], { clipSeconds: 3.6, currentId: 'ritu' }, o))
+      .toMatchObject({ kind: 'unsure', id: 'ritu' });
+    expect(decideSpeaker([{ id: 'ankur', score: 0.3 }], { clipSeconds: 3.6 }, o)).toEqual({ kind: 'new', score: 0.3 });
   });
 
   // 2026-11-16: two similar voices scored within a few hundredths of each other.

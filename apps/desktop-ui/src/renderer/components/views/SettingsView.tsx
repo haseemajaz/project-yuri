@@ -9,6 +9,7 @@ import { Icon, Section, Switch } from '../ui'
 import { AdvancedSettings, AwarenessSettings, LessonsSettings, MemoryVaultSettings, NotchSettingsSection, BrainSettings, VoiceSettings } from './SettingsSections'
 import { PermissionsSettings } from './PermissionsSettings'
 import { SettingsNav } from './SettingsNav'
+import VoiceTeach from './VoiceTeach'
 
 interface SettingsViewProps {
   projectDirs: string[]
@@ -226,6 +227,8 @@ export default function SettingsView({
                             Default {SPEAKER_THRESHOLD.default.toFixed(2)}.
                           </span>
                         </div>
+
+                        <VoiceTeach onSend={onSend} />
 
                         <Switch
                           id="saveclips"

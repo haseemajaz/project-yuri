@@ -123,13 +123,64 @@ export class PersonStore {
       .run(id, personId, vecToBlob(embedding), embedding.length, Date.now(), model);
 
     // The cap is per model: switching models must not evict the other one's exemplars.
+    // Taught exemplars sort first, so learning from conversation evicts its own oldest.
     const ids = this.db
-      .prepare(`SELECT id FROM person_voiceprints WHERE person_id = ? AND COALESCE(model, '${LEGACY_VOICE_MODEL}') = ? ORDER BY created_at DESC`)
+      .prepare(`SELECT id FROM person_voiceprints WHERE person_id = ? AND COALESCE(model, '${LEGACY_VOICE_MODEL}') = ?
+                ORDER BY (source = 'taught') DESC, created_at DESC`)
       .all(personId, model) as Array<{ id: string }>;
     for (const stale of ids.slice(PersonStore.MAX_EXEMPLARS)) {
       this.db.prepare('DELETE FROM person_voiceprints WHERE id = ?').run(stale.id);
     }
     return id;
+  }
+
+  /** At most this many taught exemplars, so conversation can still add a few of its own. */
+  static readonly MAX_TAUGHT = 8;
+
+  /**
+   * Replace a person's taught exemplars for `model` with these (a new teaching session
+   * supersedes the last one), then trim the learned ones to what is left of the cap,
+   * keeping those that agree best with the taught set: learned exemplars are picked up
+   * by chance (any distance, any clip), the taught ones are the reference.
+   */
+  teachVoiceprints(personId: string, embeddings: Float32Array[], model: string): void {
+    const taught = embeddings.filter((e) => e && e.length > 0).slice(0, PersonStore.MAX_TAUGHT);
+    if (taught.length === 0) return;
+    this.db.transaction(() => {
+      this.db.prepare(`DELETE FROM person_voiceprints WHERE person_id = ? AND model = ? AND source = 'taught'`).run(personId, model);
+      const now = Date.now();
+      const ins = this.db.prepare(
+        `INSERT INTO person_voiceprints (id, person_id, vector, dims, created_at, model, source) VALUES (?, ?, ?, ?, ?, ?, 'taught')`,
+      );
+      taught.forEach((e, i) => ins.run(crypto.randomUUID(), personId, vecToBlob(e), e.length, now + i, model));
+      const learned = this.db
+        .prepare(`SELECT id, vector FROM person_voiceprints WHERE person_id = ? AND model = ? AND source IS NOT 'taught'`)
+        .all(personId, model) as Array<{ id: string; vector: Buffer }>;
+      const agree = (b: Buffer) => {
+        const v = blobToVec(b);
+        return taught.reduce((sum, t) => sum + (t.length === v.length ? cosineSim(t, v) : -1), 0) / taught.length;
+      };
+      const ranked = learned.map((r) => ({ id: r.id, score: agree(r.vector) })).sort((a, b) => b.score - a.score);
+      const room = Math.max(0, PersonStore.MAX_EXEMPLARS - taught.length);
+      const drop = this.db.prepare('DELETE FROM person_voiceprints WHERE id = ?');
+      for (const r of ranked.slice(room)) drop.run(r.id);
+    })();
+  }
+
+  /** How the exemplars of `model` agree with each other: mean pairwise cosine (null below 2). */
+  voiceConsistency(personId: string, model: string): number | null {
+    const v = this.getVoiceprints(personId, model);
+    if (v.length < 2) return null;
+    let sum = 0;
+    let n = 0;
+    for (let i = 0; i < v.length; i++) {
+      for (let j = i + 1; j < v.length; j++) {
+        if (v[i].length !== v[j].length) continue;
+        sum += cosineSim(v[i], v[j]);
+        n++;
+      }
+    }
+    return n ? sum / n : null;
   }
 
   /** Take back one exemplar — one that was enrolled to the wrong person. */
@@ -231,7 +282,8 @@ export class PersonStore {
       // Trim exemplars back to the cap after merging, per model like addVoiceprint: old
       // WavLM prints must never crowd out the model that is actually matching.
       const rows = this.db
-        .prepare(`SELECT id, COALESCE(model, '${LEGACY_VOICE_MODEL}') AS m FROM person_voiceprints WHERE person_id = ? ORDER BY created_at DESC`)
+        .prepare(`SELECT id, COALESCE(model, '${LEGACY_VOICE_MODEL}') AS m FROM person_voiceprints WHERE person_id = ?
+                  ORDER BY (source = 'taught') DESC, created_at DESC`)
         .all(keepId) as Array<{ id: string; m: string }>;
       const kept = new Map<string, number>();
       for (const r of rows) {

@@ -235,3 +235,54 @@ describe('PersonStore owner', () => {
     expect(store.getOwner()?.id).toBe('old');
   });
 });
+
+// Settings → Teach Yuri a voice (2026-11-22).
+describe('PersonStore taught voiceprints', () => {
+  let store: PersonStore;
+  const M = 'resnet34';
+  const unit = (angle: number) => new Float32Array([Math.cos(angle), Math.sin(angle), 0]);
+  const sources = (db: DB, id: string) =>
+    (db.prepare('SELECT source FROM person_voiceprints WHERE person_id = ? AND model = ?').all(id, M) as Array<{ source: string | null }>)
+      .map((r) => r.source);
+  let db: DB;
+
+  beforeEach(() => {
+    db = openDb(':memory:');
+    store = new PersonStore(db);
+  });
+
+  it('keeps the learned exemplars that agree best with the taught ones, within the cap', () => {
+    const p = store.create();
+    // 10 learned: angles 0.0 … 0.9 rad; teaching near angle 0 must keep the low angles.
+    for (let i = 0; i < 10; i++) store.addVoiceprint(p.id, unit(i / 10), M);
+    store.teachVoiceprints(p.id, Array.from({ length: 6 }, () => unit(0.01)), M);
+    const all = store.getVoiceprints(p.id, M);
+    expect(all).toHaveLength(12);
+    expect(sources(db, p.id).filter((s) => s === 'taught')).toHaveLength(6);
+    // Kept learned = 6 closest to angle 0 → none past angle 0.5.
+    const learnedAngles = all.map((x) => Math.atan2(x[1], x[0])).filter((a) => Math.abs(a - 0.01) > 1e-4);
+    expect(Math.max(...learnedAngles)).toBeLessThan(0.55);
+  });
+
+  it('a new teaching session replaces the last one', () => {
+    const p = store.create();
+    store.teachVoiceprints(p.id, [unit(0), unit(0.1)], M);
+    store.teachVoiceprints(p.id, [unit(1), unit(1.1), unit(1.2)], M);
+    expect(sources(db, p.id).filter((s) => s === 'taught')).toHaveLength(3);
+  });
+
+  it('learning from conversation never evicts taught exemplars', () => {
+    const p = store.create();
+    store.teachVoiceprints(p.id, Array.from({ length: 8 }, (_, i) => unit(i / 100)), M);
+    for (let i = 0; i < 20; i++) store.addVoiceprint(p.id, unit(2 + i / 100), M);
+    expect(store.getVoiceprints(p.id, M)).toHaveLength(12);
+    expect(sources(db, p.id).filter((s) => s === 'taught')).toHaveLength(8);
+  });
+
+  it('reports how well the exemplars agree', () => {
+    const p = store.create();
+    expect(store.voiceConsistency(p.id, M)).toBeNull();
+    store.teachVoiceprints(p.id, [unit(0), unit(0)], M);
+    expect(store.voiceConsistency(p.id, M)).toBeCloseTo(1);
+  });
+});

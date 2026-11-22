@@ -441,6 +441,8 @@ export function migrate(db: DB): void {
   // Which speaker model made a voiceprint (NULL = the original WavLM). Vectors from
   // different models can share a dimension (both 512) but never compare.
   addColumnIfMissing(db, 'person_voiceprints', 'model', 'TEXT');
+  // 'taught' = recorded in Settings → Teach Yuri a voice; NULL = learned from conversation.
+  addColumnIfMissing(db, 'person_voiceprints', 'source', 'TEXT');
   // How the person wants to be referred to ("she/her"), only as they or the user said it — never guessed.
   addColumnIfMissing(db, 'persons', 'pronouns', 'TEXT');
   // A policy rule may apply to one specialist only (null = every specialist).

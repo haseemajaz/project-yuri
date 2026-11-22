@@ -37,6 +37,7 @@ import { useSetupStore } from '../stores/setup'
 import { useSettingsStore } from '../stores/settings'
 import { useVaultStore } from '../stores/vault'
 import { useHarnessStore } from '../stores/harness'
+import { useVoiceTeachStore } from '../stores/voiceTeach'
 import { useMacPermissionsStore } from '../stores/macPermissions'
 import { MAC_PERMISSION_KINDS, type MacPermissionKind } from '../lib/mac-permissions'
 
@@ -685,6 +686,13 @@ export function useDaemonSocket(port = 9600, onProjectDirs?: ProjectDirsCallback
             break;
           case 'voice_owner':
             if (Array.isArray(payload.people)) useAgentWatchStore.getState().setOwner({ ownerId: payload.ownerId ?? null, people: payload.people });
+            break;
+          // Settings → Teach Yuri a voice (answers to this window only).
+          case 'voice_teach_sample_result':
+            if (typeof payload.requestId === 'string') useVoiceTeachStore.getState().setSample(payload);
+            break;
+          case 'voice_teach_result':
+            if (typeof payload.requestId === 'string') useVoiceTeachStore.getState().setFinish(payload);
             break;
           // Answer to an "Open in opencode" click (sent only to this window).
           case 'opencode_web':

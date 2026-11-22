@@ -7,6 +7,12 @@
  *  - a close call between two people is UNSURE: no switch to a stranger, no enrolment;
  *  - only a confident match on a long enough clip becomes a new exemplar;
  *  - a short clip never creates a person (it says more about the words than the voice).
+ *
+ * And on 2026-11-22, one owner at a MacBook mic: his own exemplars agreed only 0.39–0.70
+ * with each other, so a real "Hey Yuri" scored 0.38 and became a new person ("I don't
+ * recognise your voice"), while his 2–2.7 s matches at 0.70 never taught anything. So:
+ *  - a score just under the threshold (the grey zone) is UNSURE, never a new person;
+ *  - a very confident match teaches from a 2 s clip too.
  */
 import { DEFAULT_SPEAKER_THRESHOLD, SPEAKER_THRESHOLD_MAX, SPEAKER_THRESHOLD_MIN } from '@yuri/shared-types';
 
@@ -24,6 +30,12 @@ export interface SpeakerMatchOptions {
   enrolMargin: number;
   /** Shortest clip that may be enrolled or start a new person. */
   minEnrolSeconds: number;
+  /** Below the threshold by less than this: probably a known voice heard badly → unsure, not new. */
+  greyZone: number;
+  /** A clip this long (shorter than minEnrolSeconds) may still teach when the match is very confident... */
+  shortEnrolSeconds: number;
+  /** ...this far above the threshold. */
+  shortEnrolMargin: number;
 }
 
 /** On ResNet34's scale, where the same person averages ~0.79 and others ~0.12. */
@@ -31,6 +43,9 @@ export const SPEAKER_MATCH_DEFAULTS: Omit<SpeakerMatchOptions, 'threshold'> = {
   margin: 0.05,
   enrolMargin: 0.08,
   minEnrolSeconds: 3,
+  greyZone: 0.15,
+  shortEnrolSeconds: 2,
+  shortEnrolMargin: 0.15,
 };
 
 /**
@@ -59,6 +74,11 @@ export function decideSpeaker(
   const [top, second] = ranked;
   if (!top || top.score < opts.threshold) {
     const score = top ? Math.max(0, top.score) : 0;
+    // Nearly someone we know: keep whoever is speaking, else guess that person. A
+    // stranger scores far lower on ResNet34 (~0.12 average), so this rarely misnames one.
+    if (top && top.score >= opts.threshold - opts.greyZone) {
+      return { kind: 'unsure', id: input.currentId ?? top.id, score };
+    }
     // Too short to trust as a new voice: keep whoever is speaking.
     if (input.clipSeconds < opts.minEnrolSeconds) return { kind: 'unsure', id: input.currentId, score };
     return { kind: 'new', score };
@@ -69,7 +89,9 @@ export function decideSpeaker(
     return { kind: 'unsure', id: keep, score: top.score };
   }
 
-  const enrol = top.score >= opts.threshold + opts.enrolMargin && input.clipSeconds >= opts.minEnrolSeconds;
+  const enrol =
+    (top.score >= opts.threshold + opts.enrolMargin && input.clipSeconds >= opts.minEnrolSeconds) ||
+    (top.score >= opts.threshold + opts.shortEnrolMargin && input.clipSeconds >= opts.shortEnrolSeconds);
   return { kind: 'match', id: top.id, score: top.score, enrol };
 }
 

@@ -68,6 +68,7 @@ import { echoTailMs, isSelfEcho } from './barge-in';
 import { clampSpeakerThreshold, decideSpeaker, SPEAKER_MATCH_DEFAULTS, TurnSpeakers } from './speaker-match';
 import { rememberSpeaker, rememberPronouns, type LastVoice } from './remember-speaker';
 import { saveClip } from './voice-clips';
+import { checkTeachSample, TeachSamples, teachTarget, TEACH_MIN_SAMPLES } from './voice-teach';
 import { APPROVAL_TIMEOUT_MS, ApprovalBroker, type ApprovalNeed, approvalNeeded, connectorApprovalNeed, noWindowReply, withCallerSession, type YuriApprovalRequest } from './approvals';
 import { ConnectorHub, type ConnectorApproval } from './connectors/hub';
 import { KeychainSecretStore } from './connectors/secret-store';
@@ -432,6 +433,8 @@ export class DaemonServer {
     set: (k, v) => this.threadStore.setKv(k, v),
   });
   private speakerId: SpeakerIdentifier;
+  /** Settings → Teach Yuri a voice: accepted recordings waiting to be saved (voice-teach.ts). */
+  private teachSamples = new TeachSamples();
   // Every message lands in the one continuous thread; sessions no longer own a conversation.
   private currentConversationId: string | undefined = MAIN_CONVERSATION_ID;
   /** A Live session is up and has turns that still need finalizing. */
@@ -2825,6 +2828,63 @@ export class DaemonServer {
     void this.agentPlugins.statusMessage().then(send).catch(() => {});
   }
 
+  /** One recording: check it, embed it, keep it until the set is saved. */
+  private async handleTeachSample(ws: WebSocket, payload: any): Promise<void> {
+    const requestId = typeof payload?.requestId === 'string' ? payload.requestId : '';
+    const reply = (r: Record<string, unknown>) => this.send(ws, { type: 'voice_teach_sample_result', requestId, ...r });
+    if (typeof payload?.data !== 'string') return reply({ ok: false, error: 'No audio arrived.' });
+    // ~10 s cap: a recording is 5 s; anything far larger is not one of ours.
+    if (payload.data.length > 450_000) return reply({ ok: false, error: 'That recording is too long.' });
+    const pcm = Buffer.from(payload.data, 'base64');
+    const check = checkTeachSample(pcm);
+    if (!check.ok) return reply({ ok: false, error: check.error, seconds: check.seconds, rms: check.rms });
+    const embedding = await this.speakerId.embed(pcm).catch(() => null);
+    if (!embedding) {
+      return reply({ ok: false, error: this.speakerId.available ? "Couldn't read a voice in that recording. Try again." : "The voice model isn't loaded yet. Try again in a moment." });
+    }
+    // How it compares with what she knows now (null = no voiceprints yet). Display only.
+    const ranked = this.personStore.rank(embedding, this.speakerId.modelId);
+    const target = typeof payload.personId === 'string' ? ranked.find((r) => r.person.id === payload.personId) : undefined;
+    reply({ ok: true, sampleId: this.teachSamples.add(embedding), seconds: check.seconds, rms: check.rms, score: target?.score ?? null });
+  }
+
+  /** Save the accepted recordings as the person's taught voiceprints. */
+  private handleTeachFinish(ws: WebSocket, payload: any): void {
+    const requestId = typeof payload?.requestId === 'string' ? payload.requestId : '';
+    const reply = (r: Record<string, unknown>) => this.send(ws, { type: 'voice_teach_result', requestId, ...r });
+    const target = teachTarget(payload ?? {});
+    if (!target) return reply({ ok: false, error: 'Choose who this voice belongs to.' });
+    const embeddings = this.teachSamples.take(payload.sampleIds);
+    if (embeddings.length < TEACH_MIN_SAMPLES) {
+      return reply({ ok: false, error: `Record at least ${TEACH_MIN_SAMPLES} prompts first (some may have expired: start again).` });
+    }
+    let person = 'personId' in target ? this.personStore.get(target.personId) : this.personStore.findByName(target.name);
+    if ('personId' in target && !person) return reply({ ok: false, error: 'That person is no longer known.' });
+    if (!person && 'name' in target) person = this.personStore.create({ displayName: target.name });
+    if (!person) return reply({ ok: false, error: 'Choose who this voice belongs to.' });
+    const model = this.speakerId.modelId;
+    const before = this.personStore.voiceConsistency(person.id, model);
+    this.personStore.teachVoiceprints(person.id, embeddings, model);
+    const after = this.personStore.voiceConsistency(person.id, model);
+    // The last voice heard was enrolled under the old prints: a remember_speaker undo
+    // must not take back one of the new ones.
+    this.lastVoice = undefined;
+    activityLog.record({
+      kind: 'system',
+      status: 'ok',
+      title: person.displayName ? `Learned ${person.displayName}'s voice` : 'Learned a voice',
+      detail: `${Math.min(embeddings.length, PersonStore.MAX_TAUGHT)} recordings saved as reference voiceprints.`,
+    });
+    reply({
+      ok: true,
+      person: { id: person.id, displayName: person.displayName },
+      saved: Math.min(embeddings.length, PersonStore.MAX_TAUGHT),
+      before,
+      after,
+    });
+    this.broadcast(this.voiceOwnerMessage());
+  }
+
   private voiceOwnerMessage(): Record<string, unknown> {
     return {
       type: 'voice_owner',
@@ -4302,6 +4362,14 @@ ${agentsPromptBlock(agents)}` }] }],
 
       case 'voice_owner_get':
         this.send(ws, this.voiceOwnerMessage());
+        break;
+
+      // Settings → Teach Yuri a voice (voice-teach.ts). Both answer the asking window only.
+      case 'voice_teach_sample':
+        void this.handleTeachSample(ws, payload);
+        break;
+      case 'voice_teach_finish':
+        this.handleTeachFinish(ws, payload);
         break;
       case 'voice_owner_set': {
         // Only a named person (or null) changes it; either way every window gets the current state.
