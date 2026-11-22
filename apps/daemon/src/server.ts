@@ -2883,6 +2883,29 @@ export class DaemonServer {
       after,
     });
     this.broadcast(this.voiceOwnerMessage());
+    this.broadcast(this.voiceProfilesMessage());
+  }
+
+  /**
+   * Everyone she knows by voice or name, with how their voice is known to the current
+   * model (taught / learned / only an older model) and how well their prints agree.
+   * Unnamed voices are listed too: that is where a misheard owner shows up.
+   */
+  private voiceProfilesMessage(): Record<string, unknown> {
+    const model = this.speakerId.modelId;
+    const ownerId = this.personStore.getOwner()?.id ?? null;
+    const people = this.personStore.list(200)
+      .map((p) => ({ p, v: this.personStore.voiceSummary(p.id, model) }))
+      .filter(({ p, v }) => !!p.displayName?.trim() || v.taught + v.learned > 0)
+      .map(({ p, v }) => ({
+        id: p.id,
+        displayName: p.displayName?.trim() || null,
+        isOwner: p.id === ownerId,
+        lastSeen: p.lastSeen,
+        ...v,
+        agreement: this.personStore.voiceConsistency(p.id, model),
+      }));
+    return { type: 'voice_profiles', people };
   }
 
   private voiceOwnerMessage(): Record<string, unknown> {
@@ -4370,6 +4393,10 @@ ${agentsPromptBlock(agents)}` }] }],
         break;
       case 'voice_teach_finish':
         this.handleTeachFinish(ws, payload);
+        break;
+      // Settings → Known voices: who she knows by voice, and how (asking window only).
+      case 'get_voice_profiles':
+        this.send(ws, this.voiceProfilesMessage());
         break;
       case 'voice_owner_set': {
         // Only a named person (or null) changes it; either way every window gets the current state.

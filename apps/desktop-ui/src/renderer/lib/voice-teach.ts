@@ -40,6 +40,44 @@ export function joinChunks(chunks: string[]): string {
   return arrayBufferToBase64(out.buffer)
 }
 
+export type VoiceTone = 'good' | 'fair' | 'weak' | 'none'
+
+/** What Settings → Known voices says about one person's voice. Pure. */
+export function voiceProfileStatus(p: {
+  taught: number
+  learned: number
+  otherModels: number
+  taughtAt: number | null
+  agreement: number | null
+}, formatDate: (ms: number) => string = (ms) => new Date(ms).toLocaleDateString(undefined, { day: 'numeric', month: 'short' })): {
+  source: string
+  quality: string | null
+  tone: VoiceTone
+  /** Worth training (again)? */
+  suggestTrain: boolean
+} {
+  const plural = (n: number, w: string) => `${n} ${w}${n === 1 ? '' : 's'}`
+  let source: string
+  if (p.taught > 0) {
+    source = `Trained${p.taughtAt ? ` ${formatDate(p.taughtAt)}` : ''} · ${plural(p.taught, 'recording')}`
+    if (p.learned > 0) source += ` + ${p.learned} from conversation`
+  } else if (p.learned > 0) {
+    source = `Not trained · ${plural(p.learned, 'voiceprint')} picked up from conversation`
+  } else if (p.otherModels > 0) {
+    source = "Only voiceprints from an old voice model, so she can't recognise them yet"
+  } else {
+    source = 'No voice yet: known by name only'
+  }
+  if (p.taught + p.learned === 0) return { source, quality: null, tone: 'none', suggestTrain: true }
+  const a = p.agreement
+  if (a == null) return { source, quality: null, tone: 'fair', suggestTrain: p.taught === 0 }
+  const pct = `${Math.round(a * 100)}%`
+  // ResNet34: the same person averages ~0.79 between clean clips; below ~0.55 a real clip of them can miss.
+  if (a >= 0.7) return { source, quality: `Strong match · voiceprints agree ${pct}`, tone: 'good', suggestTrain: false }
+  if (a >= 0.55) return { source, quality: `Fair match · voiceprints agree ${pct}`, tone: 'fair', suggestTrain: p.taught === 0 }
+  return { source, quality: `Weak match · voiceprints agree ${pct}`, tone: 'weak', suggestTrain: true }
+}
+
 /** The line shown after saving. `before`/`after`: how the person's voiceprints agree (0–1). */
 export function teachSummary(r: { name: string | null; saved: number; before: number | null; after: number | null }): string {
   const who = r.name ?? 'this voice'

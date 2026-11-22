@@ -19,6 +19,7 @@ export const SETTINGS_AREAS: readonly SettingsAreaDef[] = [
       { id: 'settings-voice', title: 'Her voice' },
       { id: 'settings-wake-word', title: 'Wake word' },
       { id: 'settings-engagement', title: "How she knows you're talking to her" },
+      { id: 'settings-voices', title: 'Known voices' },
       { id: 'settings-mic-pipeline', title: 'Microphone pipeline' },
     ],
   },

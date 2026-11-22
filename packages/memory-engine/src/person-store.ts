@@ -198,6 +198,31 @@ export class PersonStore {
     return row ? rowToPerson(row) : null;
   }
 
+  /**
+   * How a person's voice is known to `model`: taught (Settings → Teach Yuri a voice) vs
+   * learned from conversation, when each was last added, and how many exemplars only an
+   * older model can use. For Settings → Known voices.
+   */
+  voiceSummary(personId: string, model: string): {
+    taught: number;
+    learned: number;
+    otherModels: number;
+    taughtAt: number | null;
+    learnedAt: number | null;
+  } {
+    const rows = this.db
+      .prepare(`SELECT COALESCE(model, '${LEGACY_VOICE_MODEL}') AS m, source, COUNT(*) AS n, MAX(created_at) AS at
+                FROM person_voiceprints WHERE person_id = ? GROUP BY m, source`)
+      .all(personId) as Array<{ m: string; source: string | null; n: number; at: number }>;
+    const out = { taught: 0, learned: 0, otherModels: 0, taughtAt: null as number | null, learnedAt: null as number | null };
+    for (const r of rows) {
+      if (r.m !== model) out.otherModels += r.n;
+      else if (r.source === 'taught') { out.taught += r.n; out.taughtAt = r.at; }
+      else { out.learned += r.n; out.learnedAt = r.at; }
+    }
+    return out;
+  }
+
   /** A person's exemplars (all models, or one), empty for legacy rows that only have a centroid. */
   getVoiceprints(personId: string, model?: string): Float32Array[] {
     const rows = (model === undefined
