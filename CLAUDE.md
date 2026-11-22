@@ -85,7 +85,7 @@ Quick local typecheck of one app without turbo overhead:
 | Memory graph glow sprites (texture cache, node look) | `apps/desktop-ui/src/renderer/lib/glow-sprite.ts` |
 | CONVERSATION SO FAR prompt block + its char budgets | `apps/daemon/src/thread/conversation-so-far.ts`, `apps/daemon/src/brain/conversation-budget.ts` |
 | Speaker voiceprints (WeSpeaker ResNet34 on onnxruntime-node, with a Kaldi fbank port) | `packages/voice-engine/src/{speaker-id,fbank}.ts` |
-| Who spoke (match / close call / new voice, confident-only enrolment), continuous-mode turn attribution, `remember_speaker` split/merge, `remember_pronouns`, opt-in clips, threshold calibration on your own clips (`pnpm --filter @yuri/daemon speaker-eval <dir>`); Settings → Voice match / Keep voice clips | `apps/daemon/src/{speaker-match,remember-speaker,voice-clips,speaker-eval,speaker-eval-cli}.ts` |
+| Who spoke (match / close call / new voice, confident-only enrolment), continuous-mode turn attribution, `remember_speaker` split/merge, `remember_pronouns`, opt-in clips, threshold calibration on your own clips (`pnpm --filter @yuri/daemon speaker-eval <dir>`); Settings → Voice match / Teach Yuri a voice / Keep voice clips | `apps/daemon/src/{speaker-match,remember-speaker,voice-clips,voice-teach,speaker-eval,speaker-eval-cli}.ts`; renderer `components/views/VoiceTeach.tsx`, `lib/voice-teach.ts`, `stores/voiceTeach.ts` |
 | MCP client + transports | `packages/mcp-client/src/{client,transport,types}.ts` |
 | MCP lifecycle in daemon | `apps/daemon/src/mcp/server-manager.ts` |
 | Connector hub (Integrations: platform servers, Keychain secrets, OAuth, write approvals) | `apps/daemon/src/connectors/{hub,secret-store,oauth-flow,local-process,sign-in,tool-index}.ts`; wired in `server.ts startConnectors()` |
@@ -378,7 +378,14 @@ Yuri calls it and never gets an answer.
   merges into the existing named person, owner flag kept). The threshold is `engagement.speakerId.matchThreshold`
   (default 0.5, clamped to 0.3–0.75 by `clampSpeakerThreshold`; an old `resnet34Threshold` is read as it; the
   WavLM-scale `knownPersonThreshold`/`sameSpeakerThreshold` are ignored). Calibrate with `speaker-eval` on clips from
-  Settings → Keep voice clips. The fbank must match WeSpeaker's training frontend (hamming, CMN, ×32768) —
+  Settings → Keep voice clips. Just under the threshold (`greyZone` 0.15) is unsure, never a new person, and a match
+  ≥ threshold + 0.15 teaches from a 2 s clip (continuous-mode clips are 2–2.7 s; 3 s alone meant matches never taught).
+  **Settings → Teach Yuri a voice** (`voice-teach.ts`, `VoiceTeach.tsx`): 4–6 prompted 5 s recordings, voice OFF, same
+  mic filters as live; `voice_teach_sample {requestId, data, personId?}` → `voice_teach_sample_result {ok, sampleId?, error?,
+  score?}` and `voice_teach_finish {requestId, sampleIds, personId | name}` → `voice_teach_result {ok, person?, saved?,
+  before?, after?}` (asking window only). Saved as `person_voiceprints.source = 'taught'` (≤ 8; a new session replaces
+  them), learned ones trimmed to the cap by agreement with them; conversation learning never evicts a taught one.
+  The fbank must match WeSpeaker's training frontend (hamming, CMN, ×32768) —
   sherpa-onnx's defaults differ, so don't "fix" it to match sherpa. **Not CAM++:** both public CAM++ ONNX exports
   scored 27–42% EER on LibriSpeech (sherpa's pipeline included); re-run `speaker-eval` before trying another model,
   and a new model needs its own margins (`SPEAKER_MATCH_DEFAULTS` are on ResNet34's scale).
