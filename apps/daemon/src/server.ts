@@ -4864,11 +4864,21 @@ ${agentsPromptBlock(agents)}` }] }],
    * for models; a never-checked one only runs its cached `--version` check (`warm`).
    */
   private async handleGetThinkerModels(ws: WebSocket, force = false): Promise<void> {
-    // Test mode: the real opencode never starts (the e2e fake brain stands in for it, e2e-mode.ts), so asking it for
+    // Test mode: the real opencode never starts (the e2e fake brain stands for it, e2e-mode.ts), so asking it for
     // providers would wait forever; its models come through the router's agents like every other brain's.
     const providers = isE2E() ? null : await opencodeBrain.listModels();
     const agents = await brain.agentsInfo({ force });
-    this.send(ws, { type: 'thinker_models', providers: providers ?? [], available: providers !== null, agents });
+    // Merge enabled status from config.agents (note: brain uses 'agy', config uses 'antigravity')
+    const configAgents = this.config.agents ?? {};
+    const agentIdMap: Record<string, string> = { agy: 'antigravity' };
+    const agentsWithEnabled = agents.map(a => {
+      const configKey = agentIdMap[a.agent] ?? a.agent;
+      return {
+        ...a,
+        enabled: configAgents[configKey as keyof typeof configAgents]?.enabled ?? true
+      };
+    });
+    this.send(ws, { type: 'thinker_models', providers: providers ?? [], available: providers !== null, agents: agentsWithEnabled });
   }
 
   /** `status` is the primary brain's, exactly as before; `statuses` lists every configured brain. */

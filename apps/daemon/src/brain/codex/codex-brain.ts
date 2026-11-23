@@ -1,12 +1,8 @@
 // apps/daemon/src/brain/codex/codex-brain.ts
 //
-// Codex CLI as Yuri's brain: one `codex exec --json` process per think, job, routine run, or study.
-// Runs with the argv of its permission profile and Yuri's brief. Yuri picks the conversation id
-// from the stream. Each run gets a BrainRuns entry whose bearer is passed ONLY in the child's env
-// (YURI_BRAIN_TOKEN, expanded by the endpoint into the per-run MCP config's header), and is
-// revoked when the run ends — together with its run files, its cards and its questions.
+// Codex exec-server as Yuri's brain: persistent WebSocket connection, sessions managed server-side.
+// Mirrors OpencodeBrain architecture.
 
-import { execFile } from 'node:child_process';
 import fs from 'node:fs';
 import path from 'node:path';
 import type { ActivityLog } from '../../activity-log';
@@ -35,10 +31,10 @@ import { RunQuestions } from '../run-questions';
 import type { BrainRun, BrainRunKind, BrainRuns } from '../runs';
 import { UsageTally } from '../usage-tally';
 import type { Worker } from '../workers';
-import { CODEX_SHELL_TOOLS, CODEX_SUBAGENT_TOOLS, codexApprovalsInstalled } from './approve';
+import { CODEX_SHELL_TOOLS, CODEX_SUBAGENT_TOOLS } from './approve';
 import { codexArgv, codexEnv } from './argv';
-import { runCodex, type CodexRunHandle } from './run';
-import { classifyCodexFailure, isInterrupted, type CodexEvent, type CodexResultEvent, type CodexRunResult } from './stream';
+import { createCodexClient, type CodexClient } from './client';
+import { ensureCodexServer, stopCodexServer, buildCodexConfig } from './runtime';
 
 const STATUS_TTL_MS = 10 * 60_000;
 const MODELS_TTL_MS = 60 * 60_000;
@@ -47,12 +43,9 @@ const SUMMARY_TIMEOUT_MS = 90_000;
 const THINK_IDLE_MS = 35_000;
 const SHUTDOWN_GRACE_MS = 6_000;
 const VERSION_TIMEOUT_MS = 10_000;
-const MAX_LOG_LINES = 200;
 const UUID_RE = /^[0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{12}$/i;
 const NOT_INSTALLED = "Codex CLI isn't installed";
 const NOT_SIGNED_IN = "Codex CLI isn't authenticated — run `codex login` in a terminal";
-
-export type CodexExec = (cmd: string, args: string[]) => Promise<{ code: number; stdout: string }>;
 
 export interface CodexBrainDeps {
   runs: BrainRuns;
@@ -60,11 +53,8 @@ export interface CodexBrainDeps {
   questions: RunQuestions;
   endpoint: () => { url: string; token: string; baseUrl?: string } | null;
   briefFor(run: BrainRun): Promise<string>;
-  run?: typeof runCodex;
-  exec?: CodexExec;
-  binary?: string;
+  homeDir?: string;
   runsDir?: string;
-  nodePath?: string;
   now?: () => number;
 }
 
@@ -87,17 +77,18 @@ interface RunSpec {
   signal?: AbortSignal;
   onSession?: (conversationId: string) => void;
   onStage?: (s: StageEvent) => void;
-  onEvent?: (e: CodexEvent) => void;
+  onEvent?: (e: import('./client').ServerNotification) => void;
   onLateUsage?: (u: Usage) => void;
 }
 
 interface RunOutcome {
   conversationId: string;
-  res: CodexRunResult;
   finalText: string | null;
   declined: boolean;
   early: boolean;
   secs: string;
+  result?: import('./client').ThreadItem;
+  kind: 'done' | 'timeout' | 'stalled' | 'error' | 'aborted';
 }
 
 interface LiveRun {
@@ -105,7 +96,6 @@ interface LiveRun {
   interrupt(): void;
   declined: boolean;
   feed: StageFeed;
-  handle?: CodexRunHandle;
 }
 
 const errText = (err: unknown): string => (err as Error)?.message ?? String(err);
@@ -165,31 +155,20 @@ class StageFeed {
     this.last = s.stage;
     try { this.onStage(s); } catch (e) { console.error('[YURI:brain] onStage failed:', e); }
   }
-  event(e: CodexEvent): void {
-    if (e.type === 'thread.started') this.emit({ stage: 'starting', logLine: 'Started' });
-    else if (e.type === 'turn.started') this.emit({ stage: 'thinking' });
-    else if (e.type === 'item.completed') {
-      const item = e.item;
+  event(e: import('./client').ServerNotification): void {
+    if (e.method === 'thread/started') this.emit({ stage: 'starting', logLine: 'Started' });
+    else if (e.method === 'turn/started') this.emit({ stage: 'thinking' });
+    else if (e.method === 'item/started') {
+      const item = (e as any).params.item;
       if (item.type === 'tool_call') {
         this.emit(toolStage(item.name ?? '', item.arguments ?? {}));
       } else if (item.type === 'message' && item.content) {
         this.emit({ stage: 'writing', logLine: 'Writing the reply…' });
       }
-    } else if (e.type === 'turn.failed') {
-      this.emit({ stage: 'failed', detail: e.error.message });
+    } else if (e.method === 'error') {
+      this.emit({ stage: 'failed', detail: (e as any).params.message });
     }
   }
-}
-
-function defaultExec(cmd: string, args: string[]): Promise<{ code: number; stdout: string }> {
-  return new Promise((resolve, reject) => {
-    execFile(cmd, args, { timeout: VERSION_TIMEOUT_MS }, (err, stdout) => {
-      if (!err) return resolve({ code: 0, stdout: String(stdout) });
-      const code = (err as NodeJS.ErrnoException).code;
-      if (typeof code === 'number') return resolve({ code, stdout: String(stdout ?? '') });
-      reject(err);
-    });
-  });
 }
 
 const jobDeclined = (): Error => Object.assign(new Error(DECLINED), { name: 'JobDeclined' });
@@ -217,15 +196,13 @@ export class CodexBrain implements Brain {
 
   private readonly deps: CodexBrainDeps;
   private readonly questions: RunQuestions;
-  private readonly runFn: typeof runCodex;
-  private readonly execFn: CodexExec;
-  private readonly bin: string;
   private readonly now: () => number;
   private readonly tally: UsageTally;
   private readonly approvals: RunApprovals;
   private readonly live = new Map<string, LiveRun>();
-  private readonly procs = new Set<CodexRunHandle>();
-  private readonly holding = new Map<string, CodexRunHandle>();
+  private client: CodexClient | null = null;
+  private serverUrl: string | null = null;
+  private serverToken: string | null = null;
   private current: BrainStatus = { state: 'idle', binary: null, agent: 'codex' };
   private statusListener: ((s: BrainStatus) => void) | null = null;
   private checkedAt = 0;
@@ -237,9 +214,6 @@ export class CodexBrain implements Brain {
   constructor(deps: CodexBrainDeps) {
     this.deps = deps;
     this.questions = deps.questions;
-    this.runFn = deps.run ?? runCodex;
-    this.execFn = deps.exec ?? defaultExec;
-    this.bin = deps.binary ?? 'codex';
     this.now = deps.now ?? Date.now;
     this.tally = new UsageTally(this.now);
     this.approvals = new RunApprovals({
@@ -298,35 +272,28 @@ export class CodexBrain implements Brain {
 
   async shutdown(): Promise<void> {
     this.stopping = true;
+    // Expire all pending approvals/forms
     for (const token of [...this.live.keys()]) {
       this.approvals.expireRun(token);
       this.deps.questions.expireRun(token);
     }
-    await Promise.all([...this.procs].map((h) => this.stopGroup(h)));
-  }
-
-  private async stopGroup(h: CodexRunHandle): Promise<void> {
-    h.signal('SIGTERM');
-    let timer: ReturnType<typeof setTimeout> | undefined;
-    const gone = await Promise.race([
-      h.done.then(() => true),
-      new Promise<boolean>((r) => { timer = setTimeout(() => r(false), SHUTDOWN_GRACE_MS); }),
-    ]);
-    clearTimeout(timer);
-    if (!gone) h.signal('SIGKILL');
+    // Disconnect client
+    if (this.client) {
+      this.client.disconnect();
+      this.client = null;
+    }
+    // Stop the exec-server
+    stopCodexServer((msg) => console.log(msg));
   }
 
   private hold(id: string, r: LiveRun | undefined): void {
-    if (!r?.handle || this.holding.has(id)) return;
-    r.handle.hold();
-    this.holding.set(id, r.handle);
+    if (!r) return;
+    // For Codex server, we don't have a hold/release mechanism like runCodex
+    // The server handles its own idle timeouts
   }
 
   private release(id: string): void {
-    const h = this.holding.get(id);
-    if (!h) return;
-    this.holding.delete(id);
-    h.release();
+    // No-op for server-based approach
   }
 
   private setStatus(s: BrainStatus): void {
@@ -339,7 +306,7 @@ export class CodexBrain implements Brain {
     try { this.statusListener?.(s); } catch (e) { console.error('[YURI:brain] status listener failed:', e); }
   }
 
-  private ensureStatus(): Promise<void> {
+  private async ensureStatus(): Promise<void> {
     if (this.checkedAt && this.now() - this.checkedAt < STATUS_TTL_MS) return Promise.resolve();
     if (!this.checking) {
       this.checking = this.checkVersion().finally(() => { this.checking = null; });
@@ -350,11 +317,20 @@ export class CodexBrain implements Brain {
   private async checkVersion(): Promise<void> {
     let s: BrainStatus;
     try {
-      const { code, stdout } = await this.execFn(this.bin, ['--version']);
+      // Use a simple exec to check version
+      const { execFile } = await import('node:child_process');
+      const { code, stdout } = await new Promise<{ code: number; stdout: string }>((resolve) => {
+        execFile('codex', ['--version'], { timeout: VERSION_TIMEOUT_MS }, (err, stdout) => {
+          if (!err) return resolve({ code: 0, stdout: String(stdout) });
+          const code = (err as NodeJS.ErrnoException).code;
+          if (typeof code === 'number') return resolve({ code, stdout: String(stdout ?? '') });
+          resolve({ code: -1, stdout: '' });
+        });
+      });
       const version = stdout.match(/\d+\.\d+\.\d+/)?.[0];
       s = code === 0
-        ? { state: 'ready', binary: this.bin, agent: 'codex', ...(version ? { version } : {}) }
-        : { state: 'failed', binary: this.bin, agent: 'codex', detail: `\`codex --version\` exited with code ${code}` };
+        ? { state: 'ready', binary: 'codex', agent: 'codex', ...(version ? { version } : {}) }
+        : { state: 'failed', binary: 'codex', agent: 'codex', detail: `\`codex --version\` exited with code ${code}` };
     } catch (err) {
       const enoent = (err as NodeJS.ErrnoException).code === 'ENOENT';
       s = { state: 'failed', binary: null, agent: 'codex', detail: enoent ? NOT_INSTALLED : `Codex CLI could not be checked (${errText(err).slice(0, 120)})` };
@@ -368,14 +344,70 @@ export class CodexBrain implements Brain {
     this.setStatus(s);
   }
 
-  private async assertUsable(): Promise<void> {
-    await this.ensureStatus();
-    if (this.current.state === 'failed') throw new BrainUnavailable(this.current.detail ?? 'Codex CLI is unavailable');
+  private async ensureClient(): Promise<CodexClient> {
+    if (this.client && this.client.isConnected()) return this.client;
+    
+    const homeDir = this.deps.homeDir ?? process.env.HOME ?? process.cwd();
+    const { url, token } = await ensureCodexServer(
+      (msg) => console.log(msg),
+      { now: this.now, homeDir }
+    );
+    
+    this.serverUrl = url;
+    this.serverToken = token;
+    
+    this.client = createCodexClient({
+      url,
+      token,
+      log: (msg) => console.log(msg),
+      onNotification: (notification) => this.handleNotification(notification),
+      onClose: () => {
+        this.client = null;
+        this.setStatus({ state: 'failed', binary: 'codex', agent: 'codex', detail: 'Disconnected from exec-server' });
+      },
+      onError: (err) => {
+        console.error('[YURI:codex] Client error:', err);
+        this.client = null;
+        this.setStatus({ state: 'failed', binary: 'codex', agent: 'codex', detail: err.message });
+      }
+    });
+    
+    await this.client.connect();
+    await this.client.initialize({
+      clientInfo: { name: 'Yuri', version: '1.0' },
+      capabilities: { protocolVersion: '1' }
+    });
+    
+    this.setStatus({ state: 'ready', binary: 'codex', agent: 'codex' });
+    return this.client;
+  }
+
+  private handleNotification(notification: import('./client').ServerNotification): void {
+    // Route notifications to the appropriate live run
+    if (notification.method === 'item/started' || notification.method === 'item/completed') {
+      const params = (notification as any).params;
+      const conversationId = params.threadId;
+      const r = this.liveBySession(conversationId);
+      r?.feed.event(notification);
+    } else if (notification.method === 'turn/started' || notification.method === 'turn/completed') {
+      const params = (notification as any).params;
+      const conversationId = params.threadId;
+      const r = this.liveBySession(conversationId);
+      r?.feed.event(notification);
+    } else if (notification.method === 'error') {
+      // Broadcast error to all live runs?
+      for (const r of this.live.values()) {
+        r.feed.event(notification);
+      }
+    }
+    // Forward to any listener
+    // (We don't have a generic onEvent callback in the new spec)
   }
 
   private async execute(spec: RunSpec): Promise<RunOutcome> {
     const endpoint = this.deps.endpoint();
     if (!endpoint) throw new BrainUnavailable("Yuri's connector endpoint isn't running");
+    
     let conversationId = spec.resumeConversationId ?? '';
     const run = this.deps.runs.start({
       agent: 'codex' as BrainId, sessionId: conversationId || 'pending', kind: spec.kind, cwd: spec.cwd, title: spec.title, workers: spec.workers,
@@ -386,90 +418,122 @@ export class CodexBrain implements Brain {
     const token = run.token;
     let files: import('../run-files').RunFiles | null = null;
     const t0 = this.now();
+    
     try {
       let brief = '';
       try { brief = await this.deps.briefFor(run); } catch (e) { console.warn('[YURI:brain] Codex brief failed; running without it:', errText(e)); }
       const resume = !!spec.resumeConversationId;
+      
       const { writeRunFiles } = await import('../run-files');
       files = writeRunFiles(this.deps.runsDir ?? BRAIN_RUNS_DIR, {
         ...(brief && !resume ? { brief } : {}),
         ...(endpoint ? { mcp: { endpointUrl: endpoint.url, token, consumer: 'Yuri (codex)', tokenFromEnv: true } } : {}),
       });
-      let argv: string[];
-      try {
-        argv = [this.bin, ...codexArgv({
-          prompt: spec.prompt,
-          model: spec.model,
-          profile: spec.profile,
-          hardMs: spec.hardMs,
-          ...(spec.resumeConversationId ? { conversationId: spec.resumeConversationId } : {}),
-          brief,
-        })];
-      } catch (err) {
-        throw new BrainUnavailable(errText(err), /model/i.test(errText(err)));
+      
+      const client = await this.ensureClient();
+      
+      // Start or resume thread
+      if (resume && conversationId) {
+        const res = await client.threadResume({ threadId: conversationId });
+        conversationId = res.threadId;
+      } else {
+        const profileMap: Record<string, import('./client').AskForApproval> = {
+          readonly: 'never',
+          'routine-allow': { granular: { sandbox_approval: true, rules: false, skill_approval: false, request_permissions: false, mcp_elicitations: false } },
+          default: 'on-request'
+        };
+        const approvalPolicy = profileMap[spec.profile] ?? 'on-request';
+        const sandboxMap: Record<string, import('./client').SandboxMode> = {
+          readonly: 'read-only',
+          'routine-allow': 'workspace-write',
+          default: 'workspace-write'
+        };
+        
+        const res = await client.threadStart({
+          cwd: spec.cwd,
+          model: spec.model.model,
+          approvalPolicy,
+          sandbox: sandboxMap[spec.profile] ?? 'workspace-write',
+          baseInstructions: brief || undefined,
+        });
+        conversationId = res.threadId;
       }
-      const env: Record<string, string> = {};
-      for (const [k, v] of Object.entries(process.env)) {
-        if (v !== undefined && !k.startsWith('YURI_') && !k.startsWith('GEMINI_') && k !== 'GOOGLE_API_KEY') env[k] = v;
-      }
-      Object.assign(env, codexEnv());
-      env.AGENT_WATCH_SKIP = '1';
-      env.YURI_BRAIN_TOKEN = token;
-      if (spec.jobId) env.YURI_JOB_ID = spec.jobId;
-
-      const feed = new StageFeed(spec.onStage);
-      let finalText: string | null = null;
-      const onEvent = (e: CodexEvent): void => {
-        feed.event(e);
-        try { spec.onEvent?.(e); } catch (err) { console.error('[YURI:brain] Codex event handler failed:', err); }
-      };
-
-      if (this.stopping) throw new BrainUnavailable('Yuri is shutting down');
+      
       spec.onSession?.(conversationId);
-      const entry: LiveRun = { conversationId, interrupt: () => {}, declined: false, feed };
+      
+      // Send the turn
+      const input: import('./client').UserInput[] = [
+        { type: 'text', text: spec.prompt, text_elements: [] }
+      ];
+      
+      const turnRes = await client.turnStart({
+        threadId: conversationId,
+        input,
+        cwd: spec.cwd,
+        approvalPolicy: spec.profile === 'readonly' ? 'never' : 'on-request',
+      });
+      
+      const feed = new StageFeed(spec.onStage);
+      const entry: LiveRun = { 
+        conversationId, 
+        interrupt: () => client.turnInterrupt({ threadId: conversationId, turnId: turnRes.turnId }),
+        declined: false, 
+        feed 
+      };
       this.live.set(token, entry);
-      let answeredEarly = false;
-      let early!: (text: string) => void;
-      const answered = new Promise<string>((r) => (early = r));
-      const lateUsage = spec.onLateUsage;
-      const handle = this.runFn({
-        argv, cwd: spec.cwd, env, hardMs: spec.hardMs, onEvent,
-        onConversation: (id) => {
-          conversationId = id;
-          spec.onSession?.(id);
-        },
-        ...(spec.idleMs ? { idleMs: spec.idleMs } : {}),
-        ...(spec.signal ? { signal: spec.signal } : {}),
-        ...(lateUsage ? { onAnswerReady: (text: string) => { answeredEarly = true; early(text); } } : {}),
-      });
-      entry.handle = handle;
-      entry.interrupt = () => handle.interrupt();
-      this.procs.add(handle);
-      void handle.done.then(() => this.procs.delete(handle));
-
-      const ended = handle.done.then((res) => {
-        const usage = res.result?.usage;
-        if (usage) {
-          const u: Usage = { tokensIn: usage.input_tokens, tokensOut: usage.output_tokens, costUsd: usage.cost_usd ?? null, tokensCache: 0 };
-          if (!answeredEarly) this.tally.add(conversationId || token, u);
-          else {
-            try { lateUsage?.(u); } catch (e) { console.error('[YURI:brain] late Codex usage failed:', e); }
+      
+      let finalText: string | null = null;
+      let completed = false;
+      let lastItemId: string | null = null;
+      
+      // Wait for turn completion via notifications
+      // We'll poll the thread status or wait for a completion signal
+      const maxWaitMs = spec.hardMs;
+      const startWait = this.now();
+      
+      while (!completed && this.now() - startWait < maxWaitMs) {
+        await new Promise(r => setTimeout(r, 500));
+        
+        // Check thread status
+        try {
+          const thread = await client.threadRead({ threadId: conversationId });
+          if (thread.status === 'completed' || thread.status === 'failed' || thread.status === 'archived') {
+            completed = true;
+            // Get the last assistant message
+            const lastItem = thread.items.filter(i => i.type === 'agentMessage').pop();
+            if (lastItem && 'text' in lastItem) {
+              finalText = (lastItem as any).text;
+            }
+            break;
           }
+        } catch (e) {
+          console.warn('[YURI:codex] Failed to read thread:', errText(e));
         }
-        if (res.result?.status === 'FAILED' && res.result.error?.includes('not authenticated')) this.markNotSignedIn();
-        if (res.kind === 'spawn_error') {
-          this.checkedAt = 0;
-          void this.warm();
-        }
-        return res;
-      });
-      const first = await Promise.race([ended.then((res) => ({ res })), answered.then((text) => ({ text }))]);
-      const secs = ((this.now() - t0) / 1000).toFixed(1);
-      if ('text' in first) {
-        const res: CodexRunResult = { kind: 'done', result: null, exitCode: null, stderr: '', conversationId: conversationId || token };
-        return { conversationId: conversationId || token, res, finalText: first.text, declined: entry.declined, early: true, secs };
       }
-      return { conversationId: conversationId || token, res: first.res, finalText, declined: entry.declined, early: false, secs };
+      
+      if (!completed) {
+        // Timeout - interrupt the turn
+        try { await client.turnInterrupt({ threadId: conversationId, turnId: turnRes.turnId }); } catch {}
+        return {
+          conversationId,
+          finalText: null,
+          declined: entry.declined,
+          early: false,
+          secs: ((this.now() - t0) / 1000).toFixed(1),
+          kind: 'timeout'
+        };
+      }
+      
+      const secs = ((this.now() - t0) / 1000).toFixed(1);
+      return {
+        conversationId,
+        finalText,
+        declined: entry.declined,
+        early: false,
+        secs,
+        kind: finalText ? 'done' : 'error'
+      };
+      
     } finally {
       this.live.delete(token);
       this.deps.runs.end(token, 'done');
@@ -493,28 +557,18 @@ export class CodexBrain implements Brain {
 
   private markNotSignedIn(): void {
     this.checkedAt = this.now();
-    this.setStatus({ state: 'failed', binary: this.bin, agent: 'codex', detail: NOT_SIGNED_IN });
+    this.setStatus({ state: 'failed', binary: 'codex', agent: 'codex', detail: NOT_SIGNED_IN });
   }
 
   private static failure(o: RunOutcome, job: boolean, timeoutMs: number): Error {
-    const { res } = o;
-    if (res.kind === 'timeout') return job ? new Error(`timed out after ${Math.round(timeoutMs / 60_000)} min`) : new BrainTimeout();
-    if (res.kind === 'stalled') return new BrainTimeout();
-    if (res.kind === 'spawn_error') return new BrainUnavailable('Codex CLI could not be started');
-    if (res.kind === 'aborted') return aborted();
-    const r: CodexResultEvent = res.result ?? { type: 'result', status: 'FAILED', error: '', response: undefined, conversationId: o.conversationId };
-    const why = classifyCodexFailure(r, res.exitCode, res.stderr);
-    const msg = r.error ? `${r.error}` : `Codex failed (${r.status})${stderrHint(res.stderr)}`;
-    if (why === 'unavailable') return new BrainUnavailable(msg.slice(0, 300));
-    if (why === 'model_unavailable') return new BrainUnavailable(msg.slice(0, 300), true);
+    const msg = o.finalText ? `${o.finalText}` : `Codex failed (${o.kind}) after ${o.secs}s`;
+    if (o.kind === 'timeout') return job ? new Error(`timed out after ${Math.round(timeoutMs / 60_000)} min`) : new BrainTimeout();
+    if (o.kind === 'stalled') return new BrainTimeout();
     return new Error(msg.slice(0, 500));
   }
 
   private static answer(o: RunOutcome): string | null {
-    const r = o.res.result;
-    if (o.res.kind !== 'done') return null;
-    if (r) return r.status === 'SUCCESS' ? (r.response?.trim() ? r.response : o.finalText) : null;
-    return o.finalText;
+    return o.finalText?.trim() ?? null;
   }
 
   private thinkDir(): string {
@@ -548,14 +602,14 @@ export class CodexBrain implements Brain {
       }
       const text = CodexBrain.answer(o);
       if (text?.trim()) {
-        req.trace.push(`${label}: answered in ${o.secs}s${o.early ? ' (result still pending; its usage is booked when it comes)' : o.res.result ? '' : ' (no result event; no usage)'}`);
+        req.trace.push(`${label}: answered in ${o.secs}s${o.early ? ' (result still pending; its usage is booked when it comes)' : o.result ? '' : ' (no result event; no usage)'}`);
         return { text, sessions };
       }
-      const why = o.res.kind === 'timeout' ? `timed out after ${o.secs}s`
-        : o.res.kind === 'stalled' ? `hung — no activity for ${THINK_IDLE_MS / 1000}s (after ${o.secs}s)`
-        : `${o.res.kind}${o.res.result ? ` (${o.res.result.status})` : ''} after ${o.secs}s`;
+      const why = o.kind === 'timeout' ? `timed out after ${o.secs}s`
+        : o.kind === 'stalled' ? `hung — no activity for ${THINK_IDLE_MS / 1000}s (after ${o.secs}s)`
+        : `${o.kind}${o.result ? ` (${o.result.type})` : ''} after ${o.secs}s`;
       req.trace.push(`${label}: ${why}`);
-      const err = o.res.kind === 'done' && o.res.result?.status === 'SUCCESS' ? new Error('empty answer from Codex') : CodexBrain.failure(o, false, req.timeoutMs);
+      const err = o.kind === 'done' && o.result?.type === 'agentMessage' ? new Error('empty answer from Codex') : CodexBrain.failure(o, false, req.timeoutMs);
       throw err;
     } catch (err) {
       throw Object.assign(err instanceof Error ? err : new Error(errText(err)), { sessions: [...sessions] });
@@ -577,7 +631,7 @@ export class CodexBrain implements Brain {
     });
     const answer = CodexBrain.answer(o);
     if (answer?.trim()) return answer.trim();
-    if (o.res.kind === 'done' && o.res.result?.status === 'SUCCESS') throw new Error('empty answer from Codex');
+    if (o.kind === 'done' && o.result?.type === 'agentMessage') throw new Error('empty answer from Codex');
     throw CodexBrain.failure(o, false, timeoutMs);
   }
 
@@ -615,10 +669,13 @@ export class CodexBrain implements Brain {
       ...(opts.onStage ? { onStage: opts.onStage } : {}),
       ...(opts.onSession ? { onSession: opts.onSession } : {}),
       onEvent: (e) => {
-        if (e.type === 'item.completed' && e.item.type === 'message' && e.item.content) {
-          text += e.item.content;
-          progress();
-          return;
+        if (e.method === 'item/completed') {
+          const params = (e as any).params;
+          if (params.item.type === 'agentMessage' && params.item.text) {
+            text += params.item.text;
+            progress();
+            return;
+          }
         }
         const line = this.formatEvent(e);
         if (!line) return;
@@ -627,33 +684,36 @@ export class CodexBrain implements Brain {
         progress();
       },
     });
-    console.log(`[YURI:brain] Codex job ${o.conversationId} ended ${o.res.kind} in ${o.secs}s`);
+    console.log(`[YURI:brain] Codex job ${o.conversationId} ended ${o.kind} in ${o.secs}s`);
     if (o.declined) throw jobDeclined();
-    if (opts.signal?.aborted || o.res.kind === 'aborted') throw aborted();
+    if (opts.signal?.aborted || o.kind === 'aborted') throw aborted();
     const answer = CodexBrain.answer(o);
     if (answer?.trim()) return answer;
-    if (o.res.kind === 'done' && o.res.result?.status === 'SUCCESS') return '(job finished with no text output)';
+    if (o.kind === 'done' && o.result?.type === 'agentMessage') return '(job finished with no text output)';
     throw CodexBrain.failure(o, true, timeoutMs);
   }
 
-  private formatEvent(e: CodexEvent): string | null {
-    if (e.type === 'thread.started') return `▸ started (${e.threadId.slice(0, 8)})`;
-    if (e.type === 'item.completed') {
-      const item = e.item;
-      if (item.type === 'tool_call') {
-        const { command, file } = toolWhat(item.arguments ?? {});
+  private formatEvent(e: import('./client').ServerNotification): string | null {
+    if (e.method === 'thread/started') return `▸ started (${(e as any).params.threadId.slice(0, 8)})`;
+    if (e.method === 'item/started') {
+      const params = (e as any).params;
+      if (params.item.type === 'tool_call') {
+        const { command, file } = toolWhat(params.item.arguments ?? {});
         const what = command ?? file;
-        return `→ ${toolLabel(item.name ?? '')}${what ? `  ${clipLine(what)}` : ''}`;
-      }
-      if (item.type === 'tool_output') {
-        return item.error ? `✗ ${toolLabel(item.name ?? '')} didn't run` : null;
-      }
-      if (item.type === 'error') {
-        return `✗ ${item.error?.message ?? 'error'}`;
+        return `→ ${toolLabel(params.item.name ?? '')}${what ? `  ${clipLine(what)}` : ''}`;
       }
     }
-    if (e.type === 'turn.failed') {
-      return `▸ ended: ${e.error.message}`;
+    if (e.method === 'item/completed') {
+      const params = (e as any).params;
+      if (params.item.type === 'tool_output') {
+        return params.item.error ? `✗ ${toolLabel(params.item.name ?? '')} didn't run` : null;
+      }
+      if (params.item.type === 'error') {
+        return `✗ ${params.item.error?.message ?? 'error'}`;
+      }
+    }
+    if (e.method === 'error') {
+      return `▸ ended: ${(e as any).params.message}`;
     }
     return null;
   }
@@ -713,21 +773,27 @@ export class CodexBrain implements Brain {
   }
 
   async digestSession(sid: string, _dir: string): Promise<SessionDigest | null> {
-    // Codex doesn't have a local transcript reader yet
     const r = this.ownRun(sid);
     return r ? { outcome: '', files: [], compacted: false } : null;
   }
 
   async openInTerminalCommand(sid: string, _dir: string): Promise<{ command: string; env: Record<string, string> } | null> {
     if (!sid || sid === 'pending') return null;
-    const bin = /^[\w./-]+$/.test(this.bin) ? this.bin : `'${this.bin.replace(/'/g, `'\\''`)}'`;
-    return { command: `${bin} exec resume --last`, env: {} };
+    return { command: `codex exec resume --last`, env: {} };
   }
 
   async listModels(): Promise<BrainModelOption[] | null> {
     if (this.models && this.now() - this.models.at < MODELS_TTL_MS) return this.models.list;
     try {
-      const out = await this.execFn(this.bin, ['models']);
+      const client = await this.ensureClient();
+      // There's no models/list in the current protocol, fallback to CLI
+      const { execFile } = await import('node:child_process');
+      const out = await new Promise<{ code: number; stdout: string }>((resolve) => {
+        execFile('codex', ['models'], { timeout: VERSION_TIMEOUT_MS }, (err, stdout) => {
+          if (!err) return resolve({ code: 0, stdout: String(stdout) });
+          resolve({ code: -1, stdout: '' });
+        });
+      });
       if (out.code !== 0) return null;
       const list: BrainModelOption[] = [];
       for (const line of out.stdout.split('\n')) {
@@ -741,5 +807,10 @@ export class CodexBrain implements Brain {
     } catch {
       return null;
     }
+  }
+
+  private async assertUsable(): Promise<void> {
+    await this.ensureStatus();
+    if (this.current.state === 'failed') throw new BrainUnavailable(this.current.detail ?? 'Codex CLI is unavailable');
   }
 }

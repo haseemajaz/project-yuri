@@ -29,6 +29,8 @@ export interface AgentInfo {
   }
   models: ModelOption[]
   defaults: { fast?: TierModelValue; deep?: TierModelValue; max?: TierModelValue }
+  /** Whether this agent is enabled in Settings → Background agents. */
+  enabled: boolean
 }
 
 /** `model: ''` is "none" (max) or "the agent's own default" (opencode fast/deep). */
@@ -186,5 +188,6 @@ export function opencodeOnly(providers: Array<{ id: string; name: string; models
   return [{
     agent: 'opencode', status: { state: 'ready' }, capabilities: { toolFreeRuns: true, approvals: 'cards' }, defaults: {},
     models: providers.flatMap((p) => p.models.map((m) => ({ model: `${p.id}/${m.id}`, label: `${p.name} · ${m.name}`, efforts: [] }))),
+    enabled: true,
   }]
 }

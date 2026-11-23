@@ -18,6 +18,7 @@ describe('modelDisplayName', () => {
     capabilities: { toolFreeRuns: true, approvals: 'cards' },
     models: [{ model: 'console-nvidia/deepseek-ai/deepseek-v4.1-flash', label: 'DeepSeek V4.1 Flash', efforts: [] }],
     defaults: {},
+    enabled: true,
   }]
 
   it('uses the model label when it is available', () => {
@@ -52,6 +53,7 @@ describe('levelSupport', () => {
     capabilities: { toolFreeRuns: true, approvals: 'cards' },
     models: [{ model: 'sonnet', label: 'Claude 3.5 Sonnet', efforts: ['default'] }],
     defaults: {},
+    enabled: true,
   }
 
   const agyAgent: AgentInfo = {
@@ -60,6 +62,7 @@ describe('levelSupport', () => {
     capabilities: { toolFreeRuns: false, approvals: 'shell-only' },
     models: [{ model: 'flash', label: 'Flash', efforts: ['default'] }],
     defaults: {},
+    enabled: true,
   }
 
   it('reports capabilities correctly for agy vs claude', () => {

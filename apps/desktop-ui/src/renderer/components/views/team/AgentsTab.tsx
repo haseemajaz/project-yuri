@@ -22,6 +22,17 @@ export default function AgentsTab({ onSend, linkUp }: AgentsTabProps) {
     setTimeout(() => setRefreshing(false), 1200)
   }
 
+  const handleToggleAgent = (agentId: string, enabled: boolean) => {
+    onSend({
+      type: 'update_settings',
+      settings: {
+        agents: {
+          [agentId]: { enabled }
+        }
+      }
+    })
+  }
+
   const renderCaps = (a: AgentInfo) => {
     if (a.agent === 'claude') {
       return (
@@ -83,6 +94,7 @@ export default function AgentsTab({ onSend, linkUp }: AgentsTabProps) {
           <h3>Agents on this Mac</h3>
           <p style={{ margin: '4px 0 0', fontSize: 13, color: 'var(--mut)' }}>
             The command-line agents a specialist can run on. What each can do decides which work it may take.
+            <br/>Toggle an agent off to disable it everywhere (dispatch, specialists, think).
           </p>
         </div>
         <button
@@ -124,10 +136,20 @@ export default function AgentsTab({ onSend, linkUp }: AgentsTabProps) {
                 <span className="row-sub">
                   Specialists on it: {used.length > 0 ? used.map((s) => s.name).join(', ') : 'None'}
                   {a.agent === 'opencode' && ' · also her brain'}
+                  {!a.enabled && ' · <span style="color:var(--warn)">DISABLED</span>'}
                 </span>
               </div>
               <div className="tm-agside">
                 <span className={`pill ${tone}`}>{a.status.state}</span>
+                <div className="tm-agent-toggle" style={{ marginLeft: 8 }}>
+                  <button
+                    role="switch"
+                    aria-checked={a.enabled}
+                    className="switch-btn"
+                    onClick={() => handleToggleAgent(a.agent, !a.enabled)}
+                    disabled={!linkUp}
+                  />
+                </div>
               </div>
             </div>
           )

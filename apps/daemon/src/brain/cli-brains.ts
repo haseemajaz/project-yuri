@@ -58,7 +58,7 @@ export interface CliBrainsDeps {
   /** Test seams. */
   claude?: Pick<ClaudeBrainDeps, 'run' | 'exec' | 'readTranscript' | 'now'> & { approvalTimeoutMs?: number };
   agy?: Pick<AgyBrainDeps, 'run' | 'exec' | 'binary' | 'nodePath' | 'now'> & { approvalTimeoutMs?: number };
-  codex?: Pick<CodexBrainDeps, 'run' | 'exec' | 'binary' | 'runsDir' | 'nodePath' | 'now'> & { approvalTimeoutMs?: number };
+  codex?: Pick<CodexBrainDeps, 'runsDir' | 'homeDir' | 'now'> & { approvalTimeoutMs?: number };
   questionTimeoutMs?: number;
 }
 
@@ -147,11 +147,8 @@ export function createCliBrains(d: CliBrainsDeps): CliBrains {
     questions: codexQuestions,
     endpoint: d.endpoint,
     briefFor: (run) => d.briefFor(run),
-    ...(d.codex?.run ? { run: d.codex.run } : {}),
-    ...(d.codex?.exec ? { exec: d.codex.exec } : {}),
-    ...(d.codex?.binary ? { binary: d.codex.binary } : {}),
     ...(d.codex?.runsDir ? { runsDir: d.codex.runsDir } : {}),
-    ...(d.codex?.nodePath ? { nodePath: d.codex.nodePath } : {}),
+    ...(d.codex?.homeDir ? { homeDir: d.codex.homeDir } : {}),
     ...(d.codex?.now ? { now: d.codex.now } : {}),
   });
 

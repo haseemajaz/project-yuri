@@ -12,6 +12,7 @@ const agents: AgentInfo[] = [
       { model: 'anthropic/claude-sonnet-5-5', label: 'Sonnet', efforts: ['low', 'high'] },
       { model: 'zen/free', label: 'Free', efforts: [] },
     ],
+    enabled: true,
   },
   {
     agent: 'claude', status: { state: 'ready' }, capabilities: caps,
@@ -21,12 +22,14 @@ const agents: AgentInfo[] = [
       { model: 'sonnet', label: 'Sonnet', efforts: ['low', 'medium', 'high', 'max'] },
       { model: 'opus', label: 'Opus', efforts: ['low', 'medium', 'high', 'max'] },
     ],
+    enabled: true,
   },
   {
     agent: 'agy', status: { state: 'failed', detail: "Antigravity CLI isn't installed" },
     capabilities: { toolFreeRuns: false, approvals: 'none' },
     defaults: { fast: { model: 'gemini-3.8-flash-low' }, deep: { model: 'gemini-3.8-flash-high' }, max: { model: 'claude-opus-4-6-thinking' } },
     models: [{ model: 'gemini-3.8-flash-high', label: 'Flash high', efforts: [] }],
+    enabled: true,
   },
 ]
 
