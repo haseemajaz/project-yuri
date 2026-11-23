@@ -143,10 +143,15 @@ export default function AgentsTab({ onSend, linkUp }: AgentsTabProps) {
                 <span className={`pill ${tone}`}>{a.status.state}</span>
                 <div className="tm-agent-toggle" style={{ marginLeft: 8 }}>
                   <button
+                    type="button"
                     role="switch"
                     aria-checked={a.enabled}
                     className="switch-btn"
-                    onClick={() => handleToggleAgent(a.agent, !a.enabled)}
+                    onClick={(e) => {
+                      e.stopPropagation();
+                      console.log('[AgentsTab] Toggle clicked:', a.agent, '->', !a.enabled, 'linkUp:', linkUp);
+                      if (linkUp) handleToggleAgent(a.agent, !a.enabled);
+                    }}
                     disabled={!linkUp}
                   />
                 </div>

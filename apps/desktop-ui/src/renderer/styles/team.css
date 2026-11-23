@@ -883,6 +883,8 @@ button.chip.tm-idle:hover {
   background: var(--bg);
   padding: 0;
   transition: background .2s ease, border-color .2s ease;
+  cursor: pointer;
+  z-index: 10;
 }
 .tm-agent-toggle .switch-btn::after {
   content: "";
