@@ -204,7 +204,7 @@ export class JobManager {
   }
 
   public dispatch(
-    agent: 'opencode' | 'claude' | 'antigravity',
+    agent: 'opencode' | 'claude' | 'antigravity' | 'codex',
     task: string,
     cwd?: string,
     opts: DispatchOpts = {},

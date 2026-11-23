@@ -27,6 +27,6 @@ describe('migrateAgentsConfig', () => {
 
 describe('enabledAgentIds', () => {
   it('lists antigravity, not gemini, by default', () => {
-    expect(enabledAgentIds(undefined)).toEqual(['opencode', 'claude', 'antigravity']);
+    expect(enabledAgentIds(undefined)).toEqual(['opencode', 'claude', 'antigravity', 'codex']);
   });
 });

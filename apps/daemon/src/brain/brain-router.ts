@@ -277,7 +277,7 @@ export type RouterJobOptions = Omit<RunJobOptions, 'kind'> & {
   title?: string;
 };
 
-const AGENT_NAME: Record<BrainId, string> = { opencode: 'opencode', claude: 'Claude', agy: 'Antigravity' };
+const AGENT_NAME: Record<BrainId, string> = { opencode: 'opencode', claude: 'Claude', agy: 'Antigravity', codex: 'Codex' };
 const DEFAULT_CHOICE: BrainChoice = { agent: 'opencode', tiers: {} };
 /** A brain's usual hard cap on one think attempt (opencode's active cap). */
 const THINK_ACTIVE_CAP_MS = 240_000;

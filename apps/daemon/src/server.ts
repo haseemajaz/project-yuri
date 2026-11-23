@@ -49,7 +49,7 @@ import { removeTokenFile, verifyUpgrade, writeTokenFile, type SocketAuth } from 
 import { opencodeBrain, type Worker } from './brain/opencode-brain';
 import { applyBrainConfig, brain } from './brain/brain-router';
 import { BRAIN_DEFAULTS, resolveBrainChoices } from './brain/brain-choice';
-import { agyHookChanged, createCliBrains, type CliBrains } from './brain/cli-brains';
+import { agyHookChanged, createCliBrains, type CliBrains, type CodexBrain } from './brain/cli-brains';
 import { isBrainJob } from './brain/agy/approve';
 import type { BrainRun } from './brain/runs';
 import { hooksPath as agyHooksPath } from './agy/approval-hook';
@@ -2258,9 +2258,10 @@ export class DaemonServer {
    * Register her CLI brains with the router and wire its one status listener now, at startup, so a
    * status a CLI brain reaches while warming up is broadcast too (not only after a model/brain switch).
    */
-  private registerCliBrains(cli: Pick<CliBrains, 'claude' | 'agy'>): void {
+  private registerCliBrains(cli: Pick<CliBrains, 'claude' | 'agy' | 'codex'>): void {
     brain.register(cli.claude);
     brain.register(cli.agy);
+    brain.register(cli.codex);
     brain.setOnStatusChange(() => this.announceThinkerStatus());
   }
 

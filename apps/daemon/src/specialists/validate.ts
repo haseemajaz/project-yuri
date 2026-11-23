@@ -14,6 +14,7 @@ const AGENT_LABELS: Record<BrainId, string> = {
   opencode: 'opencode',
   claude: 'Claude Code',
   agy: 'Antigravity',
+  codex: 'Codex',
 };
 
 function inside(child: string, parent: string): boolean {

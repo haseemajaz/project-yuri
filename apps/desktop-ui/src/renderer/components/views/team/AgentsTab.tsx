@@ -53,6 +53,16 @@ export default function AgentsTab({ onSend, linkUp }: AgentsTabProps) {
         </span>
       )
     }
+    if (a.agent === 'codex') {
+      return (
+        <span className="tm-caps">
+          <span className="pill good">Approvals on screen</span>
+          <span className="pill warn">Read-only not enforced</span>
+          <span className="pill warn">Commands ask you</span>
+          <span className="pill">Tokens only</span>
+        </span>
+      )
+    }
     return (
       <span className="tm-caps">
         <span className="pill">
@@ -98,6 +108,8 @@ export default function AgentsTab({ onSend, linkUp }: AgentsTabProps) {
               ? 'Antigravity'
               : a.agent === 'opencode'
               ? 'opencode'
+              : a.agent === 'codex'
+              ? 'Codex'
               : a.agent
 
           return (
@@ -120,20 +132,6 @@ export default function AgentsTab({ onSend, linkUp }: AgentsTabProps) {
             </div>
           )
         })}
-
-        {/* Codex placeholder row per plan/spec */}
-        <div className="row tm-agent" style={{ opacity: 0.65 }}>
-          <span className="tm-av">X</span>
-          <div className="row-main">
-            <span className="row-title">
-              Codex <span className="tm-ver">OpenAI</span>
-            </span>
-            <span className="row-sub">Not supported yet.</span>
-          </div>
-          <div className="tm-agside">
-            <span className="pill">not supported yet</span>
-          </div>
-        </div>
       </div>
     </div>
   )
