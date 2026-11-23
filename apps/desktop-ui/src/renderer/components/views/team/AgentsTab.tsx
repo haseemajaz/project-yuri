@@ -23,11 +23,14 @@ export default function AgentsTab({ onSend, linkUp }: AgentsTabProps) {
   }
 
   const handleToggleAgent = (agentId: string, enabled: boolean) => {
+    // Map brain agent IDs to config keys (config uses 'antigravity', brain uses 'agy')
+    const configKeyMap: Record<string, string> = { agy: 'antigravity' };
+    const configKey = configKeyMap[agentId] ?? agentId;
     onSend({
       type: 'update_settings',
       settings: {
         agents: {
-          [agentId]: { enabled }
+          [configKey]: { enabled }
         }
       }
     })
@@ -136,7 +139,7 @@ export default function AgentsTab({ onSend, linkUp }: AgentsTabProps) {
                 <span className="row-sub">
                   Specialists on it: {used.length > 0 ? used.map((s) => s.name).join(', ') : 'None'}
                   {a.agent === 'opencode' && ' · also her brain'}
-                  {!a.enabled && ' · <span style="color:var(--warn)">DISABLED</span>'}
+                  {!a.enabled && <span style={{ color: 'var(--warn)' }}> · DISABLED</span>}
                 </span>
               </div>
               <div className="tm-agside">
