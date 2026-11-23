@@ -1048,6 +1048,12 @@ app.whenReady().then(async () => {
         }
     })
 
+    /** Copy text to clipboard using Electron's clipboard API (fallback for navigator.clipboard). */
+    ipcMain.handle('copy-text', async (_e, text: string) => {
+        const { clipboard } = require('electron')
+        clipboard.writeText(text)
+    })
+
     /** Open (or re-show) the opencode window. The renderer passes what the daemon
      *  answered to `open_opencode`; only a loopback http URL is accepted. */
     ipcMain.handle('open-opencode', (_e, args: { url: string; username: string; password: string; path?: string }) =>
