@@ -279,6 +279,25 @@ export class JobManager {
       const brief = opts.brief;
       const conversationId = opts.resume?.sessionId;
       const codexArgs = codexArgv({ prompt, model, profile, hardMs, conversationId, brief });
+
+      // Create the Job object and store it FIRST (like CLI agents do)
+      const job: Job = {
+        id,
+        agent: 'codex',
+        task,
+        brief,
+        status: 'running',
+        logFile,
+        startTime: Date.now(),
+        cwd: cwd || defaultWorkspace,
+        model: model.model,
+        sessionId: opts.resume?.sessionId,
+        continuedFrom: opts.resume?.fromJob,
+        delegated: opts.delegated,
+      };
+      this.jobs.set(id, job);
+      this.changed(job);
+
       // Use runCodex for streaming JSONL with hold/release
       const runHandle = runCodex({
         argv: [cmd, ...codexArgs],
@@ -324,7 +343,7 @@ export class JobManager {
           this.jobs.delete(id);
         }
       });
-      return this.jobs.get(id)!;
+      return job;
     } else {
       this.settlers.delete(id);
       throw new Error(`Unknown agent: ${agent}`);
