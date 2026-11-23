@@ -53,12 +53,17 @@ function DebugPanel({ e }: { e: ActivityEvent }) {
       setCopied(true)
       setTimeout(() => setCopied(false), 1500)
     } catch (err) {
-      console.error('[YURI:activity] Copy failed, trying Electron clipboard:', err)
+      console.error('[YURI:activity] navigator.clipboard.writeText failed:', err)
       // Fallback: use Electron's clipboard via IPC
       try {
-        await (window as any).yuri?.copyText?.(text)
-        setCopied(true)
-        setTimeout(() => setCopied(false), 1500)
+        const copyFn = (window as any).yuri?.copyText
+        if (copyFn) {
+          await copyFn(text)
+          setCopied(true)
+          setTimeout(() => setCopied(false), 1500)
+        } else {
+          console.error('[YURI:activity] yuri.copyText not available on window.yuri')
+        }
       } catch (e2) {
         console.error('[YURI:activity] Electron clipboard also failed:', e2)
       }

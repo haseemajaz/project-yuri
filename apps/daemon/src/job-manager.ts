@@ -340,7 +340,8 @@ export class JobManager {
             const finalText = result.result?.response ?? '';
             this.settle(job, finalText);
           }
-          this.jobs.delete(id);
+          // Keep job in map like other agents (Claude, agy) so UI can show completed state
+          // and cancel requests work correctly
         }
       });
       return job;
