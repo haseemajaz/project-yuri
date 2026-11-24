@@ -69,7 +69,7 @@ function fakeRun(scripts: Script[]) {
   return { fn, calls };
 }
 
-function setup(o: { scripts?: Script[]; version?: string; exec?: AgyExec; hook?: boolean; endpoint?: boolean } = {}) {
+function setup(o: { scripts?: Script[]; version?: string; exec?: AgyExec; hook?: boolean; endpoint?: boolean; now?: () => number } = {}) {
   if (o.hook !== false) fs.writeFileSync(hooksFile, JSON.stringify({ [AGY_HOOK_NAME]: hookEntry('/x/yuri-agy-approve', 150) }));
   const runs = new BrainRuns(path.join(tmp, 'runs.json'));
   const grants = new RoutineGrants();
@@ -85,6 +85,7 @@ function setup(o: { scripts?: Script[]; version?: string; exec?: AgyExec; hook?:
     runs, approvals, questions, hooksFile, briefFor, activity: { record } as any, run: fake.fn, exec,
     endpoint: () => (o.endpoint === false ? null : { url: 'http://127.0.0.1:4198/mcp', baseUrl: 'http://127.0.0.1:4198', token: 'BRIDGE' }),
     runsDir: path.join(tmp, 'brain-runs'), nodePath: process.execPath,
+    ...(o.now ? { now: o.now } : {}),
   });
   const cards: PermissionRequest[] = [];
   brain.onPermission = (p) => cards.push(p);
@@ -438,6 +439,28 @@ describe('AgyBrain models and terminal', () => {
     ]);
     await s.brain.listModels();
     expect(exec.mock.calls.filter((c) => c[1][0] === 'models')).toHaveLength(1);
+  });
+
+  it('an expired model list is answered at once and refreshed in the background (agy models takes ~5 s)', async () => {
+    let t = 0;
+    let n = 0;
+    let release: (() => void) | null = null;
+    const exec = vi.fn<AgyExec>(async (_c, args) => {
+      if (args[0] !== 'models') return { code: 0, stdout: '1.4.7' };
+      n++;
+      if (n > 1) await new Promise<void>((r) => { release = r; });
+      return { code: 0, stdout: `m${n}\tModel ${n}\n` };
+    });
+    const s = setup({ exec, now: () => t });
+    expect((await s.brain.listModels())?.map((m) => m.model)).toEqual(['m1']);
+    t += 2 * 60 * 60_000;
+    // Stale: the old list now, not after the slow refresh; one refresh at a time.
+    expect((await s.brain.listModels())?.map((m) => m.model)).toEqual(['m1']);
+    expect((await s.brain.listModels())?.map((m) => m.model)).toEqual(['m1']);
+    expect(exec.mock.calls.filter((c) => c[1][0] === 'models')).toHaveLength(2);
+    release!();
+    await flush(); await flush();
+    expect((await s.brain.listModels())?.map((m) => m.model)).toEqual(['m2']);
   });
 
   it('listModels → null when agy fails', async () => {

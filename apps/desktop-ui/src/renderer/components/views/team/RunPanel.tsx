@@ -76,7 +76,7 @@ export default function RunPanel({
   if (!task) return null
 
   const title = specialist ? specialist.name : task.kind === 'think' ? "Yuri's brain" : task.title || task.kind
-  const agentDisplay = task.agent === 'claude' ? 'Claude Code' : task.agent === 'agy' ? 'Antigravity' : task.agent
+  const agentDisplay = task.agent === 'claude' ? 'Claude Code' : task.agent === 'agy' ? 'Antigravity' : task.agent === 'codex' ? 'Codex' : task.agent
 
   const handleStop = () => {
     onSend({ type: 'cancel_brain_task', taskId: task.taskId })

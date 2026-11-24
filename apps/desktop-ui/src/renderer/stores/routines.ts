@@ -26,6 +26,8 @@ export interface RoutineViewUI {
   id: string; name: string; instruction: string; schedule: RoutineScheduleUI; delivery: RoutineDeliveryUI
   allowChanges: boolean; enabled: boolean; createdAt: number; nextRunAt: number | null
   scheduleText: string; deliveryText: string; nextRunText: string | null; running: boolean; lastRun: RunViewUI | null
+  agent?: string;    // Which brain agent runs this routine
+  model?: string;    // Specific model to use
 }
 
 export interface RoutineCardUI {
@@ -51,6 +53,8 @@ export interface RoutineFormState {
   onceDate: string; onceTime: string; dailyTime: string; dailyDays: WeekdayUI[]
   weeklyDay: WeekdayUI; weeklyTime: string; everyAmount: number; everyUnit: 'minutes' | 'hours'
   delivery: RoutineDeliveryUI; allowChanges: boolean
+  agent?: string;    // Which brain agent runs this routine
+  model?: string;    // Specific model to use
 }
 
 const pad = (n: number) => String(n).padStart(2, '0')
@@ -63,6 +67,7 @@ export function emptyForm(now: Date = new Date()): RoutineFormState {
     onceDate: ymd(tomorrow), onceTime: '09:00', dailyTime: '09:00', dailyDays: [...WEEKDAYS_UI],
     weeklyDay: 'mon', weeklyTime: '09:00', everyAmount: 1, everyUnit: 'hours',
     delivery: 'next_greeting', allowChanges: false,
+    agent: undefined, model: undefined,
   }
 }
 
@@ -82,10 +87,10 @@ export function formToSchedule(f: RoutineFormState): RoutineScheduleUI {
 }
 
 export function scheduleToForm(
-  r: Pick<RoutineViewUI, 'name' | 'instruction' | 'schedule' | 'delivery' | 'allowChanges'>,
+  r: Pick<RoutineViewUI, 'name' | 'instruction' | 'schedule' | 'delivery' | 'allowChanges' | 'agent' | 'model'>,
   now: Date = new Date(),
 ): RoutineFormState {
-  const f: RoutineFormState = { ...emptyForm(now), name: r.name, instruction: r.instruction, delivery: r.delivery, allowChanges: r.allowChanges }
+  const f: RoutineFormState = { ...emptyForm(now), name: r.name, instruction: r.instruction, delivery: r.delivery, allowChanges: r.allowChanges, agent: r.agent, model: r.model }
   const s = r.schedule
   switch (s.type) {
     case 'once': {
@@ -127,9 +132,9 @@ export function validateForm(f: RoutineFormState): string | null {
 
 /** The `preview_routine` payload for the form, or null while its schedule part is invalid
  *  (the inline error says why; asking the daemon would only echo it). */
-export function previewRequestFor(f: RoutineFormState): { schedule: RoutineScheduleUI; delivery: RoutineDeliveryUI } | null {
+export function previewRequestFor(f: RoutineFormState): { schedule: RoutineScheduleUI; delivery: RoutineDeliveryUI; agent?: string; model?: string } | null {
   if (validateSchedulePart(f)) return null
-  return { schedule: formToSchedule(f), delivery: f.delivery }
+  return { schedule: formToSchedule(f), delivery: f.delivery, agent: f.agent, model: f.model }
 }
 
 /** A result card for a routine's last run (the row's "last result" click), or null if it never ran. */

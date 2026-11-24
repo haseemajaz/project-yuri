@@ -22,6 +22,20 @@ export default function AgentsTab({ onSend, linkUp }: AgentsTabProps) {
     setTimeout(() => setRefreshing(false), 1200)
   }
 
+  const handleToggleAgent = (agentId: string, enabled: boolean) => {
+    // Map brain agent IDs to config keys (config uses 'antigravity', brain uses 'agy')
+    const configKeyMap: Record<string, string> = { agy: 'antigravity' };
+    const configKey = configKeyMap[agentId] ?? agentId;
+    onSend({
+      type: 'update_settings',
+      settings: {
+        agents: {
+          [configKey]: { enabled }
+        }
+      }
+    })
+  }
+
   const renderCaps = (a: AgentInfo) => {
     if (a.agent === 'claude') {
       return (
@@ -53,6 +67,16 @@ export default function AgentsTab({ onSend, linkUp }: AgentsTabProps) {
         </span>
       )
     }
+    if (a.agent === 'codex') {
+      return (
+        <span className="tm-caps">
+          <span className="pill good">Approvals on screen</span>
+          <span className="pill warn">Read-only not enforced</span>
+          <span className="pill warn">Commands ask you</span>
+          <span className="pill">Tokens only</span>
+        </span>
+      )
+    }
     return (
       <span className="tm-caps">
         <span className="pill">
@@ -73,6 +97,7 @@ export default function AgentsTab({ onSend, linkUp }: AgentsTabProps) {
           <h3>Agents on this Mac</h3>
           <p style={{ margin: '4px 0 0', fontSize: 13, color: 'var(--mut)' }}>
             The command-line agents a specialist can run on. What each can do decides which work it may take.
+            <br/>Toggle an agent off to disable it everywhere (dispatch, specialists, think).
           </p>
         </div>
         <button
@@ -98,6 +123,8 @@ export default function AgentsTab({ onSend, linkUp }: AgentsTabProps) {
               ? 'Antigravity'
               : a.agent === 'opencode'
               ? 'opencode'
+              : a.agent === 'codex'
+              ? 'Codex'
               : a.agent
 
           return (
@@ -112,28 +139,29 @@ export default function AgentsTab({ onSend, linkUp }: AgentsTabProps) {
                 <span className="row-sub">
                   Specialists on it: {used.length > 0 ? used.map((s) => s.name).join(', ') : 'None'}
                   {a.agent === 'opencode' && ' · also her brain'}
+                  {!a.enabled && <span style={{ color: 'var(--warn)' }}> · DISABLED</span>}
                 </span>
               </div>
               <div className="tm-agside">
                 <span className={`pill ${tone}`}>{a.status.state}</span>
+                <div className="tm-agent-toggle" style={{ marginLeft: 8 }}>
+                  <button
+                    type="button"
+                    role="switch"
+                    aria-checked={a.enabled}
+                    className="switch-btn"
+                    onClick={(e) => {
+                      e.stopPropagation();
+                      console.log('[AgentsTab] Toggle clicked:', a.agent, '->', !a.enabled, 'linkUp:', linkUp);
+                      if (linkUp) handleToggleAgent(a.agent, !a.enabled);
+                    }}
+                    disabled={!linkUp}
+                  />
+                </div>
               </div>
             </div>
           )
         })}
-
-        {/* Codex placeholder row per plan/spec */}
-        <div className="row tm-agent" style={{ opacity: 0.65 }}>
-          <span className="tm-av">X</span>
-          <div className="row-main">
-            <span className="row-title">
-              Codex <span className="tm-ver">OpenAI</span>
-            </span>
-            <span className="row-sub">Not supported yet.</span>
-          </div>
-          <div className="tm-agside">
-            <span className="pill">not supported yet</span>
-          </div>
-        </div>
       </div>
     </div>
   )

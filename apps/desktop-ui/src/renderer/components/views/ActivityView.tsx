@@ -47,11 +47,27 @@ function DebugPanel({ e }: { e: ActivityEvent }) {
   const d = e.debug ?? {}
   const [copied, setCopied] = useState(false)
   const copy = async () => {
+    const text = debugText(e)
     try {
-      await navigator.clipboard.writeText(debugText(e))
+      await navigator.clipboard.writeText(text)
       setCopied(true)
       setTimeout(() => setCopied(false), 1500)
-    } catch { /* clipboard denied — the text is still on screen */ }
+    } catch (err) {
+      console.error('[YURI:activity] navigator.clipboard.writeText failed:', err)
+      // Fallback: use Electron's clipboard via IPC
+      try {
+        const copyFn = (window as any).yuri?.copyText
+        if (copyFn) {
+          await copyFn(text)
+          setCopied(true)
+          setTimeout(() => setCopied(false), 1500)
+        } else {
+          console.error('[YURI:activity] yuri.copyText not available on window.yuri')
+        }
+      } catch (e2) {
+        console.error('[YURI:activity] Electron clipboard also failed:', e2)
+      }
+    }
   }
   const reveal = () => { void (window as any).yuri?.revealLog?.(d.logFile) }
   return (

@@ -9,7 +9,8 @@
 // any change made in the UI to a value .env also set.
 
 import { parseBrainSetting } from './brain/brain-choice';
-import { DEFAULT_AWARENESS_CONFIG, DEFAULT_SYSTEM_PROMPT, GEMINI_LIVE_VOICES, type HarnessConfig, type SettingsDto, type YuriConfig } from '@yuri/shared-types';
+import { applyAgentsUpdate } from './agents/agent-policy';
+import { DEFAULT_AWARENESS_CONFIG, DEFAULT_SYSTEM_PROMPT, GEMINI_LIVE_VOICES, type HarnessConfig, type SettingsDto, type YuriConfig, type AgentsConfig } from '@yuri/shared-types';
 
 type Env = Record<string, string | undefined>;
 
@@ -93,6 +94,8 @@ export interface SettingsUpdate {
   opencode?: { port?: number | string | null };
   /** Settings → Awareness switches. */
   awareness?: { enabled?: boolean; urls?: boolean };
+  /** Settings → Background agents: per-agent enabled/model. Missing agents keep current. */
+  agents?: AgentsConfig;
 }
 
 export interface SettingsApplied {
@@ -233,6 +236,13 @@ export function applySettings(c: YuriConfig, u: SettingsUpdate): SettingsApplied
       c.opencode = p == null ? {} : { port: p };
       res.restart.push('opencode port');
     }
+  }
+
+  if (u.agents) {
+    const { agents, rejected } = applyAgentsUpdate(c.agents, u.agents);
+    c.agents = agents;
+    if (rejected.length) res.errors.push(...rejected.map(r => `Agent ${r}`));
+    res.brain = true; // Brain tool list depends on enabled agents
   }
   return res;
 }

@@ -10,6 +10,7 @@ import { randomUUID } from 'node:crypto';
 import type { Routine, RoutineRun, RoutineStore } from '@yuri/memory-engine';
 import type { ActivityLog } from '../activity-log';
 import type { DispatchOpts, Job } from '../job-manager';
+import { BRAIN_IDS, type BrainId } from '../brain/brain-choice';
 import type { RoutineGrants } from './grants';
 import { appendAutoApproved, buildRunPrompt, clampSummary, parseRunOutput } from './output';
 import { dueAction, LATE_AFTER_MS, localDayKeyIn, localParts, nextRunAt, systemTimeZone, zonedWallToEpoch } from './schedule';
@@ -42,7 +43,11 @@ export interface RoutineJobRequest {
   timeoutMs: number;
   routineRunId: string;
   grant?: string;
+  agent?: string;    // Which brain agent should run this routine
+  model?: string;    // Specific model to use
 }
+
+const isBrainId = (v: unknown): v is BrainId => typeof v === 'string' && (BRAIN_IDS as readonly string[]).includes(v);
 
 /**
  * The job-manager options for a run: read-only (`plan`, readonly rules) unless the routine may
@@ -66,6 +71,8 @@ export function routineJobOptions(
     origin: 'routine',
     onSettled,
     onSession: grant ? (sid) => grants.bindSession(grant, sid) : undefined,
+    // The routine's own brain/model, if it picked one; else the router walks ai.brain as before.
+    ...(isBrainId(req.agent) ? { brain: req.agent, ...(req.model ? { model: req.model } : {}) } : {}),
   };
 }
 
@@ -395,6 +402,8 @@ export class RoutineRunner {
       handle = this.deps.startJob({
         label: `Routine · ${r.name}`, prompt, allowChanges: r.allowChanges, timeoutMs: ROUTINE_RUN_TIMEOUT_MS,
         routineRunId: runId, ...(grant ? { grant } : {}),
+        agent: r.agent,   // Which brain agent should run this routine
+        model: r.model,   // Specific model to use
       });
     } catch (e) {
       this.finish(active, { status: 'failed', error: errorText(e) }, false);

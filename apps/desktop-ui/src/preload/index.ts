@@ -112,4 +112,7 @@ contextBridge.exposeInMainWorld('yuri', {
     if (!clean.startsWith('/')) clean = '/' + clean
     return `yuri-file://${encodeURI(clean)}`
   },
+  /** Copy text to clipboard using Electron's clipboard API */
+  copyText: (text: string): Promise<void> =>
+    ipcRenderer.invoke('copy-text', text),
 })

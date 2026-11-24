@@ -28,6 +28,10 @@ export interface Routine {
   anchorAt: number;
   nextRunAt: number | null;
   lastRunId: string | null;
+  /** Which brain agent should run this routine (opencode, claude, agy, codex). Optional — falls back to primary brain. */
+  agent?: string;
+  /** Specific model to use (e.g., 'sonnet', 'gemini-3.8-flash-high'). Optional — uses agent's default if not set. */
+  model?: string;
 }
 
 export interface RoutineRun {
@@ -60,12 +64,12 @@ export class RoutineStore {
 
   save(r: Routine): void {
     this.db.prepare(
-      `INSERT OR REPLACE INTO routines (id,name,instruction,schedule_json,delivery,allow_changes,enabled,created_at,updated_at,anchor_at,next_run_at,last_run_id)
-       VALUES (?,?,?,?,?,?,?,?,?,?,?,?)`,
+      `INSERT OR REPLACE INTO routines (id,name,instruction,schedule_json,delivery,allow_changes,enabled,created_at,updated_at,anchor_at,next_run_at,last_run_id,agent,model)
+       VALUES (?,?,?,?,?,?,?,?,?,?,?,?,?,?)`,
     ).run(
       r.id, r.name, r.instruction, JSON.stringify(r.schedule), r.delivery,
       r.allowChanges ? 1 : 0, r.enabled ? 1 : 0, r.createdAt, r.updatedAt, r.anchorAt,
-      r.nextRunAt, r.lastRunId,
+      r.nextRunAt, r.lastRunId, r.agent ?? null, r.model ?? null,
     );
   }
 
@@ -172,6 +176,7 @@ function rowToRoutine(r: any): Routine {
     delivery: r.delivery, allowChanges: r.allow_changes === 1, enabled: r.enabled === 1,
     createdAt: r.created_at, updatedAt: r.updated_at, anchorAt: r.anchor_at,
     nextRunAt: r.next_run_at ?? null, lastRunId: r.last_run_id ?? null,
+    agent: r.agent ?? undefined, model: r.model ?? undefined,
   };
 }
 

@@ -74,6 +74,21 @@ describe('JobManager routine jobs', () => {
     expect(onSpend).toHaveBeenCalledWith(expect.objectContaining({ specialistId: 'sp_1' }));
   });
 
+  it("a routine pinned to a brain goes through the router with that brain and model, and still runs as plan", () => {
+    const routed = vi.spyOn(router, 'runJob').mockImplementation(() => new Promise(() => {}));
+    onTestFinished(() => routed.mockRestore());
+    const grants = new RoutineGrants();
+    const opts = routineJobOptions(
+      { label: 'Routine · Brief', prompt: 'P', allowChanges: false, timeoutMs: 600_000, routineRunId: 'run_1', agent: 'claude', model: 'opus' },
+      grants, () => {},
+    );
+    const job = jm.dispatch('opencode', 'Routine · Brief', undefined, opts);
+    expect(job.viaBrain).toBe(true);
+    expect(routed).toHaveBeenCalledWith('P', workspace, expect.objectContaining({
+      pinBrain: 'claude', pinModel: 'opus', agent: 'plan', profile: 'readonly', routineRunId: 'run_1',
+    }));
+  });
+
   it('routine job runs as plan with a 10-min timeout', () => {
     runJob.mockReturnValue(new Promise(() => {}));
     const onSettled = vi.fn();

@@ -15,7 +15,7 @@ export interface BrainChoice {
   tiers: { fast?: TierModel; deep?: TierModel; max?: TierModel };
 }
 
-export const BRAIN_IDS: readonly BrainId[] = ['opencode', 'claude', 'agy'];
+export const BRAIN_IDS: readonly BrainId[] = ['opencode', 'claude', 'agy', 'codex'];
 export const REASONING_EFFORTS: readonly ReasoningEffort[] = ['default', 'low', 'medium', 'high', 'xhigh', 'max'];
 /** The primary plus 3 fallbacks. */
 export const MAX_BRAINS = 4;
@@ -24,7 +24,7 @@ export const MAX_BRAINS = 4;
  * Per-agent defaults. agy has no effort fields: its model id carries the effort
  * (`--effort` is never passed to it).
  */
-export const BRAIN_DEFAULTS: Record<'claude' | 'agy', { fast: TierModel; deep: TierModel; max: TierModel }> = {
+export const BRAIN_DEFAULTS: Record<'claude' | 'agy' | 'codex', { fast: TierModel; deep: TierModel; max: TierModel }> = {
   claude: {
     fast: { model: 'haiku', effort: 'low' },
     deep: { model: 'sonnet' },
@@ -34,6 +34,11 @@ export const BRAIN_DEFAULTS: Record<'claude' | 'agy', { fast: TierModel; deep: T
     fast: { model: 'gemini-3.8-flash-low' },
     deep: { model: 'gemini-3.8-flash-high' },
     max: { model: 'claude-opus-4-6-thinking' },
+  },
+  codex: {
+    fast: { model: 'gpt-4o-mini', effort: 'low' },
+    deep: { model: 'gpt-4o', effort: 'medium' },
+    max: { model: 'o3', effort: 'high' },
   },
 };
 

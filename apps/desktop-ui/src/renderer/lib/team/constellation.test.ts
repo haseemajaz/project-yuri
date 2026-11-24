@@ -132,6 +132,7 @@ describe('constellation', () => {
       capabilities: { toolFreeRuns: true, approvals: 'cards' },
       models: [{ model: 'e2e/scripted', label: 'Scripted (e2e)', efforts: [] }],
       defaults: {},
+      enabled: true,
     }]
     const t = task({ agent: 'opencode', model: 'e2e/scripted' })
 

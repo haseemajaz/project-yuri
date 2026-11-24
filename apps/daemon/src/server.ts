@@ -49,7 +49,7 @@ import { removeTokenFile, verifyUpgrade, writeTokenFile, type SocketAuth } from 
 import { opencodeBrain, type Worker } from './brain/opencode-brain';
 import { applyBrainConfig, brain } from './brain/brain-router';
 import { BRAIN_DEFAULTS, resolveBrainChoices } from './brain/brain-choice';
-import { agyHookChanged, createCliBrains, type CliBrains } from './brain/cli-brains';
+import { agyHookChanged, createCliBrains, type CliBrains, type CodexBrain } from './brain/cli-brains';
 import { isBrainJob } from './brain/agy/approve';
 import type { BrainRun } from './brain/runs';
 import { hooksPath as agyHooksPath } from './agy/approval-hook';
@@ -731,13 +731,13 @@ export class DaemonServer {
         const target = typeof (input as any)?.command === 'string' ? (input as any).command : run.title;
         this.speechGate?.submit(`I stopped ${this.specialists.get(run.specialistId ?? '')?.name ?? 'the specialist'} from ${String(target).slice(0, 120)}.`);
       },
-      claudeModels: () => resolveBrainChoices(this.config).choices
-        .filter((c) => c.agent === 'claude')
-        .flatMap((c) => Object.values(c.tiers).map((t) => t?.model ?? ''))
-        .filter(Boolean),
+      claudeModels: () => this.configuredModelsOf('claude'),
+      codexModels: () => this.configuredModelsOf('codex'),
     });
     this.cliBrains.sweep();
     this.registerCliBrains(this.cliBrains);
+    // So the first Settings / Routine form open does not wait ~5 s on `agy models`.
+    void brain.prefetchModels();
 
     // Let Yuri bind a name to the current speaker's voiceprint (quota-free DB write),
     // so a recognized voice is greeted by name instead of being asked every session.
@@ -989,6 +989,8 @@ export class DaemonServer {
         if (r.ok) resolve(r.text); else reject(new Error(r.error));
       };
     });
+    // Always 'opencode' = through the brain router, never a raw CLI worker (which would skip the routine's
+    // readonly profile and grant). A routine's own brain/model rides routineJobOptions as a pin.
     const job = jobManager.dispatch('opencode', req.label, undefined, routineJobOptions(req, this.routineGrants, (j, text) => settle(j, text)));
     return { jobId: job.id, done };
   }
@@ -2258,9 +2260,10 @@ export class DaemonServer {
    * Register her CLI brains with the router and wire its one status listener now, at startup, so a
    * status a CLI brain reaches while warming up is broadcast too (not only after a model/brain switch).
    */
-  private registerCliBrains(cli: Pick<CliBrains, 'claude' | 'agy'>): void {
+  private registerCliBrains(cli: Pick<CliBrains, 'claude' | 'agy' | 'codex'>): void {
     brain.register(cli.claude);
     brain.register(cli.agy);
+    brain.register(cli.codex);
     brain.setOnStatusChange(() => this.announceThinkerStatus());
   }
 
@@ -4862,12 +4865,33 @@ ${agentsPromptBlock(agents)}` }] }],
    * (with the efforts each offers) and tier defaults. A brain that is not installed is not asked
    * for models; a never-checked one only runs its cached `--version` check (`warm`).
    */
+  /** The models the user set for one CLI agent in ai.brain (every tier), for its model list. */
+  private configuredModelsOf(agent: 'claude' | 'codex'): string[] {
+    return resolveBrainChoices(this.config).choices
+      .filter((c) => c.agent === agent)
+      .flatMap((c) => Object.values(c.tiers).map((t) => t?.model ?? ''))
+      .filter(Boolean);
+  }
+
   private async handleGetThinkerModels(ws: WebSocket, force = false): Promise<void> {
-    // Test mode: the real opencode never starts (the e2e fake brain stands in for it, e2e-mode.ts), so asking it for
+    // Test mode: the real opencode never starts (the e2e fake brain stands for it, e2e-mode.ts), so asking it for
     // providers would wait forever; its models come through the router's agents like every other brain's.
-    const providers = isE2E() ? null : await opencodeBrain.listModels();
-    const agents = await brain.agentsInfo({ force });
-    this.send(ws, { type: 'thinker_models', providers: providers ?? [], available: providers !== null, agents });
+    // Side by side (they used to run one after the other); both opencode lists share one request.
+    const [providers, agents] = await Promise.all([
+      isE2E() ? Promise.resolve(null) : opencodeBrain.listModels(),
+      brain.agentsInfo({ force }),
+    ]);
+    // Merge enabled status from config.agents (note: brain uses 'agy', config uses 'antigravity')
+    const configAgents = this.config.agents ?? {};
+    const agentIdMap: Record<string, string> = { agy: 'antigravity' };
+    const agentsWithEnabled = agents.map(a => {
+      const configKey = agentIdMap[a.agent] ?? a.agent;
+      return {
+        ...a,
+        enabled: configAgents[configKey as keyof typeof configAgents]?.enabled ?? true
+      };
+    });
+    this.send(ws, { type: 'thinker_models', providers: providers ?? [], available: providers !== null, agents: agentsWithEnabled });
   }
 
   /** `status` is the primary brain's, exactly as before; `statuses` lists every configured brain. */
@@ -5598,21 +5622,17 @@ ${agentsPromptBlock(agents)}` }] }],
     let wroteSummary = false;
     // Messages of the windows that advanced — profiles run once on all of them, after the loop.
     const extracted: StoredMessage[] = [];
-    let profileProvider: { provider: TextProvider; model: string } | undefined;
     try {
       for (let pass = 0; pass < MEMORY_WINDOWS_PER_RUN; pass++) {
         const watermark = this.threadStore.getWatermark();
         const read = this.conversationStore.messagesAfter(watermark, MEMORY_WINDOW_MAX);
         const window = trimTimestampTies(read, MEMORY_WINDOW_MAX);
         if (window.length === 0) break;
-        // Memory/profiles go through the pooled text provider (rotates Gemini keys×models).
-        // It self-records usage, so no usage callback is needed.
-        const { provider, model } = this.resolveTextProvider();
         const days = [...new Set(window.map((m) => m.day ?? localDayKey(m.ts)))];
         const touched = this.vaultIndex.projectsForDays(days)
           .map((slug) => this.projectStore.get(slug))
           .filter((p): p is ProjectRecord => !!p);
-        const result = await extractAndStoreMemories(provider, model, window, {
+        const result = await extractAndStoreMemories(window, {
           previousState: this.readWorkingState().text,
           recentWork: buildRecentWorkBlock(this.workLog.recent(5)),
           activeRoutines: this.routines.activeRoutines(),
@@ -5663,13 +5683,12 @@ ${agentsPromptBlock(agents)}` }] }],
         this.threadStore.setKv('memory_hold_count', '');
         this.clearMemoryRetry('extract');
         extracted.push(...window);
-        profileProvider = { provider, model };
         console.log(
           `[YURI:daemon] Memory extracted (${window.length} messages); +${result.factsAdded} facts, +${result.preferencesAdded} preferences${result.state ? ', state updated' : ''}`,
         );
         if (read.length < MEMORY_WINDOW_MAX) break;
       }
-      if (profileProvider && extracted.length) await this.updatePersonProfiles(profileProvider.provider, profileProvider.model, extracted);
+      if (extracted.length) await this.updatePersonProfiles(extracted);
     } catch (err) {
       console.error('[YURI:daemon] Memory extraction failed:', err);
     } finally {
@@ -5760,7 +5779,7 @@ ${agentsPromptBlock(agents)}` }] }],
    * For each distinct person heard this session, refresh their ~/.yuri/people/<id>.md
    * profile + stored summary from the turns they spoke in. Best-effort per person.
    */
-  private async updatePersonProfiles(provider: TextProvider, model: string, transcript: StoredMessage[]): Promise<void> {
+  private async updatePersonProfiles(transcript: StoredMessage[]): Promise<void> {
     for (const personId of this.sessionSpeakerIds) {
       try {
         const turns = transcript.filter((m) => m.personId === personId);
@@ -5768,7 +5787,7 @@ ${agentsPromptBlock(agents)}` }] }],
         const person = this.personStore.get(personId);
         if (!person) continue;
         const existingMd = this.readPersonFile(personId);
-        const profile = await extractPersonProfile(provider, model, {
+        const profile = await extractPersonProfile({
           displayName: person.displayName,
           personId,
           existingMd,

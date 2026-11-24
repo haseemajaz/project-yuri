@@ -1,9 +1,13 @@
-import { useEffect, useRef, useState } from 'react'
+import { useEffect, useMemo, useRef, useState } from 'react'
 import {
   DELIVERY_LABELS, WEEKDAYS_UI, emptyForm, formToSchedule, previewRequestFor, scheduleToForm, useRoutinesStore,
   validateForm, type RoutineDeliveryUI, type RoutineFormState, type RoutineViewUI, type WeekdayUI,
 } from '../../stores/routines'
 import { useConnectionStore } from '../../stores/connection'
+import { useSettingsStore } from '../../stores/settings'
+import { AgentSelect, TierField, type AgentInfo } from './SettingsSections'
+import { agentOptions, effortOptions, setTierModel, type TierDraft, type AgentId, type Effort } from '../../lib/brain-choice'
+import { agentLabel } from '../../lib/brain-progress'
 import { Icon, Switch } from '../ui'
 import { Overlay } from './connector-ui'
 
@@ -37,6 +41,10 @@ export default function RoutineForm({ editing, onSend, onClose }: {
   const link = useConnectionStore((s) => s.link)
   const preview = useRoutinesStore((s) => s.preview)
   const opResult = useRoutinesStore((s) => s.opResult)
+  const thinkerModels = useSettingsStore((s) => s.thinkerModels)
+
+  // Ask the daemon what each agent can run when the link comes up
+  useEffect(() => { if (link === 'up') onSend({ type: 'get_thinker_models' }) }, [onSend, link])
 
   const [form, setForm] = useState<RoutineFormState>(() => (editing ? scheduleToForm(editing) : emptyForm()))
   const [touched, setTouched] = useState<{ name?: boolean; instruction?: boolean }>({})
@@ -46,7 +54,48 @@ export default function RoutineForm({ editing, onSend, onClose }: {
   const [saveId, setSaveId] = useState<string | null>(null)
   const [saveError, setSaveError] = useState<string | null>(null)
 
+  // Available agents from thinker_models (only enabled ones that aren't failed), formatted for AgentSelect
+  const agents = useMemo(() => {
+    if (!thinkerModels?.agents) return []
+    return thinkerModels.agents
+      .filter(a => a.enabled && a.status.state !== 'failed')
+      .map(a => ({
+        agent: a.agent,
+        status: a.status,
+        capabilities: a.capabilities,
+        models: a.models,
+        defaults: a.defaults,
+        enabled: a.enabled,
+      } as AgentInfo))
+  }, [thinkerModels])
+
+  // Combined models from all agents for when no specific agent is selected
+  const allModels = useMemo(() => {
+    if (agents.length === 0) return []
+    const merged = new Map<string, { model: string; label: string; efforts: Effort[] }>()
+    for (const a of agents) {
+      for (const m of a.models) {
+        if (!merged.has(m.model)) merged.set(m.model, m)
+      }
+    }
+    return Array.from(merged.values())
+  }, [agents])
+
   const set = <K extends keyof RoutineFormState>(k: K, v: RoutineFormState[K]) => setForm((f) => ({ ...f, [k]: v }))
+
+  // When agent changes via AgentSelect, clear model if it's not valid for the new agent
+  const handleAgentChange = (agent: AgentId | '') => {
+    set('agent', agent)
+    if (agent) {
+      const agentInfo = agents.find(a => a.agent === agent)
+      const models = agentInfo?.models.map((m: { model: string }) => m.model) ?? []
+      if (form.model && !models.includes(form.model)) {
+        set('model', models[0] || undefined)
+      }
+    } else {
+      set('model', undefined)
+    }
+  }
 
   // Ask the daemon for the next run whenever the schedule or delivery changes (debounced), and
   // again when the link comes back. Name and instruction are not part of the key.
@@ -96,6 +145,8 @@ export default function RoutineForm({ editing, onSend, onClose }: {
     const body = {
       name: form.name.trim(), instruction: form.instruction.trim(), schedule: formToSchedule(form),
       delivery: form.delivery, allowChanges: form.allowChanges,
+      // '' (not undefined, which JSON drops) so an edit that clears them clears the saved ones too.
+      agent: form.agent ?? '', model: form.model ?? '',
     }
     setSaveError(null)
     setSaveId(requestId)
@@ -238,6 +289,46 @@ export default function RoutineForm({ editing, onSend, onClose }: {
             </span>
           )}
         </div>
+
+        {/* Until the daemon lists what each agent can run, show what this routine is set to. */}
+        {agents.length === 0 && linkUp && (
+          <div className="field">
+            <label>Agent and model</label>
+            <span className="fhint">
+              {form.agent ? `${agentLabel(form.agent)}${form.model ? ` · ${form.model}` : ' · its default model'}` : 'Default (primary brain)'}
+              {' — loading the agents and models…'}
+            </span>
+          </div>
+        )}
+
+        {agents.length > 0 && (
+          <AgentSelect
+            id="rt-agent"
+            label="Agent"
+            value={(form.agent || '') as AgentId | ''}
+            agents={agents}
+            onChange={handleAgentChange}
+            includeDefault
+          />
+        )}
+
+        {/* Model selector always visible - shows models for selected agent, or all models if no agent selected */}
+        {agents.length > 0 && (
+          <TierField
+            id="rt-model"
+            label="Model"
+            hint="Specific model to use. Empty = agent's default model for this task."
+            info={
+              form.agent
+                ? agents.find(a => a.agent === form.agent)!
+                : { ...agents[0], models: allModels, agent: '' as AgentId }
+            }
+            agents={agents}
+            tier={{ model: form.model || '', effort: 'default' }}
+            noneLabel="Agent default"
+            onChange={(t) => set('model', t.model)}
+          />
+        )}
 
         {/* What the scheduler will actually do, as the daemon computed it. */}
         <div className="rt-preview" aria-live="polite">

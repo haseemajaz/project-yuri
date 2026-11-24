@@ -142,7 +142,9 @@ export function migrate(db: DB): void {
       updated_at    INTEGER NOT NULL,
       anchor_at     INTEGER NOT NULL,
       next_run_at   INTEGER,
-      last_run_id   TEXT
+      last_run_id   TEXT,
+      agent         TEXT,
+      model         TEXT
     );
     CREATE INDEX IF NOT EXISTS idx_routines_due ON routines(enabled, next_run_at);
     CREATE TABLE IF NOT EXISTS routine_runs (
@@ -469,6 +471,8 @@ export function migrate(db: DB): void {
   addColumnIfMissing(db, 'spend_entries', 'specialist_id', 'TEXT');
   addColumnIfMissing(db, 'specialists', 'color', 'TEXT');
   addColumnIfMissing(db, 'specialists', 'time_limit_min', 'INTEGER');
+  addColumnIfMissing(db, 'routines', 'agent', 'TEXT');
+  addColumnIfMissing(db, 'routines', 'model', 'TEXT');
   // Indexes on the new columns can only be created once the columns exist.
   db.exec(`
     CREATE INDEX IF NOT EXISTS idx_messages_day ON messages(day);
