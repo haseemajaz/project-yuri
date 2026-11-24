@@ -67,16 +67,6 @@ export default function AgentsTab({ onSend, linkUp }: AgentsTabProps) {
         </span>
       )
     }
-    if (a.agent === 'codex') {
-      return (
-        <span className="tm-caps">
-          <span className="pill good">Approvals on screen</span>
-          <span className="pill warn">Read-only not enforced</span>
-          <span className="pill warn">Commands ask you</span>
-          <span className="pill">Tokens only</span>
-        </span>
-      )
-    }
     return (
       <span className="tm-caps">
         <span className="pill">
@@ -123,8 +113,6 @@ export default function AgentsTab({ onSend, linkUp }: AgentsTabProps) {
               ? 'Antigravity'
               : a.agent === 'opencode'
               ? 'opencode'
-              : a.agent === 'codex'
-              ? 'Codex'
               : a.agent
 
           return (

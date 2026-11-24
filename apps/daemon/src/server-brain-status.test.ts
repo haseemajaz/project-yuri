@@ -13,15 +13,13 @@ describe('DaemonServer.registerCliBrains', () => {
       setOnStatusChange: vi.fn((fn: () => void) => listeners.push(fn)),
       onSpend: null, onPermission: null, onPermissionResolved: null, onForm: null, onFormResolved: null,
     });
-    const cli = { claude: fake('claude'), agy: fake('agy'), codex: fake('codex') };
+    const cli = { claude: fake('claude'), agy: fake('agy') };
     const self = { announceThinkerStatus: vi.fn() };
     (DaemonServer.prototype as unknown as { registerCliBrains(this: object, c: unknown): void }).registerCliBrains.call(self, cli);
     expect(brain.brainFor('claude')).toBe(cli.claude);
     expect(brain.brainFor('agy')).toBe(cli.agy);
-    expect(brain.brainFor('codex')).toBe(cli.codex);
     expect(cli.claude.setOnStatusChange).toHaveBeenCalled();
     expect(cli.agy.setOnStatusChange).toHaveBeenCalled();
-    expect(cli.codex.setOnStatusChange).toHaveBeenCalled();
     listeners.at(-1)!();
     expect(self.announceThinkerStatus).toHaveBeenCalledTimes(1);
   });

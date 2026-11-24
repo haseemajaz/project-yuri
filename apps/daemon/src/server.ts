@@ -49,7 +49,7 @@ import { removeTokenFile, verifyUpgrade, writeTokenFile, type SocketAuth } from 
 import { opencodeBrain, type Worker } from './brain/opencode-brain';
 import { applyBrainConfig, brain } from './brain/brain-router';
 import { BRAIN_DEFAULTS, resolveBrainChoices } from './brain/brain-choice';
-import { agyHookChanged, createCliBrains, type CliBrains, type CodexBrain } from './brain/cli-brains';
+import { agyHookChanged, createCliBrains, type CliBrains } from './brain/cli-brains';
 import { isBrainJob } from './brain/agy/approve';
 import type { BrainRun } from './brain/runs';
 import { hooksPath as agyHooksPath } from './agy/approval-hook';
@@ -732,7 +732,6 @@ export class DaemonServer {
         this.speechGate?.submit(`I stopped ${this.specialists.get(run.specialistId ?? '')?.name ?? 'the specialist'} from ${String(target).slice(0, 120)}.`);
       },
       claudeModels: () => this.configuredModelsOf('claude'),
-      codexModels: () => this.configuredModelsOf('codex'),
     });
     this.cliBrains.sweep();
     this.registerCliBrains(this.cliBrains);
@@ -2260,10 +2259,9 @@ export class DaemonServer {
    * Register her CLI brains with the router and wire its one status listener now, at startup, so a
    * status a CLI brain reaches while warming up is broadcast too (not only after a model/brain switch).
    */
-  private registerCliBrains(cli: Pick<CliBrains, 'claude' | 'agy' | 'codex'>): void {
+  private registerCliBrains(cli: Pick<CliBrains, 'claude' | 'agy'>): void {
     brain.register(cli.claude);
     brain.register(cli.agy);
-    brain.register(cli.codex);
     brain.setOnStatusChange(() => this.announceThinkerStatus());
   }
 
@@ -4866,7 +4864,7 @@ ${agentsPromptBlock(agents)}` }] }],
    * for models; a never-checked one only runs its cached `--version` check (`warm`).
    */
   /** The models the user set for one CLI agent in ai.brain (every tier), for its model list. */
-  private configuredModelsOf(agent: 'claude' | 'codex'): string[] {
+  private configuredModelsOf(agent: 'claude'): string[] {
     return resolveBrainChoices(this.config).choices
       .filter((c) => c.agent === agent)
       .flatMap((c) => Object.values(c.tiers).map((t) => t?.model ?? ''))

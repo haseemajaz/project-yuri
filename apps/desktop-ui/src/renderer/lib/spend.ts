@@ -77,7 +77,7 @@ export function sparkPoints(days: { costUsd: number }[], w = 42, h = 14): string
 }
 
 export interface SourceGroup {
-  key: 'think' | 'job' | 'claude' | 'routine' | 'antigravity' | 'codex' | 'yuri-claude' | 'yuri-agy' | 'yuri-codex'
+  key: 'think' | 'job' | 'claude' | 'routine' | 'antigravity' | 'yuri-claude' | 'yuri-agy'
   label: string
   runs: number
   /** null = every run reported no cost ("not reported"). */
@@ -89,29 +89,27 @@ export interface SourceGroup {
 }
 
 const GROUP_LABEL: Record<SourceGroup['key'], string> = {
-  think: 'Thinks', job: 'Jobs', claude: 'Claude Code jobs', routine: 'Routines', antigravity: 'Antigravity jobs', codex: 'Codex jobs',
-  'yuri-claude': 'Yuri (Claude Code)', 'yuri-agy': 'Yuri (Antigravity)', 'yuri-codex': 'Yuri (Codex)',
+  think: 'Thinks', job: 'Jobs', claude: 'Claude Code jobs', routine: 'Routines', antigravity: 'Antigravity jobs',
+  'yuri-claude': 'Yuri (Claude Code)', 'yuri-agy': 'Yuri (Antigravity)',
 }
-const GROUP_ORDER: SourceGroup['key'][] = ['think', 'job', 'claude', 'routine', 'antigravity', 'codex', 'yuri-claude', 'yuri-agy', 'yuri-codex']
+const GROUP_ORDER: SourceGroup['key'][] = ['think', 'job', 'claude', 'routine', 'antigravity', 'yuri-claude', 'yuri-agy']
 
 interface SourceRowLike { source: string; agent: string; runs: number; costUsd: number; tokens: number; unpriced: number }
 
 /** Folds the ledger's (source, agent) rows into the panel's rows. Antigravity
  *  is listed only when it ran; an unpriced group with no cost reads null.
  *
- *  Her own brain is booked as agent 'claude' / 'agy' / 'codex'; a worker CLI job as 'claude' /
- *  'antigravity' / 'codex'. So 'agy' is always her brain; a 'claude' think or 'brain-job' is too.
+ *  Her own brain is booked as agent 'claude' / 'agy'; a worker CLI job as 'claude' /
+ *  'antigravity'. So 'agy' is always her brain; a 'claude' think or 'brain-job' is too.
  *  A worker's Claude Code job books source 'job' / 'delegated' and stays under "Claude Code jobs". */
 export function groupSources(rows: SourceRowLike[]): SourceGroup[] {
   const acc = new Map<SourceGroup['key'], SourceRowLike[]>()
   for (const r of rows) {
     const key: SourceGroup['key'] =
       r.agent === 'agy' ? 'yuri-agy'
-      : r.agent === 'codex' && (r.source === 'think' || r.source === 'brain-job') ? 'yuri-codex'
       : r.agent === 'claude' && (r.source === 'think' || r.source === 'brain-job') ? 'yuri-claude'
       : r.agent === 'claude' ? 'claude'
       : r.agent === 'antigravity' ? 'antigravity'
-      : r.agent === 'codex' ? 'codex'
       : r.source === 'think' ? 'think'
       : r.source === 'routine' ? 'routine'
       : 'job'
@@ -120,7 +118,7 @@ export function groupSources(rows: SourceRowLike[]): SourceGroup[] {
   const out: SourceGroup[] = []
   for (const key of GROUP_ORDER) {
     const rs = acc.get(key)
-    if (!rs && (key === 'antigravity' || key === 'yuri-claude' || key === 'yuri-agy' || key === 'codex' || key === 'yuri-codex')) continue
+    if (!rs && (key === 'antigravity' || key === 'yuri-claude' || key === 'yuri-agy')) continue
     const list = rs ?? []
     const cost = list.reduce((a, r) => a + r.costUsd, 0)
     const unpriced = list.reduce((a, r) => a + r.unpriced, 0)

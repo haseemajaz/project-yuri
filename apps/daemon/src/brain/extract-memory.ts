@@ -93,7 +93,7 @@ export interface ExtractionContext {
  * Facts/preferences are embedded and upserted (dedup-aware). Returns the summary.
  *
  * Best-effort: any failure (or unparseable output) returns an empty summary and changes nothing.
- * Uses the brain router for routing/fallback across agents (opencode, claude, agy, codex).
+ * Uses the brain router for routing/fallback across agents (opencode, claude, agy).
  */
 export async function extractAndStoreMemories(
   transcript: StoredMessage[],

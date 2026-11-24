@@ -30,7 +30,7 @@ const TIMED_OUT = 'No answer on screen in time.';
 const WITHDRAWN = 'The request was withdrawn.';
 
 export interface RunApprovalsDeps {
-  prefix: 'cperm_' | 'aperm_' | 'xperm_';
+  prefix: 'cperm_' | 'aperm_';
   runs: Pick<BrainRuns, 'byToken'>;
   grants: Pick<RoutineGrants, 'forRun'>;
   activity: Pick<ActivityLog, 'record'>;

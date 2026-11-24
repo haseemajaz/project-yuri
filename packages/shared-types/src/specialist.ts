@@ -52,7 +52,7 @@ export function validateSpecialistInput(
   string('goodAt', true, SPECIALIST_LIMITS.goodAt);
   string('instructions', true, SPECIALIST_LIMITS.instructions);
   if (v.initials !== undefined && (typeof v.initials !== 'string' || !v.initials.trim() || v.initials.length > SPECIALIST_LIMITS.initials)) errors.initials = 'initials must be at most 2 characters';
-  if (!['opencode', 'claude', 'agy', 'codex'].includes(String(v.agent))) errors.agent = 'Unknown agent';
+  if (!['opencode', 'claude', 'agy'].includes(String(v.agent))) errors.agent = 'Unknown agent';
   if (typeof v.model !== 'string' || !v.model.trim()) errors.model = 'model is required';
   if (!['default', 'low', 'medium', 'high', 'xhigh', 'max'].includes(String(v.effort))) errors.effort = 'Unknown effort';
   if (!['readonly', 'ask', 'edits'].includes(String(v.permission))) errors.permission = 'Unknown permission';

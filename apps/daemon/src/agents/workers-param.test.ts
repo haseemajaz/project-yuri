@@ -18,11 +18,11 @@ const agent = new ToolAgentImpl();
 const run = (name: string, args: Record<string, unknown>) => agent.getRegistry().get(name)!.handler(args as any, {} as any);
 
 describe('workers parameter', () => {
-  it('is declared on dispatch_subagent and think as an optional array of claude / antigravity / codex', () => {
+  it('is declared on dispatch_subagent and think as an optional array of claude / antigravity', () => {
     for (const name of ['dispatch_subagent', 'think']) {
       const p = agent.getRegistry().get(name)!.parameters.workers;
-      expect(p).toMatchObject({ type: 'array', required: false, items: { type: 'string', enum: ['claude', 'antigravity', 'codex'] } });
-      expect(p.description).toContain('Only when the user named Claude Code or agy or codex for this task');
+      expect(p).toMatchObject({ type: 'array', required: false, items: { type: 'string', enum: ['claude', 'antigravity'] } });
+      expect(p.description).toContain('Only when the user named Claude Code or agy for this task');
     }
   });
 

@@ -2,9 +2,9 @@
 // One module for the type, the names and the display labels, so the voice tool, the session tag and
 // the plugin route cannot drift apart. Kept free of imports: tests mock the heavier modules.
 
-export const WORKERS = ['claude', 'antigravity', 'codex'] as const;
+export const WORKERS = ['claude', 'antigravity'] as const;
 export type Worker = (typeof WORKERS)[number];
-export const WORKER_NAMES: Record<Worker, string> = { claude: 'Claude Code', antigravity: 'agy', codex: 'Codex' };
+export const WORKER_NAMES: Record<Worker, string> = { claude: 'Claude Code', antigravity: 'agy' };
 export const isWorker = (v: unknown): v is Worker => (WORKERS as readonly unknown[]).includes(v);
 
 /** How each worker is named. A bare "claude" is NOT one: it is also a model name ("claude sonnet")
@@ -12,7 +12,6 @@ export const isWorker = (v: unknown): v is Worker => (WORKERS as readonly unknow
 const NAME: Record<Worker, string> = {
   claude: String.raw`claude[\s-]?code`,
   antigravity: String.raw`agy|antigravity`,
-  codex: String.raw`codex`,
 };
 /** Words that ask for the agent to do the work, then at most two filler words ("the", "my"). */
 const ASK = String.raw`(?:use|using|with|via|ask|have|let|get|(?:hand|give|pass|send|delegate)(?:\s+(?:it|this|that|them))?(?:\s+off|\s+over)?\s+to)(?:\s+[\w'-]+){0,2}?\s+`;

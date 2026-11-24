@@ -10,8 +10,6 @@ import type { BrainId, ReasoningEffort } from './brain/brain-choice';
 import type { ProfileName } from './brain/permission-profiles';
 import { expandedPath, findExecutable } from './system-path';
 import { AgyEventFormatter, DECLINED_TEXT, agyArgs, agyBlockedMessage, agyEndedBlocked, agyEnv, agyCloseMessage, agyDeniedTools, agyFailureMessage, agyRunFailed, formatClaudeEvent, LineSplitter, quotaError } from './job-progress';
-import { codexArgv, codexEnv } from './brain/codex/argv';
-import { runCodex, type CodexRunHandle } from './brain/codex/run';
 import { composeAgentPrompt } from './projects/agent-brief';
 import { claudeJobEnv, claudeMcpArgs, currentAgentMcp } from './connectors/consumers';
 import { isInstalled as agyHookInstalled } from './agy/approval-hook';
@@ -211,7 +209,7 @@ export class JobManager {
   }
 
   public dispatch(
-    agent: 'opencode' | 'claude' | 'antigravity' | 'codex',
+    agent: 'opencode' | 'claude' | 'antigravity',
     task: string,
     cwd?: string,
     opts: DispatchOpts = {},
@@ -268,86 +266,6 @@ export class JobManager {
       // job that then dies with ENOENT a moment later.
       if (!findExecutable(cmd)) { this.settlers.delete(id); throw new Error("agy isn't installed (or not on PATH)."); }
       args = agyArgs(prompt, { model: opts.model, resume: opts.resume?.sessionId });
-    } else if (agent === 'codex') {
-      // Codex CLI job — uses codex exec with JSONL streaming
-      cmd = 'codex';
-      if (!findExecutable(cmd)) { this.settlers.delete(id); throw new Error("codex isn't installed (or not on PATH)."); }
-      // Determine sandbox profile: readonly, routine-allow, or default (workspace-write)
-      const profile: ProfileName = opts.profile ?? 'default';
-      const hardMs = opts.timeoutMs ?? 600_000; // 10 min default
-      // opts.model can be TierModel or string; normalize to TierModel
-      const model: { model: string; effort?: ReasoningEffort } = typeof opts.model === 'string'
-        ? { model: opts.model }
-        : (opts.model ?? { model: 'gpt-4o', effort: 'medium' });
-      const brief = opts.brief;
-      const conversationId = opts.resume?.sessionId;
-      const codexArgs = codexArgv({ prompt, model, profile, hardMs, conversationId, brief });
-
-      // Create the Job object and store it FIRST (like CLI agents do)
-      const job: Job = {
-        id,
-        agent: 'codex',
-        task,
-        brief,
-        status: 'running',
-        logFile,
-        startTime: Date.now(),
-        cwd: cwd || defaultWorkspace,
-        model: model.model,
-        sessionId: opts.resume?.sessionId,
-        continuedFrom: opts.resume?.fromJob,
-        delegated: opts.delegated,
-      };
-      this.jobs.set(id, job);
-      this.changed(job);
-
-      // Use runCodex for streaming JSONL with hold/release
-      const runHandle = runCodex({
-        argv: [cmd, ...codexArgs],
-        cwd: cwd || defaultWorkspace,
-        env: { ...process.env, PATH: expandedPath(), FORCE_COLOR: '0', ...codexEnv() },
-        hardMs,
-        signal: opts.abortSignal,
-        onEvent: (evt) => {
-          // Forward events to job output (like agy/Claude)
-          if (evt.type === 'thread.started') {
-            const j = this.jobs.get(id);
-            if (j && j.sessionId !== evt.threadId) { j.sessionId = evt.threadId; this.changed(j); }
-          }
-          // Codex emits text deltas via item.completed with type 'message'
-          if (evt.type === 'item.completed' && evt.item.type === 'message' && evt.item.content) {
-            this.emit(id, evt.item.content, 'append');
-          }
-          // Log all events
-          fs.appendFileSync(logFile, `${JSON.stringify(evt)}\n`);
-        },
-        onConversation: (convId) => {
-          const j = this.jobs.get(id);
-          if (j && j.sessionId !== convId) { j.sessionId = convId; this.changed(j); }
-        },
-      });
-      // Store the run handle for cancellation
-      const j = this.jobs.get(id);
-      if (j) {
-        (j as any).codexHandle = runHandle;
-      }
-      // Wait for completion
-      runHandle.done.then((result) => {
-        const job = this.jobs.get(id);
-        if (job) {
-          this.changed(job);
-          const settler = this.settlers.get(id);
-          if (settler) {
-            this.settlers.delete(id);
-            // Extract final text from result
-            const finalText = result.result?.response ?? '';
-            this.settle(job, finalText);
-          }
-          // Keep job in map like other agents (Claude, agy) so UI can show completed state
-          // and cancel requests work correctly
-        }
-      });
-      return job;
     } else {
       this.settlers.delete(id);
       throw new Error(`Unknown agent: ${agent}`);
@@ -772,22 +690,6 @@ export class JobManager {
       this.changed(job);
       this.settle(job, '');
       return true;
-    }
-    // Codex jobs use runCodex handle with interrupt()
-    const codexHandle = (job as any)?.codexHandle as CodexRunHandle | undefined;
-    if (job && job.status === 'running' && job.agent === 'codex' && codexHandle) {
-      try {
-        codexHandle.interrupt();
-        job.status = 'cancelled';
-        job.endTime = Date.now();
-        try { fs.appendFileSync(job.logFile, '\n--- Cancelled by Yuri ---'); } catch { /* ok */ }
-        this.emit(id, '■ cancelled', 'append');
-        this.changed(job);
-        this.settle(job, '');
-        return true;
-      } catch (e) {
-        console.error('[YURI:jobs] codex cancel failed:', e);
-      }
     }
     if (job && job.status === 'running' && job.pid) {
       try {

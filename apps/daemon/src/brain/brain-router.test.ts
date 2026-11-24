@@ -610,10 +610,10 @@ describe('prefetchModels', () => {
 
   it('a brain whose check or list throws does not stop the others', async () => {
     const agy = fakeBrain('agy', { listModels: vi.fn(async () => { throw new Error('boom'); }) });
-    const codex = fakeBrain('codex');
-    const { router } = setup([agy, codex], [ocChoice]);
+    const claude = fakeBrain('claude');
+    const { router } = setup([agy, claude], [ocChoice]);
     await expect(router.prefetchModels()).resolves.toBeUndefined();
-    expect(codex.listModels).toHaveBeenCalledTimes(1);
+    expect(claude.listModels).toHaveBeenCalledTimes(1);
   });
 });
 

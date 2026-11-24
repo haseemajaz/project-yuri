@@ -14,27 +14,23 @@ import type { RoutineGrants } from '../routines/grants';
 import { AgyBrain, agyRunApprovals, type AgyBrainDeps } from './agy/agy-brain';
 import { agyBrainApprove, type AgyBrainApprove } from './agy/approve';
 import { ClaudeBrain, type ClaudeBrainDeps } from './claude/claude-brain';
-import { CodexBrain, type CodexBrainDeps } from './codex/codex-brain';
-
-export type { CodexBrain };
 import type { RunApprovals } from './run-approvals';
 import { BRAIN_RUNS_DIR } from './run-files';
 import { RunQuestions } from './run-questions';
 import { BrainRuns, type BrainRun } from './runs';
 import type { JudgeOutcome } from '../specialists/judge';
 
-/** Question ids per brain: `yuri-form-cq_c_…` is Claude's, `yuri-form-cq_a_…` agy's, `yuri-form-cq_x_…` Codex's. */
+/** Question ids per brain: `yuri-form-cq_c_…` is Claude's, `yuri-form-cq_a_…` agy's. */
 export const CLAUDE_QUESTION_PREFIX = 'cq_c_';
 export const AGY_QUESTION_PREFIX = 'cq_a_';
-export const CODEX_QUESTION_PREFIX = 'cq_x_';
 
-/** What a run dir left by an earlier process is called (run-files.ts `run-`, an agy think workspace `agy-`, codex think workspace `codex-`). */
-const LEFTOVER_RUN_DIR = /^(run|agy|codex)-/;
+/** What a run dir left by an earlier process is called (run-files.ts `run-`, an agy think workspace `agy-`). */
+const LEFTOVER_RUN_DIR = /^(run|agy)-/;
 
 export interface CliBrainsDeps {
   /** The run registry file (no tokens in it). */
   runsFile: string;
-  /** Per-run private dirs (briefs, MCP configs, agy/codex think workspaces). */
+  /** Per-run private dirs (briefs, MCP configs, agy think workspaces). */
   runFilesDir?: string;
   /** Yuri's own Claude Code "Always" rules (`--settings`). */
   claudeSettingsFile: string;
@@ -55,12 +51,9 @@ export interface CliBrainsDeps {
   speakDeny?(run: BrainRun, toolName: string, input: unknown): void;
   /** Claude models the user configured (listed after the aliases). */
   claudeModels?: () => string[];
-  /** Codex models the user configured (listed after its defaults). */
-  codexModels?: () => string[];
   /** Test seams. */
   claude?: Pick<ClaudeBrainDeps, 'run' | 'exec' | 'readTranscript' | 'now'> & { approvalTimeoutMs?: number };
   agy?: Pick<AgyBrainDeps, 'run' | 'exec' | 'binary' | 'nodePath' | 'now'> & { approvalTimeoutMs?: number };
-  codex?: Pick<CodexBrainDeps, 'runsDir' | 'homeDir' | 'now'> & { approvalTimeoutMs?: number };
   questionTimeoutMs?: number;
 }
 
@@ -68,7 +61,6 @@ export interface CliBrains {
   runs: BrainRuns;
   claude: ClaudeBrain;
   agy: AgyBrain;
-  codex: CodexBrain;
   /** A run's `yuri_ask_user`: a question card from the brain that owns the run. */
   askUser(run: BrainRun, question: string, options: string[] | undefined, signal?: AbortSignal): Promise<string>;
   /** A run's `approval_prompt` (Claude Code's --permission-prompt-tool): a card from the owning brain. */
@@ -142,33 +134,18 @@ export function createCliBrains(d: CliBrainsDeps): CliBrains {
   });
   const agyBrain = agy;
 
-  const codexQuestions = new RunQuestions(d.questionTimeoutMs, { prefix: CODEX_QUESTION_PREFIX, isLive });
-  const codex = new CodexBrain({
-    runs,
-    approvals: { grants: d.grants, activity: d.activity, judge: d.judge, hasWindow: d.hasWindow, speakDeny: d.speakDeny, ...(d.codex?.approvalTimeoutMs !== undefined ? { timeoutMs: d.codex.approvalTimeoutMs } : {}) },
-    questions: codexQuestions,
-    endpoint: d.endpoint,
-    briefFor: (run) => d.briefFor(run),
-    ...(d.codex?.runsDir ? { runsDir: d.codex.runsDir } : {}),
-    ...(d.codex?.homeDir ? { homeDir: d.codex.homeDir } : {}),
-    ...(d.codex?.now ? { now: d.codex.now } : {}),
-    ...(d.codexModels ? { configuredModels: d.codexModels } : {}),
-  });
-
   return {
     runs,
     claude,
     agy: agyBrain,
-    codex,
     askUser: (run, question, options, signal) => {
       if (run.agent === 'claude') return claudeQuestions.ask(run, question, options, signal);
       if (run.agent === 'agy') return agyBrain.askUser(run, question, options, signal);
-      if (run.agent === 'codex') return codexQuestions.ask(run, question, options, signal);
       return Promise.resolve('Questions to the user are not available here; carry on without asking.');
     },
     approveTool: (run, toolName, input, signal) => {
       if (run.agent === 'claude') return claude.approvals.ask(run, toolName, input, signal);
-      // agy and codex have no permission-prompt tool: their shell reaches cards through their own hooks/approvals.
+      // agy has no permission-prompt tool: its shell reaches cards through its own hook.
       return Promise.resolve({ allow: false, message: 'Approvals for this run go through its own hook.' });
     },
     specialistConnectors: (run) => run.specialistId && d.specialistConnectors
