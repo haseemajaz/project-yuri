@@ -9,6 +9,9 @@ import {
   opencodeOnly, setTierModel, toUpdate, withLiveStatus,
   type AgentDraft, type AgentId, type BrainForm, type AgentInfo, type Effort, type Tier, type TierDraft,
 } from '../../lib/brain-choice'
+
+// Re-export types for use in other components
+export type { AgentInfo, AgentId, TierDraft }
 import { Section, Switch } from '../ui'
 import ModelPicker from '../ui/ModelPicker'
 
@@ -112,7 +115,7 @@ const TIERS: Array<{ tier: Tier; label: string; hint: string }> = [
   { tier: 'max', label: 'Max model', hint: 'Big builds and architecture, only when she is asked to go all out.' },
 ]
 
-function TierField({ id, label, hint, info, agents, tier, noneLabel, onChange }: {
+export function TierField({ id, label, hint, info, agents, tier, noneLabel, onChange }: {
   id: string; label: string; hint: string; info: AgentInfo; agents: AgentInfo[]
   tier: TierDraft; noneLabel?: string; onChange: (t: TierDraft) => void
 }) {
@@ -131,15 +134,16 @@ function TierField({ id, label, hint, info, agents, tier, noneLabel, onChange }:
   )
 }
 
-function AgentSelect({ id, label, value, agents, allowed, onChange }: {
-  id: string; label: string; value: AgentId; agents: AgentInfo[]; allowed?: AgentId[]; onChange: (a: AgentId) => void
+export function AgentSelect({ id, label, value, agents, allowed, onChange, includeDefault }: {
+  id: string; label: string; value: AgentId | ''; agents: AgentInfo[]; allowed?: AgentId[]; onChange: (a: AgentId | '') => void; includeDefault?: boolean
 }) {
   const options = agentOptions(agents).filter((o) => !allowed || o.agent === value || allowed.includes(o.agent))
-  const current = options.find((o) => o.agent === value)
+  const current = value ? options.find((o) => o.agent === value) : undefined
   return (
     <div className="field">
       <label htmlFor={id}>{label}</label>
-      <select id={id} value={value} onChange={(e) => onChange(e.target.value as AgentId)}>
+      <select id={id} value={value} onChange={(e) => onChange(e.target.value as AgentId | '')}>
+        {includeDefault && <option value="">Use default (primary brain)</option>}
         {options.map((o) => (
           <option key={o.agent} value={o.agent} disabled={o.disabled && o.agent !== value}>
             {o.label}{o.disabled ? ` — ${o.reason}` : ''}
@@ -196,7 +200,7 @@ export function BrainSettings({ onSave, settings, onSend }: Props & { onSend: (m
     <Section title="Her brain" note="The agent she thinks with, its models, and who takes over if it can't answer. Saved to config.json and applied at once.">
       <AgentSelect
         id="brain-agent" label="Brain" value={form.primary.agent} agents={agents}
-        onChange={(a) => { const i = info(a); if (i) setForm({ ...form, primary: draftForAgent(i), fallbacks: form.fallbacks.filter((f) => f.agent !== a) }) }}
+        onChange={(a) => { if (!a) return; const i = info(a); if (i) setForm({ ...form, primary: draftForAgent(i), fallbacks: form.fallbacks.filter((f) => f.agent !== a) }) }}
       />
       <Notes info={primaryInfo} />
       {primaryInfo && TIERS.map((t) => (
@@ -217,7 +221,7 @@ export function BrainSettings({ onSave, settings, onSend }: Props & { onSend: (m
             <AgentSelect
               id={`brain-fb-${i}`} label={`Fallback ${i + 1}`} value={f.agent} agents={agents}
               allowed={[f.agent, ...candidates.map((c) => c.agent)]}
-              onChange={(a) => { const n = info(a); if (n) setFallback(i, draftForAgent(n)) }}
+              onChange={(a) => { if (!a) return; const n = info(a); if (n) setFallback(i, draftForAgent(n)) }}
             />
             <Notes info={fi} />
             {fi && (

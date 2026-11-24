@@ -549,6 +549,40 @@ describe('runJob', () => {
     expect(route).toHaveBeenCalledWith({ agent: 'opencode', label: null });
   });
 
+  it("a routine pinned to a brain and model runs there, not on the primary, keeping the opencode agent separate", () => {
+    const claude = fakeBrain('claude');
+    const oc = fakeBrain('opencode');
+    const { router } = setup([oc, claude], [ocChoice, claudeChoice]);
+    const route = vi.fn();
+    void router.runJob('morning brief', '/w', { routineRunId: 'r1', profile: 'readonly', agent: 'plan', pinBrain: 'claude', pinModel: 'opus', onRoute: route });
+    expect(oc.runJob).not.toHaveBeenCalled();
+    const opts = (claude.runJob as any).mock.calls[0][2];
+    expect(opts).toMatchObject({ agent: 'plan', profile: 'readonly', routineRunId: 'r1', model: { model: 'opus' } });
+    expect(opts).not.toHaveProperty('pinBrain');
+    expect(opts).not.toHaveProperty('pinModel');
+    expect(route).toHaveBeenCalledWith(expect.objectContaining({ agent: 'claude' }));
+  });
+
+  it("a routine pinned to a brain with no model uses that brain's own model, even when it is not in ai.brain", () => {
+    const claude = fakeBrain('claude');
+    const oc = fakeBrain('opencode');
+    const { router } = setup([oc, claude], [ocChoice]);
+    void router.runJob('morning brief', '/w', { routineRunId: 'r1', profile: 'readonly', pinBrain: 'claude' });
+    expect(oc.runJob).not.toHaveBeenCalled();
+    expect((claude.runJob as any).mock.calls[0][2].model.model).toBe('sonnet');
+  });
+
+  it('a pinned routine never falls back: a failed or unsafe pinned brain refuses before start', async () => {
+    const claude = fakeBrain('claude', { state: 'failed' });
+    const agy = fakeBrain('agy', { caps: { enforcedReadonly: false, auditedEdits: false } });
+    const oc = fakeBrain('opencode');
+    const { router } = setup([oc, claude, agy], [ocChoice]);
+    await expect(router.runJob('brief', '/w', { routineRunId: 'r1', profile: 'readonly', pinBrain: 'claude', pinModel: 'opus' })).rejects.toThrow(/claude/i);
+    await expect(router.runJob('brief', '/w', { routineRunId: 'r2', profile: 'routine-allow', pinBrain: 'agy' })).rejects.toThrow(/Antigravity/);
+    await expect(router.runJob('brief', '/w', { routineRunId: 'r3', profile: 'readonly', pinBrain: 'agy' })).rejects.toThrow(/Antigravity/);
+    expect(oc.runJob).not.toHaveBeenCalled();
+  });
+
   it('a resumed job runs on the brain that owns its session', () => {
     const claude = fakeBrain('claude');
     const oc = fakeBrain('opencode');
@@ -557,6 +591,29 @@ describe('runJob', () => {
     expect(claude.runJob).toHaveBeenCalledTimes(1);
     void router.runJob('continue', '/w', { resumeSessionId: 'ses_old' });
     expect(oc.runJob).toHaveBeenCalledTimes(1);
+  });
+});
+
+describe('prefetchModels', () => {
+  it('checks and lists every CLI brain in the background, never opencode, and skips a failed one', async () => {
+    const agy = fakeBrain('agy', { state: 'idle' as never });
+    const claude = fakeBrain('claude', { state: 'failed' });
+    const oc = fakeBrain('opencode');
+    const { router } = setup([oc, claude, agy], [ocChoice]);
+    await router.prefetchModels();
+    expect(agy.warm).toHaveBeenCalledTimes(1);
+    expect(agy.listModels).toHaveBeenCalledTimes(1);
+    expect(claude.listModels).not.toHaveBeenCalled();
+    expect(oc.warm).not.toHaveBeenCalled();
+    expect(oc.listModels).not.toHaveBeenCalled();
+  });
+
+  it('a brain whose check or list throws does not stop the others', async () => {
+    const agy = fakeBrain('agy', { listModels: vi.fn(async () => { throw new Error('boom'); }) });
+    const codex = fakeBrain('codex');
+    const { router } = setup([agy, codex], [ocChoice]);
+    await expect(router.prefetchModels()).resolves.toBeUndefined();
+    expect(codex.listModels).toHaveBeenCalledTimes(1);
   });
 });
 

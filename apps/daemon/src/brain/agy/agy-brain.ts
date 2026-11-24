@@ -802,9 +802,27 @@ export class AgyBrain implements Brain {
     return { command: `${bin} --conversation ${shq(sid)}`, env: {} };
   }
 
-  /** `agy models` (cached 1 h). No efforts: the model id carries it (R5). */
+  /**
+   * `agy models` (cached 1 h). No efforts: the model id carries it (R5). It takes ~5 s, so an expired list
+   * is still answered at once while one refresh runs behind it; only the very first call waits.
+   */
   async listModels(): Promise<BrainModelOption[] | null> {
     if (this.models && this.now() - this.models.at < MODELS_TTL_MS) return this.models.list;
+    if (this.models) {
+      void this.refreshModels();
+      return this.models.list;
+    }
+    return this.refreshModels();
+  }
+
+  private modelsInFlight: Promise<BrainModelOption[] | null> | null = null;
+
+  private refreshModels(): Promise<BrainModelOption[] | null> {
+    this.modelsInFlight ??= this.fetchModels().finally(() => { this.modelsInFlight = null; });
+    return this.modelsInFlight;
+  }
+
+  private async fetchModels(): Promise<BrainModelOption[] | null> {
     try {
       const out = await this.execFn(this.bin, ['models']);
       if (out.code !== 0) return null;

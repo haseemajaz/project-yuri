@@ -38,6 +38,7 @@ export interface RoutineView {
   id: string; name: string; instruction: string; schedule: RoutineSchedule; delivery: RoutineDelivery;
   allowChanges: boolean; enabled: boolean; createdAt: number; nextRunAt: number | null;
   scheduleText: string; deliveryText: string; nextRunText: string | null; running: boolean; lastRun: RunView | null;
+  agent?: string; model?: string;
 }
 
 export interface RoutineCard {
@@ -278,6 +279,7 @@ export class RoutineService {
         scheduleText: describeSchedule(r.schedule, tz), deliveryText: describeDelivery(r.delivery),
         nextRunText: nextAt === null ? null : describeNextRun(nextAt, now, tz),
         running: this.runner.isRunning(r.id), lastRun: last ? runView(last) : null,
+        agent: r.agent, model: r.model,
       };
     });
   }

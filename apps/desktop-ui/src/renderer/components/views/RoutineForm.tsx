@@ -5,6 +5,9 @@ import {
 } from '../../stores/routines'
 import { useConnectionStore } from '../../stores/connection'
 import { useSettingsStore } from '../../stores/settings'
+import { AgentSelect, TierField, type AgentInfo } from './SettingsSections'
+import { agentOptions, effortOptions, setTierModel, type TierDraft, type AgentId, type Effort } from '../../lib/brain-choice'
+import { agentLabel } from '../../lib/brain-progress'
 import { Icon, Switch } from '../ui'
 import { Overlay } from './connector-ui'
 
@@ -40,6 +43,9 @@ export default function RoutineForm({ editing, onSend, onClose }: {
   const opResult = useRoutinesStore((s) => s.opResult)
   const thinkerModels = useSettingsStore((s) => s.thinkerModels)
 
+  // Ask the daemon what each agent can run when the link comes up
+  useEffect(() => { if (link === 'up') onSend({ type: 'get_thinker_models' }) }, [onSend, link])
+
   const [form, setForm] = useState<RoutineFormState>(() => (editing ? scheduleToForm(editing) : emptyForm()))
   const [touched, setTouched] = useState<{ name?: boolean; instruction?: boolean }>({})
   // A Save attempt (Enter, or a click on the disabled-looking button's row) reveals every field's error.
@@ -48,29 +54,41 @@ export default function RoutineForm({ editing, onSend, onClose }: {
   const [saveId, setSaveId] = useState<string | null>(null)
   const [saveError, setSaveError] = useState<string | null>(null)
 
-  // Available agents from thinker_models (only enabled ones that aren't failed)
-  const availableAgents = useMemo(() => {
+  // Available agents from thinker_models (only enabled ones that aren't failed), formatted for AgentSelect
+  const agents = useMemo(() => {
     if (!thinkerModels?.agents) return []
     return thinkerModels.agents
       .filter(a => a.enabled && a.status.state !== 'failed')
-      .map(a => ({ id: a.agent, label: a.agent === 'opencode' ? 'opencode' : a.agent === 'claude' ? 'Claude Code' : a.agent === 'agy' ? 'Antigravity' : 'Codex' }))
+      .map(a => ({
+        agent: a.agent,
+        status: a.status,
+        capabilities: a.capabilities,
+        models: a.models,
+        defaults: a.defaults,
+        enabled: a.enabled,
+      } as AgentInfo))
   }, [thinkerModels])
 
-  // Models for the currently selected agent
-  const availableModels = useMemo(() => {
-    if (!form.agent || !thinkerModels?.agents) return []
-    const agentInfo = thinkerModels.agents.find(a => a.agent === form.agent)
-    if (!agentInfo) return []
-    return agentInfo.models.map(m => ({ id: m.model, label: m.label || m.model }))
-  }, [form.agent, thinkerModels])
+  // Combined models from all agents for when no specific agent is selected
+  const allModels = useMemo(() => {
+    if (agents.length === 0) return []
+    const merged = new Map<string, { model: string; label: string; efforts: Effort[] }>()
+    for (const a of agents) {
+      for (const m of a.models) {
+        if (!merged.has(m.model)) merged.set(m.model, m)
+      }
+    }
+    return Array.from(merged.values())
+  }, [agents])
 
   const set = <K extends keyof RoutineFormState>(k: K, v: RoutineFormState[K]) => setForm((f) => ({ ...f, [k]: v }))
 
-  // When agent changes, clear model if it's not valid for the new agent
-  const setAgent = (agent: string | undefined) => {
+  // When agent changes via AgentSelect, clear model if it's not valid for the new agent
+  const handleAgentChange = (agent: AgentId | '') => {
     set('agent', agent)
     if (agent) {
-      const models = availableModels.map(m => m.id)
+      const agentInfo = agents.find(a => a.agent === agent)
+      const models = agentInfo?.models.map((m: { model: string }) => m.model) ?? []
       if (form.model && !models.includes(form.model)) {
         set('model', models[0] || undefined)
       }
@@ -127,7 +145,8 @@ export default function RoutineForm({ editing, onSend, onClose }: {
     const body = {
       name: form.name.trim(), instruction: form.instruction.trim(), schedule: formToSchedule(form),
       delivery: form.delivery, allowChanges: form.allowChanges,
-      agent: form.agent, model: form.model,
+      // '' (not undefined, which JSON drops) so an edit that clears them clears the saved ones too.
+      agent: form.agent ?? '', model: form.model ?? '',
     }
     setSaveError(null)
     setSaveId(requestId)
@@ -271,42 +290,44 @@ export default function RoutineForm({ editing, onSend, onClose }: {
           )}
         </div>
 
-        {availableAgents.length > 0 && (
+        {/* Until the daemon lists what each agent can run, show what this routine is set to. */}
+        {agents.length === 0 && linkUp && (
           <div className="field">
-            <span className="flabel">Agent</span>
-            <div className="selwrap">
-              <select
-                id="rt-agent"
-                value={form.agent || ''}
-                onChange={(e) => setAgent(e.target.value || undefined)}
-              >
-                <option value="">Use default (primary brain)</option>
-                {availableAgents.map(a => (
-                  <option key={a.id} value={a.id}>{a.label}</option>
-                ))}
-              </select>
-            </div>
-            <span className="fhint">Which brain runs this routine. Default uses your primary brain from Settings → Her brain.</span>
+            <label>Agent and model</label>
+            <span className="fhint">
+              {form.agent ? `${agentLabel(form.agent)}${form.model ? ` · ${form.model}` : ' · its default model'}` : 'Default (primary brain)'}
+              {' — loading the agents and models…'}
+            </span>
           </div>
         )}
 
-        {form.agent && availableModels.length > 0 && (
-          <div className="field">
-            <span className="flabel">Model</span>
-            <div className="selwrap">
-              <select
-                id="rt-model"
-                value={form.model || ''}
-                onChange={(e) => set('model', e.target.value || undefined)}
-              >
-                <option value="">Agent default</option>
-                {availableModels.map(m => (
-                  <option key={m.id} value={m.id}>{m.label}</option>
-                ))}
-              </select>
-            </div>
-            <span className="fhint">Specific model to use. Empty = agent's default model for this task.</span>
-          </div>
+        {agents.length > 0 && (
+          <AgentSelect
+            id="rt-agent"
+            label="Agent"
+            value={(form.agent || '') as AgentId | ''}
+            agents={agents}
+            onChange={handleAgentChange}
+            includeDefault
+          />
+        )}
+
+        {/* Model selector always visible - shows models for selected agent, or all models if no agent selected */}
+        {agents.length > 0 && (
+          <TierField
+            id="rt-model"
+            label="Model"
+            hint="Specific model to use. Empty = agent's default model for this task."
+            info={
+              form.agent
+                ? agents.find(a => a.agent === form.agent)!
+                : { ...agents[0], models: allModels, agent: '' as AgentId }
+            }
+            agents={agents}
+            tier={{ model: form.model || '', effort: 'default' }}
+            noneLabel="Agent default"
+            onChange={(t) => set('model', t.model)}
+          />
         )}
 
         {/* What the scheduler will actually do, as the daemon computed it. */}

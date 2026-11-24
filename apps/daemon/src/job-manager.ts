@@ -6,7 +6,7 @@ import * as os from 'os';
 import type { Worker } from './brain/opencode-brain';
 import { brain } from './brain/brain-router';
 import type { Depth } from './brain/tiers';
-import type { ReasoningEffort } from './brain/brain-choice';
+import type { BrainId, ReasoningEffort } from './brain/brain-choice';
 import type { ProfileName } from './brain/permission-profiles';
 import { expandedPath, findExecutable } from './system-path';
 import { AgyEventFormatter, DECLINED_TEXT, agyArgs, agyBlockedMessage, agyEndedBlocked, agyEnv, agyCloseMessage, agyDeniedTools, agyFailureMessage, agyRunFailed, formatClaudeEvent, LineSplitter, quotaError } from './job-progress';
@@ -103,8 +103,9 @@ export interface DispatchOpts {
   effort?: ReasoningEffort;
   /** Deterministic post-job verification check (e.g. "pnpm test", "file_exists: ..."). */
   check?: string;
-  /** Which brain agent should run this routine (opencode, claude, agy, codex). Routine jobs only. */
-  agent?: string;
+  /** The brain a routine run is pinned to (its own choice), with `model` as that brain's model when set.
+   *  Still dispatched as 'opencode' so it goes through the router (profiles, grants, cards). Routine jobs only. */
+  brain?: BrainId;
 }
 
 /** A job that stopped because the user rejected one of its approvals (status cancelled). */
@@ -593,6 +594,7 @@ export class JobManager {
         ...(opts.effort ? { effort: opts.effort } : {}),
         ...(opts.check ? { check: opts.check } : {}),
         ...(opts.specialist ? { specialist: opts.specialist } : {}),
+        ...(opts.brain ? { pinBrain: opts.brain, ...(opts.model ? { pinModel: opts.model } : {}) } : {}),
         onModel: (model) => { job.model = model; },
         // Called as the brain is chosen (before it starts), and again on a step-down to another model.
         onRoute: (r) => {

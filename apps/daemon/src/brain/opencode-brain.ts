@@ -481,6 +481,19 @@ export class OpencodeBrain {
 
   /** Fetches client.model.list for the think directory, retrying briefly if plugins are still activating. */
   private async fetchModelList(client: OpenCodeClient): Promise<any> {
+    // Settings asks for the provider list and the flat option list at once: share one request.
+    const shared = this.modelListInFlight;
+    if (shared && shared.client === client) return shared.promise;
+    const promise = this.fetchModelListOnce(client).finally(() => {
+      if (this.modelListInFlight?.promise === promise) this.modelListInFlight = null;
+    });
+    this.modelListInFlight = { client, promise };
+    return promise;
+  }
+
+  private modelListInFlight: { client: OpenCodeClient; promise: Promise<any> } | null = null;
+
+  private async fetchModelListOnce(client: OpenCodeClient): Promise<any> {
     for (let attempt = 0; attempt < 3; attempt++) {
       try {
         return await client.model.list({ location: { directory: this.thinkDir() } });

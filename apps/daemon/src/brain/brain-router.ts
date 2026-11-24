@@ -18,6 +18,7 @@ import type { SpendRecord } from '../spend/ledger';
 import type { PermissionReply, PermissionRequest } from './permissions';
 import type { YuriForm } from './forms';
 import type { Worker } from './workers';
+import type { ProfileName } from './permission-profiles';
 import {
   BrainTimeout,
   BrainUnavailable,
@@ -275,10 +276,11 @@ export type RouterJobOptions = Omit<RunJobOptions, 'kind'> & {
   /** What the run is called in the UI. The prompt can start with the project brief ("## Project context …"),
    *  whose first line once titled every run that had one. */
   title?: string;
-  /** Explicit agent for routine runs (opencode, claude, agy, codex). */
-  agent?: string;
-  /** Explicit model for routine runs (e.g., 'sonnet', 'gemini-3.8-flash-high'). */
-  model?: string;
+  /** A routine run pinned to this brain (the routine's own choice): no ai.brain walk, no fallback.
+   *  Separate from `agent`, which is the opencode agent NAME ('plan') every brain reads for its profile. */
+  pinBrain?: BrainId;
+  /** The model for a `pinBrain` run; without one the brain's deep tier model is used. */
+  pinModel?: string;
 };
 
 const AGENT_NAME: Record<BrainId, string> = { opencode: 'opencode', claude: 'Claude', agy: 'Antigravity', codex: 'Codex' };
@@ -466,6 +468,22 @@ export class BrainRouter {
   async warm(): Promise<void> {
     const ids = new Set(this.choices.map((c) => c.agent));
     await Promise.all([...this.brains.values()].filter((b) => ids.has(b.id)).map((b) => b.warm().catch(() => {})));
+  }
+
+  /**
+   * Fills each CLI brain's model list before a window asks for it (`agy models` alone takes ~5 s, and
+   * `thinker_models` waits for the slowest brain). opencode is left out: listing would start her server.
+   * No model call — only each CLI's cached version check and its own model listing.
+   */
+  async prefetchModels(): Promise<void> {
+    await Promise.all(this.registered().filter((b) => b.id !== 'opencode').map(async (b) => {
+      try {
+        if (b.status.state === 'idle') await b.warm();
+        if (b.status.state !== 'failed') await b.listModels();
+      } catch (e) {
+        console.warn(`[YURI:brain] could not prefetch ${b.id} models:`, errText(e));
+      }
+    }));
   }
 
   async shutdown(): Promise<void> {
@@ -896,6 +914,55 @@ export class BrainRouter {
   }
 
   /**
+   * Generate structured JSON output using the brain router's routing logic.
+   * Uses the same fallback/routing as `consult`, but asks the model to return JSON
+   * matching the provided schema, then parses and validates it.
+   */
+  async generateStructured<T = any>(opts: {
+    task: string;
+    context?: string;
+    schema: Record<string, any>;
+    temperature?: number;
+    timeoutMs?: number;
+    depth?: Depth;
+    effort?: ReasoningEffort;
+    cwd?: string;
+    profile?: ProfileName;
+  }): Promise<{ data: T | null; raw: string }> {
+    const { task, context = '', schema, temperature = 0.2, timeoutMs = 90_000, depth, effort, cwd, profile } = opts;
+
+    // Build a prompt that includes the schema as JSON output instructions
+    const schemaDesc = JSON.stringify(schema, null, 2);
+    const jsonPrompt = `${context.trim() ? context.trim() + '\n\n---\n\n' : ''}Task: ${task}\n\n` +
+      `Respond ONLY with a valid JSON object matching this schema:\n${schemaDesc}\n\n` +
+      `Do not include any explanation, markdown, or text outside the JSON object.`;
+
+    const res = await this.consultResult(jsonPrompt, '', { timeoutMs, depth, effort, cwd, profile, origin: 'structured' });
+
+    if (res.status !== 'ok' || !res.text.trim()) {
+      return { data: null, raw: res.text };
+    }
+
+    try {
+      const parsed = JSON.parse(res.text);
+      // Basic validation: check required fields exist
+      const required = schema.required as string[] | undefined;
+      if (required) {
+        for (const field of required) {
+          if (!(field in parsed)) {
+            console.error(`[brain] generateStructured: missing required field "${field}"`);
+            return { data: null, raw: res.text };
+          }
+        }
+      }
+      return { data: parsed as T, raw: res.text };
+    } catch (e) {
+      console.error('[brain] generateStructured: failed to parse JSON:', e);
+      return { data: null, raw: res.text };
+    }
+  }
+
+  /**
    * A roll-up on the first brain that can run with no tools. Throws the last error (the roller
    * counts failures); a brain that is unavailable hands it to the next.
    */
@@ -958,11 +1025,13 @@ export class BrainRouter {
    * synchronously, so `onSession` and the call itself happen as they did on opencode.
    */
   runJob(task: string, cwd: string, opts: RouterJobOptions = {}): Promise<string> {
-    const { depth: askedDepth, effort: askedEffort, kind: wanted, onRoute, onModel, onSession, onStage, title, ...rest } = opts;
+    const { depth: askedDepth, effort: askedEffort, kind: wanted, onRoute, onModel, onSession, onStage, title, pinBrain, pinModel, ...rest } = opts;
     // Today's routing ignores the voice model's depth and effort entirely (R22).
     const depth = this.plain ? undefined : askedDepth;
     const effort = opts.specialist?.effort ?? (this.plain ? undefined : askedEffort);
     const kind: 'job' | 'routine' | 'bootstrap' = wanted ?? (opts.routineRunId ? 'routine' : 'job');
+    // Only a routine run is pinned by its own brain choice.
+    const pinned = kind === 'routine' ? pinBrain : undefined;
     const profile = opts.specialist?.profile ?? opts.profile;
     const work: WorkKind = profile === 'routine-allow' ? 'routine-allow'
       : kind === 'job' && (profile === 'readonly' || opts.agent === 'plan') ? 'job-readonly'
@@ -987,18 +1056,21 @@ export class BrainRouter {
     } else if (opts.resumeSessionId) {
       const owner = this.ownerOf(opts.resumeSessionId);
       if (owner) pick = { brain: owner, choice: this.choices.find((c) => c.agent === owner.id) ?? DEFAULT_CHOICE };
-    } else if (kind === 'routine' && opts.agent && opts.model) {
-      // Explicit agent/model for routine run: use directly, bypassing normal routing
-      const brain = this.registered().find((candidate) => candidate.id === opts.agent);
-      if (!brain) return Promise.reject(new Error(`Agent "${opts.agent}" is not available.`));
+    } else if (pinned) {
+      // The routine's own brain: no ai.brain walk and no opencode last resort, so a refusal names it.
+      const brain = this.registered().find((candidate) => candidate.id === pinned);
+      const name = AGENT_NAME[pinned];
+      if (!brain) return Promise.reject(new Error(`This routine runs on ${name}, which isn't set up.`));
       if (brain.status.state === 'failed') {
         const detail = 'detail' in brain.status && brain.status.detail ? brain.status.detail : 'is unavailable';
-        return Promise.reject(new Error(`Agent "${opts.agent}" ${detail}.`));
+        return Promise.reject(new Error(`This routine runs on ${name}, which ${detail}.`));
       }
-      // Validate the agent can do routine work
       const why = skipWhy(brain, work);
-      if (why) return Promise.reject(new Error(`Agent "${opts.agent}" ${why}.`));
-      pick = { brain, choice: this.choices.find((choice) => choice.agent === opts.agent) ?? DEFAULT_CHOICE };
+      if (why) return Promise.reject(new Error(`This routine runs on ${name}, which ${why}.`));
+      // Its tiers from ai.brain when it is configured there, else the agent's own defaults.
+      const choice = this.choices.find((c) => c.agent === pinned)
+        ?? (pinned === 'opencode' ? DEFAULT_CHOICE : { agent: pinned, tiers: BRAIN_DEFAULTS[pinned] });
+      pick = { brain, choice };
     } else {
       pick = this.candidates(work, trace).find((c) => c.brain.status.state !== 'failed') ?? null;
       if (!pick && this.opencode) pick = { brain: this.opencode, choice: this.choices.find((c) => c.agent === 'opencode') ?? DEFAULT_CHOICE };
@@ -1033,12 +1105,13 @@ export class BrainRouter {
       tier = pickTier({ kind, task, cwd, projectDirs: this.deps.projectDirs(), smart: this.smart, ...(depth ? { depth } : {}) });
     }
 
-    // Use explicit model for routine runs when provided
-    const first = (kind === 'routine' && opts.agent && opts.model)
-      ? { tier: 'deep' as Tier, model: { model: opts.model } }
-      : opts.specialist
-        ? { tier: 'deep' as Tier, model: { model: opts.specialist.model, effort: opts.specialist.effort } }
-        : this.modelFor(choice, tier, effort) ?? { tier: 'deep' as Tier, model: { model: '' } };
+    const first = pinned && pinModel
+      ? { tier: 'deep' as Tier, model: { model: pinModel } }
+      : pinned
+        ? this.modelFor(choice, 'deep', effort) ?? { tier: 'deep' as Tier, model: { model: '' } }
+        : opts.specialist
+          ? { tier: 'deep' as Tier, model: { model: opts.specialist.model, effort: opts.specialist.effort } }
+          : this.modelFor(choice, tier, effort) ?? { tier: 'deep' as Tier, model: { model: '' } };
     const taskId = this.tasks.begin({
       kind, title: (title?.trim() || task).split('\n')[0], agent: b.id, model: first.model.model || 'default', tier: first.tier,
       ...(opts.specialist ? { specialistId: opts.specialist.id } : {}),

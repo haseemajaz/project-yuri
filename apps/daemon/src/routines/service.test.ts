@@ -156,6 +156,20 @@ describe('RoutineService', () => {
     expect(t.svc.update('nope', { instruction: 'x' }).ok).toBe(false);
   });
 
+  it('an edit saves the chosen agent and model, and an empty string clears each', () => {
+    const t = setup(); svc = t.svc;
+    const a = t.svc.create({ ...daily9, agent: 'opencode', model: 'provider/old' });
+    if (!a.ok) throw new Error(a.error);
+    expect(t.svc.update(a.routine.id, { agent: 'claude', model: 'opus' }).ok).toBe(true);
+    expect(t.store.get(a.routine.id)).toMatchObject({ agent: 'claude', model: 'opus' });
+    // The form sends '' for a cleared model, so switching agent never keeps the old agent's model.
+    expect(t.svc.update(a.routine.id, { agent: 'agy', model: '' }).ok).toBe(true);
+    expect(t.store.get(a.routine.id)).toMatchObject({ agent: 'agy', model: undefined });
+    expect(t.svc.update(a.routine.id, { agent: '' }).ok).toBe(true);
+    expect(t.store.get(a.routine.id)!.agent).toBeUndefined();
+    expect(t.svc.update(a.routine.id, { agent: 'gpt' }).ok).toBe(false);
+  });
+
   it('pause then resume recomputes next run from now without catching up', () => {
     const t = setup(); svc = t.svc;
     const res = t.svc.create({ ...daily9, schedule: { type: 'daily', time: '11:00' } });

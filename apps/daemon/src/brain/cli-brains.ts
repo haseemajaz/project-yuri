@@ -55,6 +55,8 @@ export interface CliBrainsDeps {
   speakDeny?(run: BrainRun, toolName: string, input: unknown): void;
   /** Claude models the user configured (listed after the aliases). */
   claudeModels?: () => string[];
+  /** Codex models the user configured (listed after its defaults). */
+  codexModels?: () => string[];
   /** Test seams. */
   claude?: Pick<ClaudeBrainDeps, 'run' | 'exec' | 'readTranscript' | 'now'> & { approvalTimeoutMs?: number };
   agy?: Pick<AgyBrainDeps, 'run' | 'exec' | 'binary' | 'nodePath' | 'now'> & { approvalTimeoutMs?: number };
@@ -150,6 +152,7 @@ export function createCliBrains(d: CliBrainsDeps): CliBrains {
     ...(d.codex?.runsDir ? { runsDir: d.codex.runsDir } : {}),
     ...(d.codex?.homeDir ? { homeDir: d.codex.homeDir } : {}),
     ...(d.codex?.now ? { now: d.codex.now } : {}),
+    ...(d.codexModels ? { configuredModels: d.codexModels } : {}),
   });
 
   return {

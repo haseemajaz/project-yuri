@@ -1,8 +1,8 @@
 import { persistentMemory, LESSON_TEXT_CAP, type StoredMessage } from '@yuri/memory-engine';
-import type { TextProvider } from '../providers/text-provider';
 import { embedText } from './recall';
 import { isDailyQuota, isOverloaded } from './transient';
 import { duplicatesRoutine } from '../routines/memory-guard';
+import { brain, type BrainRouter } from './brain-router';
 
 export interface ExtractionResult {
   /** False when the pass did not run to a usable result (error, quota, busy, or an
@@ -88,19 +88,17 @@ export interface ExtractionContext {
 }
 
 /**
- * After a conversation ends, distill durable memory from the transcript via the active
- * text provider: a one-line summary plus any new facts/preferences about the user.
+ * After a conversation ends, distill durable memory from the transcript via the brain router:
+ * a one-line summary plus any new facts/preferences about the user.
  * Facts/preferences are embedded and upserted (dedup-aware). Returns the summary.
  *
  * Best-effort: any failure (or unparseable output) returns an empty summary and changes nothing.
- * Provider-agnostic — Gemini uses responseSchema, OpenAI-compatible providers use the JSON-shape
- * hint baked into the prompt below.
+ * Uses the brain router for routing/fallback across agents (opencode, claude, agy, codex).
  */
 export async function extractAndStoreMemories(
-  provider: TextProvider,
-  model: string,
   transcript: StoredMessage[],
   ctx: ExtractionContext = {},
+  router: BrainRouter = brain,
 ): Promise<ExtractionResult> {
   const empty: ExtractionResult = { ok: true, summary: '', factsAdded: 0, preferencesAdded: 0, state: '', projectNotes: [], lessons: [] };
   const dialogue = transcript
@@ -109,42 +107,45 @@ export async function extractAndStoreMemories(
     .join('\n');
   if (dialogue.trim().length < 20) return empty;
 
+  const userText =
+    'You are Yuri\'s memory. Read this conversation transcript and extract durable, long-term memory about the USER (not transient chit-chat).\n' +
+    '- summary: two to four sentences on what this conversation was about — name the projects, files, features and decisions involved, so it is useful months later.\n' +
+    '- facts: durable facts about the user, their projects, people, tools, or decisions worth remembering long-term. ' +
+    'Prioritize these signal types: ' +
+    '(a) Decisions & rationale — WHY something was chosen, naming the rejected alternative. ' +
+    '(b) Blockers & open questions — anything unresolved that will matter next session. ' +
+    '(c) Mental model corrections — when the user corrected Yuri or revealed how something actually works. ' +
+    '(d) Technical facts — concrete, durable knowledge (file paths, versions, credential locations, architecture). ' +
+    'Empty if none.\n' +
+    '- preferences: standing preferences ("always open links in Chrome", "prefers concise answers"). Empty if none. Never a future or repeating request ("every morning at 9, check my mail") — that is a routine, not a preference.\n' +
+    'Do NOT extract: greetings, small talk, one-off arithmetic, questions Yuri answered in full and the user accepted, compliments, or anything the user would not want recalled next week.\n' +
+    '- state: the UPDATED "where we left off" note Yuri reads at the start of her next session, so the user never has to re-explain. ' +
+    'Merge the PREVIOUS NOTE with this conversation and the recent agent work: keep what is still true, update what changed, drop what is finished or stale. ' +
+    'Markdown with exactly these sections, each a few short bullets: ' +
+    '"## Current focus" — name the exact file, feature, or branch being worked on. ' +
+    '"## Open threads" — each must state WHO or WHAT is blocking and the CONCRETE next action. ' +
+    '"## Decisions" — each must name the alternative rejected and WHY. ' +
+    '"## Next steps" — each must be a single sentence someone could execute cold, with commands or file paths. ' +
+    'Quality gate: if a bullet could apply to any project or any user, it is too vague — rewrite it with specific names, file paths, branch names, and concrete actions. ' +
+    'Under 250 words. If there is nothing worth carrying over, return the previous note unchanged.\n' +
+    '- projectNotes: NEW durable knowledge about the code projects listed under PROJECTS TOUCHED — how the code is built (note "architecture"), rules and style (note "conventions"), choices made and why (note "decisions"), traps and their fixes (note "gotchas"), or a short topic name for anything else. Each bullet one self-contained line naming files or commands. Skip anything already listed under KNOWN for that project, anything transient, and any project not listed. Empty array if none.\n' +
+    '- lessons: ONLY when the user corrected HOW Yuri should do something ("no, deploy with pnpm not npm", "don\'t read me the whole diff"), one imperative line per correction, written as advice to Yuri herself ("Deploy with pnpm, not npm."). Not facts about the user (those are facts), not one-off requests. Empty array if none — most conversations have none.\n' +
+    'Respond ONLY with a JSON object of shape {"summary": string, "facts": string[], "preferences": string[], "state": string, "projectNotes": {"project": string, "note": string, "bullets": string[]}[], "lessons": string[]}.\n\n' +
+    `PREVIOUS NOTE:\n${ctx.previousState?.trim() || '(none yet)'}\n\n` +
+    `RECENT AGENT WORK:\n${ctx.recentWork?.trim() || '(none)'}\n\n` +
+    (ctx.activeRoutines?.length
+      ? `ACTIVE ROUTINES (do not store preferences that restate these):\n${ctx.activeRoutines.map((r) => `- ${JSON.stringify(r.name.replace(/\s+/g, ' ').slice(0, 60))}: ${JSON.stringify(r.instruction.replace(/\s+/g, ' ').slice(0, 200))}`).join('\n')}\n\n`
+      : '') +
+    `PROJECTS TOUCHED:\n${ctx.projects?.length ? ctx.projects.map((p) => `- ${p.slug} (${p.name})\n  KNOWN:\n${p.known.split('\n').map((l) => `    ${l}`).join('\n')}`).join('\n') : '(none — return an empty projectNotes)'}\n\n` +
+    `TRANSCRIPT:\n${dialogue}`;
+
   try {
-    const result = await withRetry(() => provider.generateStructured({
-      model,
-      userText:
-        'You are Yuri\'s memory. Read this conversation transcript and extract durable, long-term memory about the USER (not transient chit-chat).\n' +
-        '- summary: two to four sentences on what this conversation was about — name the projects, files, features and decisions involved, so it is useful months later.\n' +
-        '- facts: durable facts about the user, their projects, people, tools, or decisions worth remembering long-term. ' +
-        'Prioritize these signal types: ' +
-        '(a) Decisions & rationale — WHY something was chosen, naming the rejected alternative. ' +
-        '(b) Blockers & open questions — anything unresolved that will matter next session. ' +
-        '(c) Mental model corrections — when the user corrected Yuri or revealed how something actually works. ' +
-        '(d) Technical facts — concrete, durable knowledge (file paths, versions, credential locations, architecture). ' +
-        'Empty if none.\n' +
-        '- preferences: standing preferences ("always open links in Chrome", "prefers concise answers"). Empty if none. Never a future or repeating request ("every morning at 9, check my mail") — that is a routine, not a preference.\n' +
-        'Do NOT extract: greetings, small talk, one-off arithmetic, questions Yuri answered in full and the user accepted, compliments, or anything the user would not want recalled next week.\n' +
-        '- state: the UPDATED "where we left off" note Yuri reads at the start of her next session, so the user never has to re-explain. ' +
-        'Merge the PREVIOUS NOTE with this conversation and the recent agent work: keep what is still true, update what changed, drop what is finished or stale. ' +
-        'Markdown with exactly these sections, each a few short bullets: ' +
-        '"## Current focus" — name the exact file, feature, or branch being worked on. ' +
-        '"## Open threads" — each must state WHO or WHAT is blocking and the CONCRETE next action. ' +
-        '"## Decisions" — each must name the alternative rejected and WHY. ' +
-        '"## Next steps" — each must be a single sentence someone could execute cold, with commands or file paths. ' +
-        'Quality gate: if a bullet could apply to any project or any user, it is too vague — rewrite it with specific names, file paths, branch names, and concrete actions. ' +
-        'Under 250 words. If there is nothing worth carrying over, return the previous note unchanged.\n' +
-        '- projectNotes: NEW durable knowledge about the code projects listed under PROJECTS TOUCHED — how the code is built (note "architecture"), rules and style (note "conventions"), choices made and why (note "decisions"), traps and their fixes (note "gotchas"), or a short topic name for anything else. Each bullet one self-contained line naming files or commands. Skip anything already listed under KNOWN for that project, anything transient, and any project not listed. Empty array if none.\n' +
-        '- lessons: ONLY when the user corrected HOW Yuri should do something ("no, deploy with pnpm not npm", "don\'t read me the whole diff"), one imperative line per correction, written as advice to Yuri herself ("Deploy with pnpm, not npm."). Not facts about the user (those are facts), not one-off requests. Empty array if none — most conversations have none.\n' +
-        'Respond ONLY with a JSON object of shape {"summary": string, "facts": string[], "preferences": string[], "state": string, "projectNotes": {"project": string, "note": string, "bullets": string[]}[], "lessons": string[]}.\n\n' +
-        `PREVIOUS NOTE:\n${ctx.previousState?.trim() || '(none yet)'}\n\n` +
-        `RECENT AGENT WORK:\n${ctx.recentWork?.trim() || '(none)'}\n\n` +
-        (ctx.activeRoutines?.length
-          ? `ACTIVE ROUTINES (do not store preferences that restate these):\n${ctx.activeRoutines.map((r) => `- ${JSON.stringify(r.name.replace(/\s+/g, ' ').slice(0, 60))}: ${JSON.stringify(r.instruction.replace(/\s+/g, ' ').slice(0, 200))}`).join('\n')}\n\n`
-          : '') +
-        `PROJECTS TOUCHED:\n${ctx.projects?.length ? ctx.projects.map((p) => `- ${p.slug} (${p.name})\n  KNOWN:\n${p.known.split('\n').map((l) => `    ${l}`).join('\n')}`).join('\n') : '(none — return an empty projectNotes)'}\n\n` +
-        `TRANSCRIPT:\n${dialogue}`,
+    const result = await withRetry(() => router.generateStructured({
+      task: 'Extract memory from conversation',
+      context: userText,
       schema: MEMORY_SCHEMA,
       temperature: 0.2,
+      timeoutMs: 90_000,
     }));
 
     const parsed = result.data as { summary?: string; facts?: string[]; preferences?: string[]; state?: string; projectNotes?: ProjectNoteUpdate[]; lessons?: unknown } | null;
@@ -210,11 +211,11 @@ const PROFILE_SCHEMA = {
  * Distills/updates a single person's profile from the turns they spoke in a
  * conversation, merging with whatever Yuri already knew about them. Best-effort:
  * returns null on insufficient input, unparseable output, or any failure.
+ * Uses the brain router for routing/fallback across agents.
  */
 export async function extractPersonProfile(
-  provider: TextProvider,
-  model: string,
   opts: { displayName: string | null; personId: string; existingMd?: string; transcript: StoredMessage[] },
+  router: BrainRouter = brain,
 ): Promise<PersonProfileResult | null> {
   const dialogue = opts.transcript
     .filter((m) => m.role === 'user' || m.role === 'assistant')
@@ -222,22 +223,25 @@ export async function extractPersonProfile(
     .join('\n');
   if (dialogue.trim().length < 20) return null;
 
+  const userText =
+    'You maintain a profile of a specific person Yuri talks to. Merge what is ' +
+    'already known with anything new from this conversation. Keep it factual and ' +
+    'durable (name, role, relationships, preferences, recurring topics) — drop ' +
+    'transient chit-chat. Do not invent details.\n' +
+    '- summary: one sentence describing who this person is to Yuri.\n' +
+    '- profileMd: a concise markdown profile (headings/bullets) for this person.\n' +
+    'Respond ONLY with a JSON object of shape {"summary": string, "profileMd": string}.\n\n' +
+    `KNOWN NAME: ${opts.displayName || '(unknown)'}\n\n` +
+    `EXISTING PROFILE (people/${opts.personId}.md):\n${opts.existingMd?.trim() || '(none yet)'}\n\n` +
+    `NEW CONVERSATION:\n${dialogue}`;
+
   try {
-    const result = await withRetry(() => provider.generateStructured({
-      model,
-      userText:
-        'You maintain a profile of a specific person Yuri talks to. Merge what is ' +
-        'already known with anything new from this conversation. Keep it factual and ' +
-        'durable (name, role, relationships, preferences, recurring topics) — drop ' +
-        'transient chit-chat. Do not invent details.\n' +
-        '- summary: one sentence describing who this person is to Yuri.\n' +
-        '- profileMd: a concise markdown profile (headings/bullets) for this person.\n' +
-        'Respond ONLY with a JSON object of shape {"summary": string, "profileMd": string}.\n\n' +
-        `KNOWN NAME: ${opts.displayName || '(unknown)'}\n\n` +
-        `EXISTING PROFILE (people/${opts.personId}.md):\n${opts.existingMd?.trim() || '(none yet)'}\n\n` +
-        `NEW CONVERSATION:\n${dialogue}`,
+    const result = await withRetry(() => router.generateStructured({
+      task: 'Extract person profile',
+      context: userText,
       schema: PROFILE_SCHEMA,
       temperature: 0.2,
+      timeoutMs: 90_000,
     }));
 
     const parsed = result.data as { summary?: string; profileMd?: string } | null;

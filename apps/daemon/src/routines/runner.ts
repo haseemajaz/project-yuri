@@ -10,6 +10,7 @@ import { randomUUID } from 'node:crypto';
 import type { Routine, RoutineRun, RoutineStore } from '@yuri/memory-engine';
 import type { ActivityLog } from '../activity-log';
 import type { DispatchOpts, Job } from '../job-manager';
+import { BRAIN_IDS, type BrainId } from '../brain/brain-choice';
 import type { RoutineGrants } from './grants';
 import { appendAutoApproved, buildRunPrompt, clampSummary, parseRunOutput } from './output';
 import { dueAction, LATE_AFTER_MS, localDayKeyIn, localParts, nextRunAt, systemTimeZone, zonedWallToEpoch } from './schedule';
@@ -46,6 +47,8 @@ export interface RoutineJobRequest {
   model?: string;    // Specific model to use
 }
 
+const isBrainId = (v: unknown): v is BrainId => typeof v === 'string' && (BRAIN_IDS as readonly string[]).includes(v);
+
 /**
  * The job-manager options for a run: read-only (`plan`, readonly rules) unless the routine may
  * make changes (routine-allow rules). It runs on the chosen brain (the router). An allow-mode run's
@@ -68,8 +71,8 @@ export function routineJobOptions(
     origin: 'routine',
     onSettled,
     onSession: grant ? (sid) => grants.bindSession(grant, sid) : undefined,
-    agent: req.agent,      // Which brain agent should run this routine
-    model: req.model,      // Specific model to use
+    // The routine's own brain/model, if it picked one; else the router walks ai.brain as before.
+    ...(isBrainId(req.agent) ? { brain: req.agent, ...(req.model ? { model: req.model } : {}) } : {}),
   };
 }
 

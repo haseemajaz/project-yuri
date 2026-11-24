@@ -8,7 +8,7 @@ import path from 'node:path';
 import type { ActivityLog } from '../../activity-log';
 import { DECLINED_TEXT as DECLINED, redactGrants } from '../../job-progress';
 import type { Usage } from '../../spend/usage';
-import type { BrainId, TierModel } from '../brain-choice';
+import { BRAIN_DEFAULTS, type BrainId, type ReasoningEffort, type TierModel } from '../brain-choice';
 import {
   BrainTimeout,
   BrainUnavailable,
@@ -37,7 +37,8 @@ import { createCodexClient, type CodexClient } from './client';
 import { ensureCodexServer, stopCodexServer, buildCodexConfig } from './runtime';
 
 const STATUS_TTL_MS = 10 * 60_000;
-const MODELS_TTL_MS = 60 * 60_000;
+/** What Codex's model picker offers (the efforts `codexArgv` passes on). */
+const CODEX_EFFORTS: ReasoningEffort[] = ['low', 'medium', 'high'];
 const JOB_TIMEOUT_MS = 15 * 60_000;
 const SUMMARY_TIMEOUT_MS = 90_000;
 const THINK_IDLE_MS = 35_000;
@@ -56,6 +57,8 @@ export interface CodexBrainDeps {
   homeDir?: string;
   runsDir?: string;
   now?: () => number;
+  /** Codex models the user configured in ai.brain (listed after the defaults). */
+  configuredModels?: () => string[];
 }
 
 interface RunSpec {
@@ -209,7 +212,6 @@ export class CodexBrain implements Brain {
   private checking: Promise<void> | null = null;
   private persistFailNoted = false;
   private stopping = false;
-  private models: { at: number; list: BrainModelOption[] } | null = null;
 
   constructor(deps: CodexBrainDeps) {
     this.deps = deps;
@@ -782,31 +784,17 @@ export class CodexBrain implements Brain {
     return { command: `codex exec resume --last`, env: {} };
   }
 
+  /**
+   * A fixed list, like Claude's: the Codex CLI has no command that lists models (`codex models` is read
+   * as an interactive prompt and exits "stdin is not a terminal"), and starting the exec-server just to
+   * ask made every Settings/Routine form open wait on it. Its defaults, then the user's configured ones.
+   */
   async listModels(): Promise<BrainModelOption[] | null> {
-    if (this.models && this.now() - this.models.at < MODELS_TTL_MS) return this.models.list;
-    try {
-      const client = await this.ensureClient();
-      // There's no models/list in the current protocol, fallback to CLI
-      const { execFile } = await import('node:child_process');
-      const out = await new Promise<{ code: number; stdout: string }>((resolve) => {
-        execFile('codex', ['models'], { timeout: VERSION_TIMEOUT_MS }, (err, stdout) => {
-          if (!err) return resolve({ code: 0, stdout: String(stdout) });
-          resolve({ code: -1, stdout: '' });
-        });
-      });
-      if (out.code !== 0) return null;
-      const list: BrainModelOption[] = [];
-      for (const line of out.stdout.split('\n')) {
-        const [id, ...rest] = line.trim().split(/\s+/);
-        if (!id) continue;
-        list.push({ model: id, label: rest.join(' ') || id, efforts: ['low', 'medium', 'high'] });
-      }
-      if (!list.length) return null;
-      this.models = { at: this.now(), list };
-      return list;
-    } catch {
-      return null;
-    }
+    const out: BrainModelOption[] = [];
+    const add = (m: string) => { if (m && !out.some((x) => x.model === m)) out.push({ model: m, label: m, efforts: [...CODEX_EFFORTS] }); };
+    for (const t of Object.values(BRAIN_DEFAULTS.codex)) add(t.model);
+    for (const m of this.deps.configuredModels?.() ?? []) add(m);
+    return out;
   }
 
   private async assertUsable(): Promise<void> {
