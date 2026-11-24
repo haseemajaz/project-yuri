@@ -20,7 +20,7 @@ describe('resolveAgents', () => {
   });
 
   it('lists enabled agents in registry order', () => {
-    expect(enabledAgentIds({ opencode: { enabled: false } })).toEqual(['claude', 'antigravity', 'codex']);
+    expect(enabledAgentIds({ opencode: { enabled: false } })).toEqual(['claude', 'antigravity']);
   });
 });
 
@@ -63,7 +63,7 @@ describe('dispatchToolText / agentsPromptBlock', () => {
   });
 
   it('tells her not to call the tool when every agent is off', () => {
-    const off = { claude: { enabled: false }, opencode: { enabled: false }, antigravity: { enabled: false }, codex: { enabled: false } };
+    const off = { claude: { enabled: false }, opencode: { enabled: false }, antigravity: { enabled: false } };
     expect(dispatchToolText(off).description).toContain('Do not call this tool');
     expect(agentsPromptBlock(off)).toContain('No background agent is available');
   });

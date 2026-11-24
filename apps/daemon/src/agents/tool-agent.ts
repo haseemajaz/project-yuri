@@ -174,7 +174,7 @@ function tierArgs(args: Record<string, unknown>): { depth?: Depth; effort?: Reas
 function workersParam(): ToolParameter {
   return {
     type: 'array', required: false,
-    description: 'Only when the user named Claude Code or agy or codex for this task: the background agents it may hand work to ("claude" = Claude Code, "antigravity" = agy, "codex" = Codex). Omit otherwise.',
+    description: 'Only when the user named Claude Code or agy for this task: the background agents it may hand work to ("claude" = Claude Code, "antigravity" = agy). Omit otherwise.',
     items: { type: 'string', description: 'a background agent', enum: [...WORKERS] },
   }
 }

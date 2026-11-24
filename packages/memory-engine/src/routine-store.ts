@@ -28,7 +28,7 @@ export interface Routine {
   anchorAt: number;
   nextRunAt: number | null;
   lastRunId: string | null;
-  /** Which brain agent should run this routine (opencode, claude, agy, codex). Optional — falls back to primary brain. */
+  /** Which brain agent should run this routine (opencode, claude, agy). Optional — falls back to primary brain. */
   agent?: string;
   /** Specific model to use (e.g., 'sonnet', 'gemini-3.8-flash-high'). Optional — uses agent's default if not set. */
   model?: string;

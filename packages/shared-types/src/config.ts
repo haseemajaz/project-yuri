@@ -124,7 +124,7 @@ export const DEFAULT_GEMINI_MODEL_GROUPS: GeminiModelGroups = {
   voice: ['gemini-3.1-flash-live-preview'],
 };
 
-export type BrainId = 'opencode' | 'claude' | 'agy' | 'codex';
+export type BrainId = 'opencode' | 'claude' | 'agy';
 export type ReasoningEffort = 'default' | 'low' | 'medium' | 'high' | 'xhigh' | 'max';
 /** One tier's model and reasoning effort. opencode: model = "provider/model". */
 export interface TierModel { model: string; effort?: ReasoningEffort }
@@ -322,14 +322,6 @@ export const KNOWN_AGENTS = [
     /** Passed as `agy --model`; ids come from `agy models`. No default: the CLI's own
      *  configured model is used, rather than pinning one the user's plan may not cover. */
     takesModel: true,
-  },
-  {
-    id: 'codex',
-    label: 'Codex',
-    description: 'Your Codex CLI (`codex exec`), with your ChatGPT login or OSS provider. Uses your Codex quota.',
-    /** Passed as `codex exec --model`. Model ids like gpt-4o, o3, etc. */
-    takesModel: true,
-    defaultModel: 'gpt-4o',
   },
 ] as const;
 
