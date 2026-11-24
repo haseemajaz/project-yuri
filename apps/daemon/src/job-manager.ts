@@ -103,6 +103,8 @@ export interface DispatchOpts {
   effort?: ReasoningEffort;
   /** Deterministic post-job verification check (e.g. "pnpm test", "file_exists: ..."). */
   check?: string;
+  /** Which brain agent should run this routine (opencode, claude, agy, codex). Routine jobs only. */
+  agent?: string;
 }
 
 /** A job that stopped because the user rejected one of its approvals (status cancelled). */

@@ -42,6 +42,8 @@ export interface RoutineJobRequest {
   timeoutMs: number;
   routineRunId: string;
   grant?: string;
+  agent?: string;    // Which brain agent should run this routine
+  model?: string;    // Specific model to use
 }
 
 /**
@@ -66,6 +68,8 @@ export function routineJobOptions(
     origin: 'routine',
     onSettled,
     onSession: grant ? (sid) => grants.bindSession(grant, sid) : undefined,
+    agent: req.agent,      // Which brain agent should run this routine
+    model: req.model,      // Specific model to use
   };
 }
 
@@ -395,6 +399,8 @@ export class RoutineRunner {
       handle = this.deps.startJob({
         label: `Routine · ${r.name}`, prompt, allowChanges: r.allowChanges, timeoutMs: ROUTINE_RUN_TIMEOUT_MS,
         routineRunId: runId, ...(grant ? { grant } : {}),
+        agent: r.agent,   // Which brain agent should run this routine
+        model: r.model,   // Specific model to use
       });
     } catch (e) {
       this.finish(active, { status: 'failed', error: errorText(e) }, false);

@@ -18,6 +18,7 @@ import {
   describeDelivery, describeNextRun, describeSchedule, formatLocalDate, formatLocalTime, nextRunAt,
   systemTimeZone, validateSchedule,
 } from './schedule';
+import { BRAIN_IDS, type BrainId } from '../brain/brain-choice';
 
 export const MAX_ROUTINES = 50;
 const NAME_MAX = 60;
@@ -25,7 +26,7 @@ const INSTRUCTION_MAX = 4000;
 const NOTIFY_MAX = 200;
 const DELIVERIES: readonly RoutineDelivery[] = ['next_greeting', 'now', 'quiet'];
 
-export interface RoutineInput { name: string; instruction: string; schedule: unknown; delivery?: string; allowChanges?: boolean }
+export interface RoutineInput { name: string; instruction: string; schedule: unknown; delivery?: string; allowChanges?: boolean; agent?: string; model?: string }
 
 export interface RunView {
   id: string; routineId: string; scheduledFor: number; startedAt: number | null; finishedAt: number | null;
@@ -116,6 +117,24 @@ export class RoutineService {
     const v = validateSchedule(input.schedule);
     if (!v.ok) return fail(v.error);
 
+    // Validate agent if provided
+    let agent: string | undefined;
+    if (input.agent !== undefined) {
+      if (input.agent !== null && input.agent !== '' && !BRAIN_IDS.includes(input.agent as BrainId)) {
+        return fail(`Unknown agent "${input.agent}". Use one of: ${BRAIN_IDS.join(', ')}.`);
+      }
+      agent = input.agent || undefined;
+    }
+
+    // Validate model if provided (basic non-empty check; brain router will validate at runtime)
+    let model: string | undefined;
+    if (input.model !== undefined) {
+      if (input.model !== null && input.model !== '' && typeof input.model !== 'string') {
+        return fail('Model must be a string.');
+      }
+      model = input.model || undefined;
+    }
+
     const now = this.now();
     const next = this.firstRun(v.schedule, now, now);
     if (typeof next !== 'number') return next;
@@ -124,6 +143,7 @@ export class RoutineService {
       id: `rt_${randomUUID().split('-')[0]}`, name, instruction, schedule: v.schedule, delivery,
       allowChanges: input.allowChanges === true, enabled: true, createdAt: now, updatedAt: now,
       anchorAt: now, nextRunAt: next, lastRunId: null,
+      agent, model,
     };
     this.store.save(routine);
     this.mutated(routine, 'created');
@@ -151,6 +171,22 @@ export class RoutineService {
       next.delivery = delivery;
     }
     if (p.allowChanges !== undefined) next.allowChanges = p.allowChanges === true;
+
+    // Handle agent patch (null/empty string clears it)
+    if (p.agent !== undefined) {
+      if (p.agent !== null && p.agent !== '' && !BRAIN_IDS.includes(p.agent as BrainId)) {
+        return fail(`Unknown agent "${p.agent}". Use one of: ${BRAIN_IDS.join(', ')}.`);
+      }
+      next.agent = p.agent || undefined;
+    }
+
+    // Handle model patch (null/empty string clears it)
+    if (p.model !== undefined) {
+      if (p.model !== null && p.model !== '' && typeof p.model !== 'string') {
+        return fail('Model must be a string.');
+      }
+      next.model = p.model || undefined;
+    }
 
     const now = this.now();
     if (p.schedule !== undefined) {

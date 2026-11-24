@@ -275,6 +275,10 @@ export type RouterJobOptions = Omit<RunJobOptions, 'kind'> & {
   /** What the run is called in the UI. The prompt can start with the project brief ("## Project context …"),
    *  whose first line once titled every run that had one. */
   title?: string;
+  /** Explicit agent for routine runs (opencode, claude, agy, codex). */
+  agent?: string;
+  /** Explicit model for routine runs (e.g., 'sonnet', 'gemini-3.8-flash-high'). */
+  model?: string;
 };
 
 const AGENT_NAME: Record<BrainId, string> = { opencode: 'opencode', claude: 'Claude', agy: 'Antigravity', codex: 'Codex' };
@@ -983,6 +987,18 @@ export class BrainRouter {
     } else if (opts.resumeSessionId) {
       const owner = this.ownerOf(opts.resumeSessionId);
       if (owner) pick = { brain: owner, choice: this.choices.find((c) => c.agent === owner.id) ?? DEFAULT_CHOICE };
+    } else if (kind === 'routine' && opts.agent && opts.model) {
+      // Explicit agent/model for routine run: use directly, bypassing normal routing
+      const brain = this.registered().find((candidate) => candidate.id === opts.agent);
+      if (!brain) return Promise.reject(new Error(`Agent "${opts.agent}" is not available.`));
+      if (brain.status.state === 'failed') {
+        const detail = 'detail' in brain.status && brain.status.detail ? brain.status.detail : 'is unavailable';
+        return Promise.reject(new Error(`Agent "${opts.agent}" ${detail}.`));
+      }
+      // Validate the agent can do routine work
+      const why = skipWhy(brain, work);
+      if (why) return Promise.reject(new Error(`Agent "${opts.agent}" ${why}.`));
+      pick = { brain, choice: this.choices.find((choice) => choice.agent === opts.agent) ?? DEFAULT_CHOICE };
     } else {
       pick = this.candidates(work, trace).find((c) => c.brain.status.state !== 'failed') ?? null;
       if (!pick && this.opencode) pick = { brain: this.opencode, choice: this.choices.find((c) => c.agent === 'opencode') ?? DEFAULT_CHOICE };
@@ -1017,9 +1033,12 @@ export class BrainRouter {
       tier = pickTier({ kind, task, cwd, projectDirs: this.deps.projectDirs(), smart: this.smart, ...(depth ? { depth } : {}) });
     }
 
-    const first = opts.specialist
-      ? { tier: 'deep' as Tier, model: { model: opts.specialist.model, effort: opts.specialist.effort } }
-      : this.modelFor(choice, tier, effort) ?? { tier: 'deep' as Tier, model: { model: '' } };
+    // Use explicit model for routine runs when provided
+    const first = (kind === 'routine' && opts.agent && opts.model)
+      ? { tier: 'deep' as Tier, model: { model: opts.model } }
+      : opts.specialist
+        ? { tier: 'deep' as Tier, model: { model: opts.specialist.model, effort: opts.specialist.effort } }
+        : this.modelFor(choice, tier, effort) ?? { tier: 'deep' as Tier, model: { model: '' } };
     const taskId = this.tasks.begin({
       kind, title: (title?.trim() || task).split('\n')[0], agent: b.id, model: first.model.model || 'default', tier: first.tier,
       ...(opts.specialist ? { specialistId: opts.specialist.id } : {}),
