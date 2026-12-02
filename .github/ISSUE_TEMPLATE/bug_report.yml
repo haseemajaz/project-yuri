@@ -1,0 +1,89 @@
+name: Bug report
+description: Something in Yuri does not work the way it should
+labels: ["bug"]
+body:
+  - type: markdown
+    attributes:
+      value: |
+        Thanks for reporting. Please do **not** report security problems here —
+        see [SECURITY.md](../blob/main/SECURITY.md) for the private route.
+
+        Before filing: if Yuri is silent, or a thinker shows "failed", or a
+        screen feature does nothing, check the Troubleshooting section of
+        [docs/SETUP.md](../blob/main/docs/SETUP.md) first — those have known causes.
+
+  - type: textarea
+    id: what-happened
+    attributes:
+      label: What happened
+      description: What did you expect, and what happened instead?
+    validations:
+      required: true
+
+  - type: textarea
+    id: repro
+    attributes:
+      label: Steps to reproduce
+      placeholder: |
+        1. Turn voice on
+        2. Say "..."
+        3. ...
+    validations:
+      required: true
+
+  - type: dropdown
+    id: area
+    attributes:
+      label: Which part of Yuri?
+      options:
+        - Voice / engagement / speaker ID
+        - Brains and thinking (opencode / Claude Code / Antigravity)
+        - Specialists and the Team page
+        - Routines
+        - Integrations / connectors
+        - Agent Notch (watching my own sessions)
+        - Memory, recall, or the conversation thread
+        - Desktop app / UI
+        - Build, install, or packaging
+        - Not sure
+    validations:
+      required: true
+
+  - type: textarea
+    id: activity-log
+    attributes:
+      label: Activity log entry
+      description: >
+        If anything appeared in the Activity Log or as an error toast, paste it.
+        Review it first and redact anything private — entries can quote your
+        conversation.
+      render: text
+
+  - type: input
+    id: versions
+    attributes:
+      label: Versions
+      description: Output of `node -v`, `pnpm -v`, and your macOS version.
+      placeholder: "node v22.11.0 · pnpm 11.5.2 · macOS 15.1 (Apple Silicon)"
+    validations:
+      required: true
+
+  - type: dropdown
+    id: how-running
+    attributes:
+      label: How are you running Yuri?
+      options:
+        - "pnpm dev (development)"
+        - "A packaged app built with pnpm package"
+    validations:
+      required: true
+
+  - type: checkboxes
+    id: checks
+    attributes:
+      label: Before submitting
+      options:
+        - label: I have removed API keys, tokens and private conversation content from everything pasted above.
+          required: true
+        - label: This is not a security vulnerability (those go through SECURITY.md).
+          required: true

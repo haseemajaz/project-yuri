@@ -1,0 +1,8 @@
+blank_issues_enabled: true
+contact_links:
+  - name: Security vulnerability
+    url: https://github.com/techbot11/project-yuri/security/advisories/new
+    about: Report privately. Never open a public issue for a security problem.
+  - name: Setup help
+    url: https://github.com/techbot11/project-yuri/blob/main/docs/SETUP.md
+    about: Installation, macOS permissions, quota and troubleshooting.
