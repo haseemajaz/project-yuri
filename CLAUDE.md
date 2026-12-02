@@ -1,7 +1,9 @@
 # CLAUDE.md — working in the Yuri repo
 
 Guidance for AI agents (and humans) making changes here. Read this before editing.
-For product/architecture overview, see [README.md](./README.md).
+For product/architecture overview, see [README.md](./README.md); to get Yuri running,
+see [docs/SETUP.md](./docs/SETUP.md); to get a change merged, see
+[CONTRIBUTING.md](./CONTRIBUTING.md).
 
 ---
 
@@ -12,8 +14,10 @@ For product/architecture overview, see [README.md](./README.md).
    `desktop-ui`, `tsc --noEmit` against its solution-style `tsconfig.json` checks NOTHING —
    its `typecheck` script runs `tsconfig.web.json` and `tsconfig.node.json` directly instead. Never say
    "fixed"/"working" without evidence. Tests failing or skipped must be stated plainly.
-2. **Don't commit or push unless explicitly asked.** The maintainer commits manually. No PRs,
-   no `git commit`, no `git push` on your own initiative.
+2. **Don't commit or push unless explicitly asked.** Work lands through pull requests
+   against `main` — never push to `main` directly, and never open a PR on your own
+   initiative. Commits are signed off (`git commit -s`, the DCO); see
+   [CONTRIBUTING.md](./CONTRIBUTING.md).
 3. **Rebuild a workspace package after you edit it.** The daemon and apps import packages via
    their **built `dist`** (package `exports` point at `dist/index.js`). If you change
    `packages/*/src`, run that package's `build` (or `turbo build`) before the daemon will see
