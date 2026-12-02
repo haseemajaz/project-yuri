@@ -27,10 +27,10 @@ const read = () => JSON.parse(fs.readFileSync(hooksFile(), 'utf8'))
 
 // Payloads below were captured from real agy 1.4.3 (paths anonymised); inline so tests do not depend on a gitignored dir.
 const START = {
-  artifactDirectoryPath: '/Users/ankur/.gemini/antigravity-cli/brain/8ca6e38d-d81d-4cec-917d-223349460cd0',
+  artifactDirectoryPath: '/Users/dev/.gemini/antigravity-cli/brain/8ca6e38d-d81d-4cec-917d-223349460cd0',
   conversationId: '8ca6e38d-d81d-4cec-917d-223349460cd0',
   modelName: 'gemini-3.8-flash-low',
-  transcriptPath: '/Users/ankur/.gemini/antigravity-cli/brain/8ca6e38d-d81d-4cec-917d-223349460cd0/.system_generated/logs/transcript_full.jsonl',
+  transcriptPath: '/Users/dev/.gemini/antigravity-cli/brain/8ca6e38d-d81d-4cec-917d-223349460cd0/.system_generated/logs/transcript_full.jsonl',
   workspacePaths: ['/Users/x/proj'],
 }
 const PREINV = { ...START, initialNumSteps: 1, invocationNum: 0 }
