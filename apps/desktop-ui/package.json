@@ -24,14 +24,14 @@
     "react-dom": "^19.0.0",
     "react-markdown": "10.1.0",
     "remark-gfm": "4.0.1",
-    "three": "0.186.1",
+    "three": "0.187.0",
     "zustand": "^5.0.0"
   },
   "devDependencies": {
     "@types/node": "^22.0.0",
     "@types/react": "^19.0.0",
     "@types/react-dom": "^19.0.0",
-    "@types/three": "0.186.0",
+    "@types/three": "0.187.0",
     "@vitejs/plugin-react": "^4.0.0",
     "electron": "^35.7.5",
     "electron-builder": "^25.1.8",
