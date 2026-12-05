@@ -16,11 +16,11 @@
     "@google/genai": "^2.9.0",
     "@yuri/shared-types": "workspace:*",
     "onnxruntime-node": "1.21.0",
-    "ws": "^8.18.0"
+    "ws": "^8.23.1"
   },
   "devDependencies": {
     "@types/node": "^22.0.0",
-    "@types/ws": "^8.5.13",
+    "@types/ws": "^8.18.2",
     "typescript": "^5.8.0"
   }
 }
