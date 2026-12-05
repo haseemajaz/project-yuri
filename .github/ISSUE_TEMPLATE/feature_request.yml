@@ -1,0 +1,48 @@
+name: Feature request
+description: Suggest a capability or an improvement
+labels: ["enhancement"]
+body:
+  - type: textarea
+    id: problem
+    attributes:
+      label: What problem does this solve?
+      description: >
+        Describe the situation you are in, not the solution you have in mind.
+        What are you trying to do, and what makes it hard today?
+    validations:
+      required: true
+
+  - type: textarea
+    id: proposal
+    attributes:
+      label: What would you like Yuri to do?
+    validations:
+      required: true
+
+  - type: textarea
+    id: alternatives
+    attributes:
+      label: What have you tried or considered?
+
+  - type: dropdown
+    id: quota
+    attributes:
+      label: Would this need more Gemini API calls?
+      description: >
+        Yuri is built to run inside the free tier's 20 requests/day/model.
+        A feature that adds a call per utterance or per frame needs a quota
+        story. An honest "not sure" is fine.
+      options:
+        - "No — it needs no model call"
+        - "Yes, but rarely (on demand, or once a day)"
+        - "Yes, per conversation or per turn"
+        - "Not sure"
+    validations:
+      required: true
+
+  - type: checkboxes
+    id: offer
+    attributes:
+      label: Would you like to build it?
+      options:
+        - label: I would be willing to open a pull request for this.

@@ -262,7 +262,7 @@ describe('buildPersonBlock', () => {
   it('greets a recognized person by name and includes their profile', () => {
     const out = buildPersonBlock(
       { id: 'p1', displayName: 'Ankur', isNew: false },
-      'Prefers terse answers. Works at Meesho.',
+      'Prefers terse answers. Works on the Orchard app.',
     );
     expect(out).toContain('speaking with Ankur');
     expect(out).toContain('people/p1.md');

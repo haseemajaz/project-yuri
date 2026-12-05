@@ -20,3 +20,8 @@ apps/desktop-ui/resources/
 
 # superpowers worktrees
 .worktrees
+
+# Local agent/editor settings — may hold machine-specific paths and permissions.
+.claude/settings.local.json
+.vscode/
+.idea/

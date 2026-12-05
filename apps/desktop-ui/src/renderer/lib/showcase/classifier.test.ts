@@ -12,7 +12,7 @@ describe('classifier', () => {
   })
 
   it('detects PDF from path or URL', () => {
-    expect(classifyContent('/Users/ankur/Documents/report.pdf')).toBe('pdf')
+    expect(classifyContent('/Users/dev/Documents/report.pdf')).toBe('pdf')
     expect(classifyContent('~/Downloads/contract.PDF')).toBe('pdf')
     expect(classifyContent('https://example.com/spec.pdf?v=2')).toBe('pdf')
   })
@@ -58,7 +58,7 @@ describe('classifier', () => {
   })
 
   it('correctly identifies file paths and URLs', () => {
-    expect(isLikelyFilePath('/Users/ankur/file.pdf')).toBe(true)
+    expect(isLikelyFilePath('/Users/dev/file.pdf')).toBe(true)
     expect(isLikelyFilePath('~/Downloads/image.png')).toBe(true)
     expect(isLikelyFilePath('./relative/path.txt')).toBe(true)
     expect(isLikelyFilePath('Multi-line\nstring')).toBe(false)

@@ -1,0 +1,23 @@
+version: 2
+updates:
+  - package-ecosystem: npm
+    directory: "/"
+    schedule:
+      interval: weekly
+    open-pull-requests-limit: 5
+    groups:
+      # One PR for routine dev-tooling bumps instead of five.
+      dev-dependencies:
+        dependency-type: development
+    ignore:
+      # These are pinned deliberately and bumping one is a coordinated change,
+      # not a dependency update. See CLAUDE.md.
+      #   - electron: the packaged daemon must match its ABI
+      #   - @opencode/*: client and server versions must match OPENCODE_VERSION
+      - dependency-name: electron
+      - dependency-name: "@opencode/*"
+
+  - package-ecosystem: github-actions
+    directory: "/"
+    schedule:
+      interval: monthly

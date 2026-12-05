@@ -2,7 +2,7 @@ import { describe, expect, it, vi } from 'vitest'
 import { ENDED_LINGER_MS, IDLE_DROP_MS, SILENT_DROP_MS, SessionRegistry } from './registry.js'
 import type { AgentEvent } from './adapters/types.js'
 
-const HOME = '/Users/ankur'
+const HOME = '/Users/dev'
 function setup() {
   let t = 1_000_000
   const reg = new SessionRegistry(HOME, () => t)
@@ -11,7 +11,7 @@ function setup() {
   return { reg, cb, tick: (ms: number) => { t += ms }, now: () => t }
 }
 const sess = (state: 'working' | 'idle' | 'waiting' | 'ended', extra: Record<string, unknown> = {}): AgentEvent =>
-  ({ kind: 'session', sessionId: 's1', cwd: '/Users/ankur/Projects/yuri', state, at: 5, term: 'w0t0p0:ABC', ...extra }) as AgentEvent
+  ({ kind: 'session', sessionId: 's1', cwd: '/Users/dev/Projects/yuri', state, at: 5, term: 'w0t0p0:ABC', ...extra }) as AgentEvent
 
 describe('SessionRegistry', () => {
   it('maps a session event to a user NotchSession', () => {
@@ -124,11 +124,11 @@ describe('SessionRegistry', () => {
 
   it('tildes only a real home prefix', () => {
     const { reg } = setup()
-    reg.apply('claude', sess('idle', { sessionId: 'a', cwd: '/Users/ankur' }))
-    reg.apply('claude', sess('idle', { sessionId: 'b', cwd: '/Users/ankurx/p' }))
+    reg.apply('claude', sess('idle', { sessionId: 'a', cwd: '/Users/dev' }))
+    reg.apply('claude', sess('idle', { sessionId: 'b', cwd: '/Users/devx/p' }))
     const by = Object.fromEntries(reg.list().map((s) => [s.id, s.folder]))
     expect(by['claude:a']).toBe('~')
-    expect(by['claude:b']).toBe('/Users/ankurx/p')
+    expect(by['claude:b']).toBe('/Users/devx/p')
   })
 
   it('resolved with no session creates nothing; approval creates one without a request', () => {
@@ -248,7 +248,7 @@ describe('SessionRegistry', () => {
   it('list() exposes sessionId, raw cwd and term', () => {
     const { reg } = setup()
     reg.apply('claude', sess('working'))
-    expect(reg.list()[0]).toMatchObject({ sessionId: 's1', cwd: '/Users/ankur/Projects/yuri', term: 'w0t0p0:ABC' })
+    expect(reg.list()[0]).toMatchObject({ sessionId: 's1', cwd: '/Users/dev/Projects/yuri', term: 'w0t0p0:ABC' })
     expect(reg.list()[0].viaServer).toBeUndefined()
   })
 

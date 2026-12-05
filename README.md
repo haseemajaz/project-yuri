@@ -4,7 +4,9 @@ Yuri is an always-available, voice-first AI assistant for macOS. She listens, se
 
 Yuri is built around a **pluggable brain**: she can think with her own opencode server, Claude Code, or Antigravity (agy), and you choose which agent handles each job. She watches the user's own coding sessions in iTerm2 through an Agent Notch, connects to external platforms (mail, calendar, chat, code hosting) through an Integrations hub, and keeps a persistent activity log and memory graph.
 
-> **Status:** active development on `main`. Commits are made manually by the maintainer.
+> **Status:** active development. Contributions welcome — see [CONTRIBUTING.md](CONTRIBUTING.md).
+
+**[Setup guide](docs/SETUP.md)** · **[Contributing](CONTRIBUTING.md)** · **[Security](SECURITY.md)** · Licensed under [Apache-2.0](LICENSE)
 
 ---
 
@@ -31,7 +33,7 @@ Yuri is built around a **pluggable brain**: she can think with her own opencode 
 ### Voice conversation
 - **Real-time voice conversation** via Gemini Live (speech in, speech out) on `gemini-3.1-flash-live-preview`.
 - **Engagement gate** — Yuri responds only when she's actually being addressed, not to ambient speech or you talking to someone else. Three gate modes: `classifier` (a Gemini call judges "addressed to Yuri?"), `wakeword` ("Hey Yuri" only — cheapest), or `continuous` (Gemini's own turn detection on a live mic stream).
-- **Speaker awareness** — local voiceprints (transformers.js / WavLM via WASM) tell speakers apart and recognize returning people across sessions. She greets a recognized person by name.
+- **Speaker awareness** — local voiceprints (WeSpeaker ResNet34 on onnxruntime-node) tell speakers apart and recognize returning people across sessions. She greets a recognized person by name.
 - **Barge-in** — interrupt Yuri by speaking; gated on output route (headphones vs speakers).
 - **Screen vision** — share your screen and ask "what is this?"; frames stream into the Live session and the current frame is attached to each addressed question.
 
@@ -207,20 +209,28 @@ scripts/                  version.mjs (app version bumping), build-app.js, add-j
 - **macOS** (Yuri controls the macOS environment; screen capture needs Screen Recording permission; iTerm typing needs Automation permission).
 - **Node 22+** and **pnpm 11** (`packageManager` pins `pnpm@11.5.2`).
 - A **Gemini API key** (`YURI_GEMINI_API_KEY`). See [the quota note](#a-note-on-gemini-free-tier-quota).
-- **opencode** installed by you (for the thinker brain — Yuri downloads and runs her own pinned opencode v2.2.5 into `~/.yuri/opencode/`, sharing your `~/.config/opencode` setup; your installed `opencode` is never run by her).
+- **(Optional) opencode** (for the thinker brain — Yuri downloads and runs her own pinned opencode v2.2.5 into `~/.yuri/opencode/`, sharing your `~/.config/opencode` setup; your installed `opencode` is never run by her).
 - **(Optional)** Claude Code and/or Antigravity CLI for alternative brains; MCP servers / platform accounts for Integrations.
 
 ---
 
 ## Setup
 
+**New here? Follow [docs/SETUP.md](docs/SETUP.md)** — it takes a clean Mac to a
+running Yuri, including macOS permissions, the native-dependency traps, and the
+Gemini quota reality. The summary below assumes you know the stack.
+
 ```bash
 pnpm install
-cp .env.example .env   # if present; otherwise create .env (see Configuration)
+pnpm dev
 ```
 
+You do **not** need a `.env` file: paste your Gemini key into the setup screen
+and every setting lives in `~/.yuri/config.json`. `.env` is optional and is
+imported once, then ignored.
+
 `pnpm install` is governed by `pnpm-workspace.yaml`:
-- **`allowBuilds:`** lists which native deps may run install scripts. `better-sqlite3`, `electron`, `esbuild`, `@google/genai`, `protobufjs` are **built**; `onnxruntime-node` and `sharp` are **not** (`false`) — speaker embeddings run on the transformers.js **WASM** backend, so the native ORT binding and image-only `sharp` are intentionally skipped.
+- **`allowBuilds:`** lists which native deps may run install scripts. `better-sqlite3`, `electron`, `esbuild`, `@google/genai`, `protobufjs` are **built**; `onnxruntime-node` is **not** (`false`) — its prebuilt napi binaries ship inside the tarball, and its install script only fetches GPU providers Yuri does not use.
 - Leaving those entries as unresolved placeholders makes `pnpm install` fail with `ERR_PNPM_IGNORED_BUILDS`.
 
 ---
@@ -246,15 +256,15 @@ pnpm typecheck  # turbo typecheck (depends on ^build)
 pnpm package    # build, then electron-builder to produce a desktop app
 ```
 
-The daemon prod bundle is a single esbuild CJS file. Native / unbundleable modules are kept **external**: `better-sqlite3`, `@huggingface/transformers`, `onnxruntime-node`, `sharp` (see `apps/daemon/package.json` `build` script).
+The daemon prod bundle is a single esbuild CJS file. Native / unbundleable modules are kept **external**: `better-sqlite3` and `onnxruntime-node` (see `apps/daemon/package.json` `build` script). Forgetting an external produces *"No loader is configured for .node files"*.
 
 ### Packaging gotchas (read before shipping)
 
 - **The packaged daemon runs on Electron's Node**, not yours. `src/main/index.ts` starts it with `fork(daemonPath)` under `ELECTRON_RUN_AS_NODE`. Its native modules must match **Electron's ABI** (133 on Electron 35), not the workspace's system-Node ABI (137 on Node 24). `pnpm package` runs `scripts/stage-daemon-deps.mjs` first, which fetches better-sqlite3's Electron prebuild into `resources/daemon-deps/` for `extraResources` to ship as `Resources/daemon/node_modules`.
 - **A packaged app must be tested from OUTSIDE the repo.** The daemon bundle keeps its externals external, so Node resolves them by walking up from `Resources/daemon/dist`. While `Yuri.app` sits in `apps/desktop-ui/dist/`, that walk reaches the workspace's `node_modules` and everything appears to work; from `/Applications` it dies on `require('better-sqlite3')`. Copy `Yuri.app/Contents/Resources/daemon` to `/tmp` and run it there before believing a build.
 - **`npmRebuild: false`** in the builder config is deliberate — the staging script already produces the right binary.
-- **The model cache MUST live outside the bundle.** transformers.js defaults `env.cacheDir` to a `.cache` inside its own `node_modules`, which is read-only in an installed `.app`. The daemon passes `MODEL_CACHE_DIR` (`~/.yuri/models`); dev and the packaged app then share one download. The 384 MB speaker model is deliberately NOT bundled — fetched once into that directory.
-- **Don't switch the speaker model to the quantized (`q8`) variant.** It is 97 MB instead of 384 MB, but its embeddings agree with fp32 only ~0.63–0.76 by cosine similarity — at or below the 0.7 `sameSpeakerThreshold` — so every voiceprint already enrolled in `yuri.db` would stop matching its owner.
+- **The model cache MUST live outside the bundle.** A path inside `node_modules` is read-only in an installed `.app`. The daemon passes `MODEL_CACHE_DIR` (`~/.yuri/models`); dev and the packaged app then share one download. The 26 MB WeSpeaker ResNet34 model is deliberately NOT bundled — fetched once (pinned commit + sha256) into `~/.yuri/models/speaker/`.
+- **Don't swap the speaker model casually.** Voiceprints are tagged per model (`person_voiceprints.model`) and only ever compared within one model, so a change makes every enrolled voice unknown once. A new model also needs its own thresholds — the defaults are on ResNet34's scale. Measure with `pnpm --filter @yuri/daemon speaker-eval <dir>` before proposing one.
 
 ---
 
@@ -433,7 +443,7 @@ macOS requires **Screen Recording** permission (System Settings → Privacy & Se
 
 ### Yuri asks who I am every session
 
-Requires the speaker model to load and a name to be bound. If the cached model is corrupt (`Protobuf parsing failed`), clear `node_modules/@huggingface/transformers/.cache/...` so it re-downloads. Once recognized, tell her your name and she'll call `remember_speaker` to persist it.
+Requires the speaker model to load and a name to be bound. If the downloaded model looks corrupt, delete `~/.yuri/models/speaker/` so it refetches. Once recognized, tell her your name and she'll call `remember_speaker` to persist it.
 
 ### MCP server won't connect
 
@@ -458,6 +468,6 @@ See [CLAUDE.md](./CLAUDE.md) for the full contributor/agent guide (build command
 - TypeScript everywhere; match surrounding style; comments explain *why*, not *what*.
 - Rebuild a workspace package after editing it before the daemon will see changes.
 - Verify with typecheck + tests + build before claiming done. Tests failing or skipped must be stated plainly.
-- Commits are made manually by the maintainer — don't commit unless asked.
+- Contributions come in as pull requests against `main`, with commits signed off (`git commit -s`). See [CONTRIBUTING.md](CONTRIBUTING.md).
 - Keep secrets out of the repo: API keys live in `.env` / `~/.yuri/config.json`, never committed.
 

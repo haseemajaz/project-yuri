@@ -11,7 +11,7 @@ A step-by-step walk for the maintainer to test the Specialists feature live with
 - **Do:**
   1. Open Terminal in the worktree:
      ```bash
-     cd /Users/ankur/Projects/project-yuri-specialists
+     cd ~/Projects/project-yuri-specialists
      git branch --show-current
      ```
      Confirm you are on `feat/specialists`.
@@ -27,7 +27,7 @@ A step-by-step walk for the maintainer to test the Specialists feature live with
      ```bash
      pnpm dev
      ```
-  5. In Yuri Desktop UI, go to **Settings** → **Projects** and ensure at least one project directory (e.g. `/Users/ankur/Projects/project-yuri-specialists`) is added.
+  5. In Yuri Desktop UI, go to **Settings** → **Projects** and ensure at least one project directory (e.g. `~/Projects/project-yuri-specialists`) is added.
 - **Expect:**
   - `pnpm dev` starts the daemon and Electron desktop window without crashes.
   - Rail displays the new **Team** view icon directly following **Routines**.
@@ -58,7 +58,7 @@ A step-by-step walk for the maintainer to test the Specialists feature live with
 - **Do:**
   1. In the modal, click template button **Code reviewer**.
   2. Set Agent: `Claude Code` (`claude`), Model: `sonnet`, Effort: `default`, Permission: `Read-only` (`readonly`).
-  3. Under Folders, check your configured project folder (e.g. `/Users/ankur/Projects/project-yuri-specialists`).
+  3. Under Folders, check your configured project folder (e.g. `~/Projects/project-yuri-specialists`).
   4. Click **Create specialist**.
 - **Expect:**
   - Modal closes.

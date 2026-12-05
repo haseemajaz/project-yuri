@@ -28,13 +28,13 @@
   }
   const CONNECTORS = ['GitHub', 'Gmail', 'Google Calendar', 'Google Drive', 'Slack', 'Linear', 'Notion']
   const SKILLS = ['code-review', 'superpowers', 'web search', 'exa (MCP)', 'context7 (MCP)', 'playwright (MCP)', 'figma (MCP)']
-  const FOLDERS = ['~/Projects/project-yuri', '~/Projects/meesho-orders', '~/Documents/notes', '~/Projects/yuri-code']
+  const FOLDERS = ['~/Projects/project-yuri', '~/Projects/orders-api', '~/Documents/notes', '~/Projects/yuri-code']
 
   let specialists = [
     { id: 'cr', name: 'Code reviewer', ini: 'CR', agent: 'claude', model: 'sonnet', effort: 'default',
       goodAt: 'Reviewing diffs and pull requests — bugs, risky changes, missing tests.',
       instructions: 'Review like a senior engineer on this repo. Lead with anything blocking, then nits. Cite file:line. Never edit files.',
-      perm: 'readonly', folders: ['~/Projects/project-yuri', '~/Projects/meesho-orders'], connectors: ['GitHub'], skills: ['code-review', 'superpowers'] },
+      perm: 'readonly', folders: ['~/Projects/project-yuri', '~/Projects/orders-api'], connectors: ['GitHub'], skills: ['code-review', 'superpowers'] },
     { id: 'rs', name: 'Researcher', ini: 'RS', agent: 'opencode', model: 'big-pickle (free)', effort: 'default',
       goodAt: 'Finding things out on the web and in docs, then writing a short brief with sources.',
       instructions: 'Search widely, prefer primary sources, keep the brief under 300 words, and link everything.',
@@ -49,7 +49,7 @@
     job: { name: 'Claude Code job', ini: 'CC', agent: 'claude', model: 'sonnet', kind: 'job', label: 'Plain job · not a specialist' },
   }
   const OWN = [
-    { id: 'u1', own: true, name: 'Your Claude Code', ini: 'YC', agent: 'claude', where: 'iTerm · meesho-orders', stage: 'Editing OrderService.java', startedAt: now() - 14 * M },
+    { id: 'u1', own: true, name: 'Your Claude Code', ini: 'YC', agent: 'claude', where: 'iTerm · orders-api', stage: 'Editing OrderService.java', startedAt: now() - 14 * M },
     { id: 'u2', own: true, name: 'Your OpenCode', ini: 'YO', agent: 'opencode', where: 'project-yuri', stage: 'Idle', startedAt: now() - 41 * M },
   ]
 
