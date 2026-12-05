@@ -94,8 +94,8 @@ export function resolveJobCwd(input: { cwd?: string; task: string; projectDirs: 
      longest name wins, then the first projectDir.
   4. Otherwise `null` (the caller keeps today's `~/.yuri/workspace`).
 - Tests:
-  - "Scan … the creamy-heaven project in /Users/ankur/Projects/" with projectDirs
-    `['/Users/ankur/Projects']` → `/Users/ankur/Projects/creamy-heaven` (`project_named`
+  - "Scan … the creamy-heaven project in ~/Projects/" with projectDirs
+    `['~/Projects']` → `~/Projects/creamy-heaven` (`project_named`
     beats the parent path because it is deeper).
   - Given cwd → `given`.
   - An unknown name → `none` (Review Focus 4).
@@ -183,7 +183,7 @@ and a small store.
 - [ ] Settings → Agents → Install. `~/.gemini/config/hooks.json` gains only `yuri-approvals`,
   and a backup exists.
 - [ ] "Use Antigravity to analyze the creamy-heaven project" → the job runs in
-  `/Users/ankur/Projects/creamy-heaven`. When agy asks for a shell command, a card appears;
+  `~/Projects/creamy-heaven`. When agy asks for a shell command, a card appears;
   Yes runs it and the job completes with an analysis.
 - [ ] Repeat, and click No → agy is told "Denied from Yuri." and the job reports it plainly.
 - [ ] Your own `agy` in iTerm runs a shell command → no Yuri card, and agy behaves as before.

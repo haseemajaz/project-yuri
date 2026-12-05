@@ -410,7 +410,7 @@ Loaded from `~/.yuri/config.json`, overridable via environment variables:
 **Step 1: Initialize git repo**
 
 ```bash
-cd /Users/ankur/Projects/project-yuri
+cd ~/Projects/project-yuri
 git init
 ```
 
